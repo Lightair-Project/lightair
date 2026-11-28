@@ -1043,12 +1043,13 @@ impl StudioWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let custom = match lightair_widgets::import_folder(dir) {
-            Ok(c) => c,
+        // its code, the built-in it's a skin of (if its manifest says), and its folder for its
+        // own fonts, pictures and sounds
+        let instance = match lightair_widgets::from_package(dir) {
+            Ok(i) => i,
             Err(e) => return self.package_note(format!("Couldn't read the widget {name}: {e}"), cx),
         };
         let (w, h) = pk::widget_size(dir).unwrap_or((800, 600));
-        let instance = lightair_widgets::Instance::new("custom", Some(custom));
         let mut settings = json!({"url": instance.address(), "width": w, "height": h, "fps": 30, "widget": instance});
         settings[pk::MARK] = pk::mark(id, version);
         // a script plugin's overlay: its page and the script exchange messages

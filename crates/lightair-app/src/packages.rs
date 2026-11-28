@@ -515,6 +515,21 @@ pub fn hosts_of(id: &PackageId, version: &Version) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A package widget's folder for its own files, on this computer: `files` as it is when it's
+/// there, else the same folder in this computer's store (a show made on another computer, with
+/// the package installed here), from the source's package mark.
+pub fn local_widget_files(files: &str, settings: &Value) -> Option<String> {
+    if Path::new(files).is_dir() {
+        return Some(files.to_string());
+    }
+    let mark = settings.get(MARK)?;
+    let (id, version) = (mark["id"].as_str()?, mark["version"].as_str()?);
+    let at = files.find(&format!("{id}/{version}/")).map(|i| i + id.len() + version.len() + 2)?;
+    let (id, version) = (PackageId::new(id).ok()?, Version::parse(version).ok()?);
+    let here = store()?.path_of(&id, &version).join(&files[at..]);
+    here.is_dir().then(|| here.to_string_lossy().into_owned())
+}
+
 /// A widget's size from the `manifest.json` beside its files (a `.lwidget`'s), if it says.
 pub fn widget_size(dir: &Path) -> Option<(u32, u32)> {
     let m = read_json(&dir.join("manifest.json"))?;

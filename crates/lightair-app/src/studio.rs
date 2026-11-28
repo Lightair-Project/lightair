@@ -760,7 +760,15 @@ impl Studio {
             .collect();
         self.chat.set_channels(&channels);
         if let Some(w) = &self.widgets {
-            w.set_instances(self.workspace().sources.values().filter_map(|s| lightair_widgets::Instance::from_settings(&s.settings)).collect());
+            let instances = self.workspace().sources.values().filter_map(|s| {
+                let mut i = lightair_widgets::Instance::from_settings(&s.settings)?;
+                // a package widget's own files, from this computer's store
+                if let Some(f) = i.files.take() {
+                    i.files = crate::packages::local_widget_files(&f, &s.settings);
+                }
+                Some(i)
+            });
+            w.set_instances(instances.collect());
         }
     }
 
