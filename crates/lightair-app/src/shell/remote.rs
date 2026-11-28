@@ -710,6 +710,8 @@ impl StudioWindow {
             }
 
             "object.add" => self.remote_add(who, p, cx),
+            "packages.list" => Ok(packages_json()),
+            "packages.install" => remote_package_install(p),
             "object.update" => {
                 let scene = self.scene_param(p, cx)?;
                 let o = object_by(&scene, need(p, "object")?)?.clone();
@@ -1362,6 +1364,27 @@ impl StudioWindow {
                 }
                 NewSource { kind: lightair_model::kinds::CAMERA.into(), settings, size: (1280.0, 720.0), sound: false, name: "Camera".into() }
             }
+            // an installed package's widget: settings.package is its id, settings.widget its name
+            // or folder (as packages.list gives them)
+            "widget" if s.get("package").is_some() => {
+                let id = s["package"].as_str().unwrap_or_default().to_string();
+                let want = s.get("widget").and_then(Value::as_str).unwrap_or_default().to_lowercase();
+                let all = crate::packages::widgets();
+                let item = all
+                    .iter()
+                    .filter(|w| w.id.as_str() == id && w.overlay.is_none())
+                    .find(|w| {
+                        want.is_empty()
+                            || w.name.to_lowercase() == want
+                            || w.dir.file_name().is_some_and(|f| f.to_string_lossy().to_lowercase() == want)
+                    })
+                    .ok_or_else(|| ApiError::not_found(format!("no widget {want} in the installed package {id}")))?;
+                let instance = lightair_widgets::from_package(&item.dir).map_err(ApiError::failed)?;
+                let (w, h) = crate::packages::widget_size(&item.dir).unwrap_or((800, 600));
+                let mut settings = json!({"url": instance.address(), "width": w, "height": h, "fps": 30, "widget": instance});
+                settings[crate::packages::MARK] = crate::packages::mark(&item.id, &item.version);
+                NewSource { kind: lightair_host::web::KIND.into(), settings, size: (w as f32, h as f32), sound: true, name: item.name.into() }
+            }
             // one of Lightair's own widgets: settings.widget is its kind ("scoreboard", "captions", …)
             "widget" => {
                 let wk = s.get("widget").and_then(Value::as_str).ok_or_else(|| ApiError::invalid("a widget needs settings.widget (its kind)"))?.to_string();
@@ -1471,6 +1494,42 @@ struct NewSource {
 }
 
 /// `over` merged into `base`, key by key (objects merged in turn).
+/// `packages.list`: each installed package's newest version and the widgets it adds.
+fn packages_json() -> Value {
+    let widgets = crate::packages::widgets();
+    let list: Vec<Value> = crate::packages::by_package()
+        .iter()
+        .filter_map(|versions| versions.first())
+        .map(|i| {
+            let ws: Vec<Value> = widgets
+                .iter()
+                .filter(|w| &w.id == i.id() && w.overlay.is_none())
+                .map(|w| json!({"name": w.name, "folder": w.dir.file_name().map(|f| f.to_string_lossy().into_owned())}))
+                .collect();
+            json!({"id": i.id().as_str(), "name": i.manifest.name, "version": i.version().to_string(), "widgets": ws})
+        })
+        .collect();
+    json!({"packages": list})
+}
+
+/// `packages.install`: a package file or folder on this computer (`file`), installed as Install
+/// from file would. Only one that asks for no permissions: what a package may do is granted on the
+/// app's own install screen, never from here.
+fn remote_package_install(p: &Value) -> Reply {
+    let file = need(p, "file")?;
+    let prepared = crate::packages::prepare(std::path::Path::new(file)).map_err(ApiError::failed)?;
+    if prepared.full_access || !prepared.permissions.is_empty() || !prepared.optional_permissions.is_empty() {
+        let (name, asks) = (prepared.name.clone(), prepared.permissions.join(", "));
+        prepared.discard();
+        return Err(ApiError::invalid(format!(
+            "{name} asks for permissions ({asks}): install it in Lightair, where they're shown and granted"
+        )));
+    }
+    let (id, version) = (prepared.id.clone(), prepared.version.clone());
+    let done = crate::packages::install(prepared).map_err(ApiError::failed)?;
+    Ok(json!({"id": id, "version": version, "already": done.already_installed}))
+}
+
 fn merged(base: &Value, over: &Value) -> Value {
     match (base, over) {
         (Value::Object(b), Value::Object(o)) => {
