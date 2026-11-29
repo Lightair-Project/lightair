@@ -1,0 +1,665 @@
+//! The Editor over the Remote API and MCP (docs/plans/editor-parity.md, phase C): `editor.*`
+//! methods that agents, PiAir, Stream Deck and scripts call to edit, answered here on the
+//! session (shell/api_editor routes them and guards the ones that remove things).
+//!
+//! Projects, canvases and media are named by id or by name; clips by id (`editor.timeline.get`
+//! lists them); times are in milliseconds on the canvas's timeline. Every change is an undo
+//! step, as one made by hand.
+
+use lightair_model::Id;
+use lightair_render::exporter::PRESETS;
+use lightair_render::loudness::LoudnessTarget;
+use lightair_render::sequence::{Clip, Content, MediaKind, Project, Refit, TrackKind};
+use lightair_store::recordings::Index;
+use serde_json::{Value, json};
+
+use super::{EditSession, MediaSource, Put, commands::Cmd, short};
+use gpui_kit::*;
+
+/// Why a call wasn't done: what kind of problem, and what to say.
+pub enum Refusal {
+    /// A parameter is missing or wrong.
+    Invalid(String),
+    /// What it names isn't there.
+    NotFound(String),
+    /// It can't be done now (no project open, an export running).
+    State(String),
+}
+
+type Answer = Result<Value, Refusal>;
+
+fn text<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
+    p.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+fn need<'a>(p: &'a Value, k: &str) -> Result<&'a str, Refusal> {
+    text(p, k).ok_or_else(|| Refusal::Invalid(format!("`{k}` is needed")))
+}
+
+fn ms(p: &Value, k: &str) -> Option<u64> {
+    p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0).map(|v| v as u64)
+}
+
+fn num(p: &Value, k: &str) -> Option<f32> {
+    p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite()).map(|v| v as f32)
+}
+
+fn id_of(s: &str) -> Option<Id> {
+    serde_json::from_value(json!(s)).ok()
+}
+
+/// A clip as an answer names it.
+fn clip_json(c: &Clip, name: String, track: usize) -> Value {
+    json!({
+        "id": c.id,
+        "name": name,
+        "track": track,
+        "start_ms": c.start_ms,
+        "end_ms": c.end_ms(),
+        "in_ms": c.in_ms,
+        "out_ms": c.out_ms,
+        "speed": c.speed,
+        "volume": c.volume,
+        "muted": c.muted,
+        "media": c.content.is_none().then_some(c.media),
+        "text": match &c.content { Some(Content::Text(t)) => Some(t.text.clone()), _ => None },
+    })
+}
+
+impl EditSession {
+    /// Answers an `editor.*` method; `None` for any other.
+    pub fn api(&mut self, method: &str, p: &Value, cx: &mut Context<Self>) -> Option<Answer> {
+        if !method.starts_with("editor.") {
+            return None;
+        }
+        // the workspace's projects, whether or not the Editor has shown yet
+        self.show(cx);
+        Some(self.answer(method, p, cx))
+    }
+
+    fn answer(&mut self, method: &str, p: &Value, cx: &mut Context<Self>) -> Answer {
+        match method {
+            "editor.projects.list" => self.api_projects(),
+            "editor.projects.new" => {
+                let name = text(p, "name").unwrap_or("Untitled").to_string();
+                match self.new_project(&name, cx) {
+                    Some(id) => {
+                        // a size or frame rate asked for: its first canvas
+                        if let Some(size) = size_of(p) {
+                            self.change(|s| s.size = size, cx);
+                        }
+                        if let Some(fps) = num(p, "fps").filter(|f| (1.0..=240.0).contains(f)) {
+                            self.change(|s| s.fps = fps as f64, cx);
+                        }
+                        Ok(json!({"id": id}))
+                    }
+                    None => Err(Refusal::State("no workspace is open".into())),
+                }
+            }
+            "editor.projects.open" => {
+                let id = self.project_named(need(p, "project")?)?;
+                self.open_project(id, cx);
+                Ok(json!({"id": id}))
+            }
+            "editor.projects.rename" => {
+                let name = need(p, "name")?.trim().to_string();
+                if let Some(other) = text(p, "project") {
+                    let id = self.project_named(other)?;
+                    self.open_project(id, cx);
+                }
+                let (Some(ws), Some(pr)) = (self.workspace.clone(), self.project.as_mut()) else {
+                    return Err(no_project());
+                };
+                pr.name = name;
+                let _ = pr.save(&ws);
+                cx.notify();
+                Ok(json!({}))
+            }
+            "editor.projects.delete" => {
+                let id = self.project_named(need(p, "project")?)?;
+                self.open_project(id, cx);
+                self.delete_project(cx);
+                Ok(json!({}))
+            }
+            "editor.canvases.list" => self.api_canvases(),
+            "editor.canvases.add" => self.api_canvas_add(p, cx),
+            "editor.canvases.select" => {
+                let id = self.canvas_named(need(p, "canvas")?)?;
+                self.show_canvas(id, cx);
+                Ok(json!({"id": id}))
+            }
+            "editor.canvases.delete" => {
+                let id = self.canvas_named(need(p, "canvas")?)?;
+                if self.project.as_ref().is_some_and(|pr| pr.canvases.len() < 2) {
+                    return Err(Refusal::State("a project keeps at least one canvas".into()));
+                }
+                if id == self.canvas {
+                    let other =
+                        self.project.as_ref().and_then(|pr| pr.canvases.iter().find(|c| c.id != id)).map(|c| c.id);
+                    if let Some(o) = other {
+                        self.show_canvas(o, cx);
+                    }
+                }
+                self.change_project(
+                    |pr| {
+                        pr.delete_canvas(id);
+                    },
+                    cx,
+                );
+                Ok(json!({}))
+            }
+            "editor.timeline.get" => {
+                self.with_canvas(p, cx)?;
+                self.api_timeline()
+            }
+            "editor.media.list" => self.api_media(),
+            "editor.media.add" => self.api_media_add(p, cx),
+            "editor.clip.add" => {
+                self.with_canvas(p, cx)?;
+                let media = self.media_named(need(p, "media")?)?;
+                let before = self.clip_ids();
+                self.add(MediaSource::Media(media), ms(p, "at_ms"), track_of(p), cx);
+                Ok(json!({"clips": self.clip_ids().into_iter().filter(|c| !before.contains(c)).collect::<Vec<_>>()}))
+            }
+            "editor.clip.move" => {
+                self.with_canvas(p, cx)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                let at = ms(p, "at_ms").ok_or_else(|| Refusal::Invalid("`at_ms` is needed".into()))?;
+                let mut moved = false;
+                let to = track_of(p);
+                self.change(
+                    |s| {
+                        let (cur, _) = s.find(clip).unwrap_or((0, 0));
+                        moved = s.move_clip(clip, to.unwrap_or(cur), at);
+                    },
+                    cx,
+                );
+                if moved {
+                    Ok(json!({}))
+                } else {
+                    Err(Refusal::State("it would overlap another clip there (or that track is another kind)".into()))
+                }
+            }
+            "editor.clip.trim" => {
+                self.with_canvas(p, cx)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                let (start, end) = (ms(p, "start_ms"), ms(p, "end_ms"));
+                if start.is_none() && end.is_none() {
+                    return Err(Refusal::Invalid("`start_ms` or `end_ms` is needed".into()));
+                }
+                self.change(
+                    |s| {
+                        if let Some(t) = start {
+                            s.trim_start(clip, t);
+                        }
+                        if let Some(t) = end {
+                            s.trim_end(clip, t);
+                        }
+                    },
+                    cx,
+                );
+                Ok(self.clip_answer(clip))
+            }
+            "editor.clip.split" => {
+                self.with_canvas(p, cx)?;
+                let at = ms(p, "at_ms").unwrap_or(self.playhead);
+                match text(p, "clip") {
+                    Some(c) => {
+                        let clip = self.clip_named(c)?;
+                        let mut right = None;
+                        self.change(|s| right = s.split(clip, at), cx);
+                        match right {
+                            Some(r) => Ok(json!({"right": r})),
+                            None => Err(Refusal::State("the clip doesn't cross that moment".into())),
+                        }
+                    }
+                    // everything under that moment, as the Split command does
+                    None => {
+                        self.playhead = at;
+                        self.run(Cmd::Split, cx);
+                        Ok(json!({}))
+                    }
+                }
+            }
+            "editor.clip.delete" => {
+                self.with_canvas(p, cx)?;
+                let clips: Vec<Id> = match p.get("clips").and_then(Value::as_array) {
+                    Some(list) => {
+                        list.iter().filter_map(Value::as_str).map(|c| self.clip_named(c)).collect::<Result<_, _>>()?
+                    }
+                    None => vec![self.clip_named(need(p, "clip")?)?],
+                };
+                self.change(
+                    |s| {
+                        for c in clips {
+                            s.remove(c);
+                        }
+                        s.tidy();
+                    },
+                    cx,
+                );
+                Ok(json!({}))
+            }
+            "editor.clip.set" => {
+                self.with_canvas(p, cx)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                let mut speed_ok = true;
+                self.change(
+                    |s| {
+                        if let Some(sp) = num(p, "speed") {
+                            speed_ok = s.set_speed(clip, sp.clamp(0.1, 16.0));
+                        }
+                        let Some(c) = s.clip_mut(clip) else { return };
+                        if let Some(v) = num(p, "volume") {
+                            c.volume = v.clamp(0.0, 4.0);
+                        }
+                        if let Some(m) = p.get("muted").and_then(Value::as_bool) {
+                            c.muted = m;
+                        }
+                        let t = &mut c.transform;
+                        if let Some(v) = num(p, "x") {
+                            t.x = v;
+                        }
+                        if let Some(v) = num(p, "y") {
+                            t.y = v;
+                        }
+                        if let Some(v) = num(p, "scale") {
+                            t.scale = v.clamp(0.05, 10.0);
+                        }
+                        if let Some(v) = num(p, "rotation") {
+                            t.rotation = v;
+                        }
+                        if let Some(v) = num(p, "opacity") {
+                            t.opacity = v.clamp(0.0, 1.0);
+                        }
+                        if let Some(v) = ms(p, "fade_in_ms") {
+                            c.fade_in_ms = v.min(c.len_ms() / 2);
+                        }
+                        if let Some(v) = ms(p, "fade_out_ms") {
+                            c.fade_out_ms = v.min(c.len_ms() / 2);
+                        }
+                        if let (Some(words), Some(Content::Text(t))) = (text(p, "text"), c.content.as_mut()) {
+                            t.text = words.to_string();
+                        }
+                    },
+                    cx,
+                );
+                if speed_ok {
+                    Ok(self.clip_answer(clip))
+                } else {
+                    Err(Refusal::State("slower would run into the next clip: make room first".into()))
+                }
+            }
+            "editor.text.add" => {
+                self.with_canvas(p, cx)?;
+                let words = need(p, "text")?.to_string();
+                let size = self.seq().map_or((1920, 1080), |s| s.size);
+                let presets = super::looks::text_presets(size);
+                let (_, mut style, place) = presets
+                    .iter()
+                    .find(|(n, ..)| text(p, "style").is_some_and(|s| n.eq_ignore_ascii_case(s)))
+                    .cloned()
+                    .unwrap_or_else(|| presets[0].clone());
+                style.text = words;
+                let (at, len) =
+                    (ms(p, "at_ms").unwrap_or(self.playhead), ms(p, "duration_ms").unwrap_or(3_000).max(100));
+                let mut made = None;
+                self.change(
+                    |s| {
+                        let id = s.place_content_on(Content::Text(style), at, len, track_of(p));
+                        if let Some(c) = s.clip_mut(id) {
+                            c.transform = place;
+                        }
+                        made = Some(id);
+                    },
+                    cx,
+                );
+                Ok(json!({"clip": made}))
+            }
+            "editor.captions.make" => {
+                if !super::looks::model().is_file() {
+                    return Err(Refusal::State(
+                        "the speech model isn't on this computer yet: get it from the Captions panel".into(),
+                    ));
+                }
+                self.with_canvas(p, cx)?;
+                self.make_captions(cx);
+                Ok(json!({"started": true}))
+            }
+            "editor.markers.list" => {
+                self.with_canvas(p, cx)?;
+                Ok(json!({"markers": self.seq().map(|s| s.markers.clone()).unwrap_or_default()}))
+            }
+            "editor.markers.add" | "editor.markers.remove" => {
+                self.with_canvas(p, cx)?;
+                let at = ms(p, "at_ms").unwrap_or(self.playhead);
+                let add = method.ends_with("add");
+                self.change(
+                    |s| {
+                        if add {
+                            if !s.markers.contains(&at) {
+                                s.markers.push(at);
+                                s.markers.sort_unstable();
+                            }
+                        } else {
+                            s.markers.retain(|m| m.abs_diff(at) > 40);
+                        }
+                    },
+                    cx,
+                );
+                Ok(json!({"markers": self.seq().map(|s| s.markers.clone()).unwrap_or_default()}))
+            }
+            "editor.export.start" => self.api_export(p, cx),
+            "editor.export.status" => Ok(self.api_export_status()),
+            "editor.export.cancel" => match self.export_panel.as_ref().and_then(|p| p.stop.clone()) {
+                Some(stop) => {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Ok(json!({}))
+                }
+                None => Err(Refusal::State("no export is running".into())),
+            },
+            "editor.command" => {
+                let name = need(p, "command")?;
+                let cmd = Cmd::by_id(name)
+                    .ok_or_else(|| Refusal::NotFound(format!("no command {name} (editor.commands lists them)")))?;
+                self.run(cmd, cx);
+                Ok(json!({}))
+            }
+            "editor.commands" => Ok(
+                json!({"commands": super::commands::COMMANDS.iter().map(|(c, id, name, menu, _)| json!({"command": id, "name": name, "menu": menu.title(), "keys": c.keys()})).collect::<Vec<_>>()}),
+            ),
+            "editor.undo" | "editor.redo" => {
+                self.undo(method == "editor.undo", cx);
+                Ok(json!({}))
+            }
+            _ => Err(Refusal::NotFound(format!("no method {method}"))),
+        }
+    }
+
+    // ------------------------------------------------------------ finding things
+
+    fn project_named(&self, key: &str) -> Result<Id, Refusal> {
+        let ws = self.workspace.clone().ok_or_else(|| Refusal::State("no workspace is open".into()))?;
+        let list = Project::list(&ws);
+        list.iter()
+            .find(|p| p.id.to_string() == key)
+            .or_else(|| list.iter().find(|p| p.name.eq_ignore_ascii_case(key)))
+            .map(|p| p.id)
+            .ok_or_else(|| Refusal::NotFound(format!("no project {key}")))
+    }
+
+    fn canvas_named(&self, key: &str) -> Result<Id, Refusal> {
+        let p = self.project.as_ref().ok_or_else(no_project)?;
+        p.canvases
+            .iter()
+            .find(|c| c.id.to_string() == key)
+            .or_else(|| p.canvases.iter().find(|c| c.name.eq_ignore_ascii_case(key)))
+            .map(|c| c.id)
+            .ok_or_else(|| Refusal::NotFound(format!("no canvas {key}")))
+    }
+
+    /// The canvas a call names (`canvas`) shown first; else the one shown.
+    fn with_canvas(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<(), Refusal> {
+        if self.project.is_none() {
+            return Err(no_project());
+        }
+        if let Some(c) = text(p, "canvas") {
+            let id = self.canvas_named(c)?;
+            self.show_canvas(id, cx);
+        }
+        Ok(())
+    }
+
+    fn media_named(&self, key: &str) -> Result<Id, Refusal> {
+        let p = self.project.as_ref().ok_or_else(no_project)?;
+        p.media
+            .iter()
+            .find(|m| m.id.to_string() == key)
+            .or_else(|| p.media.iter().find(|m| m.name.eq_ignore_ascii_case(key)))
+            .map(|m| m.id)
+            .ok_or_else(|| Refusal::NotFound(format!("no medium {key} in the project (editor.media.list)")))
+    }
+
+    fn clip_named(&self, key: &str) -> Result<Id, Refusal> {
+        let id = id_of(key)
+            .ok_or_else(|| Refusal::Invalid(format!("{key} isn't a clip id (editor.timeline.get lists them)")))?;
+        self.seq()
+            .and_then(|s| s.clip(id))
+            .map(|c| c.id)
+            .ok_or_else(|| Refusal::NotFound(format!("no clip {key} on this canvas")))
+    }
+
+    fn clip_ids(&self) -> Vec<Id> {
+        self.seq().map(|s| s.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()).unwrap_or_default()
+    }
+
+    fn clip_answer(&self, clip: Id) -> Value {
+        let Some(view) = self.view() else { return json!({}) };
+        let Some((t, _)) = view.find(clip) else { return json!({}) };
+        let Some(c) = view.seq.clip(clip) else { return json!({}) };
+        clip_json(c, name_of(&view, c), t)
+    }
+
+    // ------------------------------------------------------------ answers
+
+    fn api_projects(&self) -> Answer {
+        let ws = self.workspace.clone().ok_or_else(|| Refusal::State("no workspace is open".into()))?;
+        let open = self.project.as_ref().map(|p| p.id);
+        let list: Vec<Value> = Project::list(&ws)
+            .into_iter()
+            .map(|p| {
+                json!({"id": p.id, "name": p.name, "modified_ms": p.modified_ms, "duration_ms": p.duration_ms, "size": [p.size.0, p.size.1], "canvases": p.canvases, "open": open == Some(p.id)})
+            })
+            .collect();
+        Ok(json!({"projects": list}))
+    }
+
+    fn api_canvases(&self) -> Answer {
+        let p = self.project.as_ref().ok_or_else(no_project)?;
+        Ok(json!({"canvases": p.canvases.iter().map(|c| json!({
+            "id": c.id,
+            "name": c.name,
+            "size": [c.sequence.size.0, c.sequence.size.1],
+            "fps": c.sequence.fps,
+            "duration_ms": c.sequence.duration_ms(),
+            "shown": c.id == self.canvas,
+        })).collect::<Vec<_>>()}))
+    }
+
+    fn api_canvas_add(&mut self, p: &Value, cx: &mut Context<Self>) -> Answer {
+        if self.project.is_none() {
+            return Err(no_project());
+        }
+        let size = size_of(p).ok_or_else(|| {
+            Refusal::Invalid(
+                "`size` is needed: [width, height], or \"landscape\", \"vertical\", \"square\", \"portrait\"".into(),
+            )
+        })?;
+        let name = text(p, "name").map(str::to_string);
+        let copy = match text(p, "copy_of") {
+            Some(c) => Some(self.canvas_named(c)?),
+            None => None,
+        };
+        let fps = self.seq().map_or(30.0, |s| s.fps);
+        let mut made = None;
+        self.change_project(
+            |pr| {
+                made = match copy {
+                    Some(from) => pr.copy_canvas(from, size, Refit::Fill, name.as_deref()),
+                    None => Some(pr.add_canvas(name.as_deref(), size, fps)),
+                }
+            },
+            cx,
+        );
+        let id = made.ok_or_else(|| Refusal::State("the canvas couldn't be made".into()))?;
+        self.show_canvas(id, cx);
+        Ok(json!({"id": id}))
+    }
+
+    fn api_timeline(&self) -> Answer {
+        let view = self.view().ok_or_else(no_project)?;
+        let tracks: Vec<Value> = view
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                json!({
+                    "index": i,
+                    "id": t.id,
+                    "name": super::docked::track_name(view.seq, i),
+                    "kind": if t.kind == TrackKind::Video { "video" } else { "audio" },
+                    "muted": t.muted, "hidden": t.hidden, "locked": t.locked, "solo": t.solo, "gain_db": t.gain_db, "pan": t.pan,
+                    "clips": t.clips.iter().map(|c| clip_json(c, name_of(&view, c), i)).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let name = self.canvas_label().unwrap_or_default();
+        Ok(json!({
+            "project": self.project.as_ref().map(|p| json!({"id": p.id, "name": p.name})),
+            "canvas": {"id": self.canvas, "name": name},
+            "size": [view.size.0, view.size.1],
+            "fps": view.fps,
+            "duration_ms": view.duration_ms(),
+            "duration": short(view.duration_ms()),
+            "playhead_ms": self.playhead,
+            "markers": view.markers,
+            "tracks": tracks,
+        }))
+    }
+
+    fn api_media(&self) -> Answer {
+        let p = self.project.as_ref().ok_or_else(no_project)?;
+        Ok(json!({"media": p.media.iter().map(|m| json!({
+            "id": m.id,
+            "name": m.name,
+            "kind": match m.kind { MediaKind::Video => "video", MediaKind::Audio => "audio", MediaKind::Image => "image" },
+            "duration_ms": m.duration_ms,
+            "path": m.path,
+            "used": p.media_used(m.id),
+        })).collect::<Vec<_>>()}))
+    }
+
+    /// A Library item (by id or title) or a file, into the project: on the timeline (at `at_ms`,
+    /// or the main track's end) unless `keep` says only into the media.
+    fn api_media_add(&mut self, p: &Value, cx: &mut Context<Self>) -> Answer {
+        if self.project.is_none() {
+            self.new_project("Untitled", cx);
+        }
+        self.with_canvas(p, cx)?;
+        let keep = p.get("keep").and_then(Value::as_bool).unwrap_or(false);
+        let put = if keep { Put::Keep } else { Put::at(ms(p, "at_ms")) };
+        if let Some(file) = text(p, "file") {
+            let path = std::path::PathBuf::from(file);
+            if !path.is_file() {
+                return Err(Refusal::NotFound(format!("no file {file}")));
+            }
+            let tx = self.tx.clone();
+            let track = track_of(p);
+            std::thread::spawn(move || {
+                let media: Vec<_> = lightair_render::sequence::Media::from_file(&path)
+                    .ok()
+                    .map(lightair_render::sequence::Part::of)
+                    .into_iter()
+                    .collect();
+                let _ = tx.send(super::Done::Media(media, put, track));
+            });
+            return Ok(json!({"adding": file}));
+        }
+        let key = need(p, "item")?;
+        let ws = self.workspace.clone().ok_or_else(|| Refusal::State("no workspace is open".into()))?;
+        let index = Index::load(&ws);
+        let item = index
+            .newest_first()
+            .into_iter()
+            .find(|i| i.id.to_string() == key || i.title.eq_ignore_ascii_case(key))
+            .cloned()
+            .ok_or_else(|| Refusal::NotFound(format!("no Library item {key}")))?;
+        let title = item.title.clone();
+        let tx = self.tx.clone();
+        let track = track_of(p);
+        std::thread::spawn(move || {
+            let _ = tx.send(super::Done::Media(super::media_of(&item), put, track));
+        });
+        Ok(json!({"adding": title}))
+    }
+
+    /// Starts an export: a preset (by name), the canvas shown or every canvas (`all`), a
+    /// loudness target ("off", "streaming", "podcast", or a number of LUFS).
+    fn api_export(&mut self, p: &Value, cx: &mut Context<Self>) -> Answer {
+        if self.exporting.is_some() {
+            return Err(Refusal::State("an export is running (editor.export.status)".into()));
+        }
+        self.with_canvas(p, cx)?;
+        self.open_export(cx);
+        let Some(panel) = self.export_panel.as_mut() else {
+            return Err(Refusal::State("there's nothing on the timeline to export".into()));
+        };
+        if let Some(name) = text(p, "preset") {
+            let (_, _, settings) = PRESETS
+                .iter()
+                .find(|(n, ..)| n.eq_ignore_ascii_case(name))
+                .ok_or_else(|| Refusal::NotFound(format!("no preset {name}")))?;
+            panel.settings = *settings;
+        }
+        panel.all = p.get("all").and_then(Value::as_bool).unwrap_or(false);
+        if let Some(l) = p.get("loudness") {
+            panel.settings.loudness = match (l.as_str(), l.as_f64()) {
+                (Some("streaming"), _) => LoudnessTarget::Streaming,
+                (Some("podcast"), _) => LoudnessTarget::Podcast,
+                (Some("off"), _) => LoudnessTarget::Off,
+                (_, Some(v)) => LoudnessTarget::Lufs { lufs: v as f32 },
+                _ => {
+                    return Err(Refusal::Invalid(
+                        "`loudness` is \"off\", \"streaming\", \"podcast\" or a number of LUFS".into(),
+                    ));
+                }
+            };
+        }
+        if let Some(folder) = text(p, "folder") {
+            panel.folder = std::path::PathBuf::from(folder);
+        }
+        self.run_export(cx);
+        Ok(self.api_export_status())
+    }
+
+    fn api_export_status(&self) -> Value {
+        let last = self.exports_done.last().map(|r| match r {
+            Ok(path) => json!({"file": path}),
+            Err(e) => json!({"error": e}),
+        });
+        json!({"running": self.exporting.is_some(), "progress": self.exporting, "last": last, "finished": self.exports_done.iter().filter_map(|r| r.as_ref().ok()).collect::<Vec<_>>()})
+    }
+}
+
+/// A size as asked: [width, height], or a shape's name.
+fn size_of(p: &Value) -> Option<(u32, u32)> {
+    match p.get("size")? {
+        Value::Array(a) if a.len() == 2 => {
+            Some((a[0].as_u64()? as u32, a[1].as_u64()? as u32)).filter(|(w, h)| *w >= 16 && *h >= 16)
+        }
+        Value::String(s) => match s.to_lowercase().as_str() {
+            "landscape" => Some((1920, 1080)),
+            "vertical" => Some((1080, 1920)),
+            "square" => Some((1080, 1080)),
+            "portrait" => Some((1080, 1350)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn track_of(p: &Value) -> Option<usize> {
+    p.get("track").and_then(Value::as_u64).map(|t| t as usize)
+}
+
+fn no_project() -> Refusal {
+    Refusal::State("no Editor project is open (editor.projects.open or editor.projects.new)".into())
+}
+
+/// A clip's name: its words, or its medium's.
+fn name_of(view: &lightair_render::sequence::SeqRef, c: &Clip) -> String {
+    match &c.content {
+        Some(content) => super::looks::content_name(content),
+        None => view.media(c.media).map_or_else(|| "a clip".into(), |m| m.name.clone()),
+    }
+}

@@ -670,6 +670,10 @@ impl StudioWindow {
         if let Some(reply) = self.mixer_api(call, cx) {
             return reply;
         }
+        // the Editor (api_editor.rs)
+        if let Some(reply) = self.editor_api(call, cx) {
+            return reply;
+        }
         if let Some(reply) = self.packages_api(call, cx) {
             return reply;
         }

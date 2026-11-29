@@ -118,6 +118,11 @@ pub(super) fn question(method: &str, p: &Value) -> Option<String> {
         "scene.switch" if live => format!("An AI agent wants to put {} on air while you're live.", named("scene")),
         "staging.take" if live => "An AI agent wants to take the staged scene to air while you're live.".into(),
         "scene.remove" => format!("An AI agent wants to remove the scene {}.", named("scene")),
+        // the Editor: a project deleted can't be undone; a canvas takes its timeline with it
+        "editor.projects.delete" => format!("An AI agent wants to delete the Editor project {}.", named("project")),
+        "editor.canvases.delete" => {
+            format!("An AI agent wants to delete the canvas {} and its timeline.", named("canvas"))
+        }
         "panic.stop_all" if live || runtime().recording().state.is_running() => {
             "An AI agent wants to stop everything: the stream, the recording and the virtual camera.".into()
         }

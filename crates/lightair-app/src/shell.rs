@@ -38,6 +38,7 @@ mod assets;
 mod docking;
 mod dock_windows;
 mod editor_dock;
+mod api_editor;
 mod effects;
 mod golive;
 mod hierarchy;

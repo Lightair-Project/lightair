@@ -25,6 +25,7 @@ use lightair_store::recordings::{File as ItemFile, Index, Item, Kind};
 use crate::studio::Studio;
 use crate::ui::{self, tok};
 
+pub mod api;
 mod audio;
 mod canvases;
 pub mod commands;

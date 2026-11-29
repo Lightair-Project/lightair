@@ -102,8 +102,8 @@ pub(super) enum Range {
 
 /// The export panel, open.
 pub(super) struct ExportPanel {
-    settings: ExportSettings,
-    folder: PathBuf,
+    pub(super) settings: ExportSettings,
+    pub(super) folder: PathBuf,
     range: Range,
     /// The size typed (its fields show).
     custom_size: bool,
@@ -112,10 +112,10 @@ pub(super) struct ExportPanel {
     /// Advanced settings unfolded.
     advanced: bool,
     started: Option<Instant>,
-    stop: Option<Arc<AtomicBool>>,
+    pub(super) stop: Option<Arc<AtomicBool>>,
     result: Option<Result<PathBuf, String>>,
     /// Every canvas, not only the one shown.
-    all: bool,
+    pub(super) all: bool,
 }
 
 /// The text fields, made once (they need the window), and keystrokes counted so only the last
@@ -374,7 +374,7 @@ impl EditSession {
     /// Exports as the panel says, in the background: the canvas shown, or every canvas one
     /// after the other (each whole, at its own shape: a size chosen for the one shown scales
     /// the others alike), each a file of its own named after its canvas.
-    fn run_export(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn run_export(&mut self, cx: &mut Context<Self>) {
         let (Some(p), Some(ws)) = (&self.project, self.workspace.clone()) else { return };
         let Some(panel) = &self.export_panel else { return };
         if panel.started.is_some() {
