@@ -80,7 +80,8 @@ impl EditSession {
 
     fn answer(&mut self, method: &str, p: &Value, cx: &mut Context<Self>) -> Answer {
         // a newer Lightair's project is read-only: what changes it is refused
-        const READING: [&str; 16] = [
+        const READING: [&str; 17] = [
+            "editor.levels",
             "editor.projects.list",
             "editor.projects.new",
             "editor.projects.open",
@@ -251,6 +252,28 @@ impl EditSession {
                 let end = self.seq().map_or(0, |s| s.duration_ms());
                 self.seek(at.min(end), cx);
                 Ok(json!({"playhead_ms": self.playhead}))
+            }
+            "editor.levels" => {
+                // the meters while playing: each track's peak and the master's (dBFS)
+                let db = |v: f32| if v > 1e-6 { (20.0 * v.log10() * 10.0).round() / 10.0 } else { -120.0 };
+                let tracks: Vec<Value> = self
+                    .seq()
+                    .map(|s| {
+                        s.tracks
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, t)| {
+                                self.levels
+                                    .get(&t.id)
+                                    .map(|(l, r)| json!({"track": i, "left_db": db(*l), "right_db": db(*r)}))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let (l, r) = self.master_level;
+                Ok(
+                    json!({"playing": self.playing.is_some(), "master": {"left_db": db(l), "right_db": db(r)}, "tracks": tracks}),
+                )
             }
             "editor.multicams.list" => Ok(self.multicams_json()),
             "editor.multicam.make" => {
@@ -830,11 +853,53 @@ impl Model {
                         .collect()
                 };
                 let (add, remove) = (kinds("effects_add")?, kinds("effects_remove")?);
+                // its sound: muted, solo, fader, and sound effects (each `{kind, …settings}`, the
+                // catalog's defaults for the rest)
+                let sound_add: Vec<lightair_render::sequence::ClipEffect> =
+                    match p.get("audio_effects_add").and_then(Value::as_array) {
+                        None => Vec::new(),
+                        Some(a) => a
+                            .iter()
+                            .map(|e| {
+                                let kind =
+                                    e.get("kind").and_then(Value::as_str).or_else(|| e.as_str()).unwrap_or_default();
+                                let def = lightair_render::sound::SOUND_EFFECTS
+                                    .contains(&kind)
+                                    .then(|| lightair_model::catalog::def(kind))
+                                    .flatten()
+                                    .ok_or_else(|| Refusal::Invalid(format!("no sound effect {kind}")))?;
+                                let mut settings = def.defaults();
+                                if let Some(o) = e.as_object() {
+                                    settings.extend(
+                                        o.iter().filter(|(k, _)| *k != "kind").map(|(k, v)| (k.clone(), v.clone())),
+                                    );
+                                }
+                                Ok(lightair_render::sequence::ClipEffect::new(def.kind, settings))
+                            })
+                            .collect::<Result<_, Refusal>>()?,
+                    };
+                let sound_remove = kinds("audio_effects_remove")?;
+                let (muted, solo, gain) = (
+                    p.get("muted").and_then(Value::as_bool),
+                    p.get("solo").and_then(Value::as_bool),
+                    num(p, "gain_db").map(|g| g.clamp(-60.0, 12.0)),
+                );
                 self.edit(|s| {
                     let Some(t) = s.tracks.get_mut(n) else { return };
                     if let Some(f) = filter {
                         t.filter = f;
                     }
+                    if let Some(m) = muted {
+                        t.muted = m;
+                    }
+                    if let Some(v) = solo {
+                        t.solo = v;
+                    }
+                    if let Some(g) = gain {
+                        t.gain_db = g;
+                    }
+                    t.audio_effects.retain(|e| !sound_remove.contains(&e.kind.as_str()));
+                    t.audio_effects.extend(sound_add);
                     t.effects.retain(|e| !remove.contains(&e.kind.as_str()));
                     for kind in &add {
                         if !t.effects.iter().any(|e| e.kind == *kind) {
@@ -848,6 +913,10 @@ impl Model {
                     "track": n,
                     "effects": t.map(|t| t.effects.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()).unwrap_or_default(),
                     "filter": t.map(|t| t.filter),
+                    "muted": t.map(|t| t.muted),
+                    "solo": t.map(|t| t.solo),
+                    "gain_db": t.map(|t| t.gain_db),
+                    "audio_effects": t.map(|t| t.audio_effects.iter().map(|e| json!({"kind": e.kind, "on": e.on, "settings": e.settings})).collect::<Vec<_>>()),
                 }))
             }
             "editor.text.add" => {

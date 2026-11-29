@@ -200,7 +200,10 @@ impl StudioWindow {
             }
             // a mouse drag in the window ("mouse-drag 600,500>700,500", in points; "alt" after: with ⌥)
             "mouse-drag" => {
-                let (coords, alt) = rest.split_once(' ').map_or((rest, false), |(c, m)| (c, m.trim() == "alt"));
+                // (then "alt" for ⌥ held, "right" for the right button)
+                let (coords, mode) = rest.split_once(' ').map_or((rest, ""), |(c, m)| (c, m.trim()));
+                let (alt, button) =
+                    (mode == "alt", if mode == "right" { MouseButton::Right } else { MouseButton::Left });
                 let nums: Vec<f32> = coords.split([',', '>']).filter_map(|n| n.trim().parse().ok()).collect();
                 if let [x0, y0, x1, y1] = nums[..] {
                     let modifiers = Modifiers { alt, ..Modifiers::default() };
@@ -221,7 +224,7 @@ impl StudioWindow {
                         send(
                             cx,
                             PlatformInput::MouseDown(MouseDownEvent {
-                                button: MouseButton::Left,
+                                button,
                                 position: at(x0, y0),
                                 modifiers,
                                 click_count: 1,
@@ -234,7 +237,7 @@ impl StudioWindow {
                                 cx,
                                 PlatformInput::MouseMove(MouseMoveEvent {
                                     position: at(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t),
-                                    pressed_button: Some(MouseButton::Left),
+                                    pressed_button: Some(button),
                                     modifiers,
                                 }),
                             );
@@ -243,7 +246,7 @@ impl StudioWindow {
                         send(
                             cx,
                             PlatformInput::MouseUp(MouseUpEvent {
-                                button: MouseButton::Left,
+                                button,
                                 position: at(x1, y1),
                                 modifiers,
                                 click_count: 1,

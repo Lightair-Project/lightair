@@ -67,7 +67,16 @@ impl EditSession {
     pub(super) fn break_apart(&mut self, clip: Id, cx: &mut Context<Self>) {
         let canvas = self.canvas;
         let mut out = Vec::new();
-        self.change_project(|p| out = p.break_apart(canvas, clip), cx);
+        self.change_project(
+            |p| {
+                out = p.break_apart(canvas, clip);
+                // (the track the compound clip was on, left empty, goes)
+                if let Some(mut s) = p.seq_mut(canvas) {
+                    s.tidy();
+                }
+            },
+            cx,
+        );
         self.picked = out;
         cx.notify();
     }
