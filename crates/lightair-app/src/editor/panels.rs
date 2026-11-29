@@ -1,90 +1,207 @@
 //! The Editor's panels: each a view of its own, reading the one `EditSession` (the project,
-//! what's picked, the playhead, undo, the renderer and the background work). Every panel
-//! redraws when the session changes.
+//! what's picked, the playhead, undo, the renderer and the background work), and each a dock
+//! panel, so it can be tabbed, split, closed, or put in a window of its own (shell/editor_dock).
+//! Every panel redraws when the session changes.
 
+use gpui_kit::component::button::Button;
+use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
 use gpui_kit::*;
 
 use super::EditSession;
+use crate::ui;
 
 /// Which part of the session a panel shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Pane {
+pub enum Pane {
     Media,
+    Looks,
     Canvas,
     Inspector,
+    History,
     Timeline,
+    Mixer,
+    Words,
+    Markers,
+    Captions,
+    Exports,
+}
+
+impl Pane {
+    pub const ALL: [Pane; 11] = [
+        Pane::Media,
+        Pane::Looks,
+        Pane::Canvas,
+        Pane::Inspector,
+        Pane::History,
+        Pane::Timeline,
+        Pane::Mixer,
+        Pane::Words,
+        Pane::Markers,
+        Pane::Captions,
+        Pane::Exports,
+    ];
+
+    /// Its name in saved layouts (`BasePanel::panel_name`): apart from Live's panels.
+    pub fn name(self) -> &'static str {
+        match self {
+            Pane::Media => "editor-media",
+            Pane::Looks => "editor-looks",
+            Pane::Canvas => "editor-canvas",
+            Pane::Inspector => "editor-inspector",
+            Pane::History => "editor-history",
+            Pane::Timeline => "editor-timeline",
+            Pane::Mixer => "editor-mixer",
+            Pane::Words => "editor-words",
+            Pane::Markers => "editor-markers",
+            Pane::Captions => "editor-captions",
+            Pane::Exports => "editor-exports",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Pane::Media => "Media",
+            Pane::Looks => "Looks",
+            Pane::Canvas => "Canvas",
+            Pane::Inspector => "Inspector",
+            Pane::History => "History",
+            Pane::Timeline => "Timeline",
+            Pane::Mixer => "Mixer",
+            Pane::Words => "Words",
+            Pane::Markers => "Markers",
+            Pane::Captions => "Captions",
+            Pane::Exports => "Exports",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Pane::Media => "film",
+            Pane::Looks => "sparkles",
+            Pane::Canvas => "monitor",
+            Pane::Inspector => "sliders-horizontal",
+            Pane::History => "rotate-ccw",
+            Pane::Timeline => "chart-gantt",
+            Pane::Mixer => "sliders-vertical",
+            Pane::Words => "text-quote",
+            Pane::Markers => "flag",
+            Pane::Captions => "captions",
+            Pane::Exports => "upload",
+        }
+    }
+
+    pub fn by_name(name: &str) -> Option<Pane> {
+        Pane::ALL.into_iter().find(|p| p.name() == name)
+    }
 }
 
 /// A panel of the Editor.
 pub struct EditorPane {
     session: Entity<EditSession>,
     pane: Pane,
+    /// The canvas in a window of its own (the dock's canvas then shows where it went).
+    own_window: bool,
+    focus: FocusHandle,
 }
 
 impl EditorPane {
-    pub(crate) fn new(session: Entity<EditSession>, pane: Pane, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Entity<EditSession>, pane: Pane, own_window: bool, cx: &mut Context<Self>) -> Self {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        EditorPane { session, pane }
+        EditorPane { session, pane, own_window, focus: cx.focus_handle() }
     }
 }
 
 impl Render for EditorPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let pane = self.pane;
+        let (pane, own_window) = (self.pane, self.own_window);
         self.session.update(cx, |s, cx| match pane {
+            Pane::Canvas if s.canvas_away && !own_window => s.canvas_away_pane(cx),
             Pane::Media => s.media_pane(cx),
+            Pane::Looks => s.looks_pane(cx),
             Pane::Canvas => s.canvas_pane(cx),
             Pane::Inspector => s.inspector_pane(window, cx),
+            Pane::History => s.history_pane(cx),
             Pane::Timeline => s.timeline_pane(cx),
+            Pane::Mixer => s.mixer_pane(cx),
+            Pane::Words => s.words_pane(cx),
+            Pane::Markers => s.markers_pane(cx),
+            Pane::Captions => s.captions_pane(cx),
+            Pane::Exports => s.exports_pane(cx),
         })
     }
 }
 
-/// The Editor as the window shows it: its panels, and the export panel over them.
+impl BasePanel for EditorPane {
+    fn panel_name(&self) -> &'static str {
+        self.pane.name()
+    }
+}
+
+impl Panel for EditorPane {
+    /// None: tabs show `title` (icon and name).
+    fn tab_name(&self, _: &App) -> Option<SharedString> {
+        None
+    }
+
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = ui::panel_title(self.pane.icon(), self.pane.title());
+        // the timeline names the canvas it shows ("Timeline · Landscape")
+        let canvas = (self.pane == Pane::Timeline).then(|| self.session.read(cx).canvas_name()).flatten();
+        div().flex().items_center().gap_1().child(title).children(
+            canvas
+                .map(|c| div().text_size(px(12.)).text_color(crate::ui::tok::text_tertiary()).child(format!("· {c}"))),
+        )
+    }
+
+    fn title_style(&self, _: &App) -> Option<gpui_kit::component::dock::TitleStyle> {
+        Some(ui::panel_header_style())
+    }
+
+    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
+        let session = self.session.downgrade();
+        self.session.update(cx, |s, cx| s.pane_buttons(self.pane, session, cx))
+    }
+
+    fn zoom_control(&self, _: &App) -> Option<gpui_kit::component::dock::PanelControl> {
+        None
+    }
+
+    fn inner_padding(&self, _: &App) -> bool {
+        false
+    }
+}
+
+impl EventEmitter<PanelEvent> for EditorPane {}
+
+impl Focusable for EditorPane {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// The Editor as the window shows it: its dock (shell/editor_dock), and the export panel over
+/// it.
 pub struct EditorView {
     session: Entity<EditSession>,
-    media: Entity<EditorPane>,
-    canvas: Entity<EditorPane>,
-    inspector: Entity<EditorPane>,
-    timeline: Entity<EditorPane>,
+    dock: Option<AnyView>,
 }
 
 impl EditorView {
     pub fn new(session: Entity<EditSession>, cx: &mut Context<Self>) -> Self {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        let mut pane = |p: Pane| {
-            let s = session.clone();
-            cx.new(|cx| EditorPane::new(s, p, cx))
-        };
-        EditorView {
-            media: pane(Pane::Media),
-            canvas: pane(Pane::Canvas),
-            inspector: pane(Pane::Inspector),
-            timeline: pane(Pane::Timeline),
-            session,
-        }
+        EditorView { session, dock: None }
+    }
+
+    /// The dock the panels are arranged in.
+    pub fn set_dock(&mut self, dock: AnyView, cx: &mut Context<Self>) {
+        self.dock = Some(dock);
+        cx.notify();
     }
 }
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::component::{h_resizable, resizable_panel, v_resizable};
-        // the media, the player and the inspector over the timeline: each edge dragged
-        let top = h_resizable("ed-panels")
-            .child(resizable_panel().size(px(300.)).size_range(px(220.)..px(560.)).child(self.media.clone()))
-            .child(resizable_panel().size_range(px(320.)..Pixels::MAX).child(self.canvas.clone()))
-            .child(resizable_panel().size(px(320.)).size_range(px(240.)..px(560.)).child(self.inspector.clone()));
         let overlay = self.session.update(cx, |s, cx| s.overlay(window, cx));
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(
-                v_resizable("ed-rows")
-                    .child(resizable_panel().size(px(470.)).size_range(px(220.)..Pixels::MAX).child(top))
-                    .child(resizable_panel().size_range(px(160.)..Pixels::MAX).child(self.timeline.clone())),
-            )
-            .children(overlay)
+        div().relative().flex().flex_col().size_full().children(self.dock.clone()).children(overlay)
     }
 }

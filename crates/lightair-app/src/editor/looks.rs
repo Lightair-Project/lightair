@@ -693,7 +693,6 @@ impl EditSession {
         if second {
             self.pick_only(videos.get(1).copied());
             self.tab = InspectorTab::Transition;
-            self.left = LeftTab::Captions;
             self.seek(11_800, cx);
         } else {
             self.pick_only(made);

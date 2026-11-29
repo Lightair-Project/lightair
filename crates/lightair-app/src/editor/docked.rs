@@ -1,0 +1,471 @@
+//! What each of the Editor's dock panels shows (editor/panels): the regions it always had
+//! (media, canvas, inspector, timeline), the looks and captions that were tabs of the media
+//! panel, the words that were a tab of the inspector, and the panels it didn't have: History,
+//! Markers, Mixer and Exports.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use lightair_model::Id;
+use lightair_render::sequence::{Clip, MediaKind, Sequence, TrackKind};
+
+use super::looks::{self, line};
+use super::{EditSession, Pane, short};
+use crate::ui::{self, tok};
+
+/// A finished export, for the Exports panel: the file, or why it stopped.
+pub(super) type ExportDone = Result<PathBuf, String>;
+
+/// The shell's way to put the canvas in a window of its own (its panel's header button).
+pub type CanvasOut = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A clip as a person names it: its words, or its medium's name.
+fn clip_name(s: &Sequence, c: &Clip) -> String {
+    match &c.content {
+        Some(content) => looks::content_name(content),
+        None => s.media(c.media).map_or_else(|| "a clip".to_string(), |m| m.name.clone()),
+    }
+}
+
+/// What changed from `before` to `after`, in a few words ("Split “Intro”", "Moved 3 clips").
+pub(super) fn change_name(before: &Sequence, after: &Sequence) -> String {
+    let clips = |s: &Sequence| -> Vec<(Id, Clip)> {
+        s.tracks.iter().flat_map(|t| t.clips.iter().map(|c| (c.id, c.clone()))).collect()
+    };
+    let (b, a) = (clips(before), clips(after));
+    let added: Vec<&Clip> = a.iter().filter(|(id, _)| !b.iter().any(|(x, _)| x == id)).map(|(_, c)| c).collect();
+    let removed: Vec<&Clip> = b.iter().filter(|(id, _)| !a.iter().any(|(x, _)| x == id)).map(|(_, c)| c).collect();
+    let changed: Vec<(&Clip, &Clip)> = a
+        .iter()
+        .filter_map(|(id, c)| b.iter().find(|(x, _)| x == id).map(|(_, old)| (old, c)))
+        .filter(|(old, c)| old != c)
+        .collect();
+    let quoted = |s: &Sequence, c: &Clip| format!("“{}”", clip_name(s, c));
+    match (added.len(), removed.len(), changed.len()) {
+        (1, 0, 1) => format!("Split {}", quoted(before, changed[0].0)),
+        (1, 0, 0) => format!("Added {}", quoted(after, added[0])),
+        (n, 0, _) if n > 1 => format!("Added {n} clips"),
+        (0, 1, _) => format!("Deleted {}", quoted(before, removed[0])),
+        (0, n, _) if n > 1 => format!("Deleted {n} clips"),
+        (0, 0, 1) => {
+            let (old, new) = changed[0];
+            let what = if old.start_ms != new.start_ms && old.len_ms() == new.len_ms() {
+                "Moved"
+            } else if old.in_ms != new.in_ms || old.out_ms != new.out_ms {
+                "Trimmed"
+            } else {
+                "Changed"
+            };
+            format!("{what} {}", quoted(after, new))
+        }
+        (0, 0, n) if n > 1 => {
+            let moved = changed.iter().all(|(o, c)| o.start_ms != c.start_ms && o.len_ms() == c.len_ms());
+            format!("{} {n} clips", if moved { "Moved" } else { "Changed" })
+        }
+        (0, 0, 0) if before.tracks.len() != after.tracks.len() => {
+            if after.tracks.len() > before.tracks.len() { "Added a track" } else { "Removed a track" }.to_string()
+        }
+        (0, 0, 0) if before.markers != after.markers => "Markers".to_string(),
+        (0, 0, 0) if before.zooms != after.zooms => "Zooms".to_string(),
+        (0, 0, 0) if before.size != after.size || before.fps != after.fps => "Canvas settings".to_string(),
+        (0, 0, 0) if before.media.len() != after.media.len() => "Imported media".to_string(),
+        (0, 0, 0)
+            if before
+                .tracks
+                .iter()
+                .zip(&after.tracks)
+                .any(|(x, y)| x.muted != y.muted || x.hidden != y.hidden || x.locked != y.locked) =>
+        {
+            "Track settings".to_string()
+        }
+        _ => "Change".to_string(),
+    }
+}
+
+impl EditSession {
+    /// The canvas's shape, as its tab and the timeline's header name it.
+    pub(super) fn canvas_name(&self) -> Option<&'static str> {
+        let (w, h) = self.seq()?.size;
+        Some(match w.cmp(&h) {
+            std::cmp::Ordering::Greater => "Landscape",
+            std::cmp::Ordering::Less => "Vertical",
+            std::cmp::Ordering::Equal => "Square",
+        })
+    }
+
+    /// The buttons in a panel's header.
+    pub(super) fn pane_buttons(
+        &mut self,
+        pane: Pane,
+        me: WeakEntity<Self>,
+        _: &mut Context<Self>,
+    ) -> Option<Vec<Button>> {
+        let button = |id: &'static str, icon: &'static str, tip: &'static str| {
+            Button::new(id).icon(ui::icon(icon)).ghost().xsmall().tooltip(tip)
+        };
+        match pane {
+            Pane::Media => {
+                Some(vec![button("ed-import-files", "plus", "Import files…").on_click(move |_, window, cx| {
+                    let _ = me.update(cx, |s, cx| s.import(window, cx));
+                })])
+            }
+            Pane::Canvas => {
+                let out = self.canvas_out.clone()?;
+                Some(vec![
+                    button("ed-canvas-out", "external-link", "In a window of its own")
+                        .on_click(move |_, window, cx| out(window, cx)),
+                ])
+            }
+            Pane::Markers => Some(vec![
+                button("ed-add-marker", "plus", crate::ui::keys_static("Marker at the playhead (M)")).on_click(
+                    move |_, _, cx| {
+                        let _ = me.update(cx, |s, cx| s.toggle_marker(cx));
+                    },
+                ),
+            ]),
+            Pane::Exports => Some(vec![button("ed-export-new", "plus", "Export…").on_click(move |_, _, cx| {
+                let _ = me.update(cx, |s, cx| s.open_export(cx));
+            })]),
+            _ => None,
+        }
+    }
+
+    /// The media panel: the workspace's Library as it is now.
+    pub(super) fn media_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.read_library(cx);
+        self.media_panel(cx).into_any_element()
+    }
+
+    pub(super) fn looks_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.looks_panel(cx).into_any_element()
+    }
+
+    /// The player: frames at the size it shows, and the whole picture while a zoom's region
+    /// is being set.
+    pub(super) fn canvas_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_zoom_view();
+        self.fit_preview();
+        div().size_full().flex().flex_col().child(self.player(cx)).into_any_element()
+    }
+
+    /// The dock's canvas while the canvas is in a window of its own.
+    pub(super) fn canvas_away_pane(&mut self, _: &mut Context<Self>) -> AnyElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .child(ui::icon("external-link").size(px(18.)).text_color(tok::text_tertiary()))
+            .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child("In a window of its own"))
+            .into_any_element()
+    }
+
+    /// The inspector, its text fields kept in step with what's picked.
+    pub(super) fn inspector_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_text_input(window, cx);
+        self.sync_fields(window, cx);
+        self.inspector(cx).into_any_element()
+    }
+
+    /// The tools over the timeline, its waveforms and filmstrips asked for.
+    pub(super) fn timeline_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if !cx.has_active_drag() && std::env::var("LIGHTAIR_OPEN").as_deref() != Ok("editor-ghost") {
+            self.ghost = None;
+            self.drag_hidden.set(false);
+        }
+        self.want_peaks();
+        self.want_strips();
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.tools(cx))
+            .child(
+                div()
+                    .id("ed-timeline-wrap")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.timeline(cx)),
+            )
+            .into_any_element()
+    }
+
+    /// Over every panel: the export panel, when open.
+    pub(super) fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.sync_fields(window, cx);
+        self.export_overlay(cx)
+    }
+
+    /// Captions made from the project's sound.
+    pub(super) fn captions_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        scroll("ed-captions", div().px_3().py_2().child(self.captions_tab(cx)))
+    }
+
+    /// The picked clip's words: cut by its transcript.
+    pub(super) fn words_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let picked = self.selected.and_then(|id| {
+            let s = self.seq()?;
+            let c = s.clip(id)?.clone();
+            let m = s.media(c.media)?.clone();
+            (m.kind == MediaKind::Audio || !m.audio.is_empty()).then_some((c, m))
+        });
+        match picked {
+            Some((c, m)) => {
+                scroll("ed-words", self.words_section(&c, &m, div().flex().flex_col().gap_2().px_3().py_2(), cx))
+            }
+            None => empty("Pick a clip with sound to see its words."),
+        }
+    }
+
+    /// Every change since the project opened, by name: one picked goes back (or forward) to it.
+    pub(super) fn history_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(p) = &self.project else { return empty("No project open") };
+        // the states in order: the undo stack, now, then the redo stack (its top is next)
+        let mut states: Vec<&Sequence> = self.undo.iter().collect();
+        let now = states.len();
+        states.push(&p.sequence);
+        states.extend(self.redo.iter().rev());
+        let mut list = div().flex().flex_col().py_1();
+        for (i, seq) in states.iter().enumerate() {
+            let name = if i == 0 { "Opened".to_string() } else { change_name(states[i - 1], seq) };
+            let (current, ahead) = (i == now, i > now);
+            let steps = i as i64 - now as i64;
+            list = list.child(
+                div()
+                    .id(("ed-history", i))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(28.))
+                    .px_3()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(if ahead { tok::text_tertiary() } else { tok::text() })
+                    .when(current, |d| d.bg(tok::bg_selected()))
+                    .hover(|d| d.bg(tok::bg_selected()))
+                    .child(div().w(px(6.)).h(px(6.)).rounded_full().when(current, |d| d.bg(tok::text())))
+                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+                    .on_click(cx.listener(move |this, _, _, cx| this.history_step(steps, cx))),
+            );
+        }
+        scroll("ed-history-list", list)
+    }
+
+    /// Back (negative) or forward through the changes.
+    fn history_step(&mut self, steps: i64, cx: &mut Context<Self>) {
+        for _ in 0..steps.unsigned_abs() {
+            self.undo(steps < 0, cx);
+        }
+    }
+
+    /// The markers, in time: one picked moves the playhead there.
+    pub(super) fn markers_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let markers = self.seq().map(|s| s.markers.clone()).unwrap_or_default();
+        if markers.is_empty() {
+            return empty("No markers");
+        }
+        let near = (6.0 / self.pps() * 1000.0) as u64;
+        let mut list = div().flex().flex_col().py_1();
+        for (n, t) in markers.into_iter().enumerate() {
+            let here = self.playhead.abs_diff(t) <= near;
+            list = list.child(
+                div()
+                    .id(("ed-marker", n))
+                    .group("ed-marker-row")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(28.))
+                    .px_3()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .when(here, |d| d.bg(tok::bg_selected()))
+                    .hover(|d| d.bg(tok::bg_selected()))
+                    .child(ui::icon("flag").size(px(12.)).text_color(tok::accent_primary()))
+                    .child(div().flex_1().child(format!("Marker {}", n + 1)))
+                    .child(div().font_family(crate::ui::MONO).text_color(tok::text_secondary()).child(short(t)))
+                    .child(
+                        div()
+                            .id(("ed-marker-x", n))
+                            .invisible()
+                            .group_hover("ed-marker-row", |d| d.visible())
+                            .child(ui::icon("x").size(px(12.)).text_color(tok::text_secondary()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.change(|s| s.markers.retain(|m| *m != t), cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.seek(t, cx))),
+            );
+        }
+        scroll("ed-markers", list)
+    }
+
+    /// One strip per track with sound: its name, and whether it's heard.
+    pub(super) fn mixer_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(seq) = self.seq() else { return empty("No project open") };
+        let sounding: Vec<(usize, String, bool)> = seq
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.kind == TrackKind::Audio
+                    || t.clips.iter().any(|c| {
+                        !c.muted
+                            && seq.media(c.media).is_some_and(|m| m.kind == MediaKind::Audio || !m.audio.is_empty())
+                    })
+            })
+            .map(|(i, t)| (i, track_name(seq, i), t.muted))
+            .collect();
+        if sounding.is_empty() {
+            return empty("No sound on the timeline");
+        }
+        let mut row = div().flex().gap_2().p_3().h_full();
+        for (i, name, muted) in sounding {
+            row = row.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(132.))
+                    .h_full()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(tok::border())
+                    .bg(tok::bg_raised())
+                    .child(
+                        div()
+                            .h(px(36.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .border_b_1()
+                            .border_color(tok::border())
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div().p_2().child(
+                            Button::new(("ed-mix-mute", i))
+                                .label("MUTE")
+                                .xsmall()
+                                .when(muted, |b| b.primary())
+                                .when(!muted, |b| b.outline())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.change(
+                                        |s| {
+                                            if let Some(t) = s.tracks.get_mut(i) {
+                                                t.muted = !t.muted
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                })),
+                        ),
+                    ),
+            );
+        }
+        div().id("ed-mixer").size_full().overflow_x_scroll().child(row).into_any_element()
+    }
+
+    /// The export running, and those finished since the Editor opened.
+    pub(super) fn exports_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = div().flex().flex_col().gap_1().p_3();
+        if let Some(p) = self.exporting {
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex()
+                            .text_size(px(12.))
+                            .child(
+                                div().flex_1().child(self.project.as_ref().map_or("Export".into(), |p| p.name.clone())),
+                            )
+                            .child(div().text_color(tok::text_secondary()).child(format!("{:.0}%", p * 100.0))),
+                    )
+                    .child(
+                        div().h(px(4.)).rounded_full().bg(tok::bg_raised()).child(
+                            div().h_full().rounded_full().bg(tok::accent_primary()).w(relative(p.clamp(0.0, 1.0))),
+                        ),
+                    ),
+            );
+        }
+        for (n, done) in self.exports_done.iter().enumerate().rev() {
+            list = list.child(match done {
+                Ok(path) => {
+                    let (file, reveal) =
+                        (path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), path.clone());
+                    div()
+                        .id(("ed-exported", n))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(28.))
+                        .text_size(px(12.))
+                        .child(ui::icon("check").size(px(12.)).text_color(tok::accent_primary()))
+                        .child(
+                            div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(file),
+                        )
+                        .child(
+                            Button::new(("ed-exported-show", n))
+                                .label("Show")
+                                .xsmall()
+                                .ghost()
+                                .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+                        )
+                }
+                Err(e) => div()
+                    .id(("ed-exported", n))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(28.))
+                    .text_size(px(12.))
+                    .text_color(tok::text_secondary())
+                    .child(ui::icon("triangle-alert").size(px(12.)))
+                    .child(div().flex_1().child(format!("Stopped: {e}"))),
+            });
+        }
+        if self.exporting.is_none() && self.exports_done.is_empty() {
+            return empty("No exports yet");
+        }
+        let _ = cx;
+        scroll("ed-exports", list)
+    }
+}
+
+/// A track's name, or what it is ("Video 2", "Sound 1").
+pub(super) fn track_name(seq: &Sequence, i: usize) -> String {
+    let t = &seq.tracks[i];
+    if let Some(n) = t.name.as_ref().filter(|n| !n.trim().is_empty()) {
+        return n.clone();
+    }
+    let n = seq.tracks[..=i].iter().filter(|x| x.kind == t.kind).count();
+    match t.kind {
+        TrackKind::Video => format!("Video {n}"),
+        TrackKind::Audio => format!("Sound {n}"),
+    }
+}
+
+/// A panel's body, scrolling.
+fn scroll(id: &'static str, body: impl IntoElement) -> AnyElement {
+    div().id(id).size_full().overflow_y_scroll().child(body).into_any_element()
+}
+
+/// A panel with nothing to show yet: one short line, in the middle.
+fn empty(text: &'static str) -> AnyElement {
+    div().size_full().flex().items_center().justify_center().child(line(text)).into_any_element()
+}

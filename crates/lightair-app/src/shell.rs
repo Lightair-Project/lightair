@@ -37,6 +37,7 @@ mod screen_pick;
 mod assets;
 mod docking;
 mod dock_windows;
+mod editor_dock;
 mod effects;
 mod golive;
 mod hierarchy;
@@ -155,6 +156,17 @@ const PLACE_KEYS: [&str; 3] = if cfg!(windows) { ["alt-1", "alt-2", "alt-3"] } e
 
 /// Whether a text field has the keyboard. Fields pass on keys they don't use (Backspace with
 /// nothing before the cursor, Enter, Esc), which must not then act on the show.
+/// A copy started by a screenshot or check hook (`LIGHTAIR_OPEN`): its layouts aren't saved.
+fn hooked() -> bool {
+    std::env::var_os("LIGHTAIR_OPEN").is_some()
+}
+
+/// The Editor's arrangement is saved and put back: always, except for a hook other than the
+/// check driver (which steps through it on purpose).
+fn editor_layouts_kept() -> bool {
+    std::env::var("LIGHTAIR_OPEN").map_or(true, |v| v == "check-driver")
+}
+
 fn typing(window: &Window) -> bool {
     window.context_stack().iter().any(|c| c.contains("Input"))
 }
@@ -492,6 +504,12 @@ pub struct StudioWindow {
     mixer_floating: bool,
     /// Floating windows put away while the canvas is full screen.
     floating_stash: Option<Vec<dock_windows::FloatingLayout>>,
+    /// The Editor's own dock (shell/editor_dock), made when it first shows; its canvas's window.
+    editor_dock: Option<editor_dock::EditorDock>,
+    editor_canvas_window: Option<AnyWindowHandle>,
+    /// Each place's floating windows, put away while the other place shows.
+    live_parked: Option<Vec<dock_windows::FloatingLayout>>,
+    editor_parked: Option<Vec<dock_windows::FloatingLayout>>,
     /// macOS's camera effects as last set (`effects::sync_macos_effects`); `None` before the
     /// first look.
     macos_fx: Option<effects::MacosEffects>,
@@ -980,6 +998,10 @@ impl StudioWindow {
             main_display: None,
             mixer_floating: false,
             floating_stash: None,
+            editor_dock: None,
+            editor_canvas_window: None,
+            live_parked: None,
+            editor_parked: None,
             panning: None,
             space_down: false,
             sizes: RefCell::default(),
@@ -2450,6 +2472,7 @@ impl Render for StudioWindow {
         self.tick_add_object();
         self.watch_widget_folders(cx);
         self.ensure_dock(window, cx);
+        self.ensure_editor_dock(window, cx);
         self.sync_crop_preview(cx);
         self.refresh_sizes(cx);
         self.sync_previews(cx);
@@ -2772,7 +2795,10 @@ fn key_label(key: &str) -> String {
 
 impl StudioWindow {
     pub(crate) fn show_place(&mut self, place: Place, cx: &mut Context<Self>) {
+        // a dock per place: the floating windows of the one leaving put away, the other's back
+        self.swap_floating(dock_windows::DockPlace::of(self.place), dock_windows::DockPlace::of(place), cx);
         self.place = place;
+        self.refresh_window_menu(cx);
         if place == Place::Editor {
             self.editor.update(cx, |e, cx| e.show(cx));
         }

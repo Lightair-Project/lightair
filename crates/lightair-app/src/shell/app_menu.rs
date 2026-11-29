@@ -48,6 +48,57 @@ fn act(name: &str, action: impl Action) -> MenuItem {
 
 /// The menus, in order; `shown` says which panels are showing (checked in the Window menu).
 pub fn menus(shown: &dyn Fn(&str) -> bool) -> Vec<Menu> {
+    place_menus(super::dock_windows::DockPlace::Live, None, shown)
+}
+
+/// The menus while a place's dock shows: the Editor's Window menu lists its own panels and
+/// layouts (`layout` is the one in use).
+pub(super) fn place_menus(place: super::dock_windows::DockPlace, layout: Option<&str>, shown: &dyn Fn(&str) -> bool) -> Vec<Menu> {
+    let editor = place == super::dock_windows::DockPlace::Editor;
+    let on = |name: &str| layout == Some(name);
+    let window_menu = if editor {
+        Menu::new("Window").items(
+            [act("Minimize", Minimize), act("Zoom", ZoomWindow)]
+                .into_iter()
+                .chain(super::dock_windows::place_panel_items(place, shown))
+                .chain([
+                    MenuItem::separator(),
+                    MenuItem::action("Edit Layout", LayoutEdit).checked(on("Edit")),
+                    MenuItem::action("Audio Layout", LayoutLive).checked(on("Audio")),
+                    MenuItem::action("Canvas and Timeline", LayoutMinimal).checked(on("Canvas and timeline")),
+                    MenuItem::separator(),
+                    act("Canvas on Another Display", super::dock_windows::EditorCanvasDisplay),
+                    act("Reset Layout", super::dock_windows::ResetLayout),
+                ]),
+        )
+    } else {
+        // every panel: a checked one is showing (chosen: brought forward); an unchecked one
+        // opens in a window of its own
+        Menu::new("Window").items(
+            [act("Minimize", Minimize), act("Zoom", ZoomWindow)]
+                .into_iter()
+                .chain(super::dock_windows::panel_items(shown))
+                .chain([MenuItem::separator(), act("Reset Layout", super::dock_windows::ResetLayout)]),
+        )
+    };
+    let layout_menu = if editor {
+        Menu::new("Layout").items([
+            MenuItem::action("Edit", LayoutEdit).checked(on("Edit")),
+            MenuItem::action("Audio", LayoutLive).checked(on("Audio")),
+            MenuItem::action("Canvas and Timeline", LayoutMinimal).checked(on("Canvas and timeline")),
+            MenuItem::separator(),
+            act("Reset Layout", super::dock_windows::ResetLayout),
+        ])
+    } else {
+        Menu::new("Layout").items([
+            act("Edit", LayoutEdit),
+            act("Live", LayoutLive),
+            act("Minimal", LayoutMinimal),
+            MenuItem::separator(),
+            act("Save Panels as a New Layout", SaveLayoutMode),
+            act("Reset Layout", super::dock_windows::ResetLayout),
+        ])
+    };
     vec![
         Menu::new("Lightair").items([
             act("About Lightair", About),
@@ -96,14 +147,7 @@ pub fn menus(shown: &dyn Fn(&str) -> bool) -> Vec<Menu> {
             act("Live", ShowLive),
             act("Editor", ShowEditor),
             MenuItem::separator(),
-            MenuItem::submenu(Menu::new("Layout").items([
-                act("Edit", LayoutEdit),
-                act("Live", LayoutLive),
-                act("Minimal", LayoutMinimal),
-                MenuItem::separator(),
-                act("Save Panels as a New Layout", SaveLayoutMode),
-                act("Reset Layout", super::dock_windows::ResetLayout),
-            ])),
+            MenuItem::submenu(layout_menu),
             MenuItem::separator(),
             act("Zoom In", ZoomIn),
             act("Zoom Out", ZoomOut),
@@ -148,14 +192,7 @@ pub fn menus(shown: &dyn Fn(&str) -> bool) -> Vec<Menu> {
             MenuItem::separator(),
             act("Mute or Unmute Microphones", ToggleMics),
         ]),
-        // every panel: a checked one is showing (chosen: brought forward); an unchecked one
-        // opens in a window of its own
-        Menu::new("Window").items(
-            [act("Minimize", Minimize), act("Zoom", ZoomWindow)]
-                .into_iter()
-                .chain(super::dock_windows::panel_items(shown))
-                .chain([MenuItem::separator(), act("Reset Layout", super::dock_windows::ResetLayout)]),
-        ),
+        window_menu,
         Menu::new("Help").items([act("Keyboard Shortcuts", KeyboardShortcuts)]),
     ]
 }

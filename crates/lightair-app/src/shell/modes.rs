@@ -57,6 +57,17 @@ pub(super) struct DisplayModes {
     /// The panels as they were last arranged.
     #[serde(default)]
     pub last: Option<super::dock_windows::Arrangement>,
+    /// The Editor's dock: its own layout in use and arrangement (a dock per place).
+    #[serde(default)]
+    pub editor: PlaceModes,
+}
+
+/// What a place's own dock remembers on a display setup.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct PlaceModes {
+    pub current: Option<String>,
+    #[serde(default)]
+    pub last: Option<super::dock_windows::Arrangement>,
 }
 
 /// `modes.json`: each display setup's modes.
@@ -107,13 +118,15 @@ impl StudioWindow {
         display_key(&sizes)
     }
 
-    /// The mode in use on these displays (Edit until one is chosen).
+    /// The mode in use on these displays (Edit until one is chosen), for the place on screen.
     pub(super) fn current_mode(&self, cx: &App) -> String {
-        load_from(&path())
-            .displays
-            .get(&self.display_key_now(cx))
-            .and_then(|d| d.current.clone())
-            .unwrap_or_else(|| Preset::Edit.name().to_string())
+        let displays = load_from(&path()).displays;
+        let setup = displays.get(&self.display_key_now(cx));
+        let current = match self.dock_place() {
+            super::dock_windows::DockPlace::Live => setup.and_then(|d| d.current.clone()),
+            super::dock_windows::DockPlace::Editor => setup.and_then(|d| d.editor.current.clone()),
+        };
+        current.unwrap_or_else(|| Preset::Edit.name().to_string())
     }
 
     /// The saved layouts on these displays.
@@ -128,13 +141,33 @@ impl StudioWindow {
     fn remember(&self, name: &str, cx: &App) {
         let key = self.display_key_now(cx);
         let mut file = load_from(&path());
-        file.displays.entry(key).or_default().current = Some(name.to_string());
+        let setup = file.displays.entry(key).or_default();
+        match self.dock_place() {
+            super::dock_windows::DockPlace::Live => setup.current = Some(name.to_string()),
+            super::dock_windows::DockPlace::Editor => setup.editor.current = Some(name.to_string()),
+        }
         let _ = save_to(&path(), &file);
     }
 
     /// Switches to a mode by name: a preset, or a saved layout. The floating windows are the
     /// mode's (a preset has none).
     pub(super) fn switch_mode(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // the Editor has its own layouts
+        if self.dock_place() == super::dock_windows::DockPlace::Editor {
+            // (⌥⌘1–3 and the presets' names pick the Editor's three in the same order)
+            let name = match name {
+                "Live" => "Audio",
+                "Minimal" => "Canvas and timeline",
+                n => n,
+            };
+            let Some(layout) = super::editor_dock::EditorLayout::by_name(name) else { return };
+            self.apply_editor_layout(layout, window, cx);
+            self.remember(name, cx);
+            self.studio.update(cx, |s, _| s.issue = Some(format!("{name} layout").into()));
+            self.refresh_window_menu(cx);
+            cx.notify();
+            return;
+        }
         let (Some(dock), Some(panels)) = (self.dock.clone(), self.dock_panels.clone()) else { return };
         if let Some(preset) = Preset::ALL.into_iter().find(|p| p.name() == name) {
             self.apply_preset(preset, window, cx);
@@ -169,17 +202,29 @@ impl StudioWindow {
         let Some(arrangement) = self.arrangement(cx) else { return };
         let key = self.display_key_now(cx);
         let mut file = load_from(&path());
-        file.displays.entry(key).or_default().last = Some(arrangement);
+        let setup = file.displays.entry(key).or_default();
+        match self.dock_place() {
+            super::dock_windows::DockPlace::Live => setup.last = Some(arrangement),
+            super::dock_windows::DockPlace::Editor => setup.editor.last = Some(arrangement),
+        }
         let _ = save_to(&path(), &file);
     }
 
-    /// The arrangement last used on these displays, if one was saved.
+    /// The arrangement last used on these displays, if one was saved, for the place on screen.
     pub(super) fn last_arrangement(&self, cx: &App) -> Option<super::dock_windows::Arrangement> {
-        load_from(&path()).displays.get(&self.display_key_now(cx)).and_then(|d| d.last.clone())
+        let setup = load_from(&path()).displays.get(&self.display_key_now(cx)).cloned()?;
+        match self.dock_place() {
+            super::dock_windows::DockPlace::Live => setup.last,
+            super::dock_windows::DockPlace::Editor => setup.editor.last,
+        }
     }
 
     /// Saves the panels as they are now as a mode of their own.
     pub(super) fn save_layout_as_mode(&mut self, cx: &mut Context<Self>) {
+        // (the Editor keeps its three layouts and the one last arranged)
+        if self.dock_place() == super::dock_windows::DockPlace::Editor {
+            return;
+        }
         let Some(super::dock_windows::Arrangement { main: layout, floating }) = self.arrangement(cx) else { return };
         let key = self.display_key_now(cx);
         let mut file = load_from(&path());

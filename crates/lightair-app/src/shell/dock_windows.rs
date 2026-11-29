@@ -56,7 +56,37 @@ pub(super) const PANELS: &[&[(&str, &str, DockPlacement)]] = &[
 ];
 
 fn panel_entry(name: &str) -> Option<(&'static str, &'static str, DockPlacement)> {
-    PANELS.iter().flat_map(|g| g.iter()).find(|(n, ..)| *n == name).copied()
+    PANELS.iter().chain(super::editor_dock::EDITOR_PANELS).flat_map(|g| g.iter()).find(|(n, ..)| *n == name).copied()
+}
+
+/// Whose dock a panel is in: Live's (the Library shows it too) or the Editor's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum DockPlace {
+    Live,
+    Editor,
+}
+
+impl DockPlace {
+    pub(super) fn of(place: super::Place) -> DockPlace {
+        if place == super::Place::Editor { DockPlace::Editor } else { DockPlace::Live }
+    }
+
+    fn of_panel(name: &str) -> DockPlace {
+        if crate::editor::Pane::by_name(name).is_some() { DockPlace::Editor } else { DockPlace::Live }
+    }
+
+    /// The panels the Window menu lists for it.
+    pub(super) fn panels(self) -> &'static [&'static [(&'static str, &'static str, DockPlacement)]] {
+        match self {
+            DockPlace::Live => PANELS,
+            DockPlace::Editor => super::editor_dock::EDITOR_PANELS,
+        }
+    }
+}
+
+/// A canvas: it never leaves its main window's dock (a window of its own shows it instead).
+fn is_canvas(name: &str) -> bool {
+    name == "canvas" || name == "editor-canvas"
 }
 
 /// What a panel is called on screen.
@@ -353,7 +383,19 @@ actions!(
         WindowPtz,
         WindowPackages,
         WindowPluginPanels,
-        ResetLayout
+        ResetLayout,
+        WindowEditorMedia,
+        WindowEditorLooks,
+        WindowEditorCanvas,
+        WindowEditorInspector,
+        WindowEditorTimeline,
+        WindowEditorMixer,
+        WindowEditorWords,
+        WindowEditorCaptions,
+        WindowEditorMarkers,
+        WindowEditorHistory,
+        WindowEditorExports,
+        EditorCanvasDisplay
     ]
 );
 
@@ -375,6 +417,17 @@ fn panel_item(name: &str, title: &str, checked: bool) -> MenuItem {
         "automations" => MenuItem::action(title.to_string(), WindowAutomations),
         "ptz" => MenuItem::action(title.to_string(), WindowPtz),
         "plugin-panels" => MenuItem::action(title.to_string(), WindowPluginPanels),
+        "editor-media" => MenuItem::action(title.to_string(), WindowEditorMedia),
+        "editor-looks" => MenuItem::action(title.to_string(), WindowEditorLooks),
+        "editor-canvas" => MenuItem::action(title.to_string(), WindowEditorCanvas),
+        "editor-inspector" => MenuItem::action(title.to_string(), WindowEditorInspector),
+        "editor-timeline" => MenuItem::action(title.to_string(), WindowEditorTimeline),
+        "editor-mixer" => MenuItem::action(title.to_string(), WindowEditorMixer),
+        "editor-words" => MenuItem::action(title.to_string(), WindowEditorWords),
+        "editor-captions" => MenuItem::action(title.to_string(), WindowEditorCaptions),
+        "editor-markers" => MenuItem::action(title.to_string(), WindowEditorMarkers),
+        "editor-history" => MenuItem::action(title.to_string(), WindowEditorHistory),
+        "editor-exports" => MenuItem::action(title.to_string(), WindowEditorExports),
         _ => MenuItem::action(title.to_string(), WindowPackages),
     };
     item.checked(checked)
@@ -382,8 +435,13 @@ fn panel_item(name: &str, title: &str, checked: bool) -> MenuItem {
 
 /// The Window menu's panel items, grouped, each checked when it's showing somewhere.
 pub(super) fn panel_items(shown: &dyn Fn(&str) -> bool) -> Vec<MenuItem> {
+    place_panel_items(DockPlace::Live, shown)
+}
+
+/// The Window menu's panel items for a place's dock.
+pub(super) fn place_panel_items(place: DockPlace, shown: &dyn Fn(&str) -> bool) -> Vec<MenuItem> {
     let mut items = Vec::new();
-    for group in PANELS {
+    for group in place.panels() {
         items.push(MenuItem::separator());
         items.extend(group.iter().map(|(name, title, _)| panel_item(name, title, shown(name))));
     }
@@ -413,6 +471,18 @@ pub(super) fn bind(cx: &mut App) {
     show!(WindowPtz, "ptz");
     show!(WindowPackages, "packages");
     show!(WindowPluginPanels, "plugin-panels");
+    show!(WindowEditorMedia, "editor-media");
+    show!(WindowEditorLooks, "editor-looks");
+    show!(WindowEditorCanvas, "editor-canvas");
+    show!(WindowEditorInspector, "editor-inspector");
+    show!(WindowEditorTimeline, "editor-timeline");
+    show!(WindowEditorMixer, "editor-mixer");
+    show!(WindowEditorWords, "editor-words");
+    show!(WindowEditorCaptions, "editor-captions");
+    show!(WindowEditorMarkers, "editor-markers");
+    show!(WindowEditorHistory, "editor-history");
+    show!(WindowEditorExports, "editor-exports");
+    cx.on_action(|_: &EditorCanvasDisplay, cx| with_shell(cx, |s, _, cx| s.editor_canvas_elsewhere(cx)));
     cx.on_action(|_: &ResetLayout, cx| {
         let Some((main, me)) = SHELL.with(|s| s.borrow().clone()) else { return };
         cx.defer(move |cx| {
@@ -460,9 +530,31 @@ impl StudioWindow {
         .detach();
     }
 
-    /// Every dock: the main window's, then each floating window's.
+    /// Whose dock is on screen: the Editor's while it shows, else Live's.
+    pub(super) fn dock_place(&self) -> DockPlace {
+        DockPlace::of(self.place)
+    }
+
+    /// The main window's dock for the place on screen.
+    pub(super) fn main_dock(&self) -> Option<Entity<DockArea>> {
+        match self.dock_place() {
+            DockPlace::Live => self.dock.clone(),
+            DockPlace::Editor => self.editor_dock.as_ref().map(|d| d.area.clone()),
+        }
+    }
+
+    /// The panel called `name`, Live's or the Editor's.
+    fn panel_named(&self, name: &str, cx: &App) -> Option<Arc<dyn BasePanelView>> {
+        match DockPlace::of_panel(name) {
+            DockPlace::Live => self.dock_panels.as_ref().and_then(|p| p.by_name(name, cx)),
+            DockPlace::Editor => self.editor_dock.as_ref().and_then(|d| d.by_name(name)),
+        }
+    }
+
+    /// Every dock of the place on screen: the main window's, then each floating window's (the
+    /// other place's floating windows are put away while it doesn't show).
     fn docks(&self) -> Vec<(AnyWindowHandle, Entity<DockArea>)> {
-        self.main_window.zip(self.dock.clone()).into_iter().chain(self.dock_windows.iter().cloned()).collect()
+        self.main_window.zip(self.main_dock()).into_iter().chain(self.dock_windows.iter().cloned()).collect()
     }
 
     /// The dock holding a panel, and its window.
@@ -485,7 +577,7 @@ impl StudioWindow {
     /// while it shows its dock. (The system's own order leaves floating panels out.)
     fn drop_windows(&self) -> Vec<AnyWindowHandle> {
         let mut out: Vec<AnyWindowHandle> = self.dock_windows.iter().rev().map(|(h, _)| *h).collect();
-        out.extend(self.main_window.filter(|_| self.place == super::Place::Live));
+        out.extend(self.main_window.filter(|_| self.place != super::Place::Library));
         out
     }
 
@@ -506,7 +598,7 @@ impl StudioWindow {
         }
         let Some(view) = from.read(cx).panel(id).cloned() else { return };
         // the canvas never leaves the main window's dock
-        if view.panel_name(cx) == "canvas" {
+        if is_canvas(view.panel_name(cx)) {
             return;
         }
         let region = from.read(cx).region_of_panel(id).unwrap_or(DockPlacement::Center);
@@ -547,6 +639,10 @@ impl StudioWindow {
         let Some((window, area)) = self.holder(id, cx) else { return };
         let Some(view) = area.read(cx).panel(id).cloned() else { return };
         let name = view.panel_name(cx);
+        if name == "editor-canvas" {
+            self.editor_canvas_out(None, cx);
+            return;
+        }
         if name == "canvas" {
             let (Some(main), me) = (self.main_window, cx.entity().downgrade()) else { return };
             cx.defer(move |cx| {
@@ -734,7 +830,7 @@ impl StudioWindow {
 
     /// After panels moved between windows: empty floating windows close, the mixer knows
     /// whether it's in a window of its own, and the layout is saved.
-    fn after_move(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn after_move(&mut self, cx: &mut Context<Self>) {
         let empty: Vec<AnyWindowHandle> =
             self.dock_windows.iter().filter(|(_, a)| a.read(cx).panel_views().is_empty()).map(|(h, _)| *h).collect();
         if !empty.is_empty() {
@@ -757,7 +853,9 @@ impl StudioWindow {
     /// A dock changed: the Window menu's checks follow, and the arrangement is saved a moment
     /// later (one write for a burst of changes).
     pub(super) fn layout_changed(&mut self, cx: &mut Context<Self>) {
-        if self.dock.is_none() || std::env::var_os("LIGHTAIR_OPEN").is_some() {
+        if self.main_dock().is_none() || !self.layouts_kept() {
+            // (the Window menu's checks still follow)
+            self.refresh_window_menu(cx);
             return;
         }
         self.layout_save = Some(cx.spawn(async move |this, cx| {
@@ -777,9 +875,53 @@ impl StudioWindow {
 
     /// The Window menu with a check beside each panel that's showing.
     pub(super) fn refresh_window_menu(&self, cx: &mut App) {
-        let shown: Vec<&str> =
-            PANELS.iter().flat_map(|g| g.iter()).map(|(n, ..)| *n).filter(|n| self.panel_shown(n, cx)).collect();
-        cx.set_menus(super::app_menu::menus(&|n| shown.contains(&n)));
+        let place = self.dock_place();
+        let shown: Vec<&str> = place
+            .panels()
+            .iter()
+            .flat_map(|g| g.iter())
+            .map(|(n, ..)| *n)
+            .filter(|n| self.panel_shown(n, cx))
+            .collect();
+        let layout = if place == DockPlace::Editor { Some(self.current_mode(cx)) } else { None };
+        cx.set_menus(super::app_menu::place_menus(place, layout.as_deref(), &|n| shown.contains(&n)));
+    }
+
+    /// Whether the arrangement of the place on screen is saved (not in a hook's copy, except
+    /// the Editor's under the check driver).
+    fn layouts_kept(&self) -> bool {
+        match self.dock_place() {
+            DockPlace::Live => !super::hooked(),
+            DockPlace::Editor => super::editor_layouts_kept(),
+        }
+    }
+
+    /// The floating windows of the place leaving the screen put away (their frames and docks
+    /// kept, and saved with its arrangement); the arriving place's brought back.
+    pub(super) fn swap_floating(&mut self, from: DockPlace, to: DockPlace, cx: &mut Context<Self>) {
+        if from == to {
+            return;
+        }
+        let floating = self.arrangement(cx).map(|a| a.floating).unwrap_or_default();
+        if self.layouts_kept() {
+            self.save_arrangement(cx);
+        }
+        self.floating_stash = None;
+        self.close_dock_windows(cx);
+        match from {
+            DockPlace::Live => self.live_parked = Some(floating),
+            DockPlace::Editor => self.editor_parked = Some(floating),
+        }
+        let back = match to {
+            DockPlace::Live => self.live_parked.take(),
+            DockPlace::Editor => self.editor_parked.take(),
+        };
+        // (the window's place changes before they open: they open deferred)
+        for f in back.unwrap_or_default() {
+            let [x, y, w, h] = f.bounds;
+            let bounds = self.on_display(Bounds::new(point(px(x), px(y)), size(px(w), px(h))), f.display, cx);
+            self.open_dock_window(Content::Saved(Box::new(f.layout)), bounds, f.display, cx);
+        }
     }
 
     /// The floating windows put away (the canvas full screen, which they'd float over),
@@ -804,12 +946,18 @@ impl StudioWindow {
 
     /// Every dock as it's arranged now.
     pub(super) fn arrangement(&self, cx: &mut App) -> Option<Arrangement> {
-        let main = self.dock.as_ref()?.read(cx).dump(cx);
+        let main = self.main_dock()?.read(cx).dump(cx);
         let floating: Vec<FloatingLayout> = self
             .dock_windows
             .iter()
             .filter_map(|(h, area)| {
-                let (b, display) = h.update(cx, |_, w, cx| (w.window_bounds().get_bounds(), display_of(w, cx))).ok()?;
+                // (its content's size: a window opens at the size of its content, so the frame's
+                // would grow it by its title bar each time it's put back)
+                let (b, display) = h
+                    .update(cx, |_, w, cx| {
+                        (Bounds::new(w.window_bounds().get_bounds().origin, w.viewport_size()), display_of(w, cx))
+                    })
+                    .ok()?;
                 let layout = area.read(cx).dump(cx);
                 Some(FloatingLayout {
                     bounds: [b.origin.x.into(), b.origin.y.into(), b.size.width.into(), b.size.height.into()],
@@ -830,7 +978,7 @@ impl StudioWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(dock) = self.dock.clone() else { return false };
+        let Some(dock) = self.main_dock() else { return false };
         self.floating_stash = None;
         self.close_dock_windows(cx);
         if let Err(e) = dock.update(cx, |a, cx| a.load(arrangement.main, window, cx)) {
@@ -838,7 +986,8 @@ impl StudioWindow {
             return false;
         }
         // (a layout without the canvas isn't one this window can use)
-        if !self.panel_shown("canvas", cx) {
+        let canvas = if self.dock_place() == DockPlace::Editor { "editor-canvas" } else { "canvas" };
+        if !self.panel_shown(canvas, cx) {
             return false;
         }
         let displays: Vec<u64> = cx.displays().iter().map(|d| u64::from(d.id())).collect();
@@ -855,11 +1004,16 @@ impl StudioWindow {
 
     /// Window › a panel: brings it forward where it is, or opens it in a floating window.
     pub(super) fn show_panel(&mut self, name: &str, cx: &mut Context<Self>) {
-        let Some(view) = self.dock_panels.as_ref().and_then(|p| p.by_name(name, cx)) else { return };
+        let Some(view) = self.panel_named(name, cx) else { return };
         let id = view.panel_id(cx);
+        // its place first: its dock and floating windows are only there while it shows
+        let place = DockPlace::of_panel(name);
+        if place != self.dock_place() {
+            self.show_place(if place == DockPlace::Editor { super::Place::Editor } else { super::Place::Live }, cx);
+        }
         match self.holder(id, cx) {
             Some((handle, area)) => {
-                if Some(handle) == self.main_window && self.place != super::Place::Live {
+                if Some(handle) == self.main_window && self.place == super::Place::Library {
                     self.show_place(super::Place::Live, cx);
                 }
                 cx.defer(move |cx| {
@@ -886,13 +1040,14 @@ impl StudioWindow {
     /// A panel back in the main window's dock, in the region it belongs to.
     fn dock_home(&mut self, id: PanelId, cx: &mut Context<Self>) {
         let (Some((from_window, from)), Some(main), Some(dock)) =
-            (self.floating_holder(id, cx), self.main_window, self.dock.clone())
+            (self.floating_holder(id, cx), self.main_window, self.main_dock())
         else {
             return;
         };
         let Some(view) = from.read(cx).panel(id).cloned() else { return };
         let region = home(view.panel_name(cx));
-        if self.place != super::Place::Live {
+        let editor = self.dock_place() == DockPlace::Editor;
+        if self.place == super::Place::Library {
             self.show_place(super::Place::Live, cx);
         }
         let me = cx.entity().downgrade();
@@ -900,6 +1055,10 @@ impl StudioWindow {
             let _ = from_window.update(cx, |_, w, cx| from.update(cx, |a, cx| a.remove_panel_view(id, w, cx)));
             let _ = main.update(cx, |_, w, cx| {
                 dock.update(cx, |a, cx| {
+                    if editor {
+                        super::editor_dock::dock_home(a, view, w, cx);
+                        return;
+                    }
                     a.add_panel_view(view, region, None, w, cx);
                     if !a.is_dock_open(region) {
                         a.toggle_dock(region, w, cx);
@@ -913,7 +1072,7 @@ impl StudioWindow {
     }
 
     /// A panel hidden (its tab's Close): the Window menu brings it back.
-    fn close_panel(&mut self, id: PanelId, cx: &mut Context<Self>) {
+    pub(super) fn close_panel(&mut self, id: PanelId, cx: &mut Context<Self>) {
         let Some((window, area)) = self.holder(id, cx) else { return };
         let me = cx.entity().downgrade();
         cx.defer(move |cx| {
@@ -924,6 +1083,7 @@ impl StudioWindow {
 
     /// Window › Reset Layout: the default layout, no floating windows.
     pub(super) fn reset_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // (the Editor's Edit layout while it shows: both are called "Edit")
         self.switch_mode(super::modes::Preset::Edit.name(), window, cx);
         self.studio.update(cx, |s, _| s.issue = Some("Layout reset".into()));
     }
@@ -950,7 +1110,7 @@ impl StudioWindow {
                     let _ = me.update(cx, |s, cx| s.dock_home(id, cx));
                 }));
             }
-            if name != "canvas" {
+            if !is_canvas(name) {
                 let me = me.clone();
                 menu = menu.item(PopupMenuItem::new("Close Tab").on_click(move |_, _, cx| {
                     let _ = me.update(cx, |s, cx| s.close_panel(id, cx));
@@ -1095,7 +1255,7 @@ impl StudioWindow {
     }
 
     /// Every dock's panels and its window's content area (a check's log).
-    fn log_docks(&self, cx: &mut App) {
+    pub(super) fn log_docks(&self, cx: &mut App) {
         for (ix, (handle, area)) in self.docks().into_iter().enumerate() {
             let rect = handle.update(cx, |_, w, _| content_rect(w)).ok();
             let a = area.read(cx);

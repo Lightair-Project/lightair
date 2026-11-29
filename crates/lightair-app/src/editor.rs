@@ -32,6 +32,7 @@ pub(crate) mod kit;
 mod ghost;
 mod grids;
 mod looks;
+mod docked;
 mod menus;
 mod panels;
 mod speaker;
@@ -44,7 +45,7 @@ mod words;
 mod zooms;
 use lightair_render::sequence::Content;
 use looks::{heading, hint, label, line};
-pub use panels::EditorView;
+pub use panels::{EditorPane, EditorView, Pane};
 
 /// What the background work sends back.
 enum Done {
@@ -202,19 +203,16 @@ enum InspectorTab {
     Filter,
     Effects,
     Transition,
-    Words,
     Screen,
     Animation,
 }
 
-/// What the left panel shows.
+/// What the Looks panel shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LeftTab {
-    Media,
     Audio,
     Text,
     Shapes,
-    Captions,
     Effects,
     Transitions,
     Filters,
@@ -347,6 +345,11 @@ pub struct EditSession {
     shown_since: Option<std::time::Instant>,
     naming: Option<(Option<Id>, Entity<InputState>)>,
     watching: bool,
+    /// The canvas is in a window of its own, and the shell's way to put it there.
+    pub canvas_away: bool,
+    pub canvas_out: Option<docked::CanvasOut>,
+    /// Exports finished since the Editor opened (the Exports panel).
+    exports_done: Vec<docked::ExportDone>,
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
     _subscriptions: Vec<Subscription>,
@@ -583,7 +586,7 @@ impl EditSession {
             timeline_bounds: Default::default(),
             menu_at: None,
             tab: InspectorTab::Video,
-            left: LeftTab::Media,
+            left: LeftTab::Effects,
             thumbs: grids::Thumbs::new(),
             anim_slot: lightair_render::thumbs::Slot::In,
             text_edit: None,
@@ -599,6 +602,9 @@ impl EditSession {
             shown_since: None,
             naming: None,
             watching: false,
+            canvas_away: false,
+            canvas_out: None,
+            exports_done: Vec::new(),
             tx,
             rx,
             _subscriptions: Vec::new(),
@@ -1527,16 +1533,15 @@ impl EditSession {
             .into_any_element()
     }
 
-    /// For the window's title bar, on the right: undo, redo, export.
+    /// For the window's title bar, on the right: that the project is saved (it is, at each
+    /// change; undo and redo are in the Edit menu and the History panel), and export.
     pub fn title_right(&self, cx: &mut Context<Self>) -> AnyElement {
         let (_, export) = self.title_parts(cx);
         div()
             .flex()
             .items_center()
-            .gap_1()
-            .child(ui::icon_button("ed-undo", "undo-2", tok::text_secondary()).on_click(cx.listener(|this, _, _, cx| this.undo(true, cx))))
-            .child(ui::icon_button("ed-redo", "redo-2", tok::text_secondary()).on_click(cx.listener(|this, _, _, cx| this.undo(false, cx))))
-            .child(div().w(px(6.)))
+            .gap_3()
+            .when(self.project.is_some(), |d| d.child(div().text_size(px(12.)).text_color(tok::text_tertiary()).child("Saved")))
             .child(export)
             .into_any_element()
     }
@@ -1723,46 +1728,7 @@ impl EditSession {
             let thumb = (m.kind == MediaKind::Image).then(|| m.path.clone());
             own = own.child(card(SharedString::from(format!("ed-imp-{n}")), m.name.clone(), short(m.duration_ms), icon, thumb, MediaSource::Media(m.id), cx));
         }
-        let tabs: [(&'static str, &'static str, LeftTab); 8] = [
-            ("Media", "film", LeftTab::Media),
-            ("Audio", "music", LeftTab::Audio),
-            ("Text", "type", LeftTab::Text),
-            ("Stickers", "sticker", LeftTab::Shapes),
-            ("Effects", "sparkles", LeftTab::Effects),
-            ("Transitions", "blend", LeftTab::Transitions),
-            ("Captions", "captions", LeftTab::Captions),
-            ("Filters", "aperture", LeftTab::Filters),
-        ];
-        let mut bar = div().id("ed-left-tabs").flex().flex_none().items_center().gap_0p5().px_2().h(px(48.)).border_b_1().border_color(tok::border()).overflow_x_scroll();
-        for (n, (name, icon, tab)) in tabs.into_iter().enumerate() {
-            let on = self.left == tab;
-            bar = bar.child(
-                div()
-                    .id(("ed-left", n))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_0p5()
-                    .flex_none()
-                    .min_w(px(40.))
-                    .px_1()
-                    .py_1()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_size(px(11.))
-                    .text_color(if on { tok::text() } else { tok::text_secondary() })
-                    .when(on, |d| d.bg(tok::bg_selected()))
-                    .hover(|d| d.bg(tok::bg_selected()))
-                    .child(ui::icon(icon).size(px(15.)))
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.left = tab;
-                        cx.notify();
-                    })),
-            );
-        }
-        let body = match self.left {
-            LeftTab::Media => match self.opened_studio_take.clone() {
+        let body = match self.opened_studio_take.clone() {
                 Some(studio_take) => div()
                     .child(
                         div()
@@ -1783,33 +1749,56 @@ impl EditSession {
                     .child(hint("Its parts: drag one onto a track, or add it with +. Each keeps its place in the take's scene."))
                     .child(div().pt_2().child(grid)),
                 None => div()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .child(div().flex_1().child(heading("THIS WORKSPACE")))
-                            .child(Button::new("ed-import").label("Import").icon(ui::icon("plus")).xsmall().outline().on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
-                    )
+                    .child(heading("THIS WORKSPACE"))
                     .child(if self.library.is_empty() { line("Recordings, takes and clips appear here.") } else { grid })
                     .when(!imported.is_empty(), |d| d.child(heading("IMPORTED")).child(own)),
-            },
+        };
+        div().flex().flex_col().size_full().child(div().id("ed-media").flex_1().min_h_0().overflow_y_scroll().px_3().pb_3().pt_1().child(body))
+    }
+
+    /// The looks to put on the timeline: effects, transitions, filters, text, shapes and sound,
+    /// one kind at a time.
+    fn looks_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let kinds: [(&'static str, LeftTab); 6] = [
+            ("Effects", LeftTab::Effects),
+            ("Transitions", LeftTab::Transitions),
+            ("Filters", LeftTab::Filters),
+            ("Text", LeftTab::Text),
+            ("Shapes", LeftTab::Shapes),
+            ("Sound", LeftTab::Audio),
+        ];
+        let mut bar = div().id("ed-looks-kinds").flex().flex_none().flex_wrap().items_center().gap_1().px_3().pt_2().pb_1();
+        for (n, (name, tab)) in kinds.into_iter().enumerate() {
+            let on = self.left == tab;
+            bar = bar.child(
+                div()
+                    .id(("ed-looks-kind", n))
+                    .flex_none()
+                    .h(px(24.))
+                    .px_2p5()
+                    .flex()
+                    .items_center()
+                    .rounded(px(12.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .when(on, |d| d.bg(tok::text()).text_color(tok::bg_app()))
+                    .when(!on, |d| d.bg(tok::bg_raised()).text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.left = tab;
+                        cx.notify();
+                    })),
+            );
+        }
+        let body = match self.left {
             LeftTab::Audio => self.audio_tab(cx),
             LeftTab::Text => self.text_tab(cx),
             LeftTab::Shapes => self.shapes_tab(cx),
-            LeftTab::Captions => self.captions_tab(cx),
-            LeftTab::Effects => self.effects_tab(cx),
             LeftTab::Transitions => self.transitions_tab(cx),
             LeftTab::Filters => self.filters_tab(cx),
+            LeftTab::Effects => self.effects_tab(cx),
         };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .border_r_1()
-            .border_color(tok::border())
-            .bg(tok::bg_panel())
-            .child(bar)
-            .child(div().id("ed-media").flex_1().min_h_0().overflow_y_scroll().px_3().pb_3().pt_1().child(body))
+        div().flex().flex_col().size_full().child(bar).child(div().id("ed-looks").flex_1().min_h_0().overflow_y_scroll().px_3().pb_3().pt_1().child(body))
     }
 
     fn player(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1956,9 +1945,6 @@ impl EditSession {
                         tabs.push(("Transition", InspectorTab::Transition));
                     }
                 }
-                if m.kind == MediaKind::Audio || !m.audio.is_empty() {
-                    tabs.push(("Words", InspectorTab::Words));
-                }
                 if studio_take {
                     tabs.push(("Screen", InspectorTab::Screen));
                 }
@@ -1976,7 +1962,6 @@ impl EditSession {
                     InspectorTab::Text | InspectorTab::Video => body = self.crop_section(&c, self.hidden_section(&c, self.transform_section(&c, body, cx), cx), cx),
                     InspectorTab::Filter => body = self.filter_section(&c, body, cx),
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
-                    InspectorTab::Words => body = self.words_section(&c, &m, body, cx),
                     InspectorTab::Transition => body = self.transition_section(&c, body, cx),
                     InspectorTab::Animation => body = self.animation_section(&c, body, cx),
                     InspectorTab::Audio => body = self.audio_section(&c, &m, body, cx),
@@ -2065,9 +2050,6 @@ impl EditSession {
             .flex()
             .flex_col()
             .size_full()
-            .border_l_1()
-            .border_color(tok::border())
-            .bg(tok::bg_panel())
             .child(head)
             .children(tab_row)
             .child(div().id("ed-inspector").flex_1().min_h_0().overflow_y_scroll().child(body))
@@ -2531,52 +2513,13 @@ impl EditSession {
 }
 
 impl EditSession {
-    /// The media panel: the workspace's Library as it is now.
-    fn media_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The media panel lists the workspace's Library as it is now.
+    fn read_library(&mut self, cx: &mut Context<Self>) {
         let v = self.studio.read(cx).library_version;
         if self.library_seen != Some(v) {
             self.library_seen = Some(v);
             self.library = self.workspace.as_ref().map(|ws| Index::load(ws).newest_first().into_iter().cloned().collect()).unwrap_or_default();
         }
-        self.media_panel(cx).into_any_element()
-    }
-
-    /// The player: frames at the size it shows, and the whole picture while a zoom's region
-    /// is being set.
-    fn canvas_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.sync_zoom_view();
-        self.fit_preview();
-        self.player(cx).into_any_element()
-    }
-
-    /// The inspector, its text fields kept in step with what's picked.
-    fn inspector_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.sync_text_input(window, cx);
-        self.sync_fields(window, cx);
-        self.inspector(cx).into_any_element()
-    }
-
-    /// The tools over the timeline, its waveforms and filmstrips asked for.
-    fn timeline_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if !cx.has_active_drag() && std::env::var("LIGHTAIR_OPEN").as_deref() != Ok("editor-ghost") {
-            self.ghost = None;
-            self.drag_hidden.set(false);
-        }
-        self.want_peaks();
-        self.want_strips();
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(self.tools(cx))
-            .child(div().id("ed-timeline-wrap").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().child(self.timeline(cx)))
-            .into_any_element()
-    }
-
-    /// Over every panel: the export panel, when open.
-    fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.sync_fields(window, cx);
-        self.export_overlay(cx)
     }
 }
 

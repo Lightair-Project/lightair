@@ -408,6 +408,7 @@ impl EditSession {
 
     /// The export ended (`Done::Exported`): the panel says how.
     pub(super) fn export_ended(&mut self, result: Result<PathBuf, String>) {
+        self.exports_done.push(result.clone());
         match &mut self.export_panel {
             Some(p) => {
                 p.started = None;

@@ -15,7 +15,9 @@
 //! `full-access-ask` (the full-access question with sample text; nothing installs),
 //! `streamer-policy <json>` (AI streamer mode's policy), `streamer-log` (the action log, logged),
 //! `permission-allow` / `permission-deny` (answer the optional-permission sheet), `api <method> <json>`,
-//! `grants <package id>`, `editor`, `editor-add <paths…>`.
+//! `grants <package id>`, `editor`, `editor-add <paths…>`, `layout <name>`, `reset-layout`,
+//! `window <panel>` (Window › a panel), `float <panel>`, `close-panel <panel>`, `canvas-display`,
+//! `select-panel <panel>`, `dock-log`, `window-menu` (the Window and View menus logged).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -130,6 +132,59 @@ impl StudioWindow {
             }
             // the Editor shown; files added to its project ("editor-add <paths…>")
             "editor" => self.show_place(super::Place::Editor, cx),
+            // the dock of the place on screen: a layout, Window › a panel, a panel floated or
+            // closed, the canvas in its own window, every dock and the Window menu logged
+            "layout" => self.switch_mode(rest, window, cx),
+            "reset-layout" => self.reset_layout(window, cx),
+            "window" => self.show_panel(rest, cx),
+            "float" | "close-panel" => {
+                if let Some(id) = self
+                    .main_dock()
+                    .and_then(|a| a.read(cx).panel_views().into_iter().find(|p| p.panel_name(cx) == rest))
+                    .map(|p| p.panel_id(cx))
+                {
+                    if cmd == "float" {
+                        self.float_panel(id, None, cx);
+                    } else {
+                        self.close_panel(id, cx);
+                    }
+                }
+            }
+            "canvas-display" => self.editor_canvas_elsewhere(cx),
+            // a panel's tab picked in the main window's dock (the window isn't brought forward)
+            "select-panel" => {
+                if let Some(area) = self.main_dock() {
+                    let id = area
+                        .read(cx)
+                        .panel_views()
+                        .into_iter()
+                        .find(|p| p.panel_name(cx) == rest)
+                        .map(|p| p.panel_id(cx));
+                    if let Some(id) = id {
+                        area.update(cx, |a, cx| a.select_panel(id, window, cx));
+                    }
+                }
+            }
+            "dock-log" => self.log_docks(cx),
+            "window-menu" => {
+                for menu in cx.get_menus().unwrap_or_default() {
+                    if menu.name == "Window" || menu.name == "View" {
+                        let items: Vec<String> = menu
+                            .items
+                            .iter()
+                            .map(|i| match i {
+                                gpui_kit::OwnedMenuItem::Action { name, checked, .. } => {
+                                    format!("{}{name}", if *checked { "✓ " } else { "" })
+                                }
+                                gpui_kit::OwnedMenuItem::Separator => "—".into(),
+                                gpui_kit::OwnedMenuItem::Submenu(m) => format!("{} ›", m.name),
+                                _ => "?".into(),
+                            })
+                            .collect();
+                        tracing::info!(menu = %menu.name, items = %items.join(" | "), "CHECK menu");
+                    }
+                }
+            }
             "editor-add" => {
                 self.show_place(super::Place::Editor, cx);
                 let paths = rest.split_whitespace().map(PathBuf::from).collect();

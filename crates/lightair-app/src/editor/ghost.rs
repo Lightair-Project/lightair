@@ -198,7 +198,6 @@ impl EditSession {
         self.show(cx);
         self.library = self.workspace.as_ref().map(|ws| Index::load(ws).newest_first().into_iter().cloned().collect()).unwrap_or_default();
         if let Some(item) = self.library.iter().find(|i| i.kind == Kind::StudioTake).cloned() {
-            self.left = LeftTab::Media;
             self.open_studio_take(item, cx);
         }
     }
