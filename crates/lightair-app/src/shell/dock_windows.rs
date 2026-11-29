@@ -1421,7 +1421,6 @@ mod tests {
     /// Each panel's Window menu item runs an action of its own (an item sharing another's
     /// action would open that other panel).
     #[test]
-    #[ignore = "bug: dock_windows::panel_item has no action for editor-angles, so Window › Angles runs WindowPackages"]
     fn each_panel_in_the_window_menu_opens_with_an_action_of_its_own() {
         use super::{DockPlace, place_panel_items};
 
@@ -1435,5 +1434,54 @@ mod tests {
                 seen.push((name.to_string(), action.name()));
             }
         }
+    }
+
+    /// A saved dock with these panels in its main window.
+    fn arrangement_of(panels: &[&str]) -> super::Arrangement {
+        use gpui_kit::component::dock::{DockAreaState, PanelInfo, PanelState};
+
+        let center = PanelState {
+            panel_name: "TabPanel".into(),
+            children: panels
+                .iter()
+                .map(|n| PanelState {
+                    panel_name: n.to_string(),
+                    children: Vec::new(),
+                    info: PanelInfo::Panel(serde_json::Value::Null),
+                })
+                .collect(),
+            info: PanelInfo::Tabs { active_index: 0 },
+        };
+        let main = DockAreaState { center, ..DockAreaState::default() };
+        super::Arrangement { main, floating: Vec::new() }
+    }
+
+    /// A saved arrangement is put back only in the place whose canvas it shows: Live's in Live,
+    /// the Editor's in the Editor; one without its canvas is refused (the layout is built anew).
+    #[test]
+    fn an_arrangement_is_used_only_where_its_canvas_is() {
+        use super::{DockPlace, usable};
+
+        let live = arrangement_of(&["canvas", "chat"]);
+        let editor = arrangement_of(&["editor-canvas", "editor-timeline"]);
+        let canvasless = arrangement_of(&["editor-timeline", "editor-mixer"]);
+
+        assert!(usable(&live, DockPlace::Live) && !usable(&live, DockPlace::Editor));
+        assert!(usable(&editor, DockPlace::Editor) && !usable(&editor, DockPlace::Live));
+        assert!(!usable(&canvasless, DockPlace::Editor), "a window without its canvas isn't one");
+    }
+
+    /// A floating window opens on the display it was saved on while that display is there, else
+    /// on the main window's.
+    #[test]
+    fn a_floating_window_opens_on_its_display_if_still_connected() {
+        use super::{FloatingLayout, floating_display};
+        use gpui_kit::component::dock::DockAreaState;
+
+        let on_two =
+            FloatingLayout { bounds: [0.0, 0.0, 400.0, 300.0], display: Some(2), layout: DockAreaState::default() };
+
+        assert_eq!(floating_display(&on_two, &[1, 2]), Some(2));
+        assert_eq!(floating_display(&on_two, &[1]), None, "its display was unplugged");
     }
 }

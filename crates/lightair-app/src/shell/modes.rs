@@ -345,4 +345,41 @@ mod tests {
         assert_eq!(setup.custom[0].name, "Streaming", "the old layout stays");
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// The arrangement last used is kept for each place (Live's and the Editor's docks) and each
+    /// display setup apart, and comes back from the file as it was kept.
+    #[test]
+    fn the_last_arrangement_is_kept_per_place_and_per_display_setup() {
+        use gpui_kit::component::dock::DockAreaState;
+
+        use super::super::dock_windows::{Arrangement, DockPlace, FloatingLayout};
+
+        // told apart by a floating window's place
+        let arranged = |x: f32| Arrangement {
+            main: DockAreaState::default(),
+            floating: vec![FloatingLayout {
+                bounds: [x, 0.0, 400.0, 300.0],
+                display: None,
+                layout: DockAreaState::default(),
+            }],
+        };
+        let x_of = |a: Option<Arrangement>| a.map(|a| a.floating[0].bounds[0]);
+        let (laptop, studio) = ("1:1512x982".to_string(), "2:1512x982+2560x1440".to_string());
+        let mut modes = ModesFile::default();
+        modes.keep_last(laptop.clone(), DockPlace::Live, arranged(1.0));
+        modes.keep_last(laptop.clone(), DockPlace::Editor, arranged(2.0));
+        modes.keep_last(studio.clone(), DockPlace::Editor, arranged(3.0));
+        modes.keep_last(laptop.clone(), DockPlace::Editor, arranged(4.0));
+
+        let dir = std::env::temp_dir().join(format!("lightair-modes-places-{}", std::process::id()));
+        let file = dir.join("modes.json");
+        save_to(&file, &modes).unwrap();
+        let back = load_from(&file);
+        let _ = std::fs::remove_dir_all(dir);
+
+        assert_eq!(x_of(back.last(&laptop, DockPlace::Live)), Some(1.0), "Live's, untouched by the Editor's");
+        assert_eq!(x_of(back.last(&laptop, DockPlace::Editor)), Some(4.0), "the Editor's latest on the laptop");
+        assert_eq!(x_of(back.last(&studio, DockPlace::Editor)), Some(3.0), "the studio's own");
+        assert_eq!(x_of(back.last(&studio, DockPlace::Live)), None, "nothing kept for Live there yet");
+    }
 }
