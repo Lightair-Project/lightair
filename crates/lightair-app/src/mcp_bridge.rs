@@ -121,6 +121,7 @@ fn run() -> i32 {
         listening: AtomicBool::new(false),
     });
     let stdin = io::stdin();
+    let mut running: Vec<std::thread::JoinHandle<()>> = vec![];
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -132,10 +133,15 @@ fn run() -> i32 {
         // answer to a question about it can come in meanwhile
         if matches!(method.as_str(), "tools/call" | "resources/read" | "prompts/get") {
             let b = bridge.clone();
-            std::thread::spawn(move || b.forward(&line, &method));
+            running.retain(|t| !t.is_finished());
+            running.push(std::thread::spawn(move || b.forward(&line, &method)));
         } else {
             bridge.forward(&line, &method);
         }
+    }
+    // the agent closed its side: what it already asked is still answered
+    for t in running {
+        let _ = t.join();
     }
     0
 }
