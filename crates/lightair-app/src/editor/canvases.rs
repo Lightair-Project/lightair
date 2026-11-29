@@ -172,6 +172,13 @@ impl EditSession {
     pub fn check_pick(&mut self, n: usize, tab: &str, cx: &mut Context<Self>) {
         let id = self.seq().and_then(|s| s.tracks.iter().flat_map(|t| t.clips.iter()).nth(n)).map(|c| c.id);
         self.pick_only(id);
+        // ("draw": its Compose tab, a mask's shape being drawn)
+        if tab == "draw"
+            && let Some(id) = id
+        {
+            self.tab = super::InspectorTab::Compose;
+            self.drawing = Some(super::compose::Drawing { clip: id, points: Vec::new() });
+        }
         // ("compose": its Compose tab, with an ellipse mask and a green key, for a look)
         if tab == "compose"
             && let Some(id) = id

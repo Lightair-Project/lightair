@@ -48,6 +48,35 @@ impl crate::number_field::Host for EditSession {
 }
 
 impl EditSession {
+    /// The clips a key for `prop` on `clip` goes on: the clip, and for its speed (with linkage
+    /// on) the clips linked with it, so a picture and its sound keep in step.
+    pub(super) fn keyed_clips(&self, clip: Id, prop: &str) -> Vec<Id> {
+        if prop != "speed" || !self.linkage {
+            return vec![clip];
+        }
+        let mut all = self.seq().map(|s| s.linked(clip)).unwrap_or_default();
+        if !all.contains(&clip) {
+            all.push(clip);
+        }
+        all
+    }
+
+    /// One speed for `group` (a clip and the clips linked with it): any ramp they had goes.
+    /// None changes if one of them would run into the clip after it.
+    pub(super) fn one_speed(s: &mut lightair_render::sequence::Sequence, group: &[Id], speed: f32) -> bool {
+        let before = s.clone();
+        for id in group {
+            if let Some(c) = s.clip_mut(*id) {
+                c.anim.remove("speed");
+            }
+        }
+        if group.iter().all(|id| s.set_speed(*id, speed)) {
+            return true;
+        }
+        *s = before;
+        false
+    }
+
     /// A labelled number field (Live's: drag it, type it with sums and units, double-click for
     /// its default).
     #[allow(clippy::too_many_arguments)]
@@ -293,7 +322,7 @@ pub(super) fn set_prop(c: &mut Clip, p: &str, t: u64, v: f32) {
     }
 }
 
-fn has_key(c: &Clip, p: &str, t: u64) -> bool {
+pub(super) fn has_key(c: &Clip, p: &str, t: u64) -> bool {
     if p == "volume" {
         let at = t.saturating_sub(c.start_ms);
         c.volume_keys.iter().any(|k| k.at_ms.abs_diff(at) < 40)
@@ -343,10 +372,13 @@ impl EditSession {
         let apply: crate::number_field::Apply<Self> = Rc::new(move |this, shown, cx| {
             let at = this.playhead;
             let v = ((shown - offset) / scale).clamp(range.0, range.1);
+            let targets = this.keyed_clips(cid, &p);
             this.change(
                 |s| {
-                    if let Some(c) = s.clip_mut(cid) {
-                        set_prop(c, &p, at, v);
+                    for id in &targets {
+                        if let Some(c) = s.clip_mut(*id) {
+                            set_prop(c, &p, at, v);
+                        }
                     }
                 },
                 cx,
@@ -406,14 +438,18 @@ impl EditSession {
                             return;
                         }
                         let ps = toggle_props.clone();
+                        let targets = ps.first().map(|p| this.keyed_clips(cid, p)).unwrap_or_else(|| vec![cid]);
                         this.change(
                             |s| {
-                                if let Some(c) = s.clip_mut(cid) {
-                                    // a section's: all keyed there, or all taken away
-                                    let all = ps.iter().all(|p| has_key(c, p, at));
-                                    for p in &ps {
-                                        if has_key(c, p, at) == all {
-                                            toggle_prop(c, p, at);
+                                // a section's: all keyed there, or all taken away (as on the clip
+                                // picked, and its linked clips for speed)
+                                let all = s.clip(cid).is_some_and(|c| ps.iter().all(|p| has_key(c, p, at)));
+                                for id in &targets {
+                                    if let Some(c) = s.clip_mut(*id) {
+                                        for p in &ps {
+                                            if has_key(c, p, at) == all {
+                                                toggle_prop(c, p, at);
+                                            }
                                         }
                                     }
                                 }

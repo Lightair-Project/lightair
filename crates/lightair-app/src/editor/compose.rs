@@ -223,29 +223,49 @@ impl EditSession {
             out = out.child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
+                    .flex_col()
+                    .gap_1p5()
+                    .p_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(tok::warn())
+                    .child(div().text_size(px(12.)).text_color(tok::warn()).child(if n == 0 {
+                        "Click round the shape on the canvas".to_string()
+                    } else {
+                        format!("{n} points: click on, or Done")
+                    }))
                     .child(
                         div()
-                            .flex_1()
-                            .text_size(px(12.))
-                            .text_color(tok::warn())
-                            .child(format!("Click round the shape on the canvas ({n} points)")),
-                    )
-                    .child(
-                        Button::new("ed-draw-done")
-                            .label("Done")
-                            .xsmall()
-                            .primary()
-                            .disabled(n < 3)
-                            .on_click(cx.listener(|this, _, _, cx| this.finish_drawing(cx))),
-                    )
-                    .child(Button::new("ed-draw-cancel").label("Cancel").xsmall().ghost().on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.drawing = None;
-                            cx.notify();
-                        },
-                    ))),
+                            .flex()
+                            .gap_1()
+                            .child(
+                                Button::new("ed-draw-done")
+                                    .label("Done")
+                                    .xsmall()
+                                    .primary()
+                                    .disabled(n < 3)
+                                    .on_click(cx.listener(|this, _, _, cx| this.finish_drawing(cx))),
+                            )
+                            .child(
+                                Button::new("ed-draw-undo")
+                                    .label("Undo point")
+                                    .xsmall()
+                                    .ghost()
+                                    .disabled(n == 0)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(d) = &mut this.drawing {
+                                            d.points.pop();
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(Button::new("ed-draw-cancel").label("Cancel").xsmall().ghost().on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.drawing = None;
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
             );
         }
         for (n, m) in c.masks.iter().enumerate() {
@@ -400,6 +420,58 @@ impl EditSession {
         for m in c.masks_at(self.playhead) {
             let (x, y) = to(m.x - m.w / 2.0, m.y - m.h / 2.0);
             let (w, h) = (m.w * at.size.0 * k, m.h * at.size.1 * k);
+            // a drawn mask: its shape as the picture has it (smooth through its points, as
+            // the renderer draws it), each point a dot; the others: their box
+            if let MaskShape::Path { points } = &m.shape {
+                let pts: Vec<(f32, f32)> = points.iter().map(|p| (x + p.0 * w, y + p.1 * h)).collect();
+                out.push(
+                    canvas(
+                        |_, _, _| {},
+                        move |b, _, window, _| {
+                            let at = |p: (f32, f32)| point(b.origin.x + px(p.0), b.origin.y + px(p.1));
+                            let n = pts.len();
+                            if n >= 3 {
+                                // Catmull-Rom between each pair of points, as cubic curves
+                                let mut path = gpui_kit::PathBuilder::stroke(px(1.));
+                                path.move_to(at(pts[0]));
+                                for i in 0..n {
+                                    let (p0, p1, p2, p3) =
+                                        (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n], pts[(i + 2) % n]);
+                                    let c1 = (p1.0 + (p2.0 - p0.0) / 6.0, p1.1 + (p2.1 - p0.1) / 6.0);
+                                    let c2 = (p2.0 - (p3.0 - p1.0) / 6.0, p2.1 - (p3.1 - p1.1) / 6.0);
+                                    for k in 1..=16 {
+                                        let t = k as f32 / 16.0;
+                                        let u = 1.0 - t;
+                                        let bez = |a: f32, b: f32, c: f32, d: f32| {
+                                            u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+                                        };
+                                        path.line_to(at((bez(p1.0, c1.0, c2.0, p2.0), bez(p1.1, c1.1, c2.1, p2.1))));
+                                    }
+                                }
+                                if let Ok(p) = path.build() {
+                                    window.paint_path(p, rgb(0xFACC15));
+                                }
+                            }
+                            for p in &pts {
+                                let c = at(*p);
+                                window.paint_quad(
+                                    fill(
+                                        Bounds::new(point(c.x - px(2.5), c.y - px(2.5)), size(px(5.), px(5.))),
+                                        rgb(0xFACC15),
+                                    )
+                                    .corner_radii(px(2.5)),
+                                );
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .into_any_element(),
+                );
+                continue;
+            }
             out.push(
                 div()
                     .absolute()
@@ -470,11 +542,14 @@ impl EditSession {
 
     fn set_ease(&mut self, clip: Id, props: &[String], e: Ease, cx: &mut Context<Self>) {
         let at = self.playhead;
+        let targets = props.first().map(|p| self.keyed_clips(clip, p)).unwrap_or_else(|| vec![clip]);
         self.change(
             |s| {
-                if let Some(c) = s.clip_mut(clip) {
-                    for p in props {
-                        c.set_ease(p, at, e);
+                for id in &targets {
+                    if let Some(c) = s.clip_mut(*id) {
+                        for p in props {
+                            c.set_ease(p, at, e);
+                        }
                     }
                 }
             },
@@ -515,6 +590,20 @@ impl EditSession {
             move |b, _, window, _| {
                 let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
                 let at = |x: f32, y: f32| point(b.origin.x + px(x * w), b.origin.y + px(h - y * h * 0.8 - h * 0.1));
+                // the handles: a line from each end to its point, the point a dot
+                for ((ax, ay), (hx, hy)) in [((0.0, 0.0), (x1, y1)), ((1.0, 1.0), (x2, y2))] {
+                    let mut line = gpui_kit::PathBuilder::stroke(px(1.));
+                    line.move_to(at(ax, ay));
+                    line.line_to(at(hx, hy));
+                    if let Ok(p) = line.build() {
+                        window.paint_path(p, rgba(0xFFFFFF60));
+                    }
+                    let c = at(hx, hy);
+                    window.paint_quad(
+                        fill(Bounds::new(point(c.x - px(3.5), c.y - px(3.5)), size(px(7.), px(7.))), rgb(0xFFFFFF))
+                            .corner_radii(px(3.5)),
+                    );
+                }
                 let mut path = gpui_kit::PathBuilder::stroke(px(2.));
                 path.move_to(at(0.0, 0.0));
                 for i in 1..=40 {
@@ -537,14 +626,33 @@ impl EditSession {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(tok::border())
-                .child(div().flex().items_center().child(div().flex_1().child(label("CURVE"))).child(
-                    ui::icon_button("ed-curve-close", "x", tok::text_secondary()).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.curve_of = None;
-                            cx.notify();
-                        },
-                    )),
-                ))
+                // which key it shapes: the property's name and where the key is
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("Curve · {}", prop_name(&props))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_family(crate::ui::MONO)
+                                .text_color(tok::text_tertiary())
+                                .child(super::short(c.start_ms + rel)),
+                        )
+                        .child(ui::icon_button("ed-curve-close", "x", tok::text_secondary()).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.curve_of = None;
+                                cx.notify();
+                            },
+                        ))),
+                )
                 .child(div().rounded(px(6.)).bg(tok::bg_app()).child(curve))
                 .child(div().flex().gap_1().child(field(0, "X1", x1, |h, v| h.0 = v, cx)).child(field(
                     1,
@@ -563,4 +671,26 @@ impl EditSession {
                 .into_any_element(),
         )
     }
+}
+
+/// What a curve's properties are called ("Speed", "Scale", "Position", "the mask").
+fn prop_name(props: &[String]) -> String {
+    let first = props.first().map(String::as_str).unwrap_or_default();
+    let name = match first {
+        "x" | "y" if props.len() > 1 => "Position",
+        "x" => "Across",
+        "y" => "Down",
+        "scale" => "Scale",
+        "rotation" => "Rotation",
+        "opacity" => "Opacity",
+        "volume" => "Volume",
+        "speed" => "Speed",
+        p if p.starts_with("mask.") => "The mask",
+        p if p.starts_with("key.") => "The key",
+        p if p.starts_with("crop.") => "Crop",
+        p if p.starts_with("fx.") => "The effect",
+        _ if props.len() > 1 => "The section",
+        p => p,
+    };
+    name.to_string()
 }

@@ -95,15 +95,15 @@ impl EditSession {
         if self.cleaning {
             return;
         }
-        let Some((media, seq)) = self.owned() else { return };
-        if lightair_render::sound::sounds_to_make(SeqRef::new(&media, &seq)).is_empty() {
+        let Some(o) = self.owned() else { return };
+        if lightair_render::sound::sounds_to_make(o.view()).is_empty() {
             return;
         }
         self.cleaning = true;
         self.note = Some("Cleaning up the voice…".into());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let r = lightair_render::sound::prepare(SeqRef::new(&media, &seq)).map_err(|e| e.to_string());
+            let r = lightair_render::sound::prepare(o.view()).map_err(|e| e.to_string());
             let _ = tx.send(Done::Cleaned(r));
         });
         cx.notify();

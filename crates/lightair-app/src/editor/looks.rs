@@ -278,7 +278,7 @@ impl EditSession {
 
     /// Listens to the project's sound (on a thread) and makes its captions.
     pub(super) fn make_captions(&mut self, cx: &mut Context<Self>) {
-        let Some((media, seq)) = self.owned() else { return };
+        let Some(o) = self.owned() else { return };
         if self.captioning {
             return;
         }
@@ -290,7 +290,7 @@ impl EditSession {
                 let dir = std::env::temp_dir().join(format!("lightair-captions-{}", std::process::id()));
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let wav = dir.join("sound.wav");
-                let heard = lightair_render::seqrender::sound_to(SeqRef::new(&media, &seq), &wav).map_err(|e| e.to_string());
+                let heard = lightair_render::seqrender::sound_to(o.view(), &wav).map_err(|e| e.to_string());
                 let words = match heard {
                     Ok(true) => lightair_render::speech::transcribe(std::slice::from_ref(&wav), &model()).map_err(|e| e.to_string()),
                     Ok(false) => Err("the project has no sound to listen to".to_string()),

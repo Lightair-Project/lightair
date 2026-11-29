@@ -27,7 +27,10 @@ pub type CanvasOut = Rc<dyn Fn(&mut Window, &mut App)>;
 fn clip_name(s: &SeqRef, c: &Clip) -> String {
     match &c.content {
         Some(content) => looks::content_name(content),
-        None => s.media(c.media).map_or_else(|| "a clip".to_string(), |m| m.name.clone()),
+        None => match c.compound.and_then(|id| s.compound(id)) {
+            Some(inner) => inner.name.clone(),
+            None => s.media(c.media).map_or_else(|| "a clip".to_string(), |m| m.name.clone()),
+        },
     }
 }
 

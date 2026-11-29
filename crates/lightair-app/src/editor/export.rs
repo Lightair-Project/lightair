@@ -17,7 +17,6 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_render::exporter::{AudioCodec, Container, ExportSettings, Rate, VideoCodec, PRESETS};
 use lightair_render::seqrender::SequenceRenderer;
-use lightair_render::sequence::SeqRef;
 use lightair_store::recordings::{File as ItemFile, Index, Item, Kind};
 
 use super::looks::{hint, label, line};
@@ -402,7 +401,7 @@ impl EditSession {
                         let k = w as f64 / shown.0.max(1) as f64;
                         ((c.sequence.size.0 as f64 * k).round() as u32, (c.sequence.size.1 as f64 * k).round() as u32)
                     });
-                    (format!("{typed} · {}", c.name), (p.media.clone(), c.sequence.clone()), st, c.sequence.export_range())
+                    (format!("{typed} · {}", c.name), Owned { media: p.media.clone(), seq: c.sequence.clone(), compounds: p.compounds.clone() }, st, c.sequence.export_range())
                 })
                 .collect()
         } else {
@@ -434,9 +433,9 @@ impl EditSession {
         std::thread::spawn(move || {
             let n = jobs.len() as f32;
             let mut last = Err("nothing to export".to_string());
-            for (i, (out, title, (media, seq), settings, range)) in jobs.into_iter().enumerate() {
+            for (i, (out, title, owned, settings, range)) in jobs.into_iter().enumerate() {
                 let result = (|| {
-                    let mut r = SequenceRenderer::new(SeqRef::new(&media, &seq)).map_err(|e| e.to_string())?;
+                    let mut r = SequenceRenderer::new(owned.view()).map_err(|e| e.to_string())?;
                     let progress = tx.clone();
                     let written = r
                         .export_with(&out, &settings, range, |f| {

@@ -270,10 +270,11 @@ impl EditSession {
                 self.with_canvas(p, cx)?;
                 let clip = self.clip_named(need(p, "clip")?)?;
                 let mut speed_ok = true;
+                let group = self.keyed_clips(clip, "speed");
                 self.change(
                     |s| {
                         if let Some(sp) = num(p, "speed") {
-                            speed_ok = s.set_speed(clip, sp.clamp(0.1, 16.0));
+                            speed_ok = Self::one_speed(s, &group, sp.clamp(0.1, 16.0));
                         }
                         let Some(c) = s.clip_mut(clip) else { return };
                         if let Some(v) = num(p, "volume") {
@@ -352,6 +353,64 @@ impl EditSession {
                     }
                     other => Err(Refusal::Invalid(format!("no action {other} (make, open, close, break)"))),
                 }
+            }
+            "editor.clip.key" => {
+                // a key for a property at a moment (its value there, how it moves on); `remove`
+                // takes the key there away
+                self.with_canvas(p, cx)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                let prop = need(p, "property")?.to_string();
+                let at = ms(p, "at_ms").unwrap_or(self.playhead);
+                let inside = self.seq().and_then(|s| s.clip(clip)).is_some_and(|c| c.start_ms <= at && at < c.end_ms());
+                if !inside {
+                    return Err(Refusal::Invalid("`at_ms` isn't over the clip".into()));
+                }
+                let value = num(p, "value");
+                let remove = p.get("remove").and_then(Value::as_bool).unwrap_or(false);
+                let ease = match text(p, "ease") {
+                    None => None,
+                    Some(e) => Some(
+                        lightair_render::keys::Ease::ALL
+                            .iter()
+                            .find(|(n, _)| [" ", "_", "-"].iter().any(|sep| n.replace(' ', sep).eq_ignore_ascii_case(e)))
+                            .map(|(_, e)| *e)
+                            .or_else(|| {
+                                let h: Vec<f32> = p.get("curve")?.as_array()?.iter().filter_map(|v| v.as_f64().map(|v| v as f32)).collect();
+                                (e == "curve" && h.len() == 4).then(|| lightair_render::keys::Ease::Bezier { x1: h[0], y1: h[1], x2: h[2], y2: h[3] })
+                            })
+                            .ok_or_else(|| Refusal::Invalid(format!("no ease {e} (smooth, linear, hold, ease in, ease out, ease in and out, or curve with `curve`: [x1, y1, x2, y2])")))?,
+                    ),
+                };
+                let targets = self.keyed_clips(clip, &prop);
+                self.change(
+                    |s| {
+                        for id in &targets {
+                            if let Some(c) = s.clip_mut(*id) {
+                                key_one(c, &prop, at, remove, value, ease);
+                            }
+                        }
+                    },
+                    cx,
+                );
+                Ok(self.clip_answer(clip))
+            }
+            "editor.captions.add" => {
+                // caption lines given (each [start_ms, end_ms, "words"]), on the captions track
+                self.with_canvas(p, cx)?;
+                let lines: Vec<(u64, u64, String)> = p
+                    .get("lines")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| Refusal::Invalid("`lines` is needed: [[start_ms, end_ms, \"words\"], …]".into()))?
+                    .iter()
+                    .filter_map(|l| {
+                        let l = l.as_array()?;
+                        Some((l.first()?.as_u64()?, l.get(1)?.as_u64()?, l.get(2)?.as_str()?.to_string()))
+                    })
+                    .filter(|(a, b, _)| b > a)
+                    .collect();
+                let n = lines.len();
+                self.take_captions(Ok(lines), cx);
+                Ok(json!({"captions": n}))
             }
             "editor.text.add" => {
                 self.with_canvas(p, cx)?;
@@ -686,6 +745,17 @@ impl EditSession {
                 }
             };
         }
+        if let Some(sub) = text(p, "subtitles") {
+            use lightair_render::subtitles::{SubtitleFile, SubtitleOut};
+            panel.settings.subtitles = match sub {
+                "none" => SubtitleOut::default(),
+                "embed" => SubtitleOut { embed: true, file: None },
+                "srt" => SubtitleOut { embed: false, file: Some(SubtitleFile::Srt) },
+                "vtt" => SubtitleOut { embed: false, file: Some(SubtitleFile::Vtt) },
+                "embed+srt" => SubtitleOut { embed: true, file: Some(SubtitleFile::Srt) },
+                _ => return Err(Refusal::Invalid("`subtitles` is none, embed, srt, vtt or embed+srt".into())),
+            };
+        }
         if let Some(folder) = text(p, "folder") {
             panel.folder = std::path::PathBuf::from(folder);
         }
@@ -731,6 +801,36 @@ fn no_project() -> Refusal {
 fn name_of(view: &lightair_render::sequence::SeqRef, c: &Clip) -> String {
     match &c.content {
         Some(content) => super::looks::content_name(content),
-        None => view.media(c.media).map_or_else(|| "a clip".into(), |m| m.name.clone()),
+        None => match c.compound.and_then(|id| view.compound(id)) {
+            Some(inner) => inner.name.clone(),
+            None => view.media(c.media).map_or_else(|| "a clip".into(), |m| m.name.clone()),
+        },
+    }
+}
+
+/// A key on one clip: taken away (`remove`), or made there with its value and ease.
+fn key_one(
+    c: &mut Clip,
+    prop: &str,
+    at: u64,
+    remove: bool,
+    value: Option<f32>,
+    ease: Option<lightair_render::keys::Ease>,
+) {
+    let there = super::kit::has_key(c, prop, at);
+    if remove {
+        if there {
+            super::kit::toggle_prop(c, prop, at);
+        }
+        return;
+    }
+    if !there {
+        super::kit::toggle_prop(c, prop, at);
+    }
+    if let Some(v) = value {
+        super::kit::set_prop(c, prop, at, v);
+    }
+    if let Some(e) = ease {
+        c.set_ease(prop, at, e);
     }
 }

@@ -442,7 +442,19 @@ pub struct EditSession {
 }
 
 /// A canvas's sequence with the project's media, owned (for the threads that read it).
-type Owned = (Vec<Media>, Sequence);
+#[derive(Clone)]
+struct Owned {
+    media: Vec<Media>,
+    seq: Sequence,
+    /// The project's compound clips' sequences (what its compound clips play).
+    compounds: Vec<Canvas>,
+}
+
+impl Owned {
+    fn view(&self) -> SeqRef<'_> {
+        SeqRef::new(&self.media, &self.seq).with_compounds(&self.compounds)
+    }
+}
 
 /// The project as it was at one undo step: its media and every canvas (and which canvas the
 /// change was on, shown again when it's undone).
@@ -472,14 +484,14 @@ struct Pending {
 /// The renderer brought up to the sequence's last change and the player's size.
 fn catch_up(r: &mut SequenceRenderer, pending: &Mutex<Pending>) {
     let mut p = pending.lock().unwrap();
-    if let Some((mut media, mut seq)) = p.seq.take() {
+    if let Some(mut o) = p.seq.take() {
         if p.zooms_hidden {
-            seq.zooms.clear();
-            for m in &mut media {
+            o.seq.zooms.clear();
+            for m in &mut o.media {
                 m.zooms = Some(Vec::new());
             }
         }
-        let _ = r.set(SeqRef::new(&media, &seq));
+        let _ = r.set(o.view());
     }
     r.set_proxies(p.proxies);
     r.set_preview(p.preview);
@@ -924,7 +936,7 @@ impl EditSession {
         std::thread::spawn(move || {
             let mut guard = r.lock().unwrap();
             let preview = pending.lock().unwrap().preview;
-            *guard = SequenceRenderer::new_with(SeqRef::new(&seq.0, &seq.1), preview).ok();
+            *guard = SequenceRenderer::new_with(seq.view(), preview).ok();
             let frame = guard.as_mut().map(|r| {
                 // macOS: the player shows what the GPU drew, with no read back
                 r.set_zero_copy(true);
@@ -1051,7 +1063,7 @@ impl EditSession {
     /// The canvas shown, owned (for a thread).
     fn owned(&self) -> Option<Owned> {
         let v = self.view()?;
-        Some((v.media.to_vec(), v.seq.clone()))
+        Some(Owned { media: v.media.to_vec(), seq: v.seq.clone(), compounds: v.compounds.to_vec() })
     }
 
     /// The project as it is now, as an undo step.
@@ -2268,10 +2280,13 @@ impl EditSession {
                         body = body.child(label("SPEED")).child(self.chips(
                             "ed-speed",
                             &[("0.25×", 25), ("0.5×", 50), ("1×", 100), ("1.5×", 150), ("2×", 200), ("4×", 400), ("8×", 800)],
-                            (c.speed * 100.0).round() as i32,
+                            // (ramped: no one speed)
+                            if c.speed_ramped() { -1 } else { (c.speed * 100.0).round() as i32 },
                             move |this, v, cx| {
+                                // one speed for the clip and its linked clips: a ramp they had goes
+                                let group = this.keyed_clips(cid, "speed");
                                 let mut ok = true;
-                                this.change(|s| ok = s.set_speed(cid, v as f32 / 100.0), cx);
+                                this.change(|s| ok = Self::one_speed(s, &group, v as f32 / 100.0), cx);
                                 if !ok {
                                     this.note = Some("Slower would run into the next clip: make room first.".into());
                                     cx.notify();
@@ -2279,6 +2294,9 @@ impl EditSession {
                             },
                             cx,
                         ));
+                        if c.speed_ramped() {
+                            body = body.child(div().pt_1().text_size(px(11.)).text_color(tok::text_tertiary()).child("Ramped: its keys set the speed. A speed above replaces the ramp."));
+                        }
                         // a ramp: speed keyed over the clip (◇ at two moments, then shape the curve)
                         body = body.child(label("RAMP")).child(self.keyed(&c, "speed", "Speed", std::rc::Rc::new(|v| format!("{v:.2}×")), 0.1, (0.1, 16.0), cx));
                     }
@@ -2480,7 +2498,11 @@ impl EditSession {
                         Some(track) => format!("{} · {track}", m.name),
                         None => m.name.clone(),
                     },
-                    (None, None) => "Missing".into(),
+                    // a compound clip: its compound's name
+                    (None, None) => match c.compound.and_then(|id| self.project.as_ref()?.compound(id)) {
+                        Some(inner) => inner.name.clone(),
+                        None => "Missing".into(),
+                    },
                 };
                 let pps_ = pps;
                 // every property's keys (not the volume's, drawn apart)

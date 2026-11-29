@@ -14,7 +14,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::Id;
 use lightair_render::loudness::LoudnessTarget;
-use lightair_render::sequence::{ClipEffect, MediaKind, SeqRef, TrackKind};
+use lightair_render::sequence::{ClipEffect, MediaKind, TrackKind};
 
 use super::{Done, EditSession, Owned, docked::track_name};
 use crate::ui::{self, tok};
@@ -85,11 +85,11 @@ impl EditSession {
     /// A level-only mix beside the player's sound, while it plays: the strips' and the tracks'
     /// meters (sent as `Done::Levels`, every 50 ms, for where the sound is).
     pub(super) fn meter_while_playing(&self, from: u64, stop: Arc<AtomicBool>, clock: super::speaker::Clock) {
-        let Some((media, seq)): Option<Owned> = self.owned() else { return };
+        let Some(o): Option<Owned> = self.owned() else { return };
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let rate = 48_000;
-            let Ok(Some(mix)) = lightair_render::mix::Mix::new(SeqRef::new(&media, &seq), rate) else { return };
+            let Ok(Some(mix)) = lightair_render::mix::Mix::new(o.view(), rate) else { return };
             let frames = (rate / 20) as usize;
             while !stop.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -114,7 +114,7 @@ impl EditSession {
         if self.measuring || self.measured.as_ref().is_some_and(|m| m.revision == self.revision) {
             return;
         }
-        let Some((media, seq)) = self.owned() else { return };
+        let Some(o) = self.owned() else { return };
         self.measuring = true;
         let (rev, tx) = (self.revision, self.tx.clone());
         cx.spawn(async move |this, cx| {
@@ -126,8 +126,8 @@ impl EditSession {
                 return;
             }
             std::thread::spawn(move || {
-                let end = seq.duration_ms();
-                let l = lightair_render::sound::loudness(SeqRef::new(&media, &seq), (0, end)).ok().flatten();
+                let end = o.seq.duration_ms();
+                let l = lightair_render::sound::loudness(o.view(), (0, end)).ok().flatten();
                 let _ = tx.send(Done::Measured(rev, l));
             });
         })
