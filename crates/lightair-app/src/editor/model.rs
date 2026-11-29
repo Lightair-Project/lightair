@@ -1,0 +1,272 @@
+//! The Editor's model, apart from the window: the open project, the canvas shown, what's
+//! picked, the playhead, undo and redo, and the edits the Remote API makes. It holds no GPUI
+//! context and no Studio, so it can be made and driven on its own (tests, scripts); the
+//! `EditSession` wraps it (it derefs to it) and adds the window's side: the renderer, the
+//! player, panels and background work, which it brings up to date after each change.
+
+use std::path::PathBuf;
+
+use lightair_model::Id;
+use lightair_render::sequence::{Media, Project, SeqMut, SeqRef, Sequence};
+
+use super::{Owned, Version};
+
+/// The model of an Editor session.
+pub struct Model {
+    pub(super) workspace: Option<PathBuf>,
+    pub(super) project: Option<Project>,
+    pub(super) undo: Vec<Version>,
+    pub(super) redo: Vec<Version>,
+    /// The canvas shown (its tab), or a compound clip's sequence being edited.
+    pub(super) canvas: Id,
+    /// Inside a compound clip: the canvases (and compounds) it was opened from, outermost first.
+    pub(super) compound_trail: Vec<Id>,
+    /// The clips picked; `selected`, the one the inspector shows.
+    pub(super) picked: Vec<Id>,
+    pub(super) selected: Option<Id>,
+    pub(super) playhead: u64,
+    /// Linked clips (a video and its sound) go along with each other.
+    pub(super) linkage: bool,
+    /// The project before a field's drag began (the drag is one undo step, ending with it).
+    pub(super) field_before: Option<Version>,
+    /// Counts the project's changes.
+    pub(super) revision: u64,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Model {
+            workspace: None,
+            project: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            canvas: Id::nil(),
+            compound_trail: Vec::new(),
+            picked: Vec::new(),
+            selected: None,
+            playhead: 0,
+            linkage: true,
+            field_before: None,
+            revision: 0,
+        }
+    }
+}
+
+impl Model {
+    /// A model with `project` open (its first canvas shown), saved into `workspace` if given.
+    #[allow(dead_code)] // (for tests and scripts that drive a model of their own)
+    pub fn with_project(workspace: Option<PathBuf>, project: Project) -> Model {
+        let canvas = project.canvases[0].id;
+        Model { workspace, canvas, project: Some(project), ..Model::default() }
+    }
+
+    /// The canvas shown: its sequence.
+    pub(super) fn seq(&self) -> Option<&Sequence> {
+        // a canvas, or a compound clip being edited
+        let p = self.project.as_ref()?;
+        p.canvas(self.canvas).or_else(|| p.compound(self.canvas)).map(|c| &c.sequence)
+    }
+
+    /// The canvas shown, with the project's media.
+    pub(super) fn view(&self) -> Option<SeqRef<'_>> {
+        self.project.as_ref()?.seq(self.canvas)
+    }
+
+    /// The canvas shown, to change in place (no undo step: `apply` makes one).
+    pub(super) fn seq_mut(&mut self) -> Option<SeqMut<'_>> {
+        self.project.as_mut()?.seq_mut(self.canvas)
+    }
+
+    /// The canvas shown, its sequence alone, to change in place (no undo step).
+    pub(super) fn sequence_mut(&mut self) -> Option<&mut Sequence> {
+        let canvas = self.canvas;
+        let p = self.project.as_mut()?;
+        if p.canvas(canvas).is_some() {
+            return p.canvas_mut(canvas).map(|c| &mut c.sequence);
+        }
+        p.compounds.iter_mut().find(|c| c.id == canvas).map(|c| &mut c.sequence)
+    }
+
+    /// The canvas shown's name (or the compound clip's being edited).
+    pub(super) fn canvas_label(&self) -> Option<String> {
+        let p = self.project.as_ref()?;
+        p.canvas(self.canvas).or_else(|| p.compound(self.canvas)).map(|c| c.name.clone())
+    }
+
+    /// A medium of the project.
+    pub(super) fn medium(&self, id: Id) -> Option<&Media> {
+        self.project.as_ref()?.media(id)
+    }
+
+    /// The canvas shown, owned (for a thread).
+    pub(super) fn owned(&self) -> Option<Owned> {
+        let v = self.view()?;
+        Some(Owned {
+            media: v.media.to_vec(),
+            seq: v.seq.clone(),
+            compounds: v.compounds.to_vec(),
+            multicams: v.multicams.to_vec(),
+        })
+    }
+
+    /// Whether the open project is read-only (a newer Lightair made it).
+    pub(super) fn read_only(&self) -> bool {
+        self.project.as_ref().is_some_and(|p| p.is_newer())
+    }
+
+    /// The project as it is now, as an undo step.
+    pub(super) fn version(&self) -> Option<Version> {
+        let p = self.project.as_ref()?;
+        Some(Version {
+            media: p.media.clone(),
+            proxies: p.proxies,
+            canvases: p.canvases.clone(),
+            compounds: p.compounds.clone(),
+            multicams: p.multicams.clone(),
+            canvas: self.canvas,
+        })
+    }
+
+    /// Puts the project back as `v` had it, showing the canvas the change was on.
+    pub(super) fn restore(&mut self, v: Version) {
+        let Some(p) = &mut self.project else { return };
+        p.media = v.media;
+        p.proxies = v.proxies;
+        p.canvases = v.canvases;
+        p.compounds = v.compounds;
+        p.multicams = v.multicams;
+        self.canvas =
+            if p.canvas(v.canvas).is_some() || p.compound(v.canvas).is_some() { v.canvas } else { p.canvases[0].id };
+    }
+
+    /// The clips a key for `prop` on `clip` goes on: the clip, and for its speed (with linkage
+    /// on) the clips linked with it, so a picture and its sound keep in step.
+    pub(super) fn keyed_clips(&self, clip: Id, prop: &str) -> Vec<Id> {
+        if prop != "speed" || !self.linkage {
+            return vec![clip];
+        }
+        let mut all = self.seq().map(|s| s.linked(clip)).unwrap_or_default();
+        if !all.contains(&clip) {
+            all.push(clip);
+        }
+        all
+    }
+
+    /// A change to the canvas shown, an undo step unless a field's drag holds it (the drag's
+    /// end makes the step). False when nothing changed (or the project is read-only).
+    pub(super) fn apply(&mut self, f: impl FnOnce(&mut SeqMut)) -> bool {
+        if self.read_only() {
+            return false;
+        }
+        let Some(before) = self.version() else { return false };
+        let Some(mut s) = self.seq_mut() else { return false };
+        f(&mut s);
+        self.step(before)
+    }
+
+    /// A change to the project as a whole (its media, its canvases), as `apply`.
+    pub(super) fn apply_project(&mut self, f: impl FnOnce(&mut Project)) -> bool {
+        if self.read_only() {
+            return false;
+        }
+        let Some(before) = self.version() else { return false };
+        let Some(p) = &mut self.project else { return false };
+        f(p);
+        if p.canvas(self.canvas).is_none() && p.compound(self.canvas).is_none() {
+            self.canvas = p.canvases[0].id;
+            self.compound_trail.clear();
+        }
+        self.step(before)
+    }
+
+    /// The undo step for a change from `before`, if something changed.
+    fn step(&mut self, before: Version) -> bool {
+        if self.version().as_ref() == Some(&before) {
+            return false;
+        }
+        if self.field_before.is_none() {
+            self.undo.push(before);
+            self.redo.clear();
+        }
+        true
+    }
+
+    /// Undo (`back`) or redo one step: the project as it was, on the canvas the step was on.
+    /// The step's name ("Split “Intro”"), or none when there was nothing to undo.
+    pub(super) fn step_back(&mut self, back: bool) -> Option<String> {
+        let now = self.version()?;
+        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        let v = from.pop()?;
+        let name = if back { super::docked::change_name(&v, &now) } else { super::docked::change_name(&now, &v) };
+        // (now, as it was, but on the canvas the step is about: that's where redo goes back to)
+        to.push(Version { canvas: v.canvas, ..now });
+        self.restore(v);
+        Some(name)
+    }
+
+    /// A change made: a take's zooms put on the zoom track, the project saved, counted.
+    pub(super) fn commit(&mut self) {
+        let canvas = self.canvas;
+        if let Some(p) = self.project.as_mut() {
+            if let Some(mut s) = p.seq_mut(canvas) {
+                s.absorb_take_zooms();
+            }
+            if let Some(ws) = &self.workspace {
+                let _ = p.save(ws);
+            }
+        }
+        self.revision += 1;
+    }
+
+    /// The clips picked, the inspector's one among them.
+    pub(super) fn picked_clips(&self) -> Vec<Id> {
+        let mut v = self.picked.clone();
+        if let Some(s) = self.selected
+            && !v.contains(&s)
+        {
+            v.push(s);
+        }
+        v
+    }
+
+    /// The Split command: what's picked under the playhead (else everything under it) split
+    /// there, with its linked clips (linkage on); each linked group's right halves linked anew.
+    pub(super) fn split_here(&mut self) {
+        let t = self.playhead;
+        let Some(seq) = self.seq() else { return };
+        let under = |c: &Id| seq.clip(*c).is_some_and(|c| c.start_ms < t && t < c.end_ms());
+        // what's picked under the playhead (else everything under it), linked clips along
+        let mut targets: Vec<Id> = self.picked_clips().into_iter().filter(under).collect();
+        if targets.is_empty() {
+            targets = seq
+                .tracks
+                .iter()
+                .filter(|tr| !tr.locked)
+                .flat_map(|tr| tr.clips.iter())
+                .filter(|c| c.start_ms < t && t < c.end_ms())
+                .map(|c| c.id)
+                .collect();
+        } else if self.linkage {
+            let linked: Vec<Id> = targets.iter().flat_map(|c| seq.linked(*c)).filter(under).collect();
+            for c in linked {
+                if !targets.contains(&c) {
+                    targets.push(c);
+                }
+            }
+        }
+        // each linked group split together: its right halves linked anew
+        let mut groups: Vec<(Option<Id>, Vec<Id>)> = Vec::new();
+        for c in targets {
+            let link = seq.clip(c).and_then(|c| c.link);
+            match groups.iter_mut().find(|(l, _)| l.is_some() && *l == link) {
+                Some((_, g)) => g.push(c),
+                None => groups.push((link, vec![c])),
+            }
+        }
+        self.edit(|s| {
+            for (_, g) in &groups {
+                super::tools::split_together(s, g, t);
+            }
+        });
+    }
+}

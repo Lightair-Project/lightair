@@ -11,11 +11,6 @@ use super::EditSession;
 use crate::ui::{self, tok};
 
 impl EditSession {
-    /// Whether the open project is read-only (a newer Lightair made it).
-    pub(super) fn read_only(&self) -> bool {
-        self.project.as_ref().is_some_and(|p| p.is_newer())
-    }
-
     /// A change was tried on a read-only project: said why, nothing changed.
     pub(super) fn refuse_read_only(&mut self, cx: &mut Context<Self>) {
         self.note = Some(

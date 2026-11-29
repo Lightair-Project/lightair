@@ -14,16 +14,6 @@ pub(super) struct Marquee {
 
 impl EditSession {
     /// What's picked: the clips, the inspector's one last.
-    pub(super) fn picked_clips(&self) -> Vec<Id> {
-        let mut v = self.picked.clone();
-        if let Some(s) = self.selected
-            && !v.contains(&s)
-        {
-            v.push(s);
-        }
-        v
-    }
-
     pub(super) fn is_picked(&self, clip: Id) -> bool {
         self.selected == Some(clip) || self.picked.contains(&clip)
     }

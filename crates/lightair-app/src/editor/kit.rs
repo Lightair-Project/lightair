@@ -49,33 +49,10 @@ impl crate::number_field::Host for EditSession {
 }
 
 impl EditSession {
-    /// The clips a key for `prop` on `clip` goes on: the clip, and for its speed (with linkage
-    /// on) the clips linked with it, so a picture and its sound keep in step.
-    pub(super) fn keyed_clips(&self, clip: Id, prop: &str) -> Vec<Id> {
-        if prop != "speed" || !self.linkage {
-            return vec![clip];
-        }
-        let mut all = self.seq().map(|s| s.linked(clip)).unwrap_or_default();
-        if !all.contains(&clip) {
-            all.push(clip);
-        }
-        all
-    }
-
-    /// One speed for `group` (a clip and the clips linked with it): any ramp they had goes.
-    /// None changes if one of them would run into the clip after it.
+    /// One speed for `group` ([`one_speed`]).
+    #[cfg(test)]
     pub(super) fn one_speed(s: &mut lightair_render::sequence::Sequence, group: &[Id], speed: f32) -> bool {
-        let before = s.clone();
-        for id in group {
-            if let Some(c) = s.clip_mut(*id) {
-                c.anim.remove("speed");
-            }
-        }
-        if group.iter().all(|id| s.set_speed(*id, speed)) {
-            return true;
-        }
-        *s = before;
-        false
+        one_speed(s, group, speed)
     }
 
     /// A labelled number field (Live's: drag it, type it with sums and units, double-click for
@@ -532,4 +509,20 @@ impl EditSession {
             .child(label(title).flex_1())
             .child(self.key_control(c, props.iter().map(|p| p.to_string()).collect(), cx))
     }
+}
+
+/// One speed for `group` (a clip and the clips linked with it): any ramp they had goes.
+/// None changes if one of them would run into the clip after it.
+pub(super) fn one_speed(s: &mut lightair_render::sequence::Sequence, group: &[Id], speed: f32) -> bool {
+    let before = s.clone();
+    for id in group {
+        if let Some(c) = s.clip_mut(*id) {
+            c.anim.remove("speed");
+        }
+    }
+    if group.iter().all(|id| s.set_speed(*id, speed)) {
+        return true;
+    }
+    *s = before;
+    false
 }

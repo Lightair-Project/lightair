@@ -76,6 +76,31 @@ pub(super) struct ModesFile {
     pub displays: BTreeMap<String, DisplayModes>,
 }
 
+impl ModesFile {
+    /// Keeps `arrangement` as the last one used for `place` on the displays `key` names.
+    pub(super) fn keep_last(
+        &mut self,
+        key: String,
+        place: super::dock_windows::DockPlace,
+        arrangement: super::dock_windows::Arrangement,
+    ) {
+        let setup = self.displays.entry(key).or_default();
+        match place {
+            super::dock_windows::DockPlace::Live => setup.last = Some(arrangement),
+            super::dock_windows::DockPlace::Editor => setup.editor.last = Some(arrangement),
+        }
+    }
+
+    /// The arrangement last used for `place` on the displays `key` names.
+    pub(super) fn last(&self, key: &str, place: super::dock_windows::DockPlace) -> Option<super::dock_windows::Arrangement> {
+        let setup = self.displays.get(key)?;
+        match place {
+            super::dock_windows::DockPlace::Live => setup.last.clone(),
+            super::dock_windows::DockPlace::Editor => setup.editor.last.clone(),
+        }
+    }
+}
+
 pub(super) fn path() -> PathBuf {
     crate::prefs::path().with_file_name("modes.json")
 }
@@ -200,23 +225,14 @@ impl StudioWindow {
     /// Saves where every panel is now, for the next launch on these displays.
     pub(super) fn save_arrangement(&self, cx: &mut App) {
         let Some(arrangement) = self.arrangement(cx) else { return };
-        let key = self.display_key_now(cx);
         let mut file = load_from(&path());
-        let setup = file.displays.entry(key).or_default();
-        match self.dock_place() {
-            super::dock_windows::DockPlace::Live => setup.last = Some(arrangement),
-            super::dock_windows::DockPlace::Editor => setup.editor.last = Some(arrangement),
-        }
+        file.keep_last(self.display_key_now(cx), self.dock_place(), arrangement);
         let _ = save_to(&path(), &file);
     }
 
     /// The arrangement last used on these displays, if one was saved, for the place on screen.
     pub(super) fn last_arrangement(&self, cx: &App) -> Option<super::dock_windows::Arrangement> {
-        let setup = load_from(&path()).displays.get(&self.display_key_now(cx)).cloned()?;
-        match self.dock_place() {
-            super::dock_windows::DockPlace::Live => setup.last,
-            super::dock_windows::DockPlace::Editor => setup.editor.last,
-        }
+        load_from(&path()).last(&self.display_key_now(cx), self.dock_place())
     }
 
     /// Saves the panels as they are now as a mode of their own.

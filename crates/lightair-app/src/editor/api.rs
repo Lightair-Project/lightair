@@ -13,6 +13,7 @@ use lightair_render::sequence::{Clip, Content, MediaKind, Project, Refit, TrackK
 use lightair_store::recordings::Index;
 use serde_json::{Value, json};
 
+use super::model::Model;
 use super::{EditSession, MediaSource, Put, commands::Cmd, short};
 use gpui_kit::*;
 
@@ -106,12 +107,26 @@ impl EditSession {
                 "“{name}” was made by a newer Lightair and is read-only here: editor.projects.save_copy makes an editable copy"
             )));
         }
+        // what only reads or changes the project, the model answers; the window catches up
+        if MODEL_METHODS.contains(&method) {
+            self.with_canvas(p, cx)?;
+            let (revision, playhead) = (self.revision, self.playhead);
+            let answer =
+                self.model.answer(method, p).unwrap_or_else(|| Err(Refusal::NotFound(format!("no method {method}"))));
+            if self.revision != revision {
+                self.refresh(cx);
+            }
+            if self.playhead != playhead {
+                self.seek(self.playhead, cx);
+            }
+            cx.notify();
+            return answer;
+        }
         match method {
             "editor.projects.save_copy" => {
                 let name = self.save_as_copy(cx).map_err(Refusal::State)?;
                 Ok(json!({"id": self.project.as_ref().map(|p| p.id), "name": name}))
             }
-            "editor.projects.list" => self.api_projects(),
             "editor.projects.new" => {
                 let name = text(p, "name").unwrap_or("Untitled").to_string();
                 match self.new_project(&name, cx) {
@@ -158,7 +173,6 @@ impl EditSession {
                 self.delete_project(cx);
                 Ok(json!({}))
             }
-            "editor.canvases.list" => self.api_canvases(),
             "editor.canvases.add" => self.api_canvas_add(p, cx),
             "editor.canvases.select" => {
                 let id = self.canvas_named(need(p, "canvas")?)?;
@@ -185,209 +199,13 @@ impl EditSession {
                 );
                 Ok(json!({}))
             }
-            "editor.timeline.get" => {
-                self.with_canvas(p, cx)?;
-                self.api_timeline()
-            }
-            "editor.media.list" => self.api_media(),
             "editor.media.add" => self.api_media_add(p, cx),
-            "editor.media.set" => {
-                let id = self.media_named(need(p, "media")?)?;
-                let bin = p.get("bin").map(|b| b.as_str().map(str::to_string).filter(|b| !b.trim().is_empty()));
-                let tags: Option<Vec<String>> = p
-                    .get("tags")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
-                let name = text(p, "name").map(str::to_string);
-                self.change_project(
-                    |pr| {
-                        if let Some(m) = pr.media.iter_mut().find(|m| m.id == id) {
-                            if let Some(b) = bin {
-                                m.bin = b;
-                            }
-                            if let Some(t) = tags {
-                                m.tags = t;
-                            }
-                            if let Some(n) = name {
-                                m.name = n;
-                            }
-                        }
-                    },
-                    cx,
-                );
-                Ok(json!({}))
-            }
             "editor.clip.add" => {
                 self.with_canvas(p, cx)?;
                 let media = self.media_named(need(p, "media")?)?;
                 let before = self.clip_ids();
                 self.add(MediaSource::Media(media), ms(p, "at_ms"), track_of(p), cx);
                 Ok(json!({"clips": self.clip_ids().into_iter().filter(|c| !before.contains(c)).collect::<Vec<_>>()}))
-            }
-            "editor.clip.move" => {
-                self.with_canvas(p, cx)?;
-                let clip = self.clip_named(need(p, "clip")?)?;
-                let at = ms(p, "at_ms").ok_or_else(|| Refusal::Invalid("`at_ms` is needed".into()))?;
-                let mut moved = false;
-                let to = track_of(p);
-                self.change(
-                    |s| {
-                        let (cur, _) = s.find(clip).unwrap_or((0, 0));
-                        moved = s.move_clip(clip, to.unwrap_or(cur), at);
-                    },
-                    cx,
-                );
-                if moved {
-                    Ok(json!({}))
-                } else {
-                    Err(Refusal::State("it would overlap another clip there (or that track is another kind)".into()))
-                }
-            }
-            "editor.clip.trim" => {
-                self.with_canvas(p, cx)?;
-                let clip = self.clip_named(need(p, "clip")?)?;
-                let (start, end) = (ms(p, "start_ms"), ms(p, "end_ms"));
-                if start.is_none() && end.is_none() {
-                    return Err(Refusal::Invalid("`start_ms` or `end_ms` is needed".into()));
-                }
-                self.change(
-                    |s| {
-                        if let Some(t) = start {
-                            s.trim_start(clip, t);
-                        }
-                        if let Some(t) = end {
-                            s.trim_end(clip, t);
-                        }
-                    },
-                    cx,
-                );
-                Ok(self.clip_answer(clip))
-            }
-            "editor.clip.split" => {
-                self.with_canvas(p, cx)?;
-                let at = ms(p, "at_ms").unwrap_or(self.playhead);
-                match text(p, "clip") {
-                    // the clip, and its linked clips with it (as the Split command does) unless
-                    // `alone`
-                    Some(c) => {
-                        let clip = self.clip_named(c)?;
-                        let alone = p.get("alone").and_then(Value::as_bool).unwrap_or(false);
-                        let crosses = |c: &Clip| c.start_ms < at && at < c.end_ms();
-                        let mut group = vec![clip];
-                        if !alone && let Some(seq) = self.seq() {
-                            group.extend(
-                                seq.linked(clip)
-                                    .into_iter()
-                                    .filter(|l| *l != clip && seq.clip(*l).is_some_and(crosses)),
-                            );
-                        }
-                        let mut halves = Vec::new();
-                        self.change(|s| halves = super::tools::split_together(s, &group, at), cx);
-                        match halves.iter().find(|(c, _)| *c == clip) {
-                            Some((_, r)) => Ok(
-                                json!({"right": r, "split": halves.iter().map(|(c, r)| json!({"clip": c, "right": r})).collect::<Vec<_>>()}),
-                            ),
-                            None => Err(Refusal::State("the clip doesn't cross that moment".into())),
-                        }
-                    }
-                    // everything under that moment, as the Split command does
-                    None => {
-                        self.playhead = at;
-                        self.run(Cmd::Split, cx);
-                        Ok(json!({}))
-                    }
-                }
-            }
-            "editor.clip.delete" => {
-                self.with_canvas(p, cx)?;
-                let clips: Vec<Id> = match p.get("clips").and_then(Value::as_array) {
-                    Some(list) => {
-                        list.iter().filter_map(Value::as_str).map(|c| self.clip_named(c)).collect::<Result<_, _>>()?
-                    }
-                    None => vec![self.clip_named(need(p, "clip")?)?],
-                };
-                self.change(
-                    |s| {
-                        for c in clips {
-                            s.remove(c);
-                        }
-                        s.tidy();
-                    },
-                    cx,
-                );
-                Ok(json!({}))
-            }
-            "editor.clip.set" => {
-                self.with_canvas(p, cx)?;
-                let clip = self.clip_named(need(p, "clip")?)?;
-                let mut speed_ok = true;
-                let group = self.keyed_clips(clip, "speed");
-                self.change(
-                    |s| {
-                        if let Some(sp) = num(p, "speed") {
-                            speed_ok = Self::one_speed(s, &group, sp.clamp(0.1, 16.0));
-                        }
-                        let Some(c) = s.clip_mut(clip) else { return };
-                        if let Some(v) = num(p, "volume") {
-                            c.volume = v.clamp(0.0, 4.0);
-                        }
-                        if let Some(m) = p.get("muted").and_then(Value::as_bool) {
-                            c.muted = m;
-                        }
-                        // turned down under voices (the canvas's ducking)
-                        if let Some(d) = p.get("duck").and_then(Value::as_bool) {
-                            c.duck = d;
-                        }
-                        let t = &mut c.transform;
-                        if let Some(v) = num(p, "x") {
-                            t.x = v;
-                        }
-                        if let Some(v) = num(p, "y") {
-                            t.y = v;
-                        }
-                        if let Some(v) = num(p, "scale") {
-                            t.scale = v.clamp(0.05, 10.0);
-                        }
-                        if let Some(v) = num(p, "rotation") {
-                            t.rotation = v;
-                        }
-                        if let Some(v) = num(p, "opacity") {
-                            t.opacity = v.clamp(0.0, 1.0);
-                        }
-                        if let Some(v) = ms(p, "fade_in_ms") {
-                            c.fade_in_ms = v.min(c.len_ms() / 2);
-                        }
-                        if let Some(v) = ms(p, "fade_out_ms") {
-                            c.fade_out_ms = v.min(c.len_ms() / 2);
-                        }
-                        if let (Some(words), Some(Content::Text(t))) = (text(p, "text"), c.content.as_mut()) {
-                            t.text = words.to_string();
-                        }
-                        // its tilt in 3D: [around the horizontal axis, around the vertical], degrees
-                        if let Some(t) = p.get("tilt").and_then(Value::as_array)
-                            && let (Some(a), Some(b)) =
-                                (t.first().and_then(Value::as_f64), t.get(1).and_then(Value::as_f64))
-                        {
-                            c.tilt = ((a as f32).clamp(-89.0, 89.0), (b as f32).clamp(-89.0, 89.0));
-                        }
-                        // its grade: wheels and curves (null: none)
-                        match p.get("grade") {
-                            Some(Value::Null) => c.grade = None,
-                            Some(g) => {
-                                if let Ok(g) = serde_json::from_value::<lightair_render::grade::Grade>(g.clone()) {
-                                    c.grade = (!g.is_none()).then_some(g);
-                                }
-                            }
-                            None => {}
-                        }
-                    },
-                    cx,
-                );
-                if speed_ok {
-                    Ok(self.clip_answer(clip))
-                } else {
-                    Err(Refusal::State("slower would run into the next clip: make room first".into()))
-                }
             }
             "editor.clip.compound" => {
                 // picked clips (by id) into a compound clip; or one opened, closed, taken apart
@@ -426,46 +244,6 @@ impl EditSession {
                     other => Err(Refusal::Invalid(format!("no action {other} (make, open, close, break)"))),
                 }
             }
-            "editor.clip.key" => {
-                // a key for a property at a moment (its value there, how it moves on); `remove`
-                // takes the key there away
-                self.with_canvas(p, cx)?;
-                let clip = self.clip_named(need(p, "clip")?)?;
-                let prop = need(p, "property")?.to_string();
-                let at = ms(p, "at_ms").unwrap_or(self.playhead);
-                let inside = self.seq().and_then(|s| s.clip(clip)).is_some_and(|c| c.start_ms <= at && at < c.end_ms());
-                if !inside {
-                    return Err(Refusal::Invalid("`at_ms` isn't over the clip".into()));
-                }
-                let value = num(p, "value");
-                let remove = p.get("remove").and_then(Value::as_bool).unwrap_or(false);
-                let ease = match text(p, "ease") {
-                    None => None,
-                    Some(e) => Some(
-                        lightair_render::keys::Ease::ALL
-                            .iter()
-                            .find(|(n, _)| [" ", "_", "-"].iter().any(|sep| n.replace(' ', sep).eq_ignore_ascii_case(e)))
-                            .map(|(_, e)| *e)
-                            .or_else(|| {
-                                let h: Vec<f32> = p.get("curve")?.as_array()?.iter().filter_map(|v| v.as_f64().map(|v| v as f32)).collect();
-                                (e == "curve" && h.len() == 4).then(|| lightair_render::keys::Ease::Bezier { x1: h[0], y1: h[1], x2: h[2], y2: h[3] })
-                            })
-                            .ok_or_else(|| Refusal::Invalid(format!("no ease {e} (smooth, linear, hold, ease in, ease out, ease in and out, or curve with `curve`: [x1, y1, x2, y2])")))?,
-                    ),
-                };
-                let targets = self.keyed_clips(clip, &prop);
-                self.change(
-                    |s| {
-                        for id in &targets {
-                            if let Some(c) = s.clip_mut(*id) {
-                                key_one(c, &prop, at, remove, value, ease);
-                            }
-                        }
-                    },
-                    cx,
-                );
-                Ok(self.clip_answer(clip))
-            }
             "editor.seek" => {
                 // the playhead to `at_ms` (on the canvas shown, or `canvas`)
                 self.with_canvas(p, cx)?;
@@ -473,75 +251,6 @@ impl EditSession {
                 let end = self.seq().map_or(0, |s| s.duration_ms());
                 self.seek(at.min(end), cx);
                 Ok(json!({"playhead_ms": self.playhead}))
-            }
-            "editor.adjustment.add" => {
-                // an adjustment layer over everything at `at_ms` for `duration_ms`
-                self.with_canvas(p, cx)?;
-                let at = ms(p, "at_ms").unwrap_or(self.playhead);
-                let len = ms(p, "duration_ms").unwrap_or(5_000).max(100);
-                let mut placed = None;
-                self.change(|s| placed = Some(s.place_adjustment(at, len)), cx);
-                let id = placed.ok_or_else(|| Refusal::State("it couldn't be placed".into()))?;
-                Ok(self.clip_answer(id))
-            }
-            "editor.track.set" => {
-                // a video track's own filter and effects (on every clip of it)
-                self.with_canvas(p, cx)?;
-                let n = p
-                    .get("track")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| Refusal::Invalid("`track` (its index) is needed".into()))?
-                    as usize;
-                if self.seq().is_none_or(|s| n >= s.tracks.len()) {
-                    return Err(Refusal::NotFound(format!("no track {n}")));
-                }
-                let filter = match text(p, "filter") {
-                    None => None,
-                    Some(name) => Some(
-                        lightair_render::sequence::Filter::PRESETS
-                            .iter()
-                            .find(|f| f.0.eq_ignore_ascii_case(name))
-                            .map(|f| f.1)
-                            .ok_or_else(|| Refusal::Invalid(format!("no filter {name}")))?,
-                    ),
-                };
-                let kinds = |k: &str| -> Result<Vec<&'static str>, Refusal> {
-                    p.get(k)
-                        .and_then(Value::as_array)
-                        .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|kind| {
-                            lightair_model::catalog::def(kind)
-                                .map(|d| d.kind)
-                                .ok_or_else(|| Refusal::Invalid(format!("no effect {kind}")))
-                        })
-                        .collect()
-                };
-                let (add, remove) = (kinds("effects_add")?, kinds("effects_remove")?);
-                self.change(
-                    |s| {
-                        let Some(t) = s.tracks.get_mut(n) else { return };
-                        if let Some(f) = filter {
-                            t.filter = f;
-                        }
-                        t.effects.retain(|e| !remove.contains(&e.kind.as_str()));
-                        for kind in &add {
-                            if !t.effects.iter().any(|e| e.kind == *kind) {
-                                let settings =
-                                    lightair_model::catalog::def(kind).map(|d| d.defaults()).unwrap_or_default();
-                                t.effects.push(lightair_render::sequence::ClipEffect::new(*kind, settings));
-                            }
-                        }
-                    },
-                    cx,
-                );
-                let t = self.seq().and_then(|s| s.tracks.get(n));
-                Ok(json!({
-                    "track": n,
-                    "effects": t.map(|t| t.effects.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()).unwrap_or_default(),
-                    "filter": t.map(|t| t.filter),
-                }))
             }
             "editor.multicams.list" => Ok(self.multicams_json()),
             "editor.multicam.make" => {
@@ -626,32 +335,6 @@ impl EditSession {
                 self.take_captions(Ok(lines), cx);
                 Ok(json!({"captions": n}))
             }
-            "editor.text.add" => {
-                self.with_canvas(p, cx)?;
-                let words = need(p, "text")?.to_string();
-                let size = self.seq().map_or((1920, 1080), |s| s.size);
-                let presets = super::looks::text_presets(size);
-                let (_, mut style, place) = presets
-                    .iter()
-                    .find(|(n, ..)| text(p, "style").is_some_and(|s| n.eq_ignore_ascii_case(s)))
-                    .cloned()
-                    .unwrap_or_else(|| presets[0].clone());
-                style.text = words;
-                let (at, len) =
-                    (ms(p, "at_ms").unwrap_or(self.playhead), ms(p, "duration_ms").unwrap_or(3_000).max(100));
-                let mut made = None;
-                self.change(
-                    |s| {
-                        let id = s.place_content_on(Content::Text(style), at, len, track_of(p));
-                        if let Some(c) = s.clip_mut(id) {
-                            c.transform = place;
-                        }
-                        made = Some(id);
-                    },
-                    cx,
-                );
-                Ok(json!({"clip": made}))
-            }
             "editor.captions.make" => {
                 if !super::looks::model().is_file() {
                     return Err(Refusal::State(
@@ -661,35 +344,6 @@ impl EditSession {
                 self.with_canvas(p, cx)?;
                 self.make_captions(cx);
                 Ok(json!({"started": true}))
-            }
-            "editor.markers.list" => {
-                self.with_canvas(p, cx)?;
-                Ok(json!({"markers": self.seq().map(|s| s.markers.clone()).unwrap_or_default()}))
-            }
-            "editor.markers.add" | "editor.markers.remove" => {
-                self.with_canvas(p, cx)?;
-                let at = ms(p, "at_ms").unwrap_or(self.playhead);
-                let add = method.ends_with("add");
-                self.change(
-                    |s| {
-                        if add {
-                            if !s.markers.iter().any(|m| m.at_ms == at) {
-                                let mut m = lightair_render::sequence::Marker::at(at);
-                                m.name = text(p, "name").unwrap_or_default().to_string();
-                                m.len_ms = ms(p, "len_ms").unwrap_or(0);
-                                m.colour = p
-                                    .get("colour")
-                                    .and_then(Value::as_str)
-                                    .and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok());
-                                s.add_marker(m);
-                            }
-                        } else {
-                            s.markers.retain(|m| m.at_ms.abs_diff(at) > 40);
-                        }
-                    },
-                    cx,
-                );
-                Ok(json!({"markers": self.seq().map(|s| s.markers.clone()).unwrap_or_default()}))
             }
             "editor.export.start" => self.api_export(p, cx),
             "editor.export.status" => Ok(self.api_export_status()),
@@ -720,26 +374,6 @@ impl EditSession {
 
     // ------------------------------------------------------------ finding things
 
-    fn project_named(&self, key: &str) -> Result<Id, Refusal> {
-        let ws = self.workspace.clone().ok_or_else(|| Refusal::State("no workspace is open".into()))?;
-        let list = Project::list(&ws);
-        list.iter()
-            .find(|p| p.id.to_string() == key)
-            .or_else(|| list.iter().find(|p| p.name.eq_ignore_ascii_case(key)))
-            .map(|p| p.id)
-            .ok_or_else(|| Refusal::NotFound(format!("no project {key}")))
-    }
-
-    fn canvas_named(&self, key: &str) -> Result<Id, Refusal> {
-        let p = self.project.as_ref().ok_or_else(no_project)?;
-        p.canvases
-            .iter()
-            .find(|c| c.id.to_string() == key)
-            .or_else(|| p.canvases.iter().find(|c| c.name.eq_ignore_ascii_case(key)))
-            .map(|c| c.id)
-            .ok_or_else(|| Refusal::NotFound(format!("no canvas {key}")))
-    }
-
     /// The canvas a call names (`canvas`) shown first; else the one shown.
     fn with_canvas(&mut self, p: &Value, cx: &mut Context<Self>) -> Result<(), Refusal> {
         if self.project.is_none() {
@@ -750,62 +384,6 @@ impl EditSession {
             self.show_canvas(id, cx);
         }
         Ok(())
-    }
-
-    fn media_named(&self, key: &str) -> Result<Id, Refusal> {
-        let p = self.project.as_ref().ok_or_else(no_project)?;
-        p.media
-            .iter()
-            .find(|m| m.id.to_string() == key)
-            .or_else(|| p.media.iter().find(|m| m.name.eq_ignore_ascii_case(key)))
-            .map(|m| m.id)
-            .ok_or_else(|| Refusal::NotFound(format!("no medium {key} in the project (editor.media.list)")))
-    }
-
-    fn clip_named(&self, key: &str) -> Result<Id, Refusal> {
-        let id = id_of(key)
-            .ok_or_else(|| Refusal::Invalid(format!("{key} isn't a clip id (editor.timeline.get lists them)")))?;
-        self.seq()
-            .and_then(|s| s.clip(id))
-            .map(|c| c.id)
-            .ok_or_else(|| Refusal::NotFound(format!("no clip {key} on this canvas")))
-    }
-
-    fn clip_ids(&self) -> Vec<Id> {
-        self.seq().map(|s| s.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()).unwrap_or_default()
-    }
-
-    fn clip_answer(&self, clip: Id) -> Value {
-        let Some(view) = self.view() else { return json!({}) };
-        let Some((t, _)) = view.find(clip) else { return json!({}) };
-        let Some(c) = view.seq.clip(clip) else { return json!({}) };
-        clip_json(c, name_of(&view, c), t)
-    }
-
-    // ------------------------------------------------------------ answers
-
-    fn api_projects(&self) -> Answer {
-        let ws = self.workspace.clone().ok_or_else(|| Refusal::State("no workspace is open".into()))?;
-        let open = self.project.as_ref().map(|p| p.id);
-        let list: Vec<Value> = Project::list(&ws)
-            .into_iter()
-            .map(|p| {
-                json!({"id": p.id, "name": p.name, "modified_ms": p.modified_ms, "duration_ms": p.duration_ms, "size": [p.size.0, p.size.1], "canvases": p.canvases, "open": open == Some(p.id), "newer": p.newer})
-            })
-            .collect();
-        Ok(json!({"projects": list}))
-    }
-
-    fn api_canvases(&self) -> Answer {
-        let p = self.project.as_ref().ok_or_else(no_project)?;
-        Ok(json!({"canvases": p.canvases.iter().map(|c| json!({
-            "id": c.id,
-            "name": c.name,
-            "size": [c.sequence.size.0, c.sequence.size.1],
-            "fps": c.sequence.fps,
-            "duration_ms": c.sequence.duration_ms(),
-            "shown": c.id == self.canvas,
-        })).collect::<Vec<_>>()}))
     }
 
     fn api_canvas_add(&mut self, p: &Value, cx: &mut Context<Self>) -> Answer {
@@ -836,51 +414,6 @@ impl EditSession {
         let id = made.ok_or_else(|| Refusal::State("the canvas couldn't be made".into()))?;
         self.show_canvas(id, cx);
         Ok(json!({"id": id}))
-    }
-
-    fn api_timeline(&self) -> Answer {
-        let view = self.view().ok_or_else(no_project)?;
-        let tracks: Vec<Value> = view
-            .tracks
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                json!({
-                    "index": i,
-                    "id": t.id,
-                    "name": super::docked::track_name(view.seq, i),
-                    "kind": if t.kind == TrackKind::Video { "video" } else { "audio" },
-                    "muted": t.muted, "hidden": t.hidden, "locked": t.locked, "solo": t.solo, "gain_db": t.gain_db, "pan": t.pan,
-                    "clips": t.clips.iter().map(|c| clip_json(c, name_of(&view, c), i)).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
-        let name = self.canvas_label().unwrap_or_default();
-        Ok(json!({
-            "project": self.project.as_ref().map(|p| json!({"id": p.id, "name": p.name})),
-            "canvas": {"id": self.canvas, "name": name},
-            "size": [view.size.0, view.size.1],
-            "fps": view.fps,
-            "duration_ms": view.duration_ms(),
-            "duration": short(view.duration_ms()),
-            "playhead_ms": self.playhead,
-            "markers": view.markers,
-            "tracks": tracks,
-        }))
-    }
-
-    fn api_media(&self) -> Answer {
-        let p = self.project.as_ref().ok_or_else(no_project)?;
-        Ok(json!({"media": p.media.iter().map(|m| json!({
-            "id": m.id,
-            "name": m.name,
-            "kind": match m.kind { MediaKind::Video => "video", MediaKind::Audio => "audio", MediaKind::Image => "image" },
-            "duration_ms": m.duration_ms,
-            "path": m.path,
-            "used": p.media_used(m.id),
-            "bin": m.bin,
-            "tags": m.tags,
-        })).collect::<Vec<_>>()}))
     }
 
     /// A Library item (by id or title) or a file, into the project: on the timeline (at `at_ms`,
@@ -998,6 +531,527 @@ impl EditSession {
             Err(e) => json!({"error": e}),
         });
         json!({"running": self.exporting.is_some(), "progress": self.exporting, "last": last, "finished": self.exports_done.iter().filter_map(|r| r.as_ref().ok()).collect::<Vec<_>>()})
+    }
+}
+
+/// The methods the model answers itself (no window needed).
+const MODEL_METHODS: [&str; 17] = [
+    "editor.projects.list",
+    "editor.canvases.list",
+    "editor.timeline.get",
+    "editor.media.list",
+    "editor.media.set",
+    "editor.clip.move",
+    "editor.clip.trim",
+    "editor.clip.split",
+    "editor.clip.delete",
+    "editor.clip.set",
+    "editor.clip.key",
+    "editor.text.add",
+    "editor.markers.list",
+    "editor.markers.add",
+    "editor.markers.remove",
+    "editor.adjustment.add",
+    "editor.track.set",
+];
+
+impl Model {
+    /// Answers an `editor.*` method that only reads or changes the project (`None`: one the
+    /// window's side answers). Each change is an undo step, saved.
+    pub fn answer(&mut self, method: &str, p: &Value) -> Option<Answer> {
+        MODEL_METHODS.contains(&method).then(|| self.answer_here(method, p))
+    }
+
+    fn answer_here(&mut self, method: &str, p: &Value) -> Answer {
+        match method {
+            "editor.projects.list" => self.api_projects(),
+            "editor.canvases.list" => self.api_canvases(),
+            "editor.timeline.get" => {
+                self.on_canvas(p)?;
+                self.api_timeline()
+            }
+            "editor.media.list" => self.api_media(),
+            "editor.media.set" => {
+                let id = self.media_named(need(p, "media")?)?;
+                let bin = p.get("bin").map(|b| b.as_str().map(str::to_string).filter(|b| !b.trim().is_empty()));
+                let tags: Option<Vec<String>> = p
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
+                let name = text(p, "name").map(str::to_string);
+                self.edit_project(|pr| {
+                    if let Some(m) = pr.media.iter_mut().find(|m| m.id == id) {
+                        if let Some(b) = bin {
+                            m.bin = b;
+                        }
+                        if let Some(t) = tags {
+                            m.tags = t;
+                        }
+                        if let Some(n) = name {
+                            m.name = n;
+                        }
+                    }
+                });
+                Ok(json!({}))
+            }
+            "editor.clip.move" => {
+                self.on_canvas(p)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                let at = ms(p, "at_ms").ok_or_else(|| Refusal::Invalid("`at_ms` is needed".into()))?;
+                let mut moved = false;
+                let to = track_of(p);
+                self.edit(|s| {
+                    let (cur, _) = s.find(clip).unwrap_or((0, 0));
+                    moved = s.move_clip(clip, to.unwrap_or(cur), at);
+                });
+                if moved {
+                    Ok(json!({}))
+                } else {
+                    Err(Refusal::State("it would overlap another clip there (or that track is another kind)".into()))
+                }
+            }
+            "editor.clip.trim" => {
+                self.on_canvas(p)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                let (start, end) = (ms(p, "start_ms"), ms(p, "end_ms"));
+                if start.is_none() && end.is_none() {
+                    return Err(Refusal::Invalid("`start_ms` or `end_ms` is needed".into()));
+                }
+                self.edit(|s| {
+                    if let Some(t) = start {
+                        s.trim_start(clip, t);
+                    }
+                    if let Some(t) = end {
+                        s.trim_end(clip, t);
+                    }
+                });
+                Ok(self.clip_answer(clip))
+            }
+            "editor.clip.split" => {
+                self.on_canvas(p)?;
+                let at = ms(p, "at_ms").unwrap_or(self.playhead);
+                match text(p, "clip") {
+                    // the clip, and its linked clips with it (as the Split command does) unless
+                    // `alone`
+                    Some(c) => {
+                        let clip = self.clip_named(c)?;
+                        let alone = p.get("alone").and_then(Value::as_bool).unwrap_or(false);
+                        let crosses = |c: &Clip| c.start_ms < at && at < c.end_ms();
+                        let mut group = vec![clip];
+                        if !alone && let Some(seq) = self.seq() {
+                            group.extend(
+                                seq.linked(clip)
+                                    .into_iter()
+                                    .filter(|l| *l != clip && seq.clip(*l).is_some_and(crosses)),
+                            );
+                        }
+                        let mut halves = Vec::new();
+                        self.edit(|s| halves = super::tools::split_together(s, &group, at));
+                        match halves.iter().find(|(c, _)| *c == clip) {
+                            Some((_, r)) => Ok(
+                                json!({"right": r, "split": halves.iter().map(|(c, r)| json!({"clip": c, "right": r})).collect::<Vec<_>>()}),
+                            ),
+                            None => Err(Refusal::State("the clip doesn't cross that moment".into())),
+                        }
+                    }
+                    // everything under that moment, as the Split command does
+                    None => {
+                        self.playhead = at;
+                        self.split_here();
+                        Ok(json!({}))
+                    }
+                }
+            }
+            "editor.clip.delete" => {
+                self.on_canvas(p)?;
+                let clips: Vec<Id> = match p.get("clips").and_then(Value::as_array) {
+                    Some(list) => {
+                        list.iter().filter_map(Value::as_str).map(|c| self.clip_named(c)).collect::<Result<_, _>>()?
+                    }
+                    None => vec![self.clip_named(need(p, "clip")?)?],
+                };
+                self.edit(|s| {
+                    for c in clips {
+                        s.remove(c);
+                    }
+                    s.tidy();
+                });
+                Ok(json!({}))
+            }
+            "editor.clip.set" => {
+                self.on_canvas(p)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                let mut speed_ok = true;
+                let group = self.keyed_clips(clip, "speed");
+                self.edit(|s| {
+                    if let Some(sp) = num(p, "speed") {
+                        speed_ok = super::kit::one_speed(s, &group, sp.clamp(0.1, 16.0));
+                    }
+                    let Some(c) = s.clip_mut(clip) else { return };
+                    if let Some(v) = num(p, "volume") {
+                        c.volume = v.clamp(0.0, 4.0);
+                    }
+                    if let Some(m) = p.get("muted").and_then(Value::as_bool) {
+                        c.muted = m;
+                    }
+                    // turned down under voices (the canvas's ducking)
+                    if let Some(d) = p.get("duck").and_then(Value::as_bool) {
+                        c.duck = d;
+                    }
+                    let t = &mut c.transform;
+                    if let Some(v) = num(p, "x") {
+                        t.x = v;
+                    }
+                    if let Some(v) = num(p, "y") {
+                        t.y = v;
+                    }
+                    if let Some(v) = num(p, "scale") {
+                        t.scale = v.clamp(0.05, 10.0);
+                    }
+                    if let Some(v) = num(p, "rotation") {
+                        t.rotation = v;
+                    }
+                    if let Some(v) = num(p, "opacity") {
+                        t.opacity = v.clamp(0.0, 1.0);
+                    }
+                    if let Some(v) = ms(p, "fade_in_ms") {
+                        c.fade_in_ms = v.min(c.len_ms() / 2);
+                    }
+                    if let Some(v) = ms(p, "fade_out_ms") {
+                        c.fade_out_ms = v.min(c.len_ms() / 2);
+                    }
+                    if let (Some(words), Some(Content::Text(t))) = (text(p, "text"), c.content.as_mut()) {
+                        t.text = words.to_string();
+                    }
+                    // its tilt in 3D: [around the horizontal axis, around the vertical], degrees
+                    if let Some(t) = p.get("tilt").and_then(Value::as_array)
+                        && let (Some(a), Some(b)) =
+                            (t.first().and_then(Value::as_f64), t.get(1).and_then(Value::as_f64))
+                    {
+                        c.tilt = ((a as f32).clamp(-89.0, 89.0), (b as f32).clamp(-89.0, 89.0));
+                    }
+                    // its grade: wheels and curves (null: none)
+                    match p.get("grade") {
+                        Some(Value::Null) => c.grade = None,
+                        Some(g) => {
+                            if let Ok(g) = serde_json::from_value::<lightair_render::grade::Grade>(g.clone()) {
+                                c.grade = (!g.is_none()).then_some(g);
+                            }
+                        }
+                        None => {}
+                    }
+                });
+                if speed_ok {
+                    Ok(self.clip_answer(clip))
+                } else {
+                    Err(Refusal::State("slower would run into the next clip: make room first".into()))
+                }
+            }
+            "editor.clip.key" => {
+                // a key for a property at a moment (its value there, how it moves on); `remove`
+                // takes the key there away
+                self.on_canvas(p)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                let prop = need(p, "property")?.to_string();
+                let at = ms(p, "at_ms").unwrap_or(self.playhead);
+                let inside = self.seq().and_then(|s| s.clip(clip)).is_some_and(|c| c.start_ms <= at && at < c.end_ms());
+                if !inside {
+                    return Err(Refusal::Invalid("`at_ms` isn't over the clip".into()));
+                }
+                let value = num(p, "value");
+                let remove = p.get("remove").and_then(Value::as_bool).unwrap_or(false);
+                let ease = match text(p, "ease") {
+                    None => None,
+                    Some(e) => Some(
+                        lightair_render::keys::Ease::ALL
+                            .iter()
+                            .find(|(n, _)| [" ", "_", "-"].iter().any(|sep| n.replace(' ', sep).eq_ignore_ascii_case(e)))
+                            .map(|(_, e)| *e)
+                            .or_else(|| {
+                                let h: Vec<f32> = p.get("curve")?.as_array()?.iter().filter_map(|v| v.as_f64().map(|v| v as f32)).collect();
+                                (e == "curve" && h.len() == 4).then(|| lightair_render::keys::Ease::Bezier { x1: h[0], y1: h[1], x2: h[2], y2: h[3] })
+                            })
+                            .ok_or_else(|| Refusal::Invalid(format!("no ease {e} (smooth, linear, hold, ease in, ease out, ease in and out, or curve with `curve`: [x1, y1, x2, y2])")))?,
+                    ),
+                };
+                let targets = self.keyed_clips(clip, &prop);
+                self.edit(|s| {
+                    for id in &targets {
+                        if let Some(c) = s.clip_mut(*id) {
+                            key_one(c, &prop, at, remove, value, ease);
+                        }
+                    }
+                });
+                Ok(self.clip_answer(clip))
+            }
+            "editor.adjustment.add" => {
+                // an adjustment layer over everything at `at_ms` for `duration_ms`
+                self.on_canvas(p)?;
+                let at = ms(p, "at_ms").unwrap_or(self.playhead);
+                let len = ms(p, "duration_ms").unwrap_or(5_000).max(100);
+                let mut placed = None;
+                self.edit(|s| placed = Some(s.place_adjustment(at, len)));
+                let id = placed.ok_or_else(|| Refusal::State("it couldn't be placed".into()))?;
+                Ok(self.clip_answer(id))
+            }
+            "editor.track.set" => {
+                // a video track's own filter and effects (on every clip of it)
+                self.on_canvas(p)?;
+                let n = p
+                    .get("track")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| Refusal::Invalid("`track` (its index) is needed".into()))?
+                    as usize;
+                if self.seq().is_none_or(|s| n >= s.tracks.len()) {
+                    return Err(Refusal::NotFound(format!("no track {n}")));
+                }
+                let filter = match text(p, "filter") {
+                    None => None,
+                    Some(name) => Some(
+                        lightair_render::sequence::Filter::PRESETS
+                            .iter()
+                            .find(|f| f.0.eq_ignore_ascii_case(name))
+                            .map(|f| f.1)
+                            .ok_or_else(|| Refusal::Invalid(format!("no filter {name}")))?,
+                    ),
+                };
+                let kinds = |k: &str| -> Result<Vec<&'static str>, Refusal> {
+                    p.get(k)
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|kind| {
+                            lightair_model::catalog::def(kind)
+                                .map(|d| d.kind)
+                                .ok_or_else(|| Refusal::Invalid(format!("no effect {kind}")))
+                        })
+                        .collect()
+                };
+                let (add, remove) = (kinds("effects_add")?, kinds("effects_remove")?);
+                self.edit(|s| {
+                    let Some(t) = s.tracks.get_mut(n) else { return };
+                    if let Some(f) = filter {
+                        t.filter = f;
+                    }
+                    t.effects.retain(|e| !remove.contains(&e.kind.as_str()));
+                    for kind in &add {
+                        if !t.effects.iter().any(|e| e.kind == *kind) {
+                            let settings = lightair_model::catalog::def(kind).map(|d| d.defaults()).unwrap_or_default();
+                            t.effects.push(lightair_render::sequence::ClipEffect::new(*kind, settings));
+                        }
+                    }
+                });
+                let t = self.seq().and_then(|s| s.tracks.get(n));
+                Ok(json!({
+                    "track": n,
+                    "effects": t.map(|t| t.effects.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()).unwrap_or_default(),
+                    "filter": t.map(|t| t.filter),
+                }))
+            }
+            "editor.text.add" => {
+                self.on_canvas(p)?;
+                let words = need(p, "text")?.to_string();
+                let size = self.seq().map_or((1920, 1080), |s| s.size);
+                let presets = super::looks::text_presets(size);
+                let (_, mut style, place) = presets
+                    .iter()
+                    .find(|(n, ..)| text(p, "style").is_some_and(|s| n.eq_ignore_ascii_case(s)))
+                    .cloned()
+                    .unwrap_or_else(|| presets[0].clone());
+                style.text = words;
+                let (at, len) =
+                    (ms(p, "at_ms").unwrap_or(self.playhead), ms(p, "duration_ms").unwrap_or(3_000).max(100));
+                let mut made = None;
+                self.edit(|s| {
+                    let id = s.place_content_on(Content::Text(style), at, len, track_of(p));
+                    if let Some(c) = s.clip_mut(id) {
+                        c.transform = place;
+                    }
+                    made = Some(id);
+                });
+                Ok(json!({"clip": made}))
+            }
+            "editor.markers.list" => {
+                self.on_canvas(p)?;
+                Ok(json!({"markers": self.seq().map(|s| s.markers.clone()).unwrap_or_default()}))
+            }
+            "editor.markers.add" | "editor.markers.remove" => {
+                self.on_canvas(p)?;
+                let at = ms(p, "at_ms").unwrap_or(self.playhead);
+                let add = method.ends_with("add");
+                self.edit(|s| {
+                    if add {
+                        if !s.markers.iter().any(|m| m.at_ms == at) {
+                            let mut m = lightair_render::sequence::Marker::at(at);
+                            m.name = text(p, "name").unwrap_or_default().to_string();
+                            m.len_ms = ms(p, "len_ms").unwrap_or(0);
+                            m.colour = p
+                                .get("colour")
+                                .and_then(Value::as_str)
+                                .and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok());
+                            s.add_marker(m);
+                        }
+                    } else {
+                        s.markers.retain(|m| m.at_ms.abs_diff(at) > 40);
+                    }
+                });
+                Ok(json!({"markers": self.seq().map(|s| s.markers.clone()).unwrap_or_default()}))
+            }
+            _ => Err(Refusal::NotFound(format!("no method {method}"))),
+        }
+    }
+
+    /// A change to the canvas shown, made and saved (an undo step).
+    pub(super) fn edit(&mut self, f: impl FnOnce(&mut lightair_render::sequence::SeqMut)) {
+        if self.apply(f) {
+            self.commit();
+        }
+    }
+
+    /// A change to the project as a whole, made and saved (an undo step).
+    fn edit_project(&mut self, f: impl FnOnce(&mut Project)) {
+        if self.apply_project(f) {
+            self.commit();
+        }
+    }
+
+    /// The canvas a call names (`canvas`) shown first; else the one shown.
+    fn on_canvas(&mut self, p: &Value) -> Result<(), Refusal> {
+        if self.project.is_none() {
+            return Err(no_project());
+        }
+        if let Some(c) = text(p, "canvas") {
+            let id = self.canvas_named(c)?;
+            if id != self.canvas {
+                self.canvas = id;
+                self.compound_trail.clear();
+                self.picked.clear();
+                self.selected = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn project_named(&self, key: &str) -> Result<Id, Refusal> {
+        let ws = self.workspace.clone().ok_or_else(|| Refusal::State("no workspace is open".into()))?;
+        let list = Project::list(&ws);
+        list.iter()
+            .find(|p| p.id.to_string() == key)
+            .or_else(|| list.iter().find(|p| p.name.eq_ignore_ascii_case(key)))
+            .map(|p| p.id)
+            .ok_or_else(|| Refusal::NotFound(format!("no project {key}")))
+    }
+
+    fn canvas_named(&self, key: &str) -> Result<Id, Refusal> {
+        let p = self.project.as_ref().ok_or_else(no_project)?;
+        p.canvases
+            .iter()
+            .find(|c| c.id.to_string() == key)
+            .or_else(|| p.canvases.iter().find(|c| c.name.eq_ignore_ascii_case(key)))
+            .map(|c| c.id)
+            .ok_or_else(|| Refusal::NotFound(format!("no canvas {key}")))
+    }
+
+    fn media_named(&self, key: &str) -> Result<Id, Refusal> {
+        let p = self.project.as_ref().ok_or_else(no_project)?;
+        p.media
+            .iter()
+            .find(|m| m.id.to_string() == key)
+            .or_else(|| p.media.iter().find(|m| m.name.eq_ignore_ascii_case(key)))
+            .map(|m| m.id)
+            .ok_or_else(|| Refusal::NotFound(format!("no medium {key} in the project (editor.media.list)")))
+    }
+
+    fn clip_named(&self, key: &str) -> Result<Id, Refusal> {
+        let id = id_of(key)
+            .ok_or_else(|| Refusal::Invalid(format!("{key} isn't a clip id (editor.timeline.get lists them)")))?;
+        self.seq()
+            .and_then(|s| s.clip(id))
+            .map(|c| c.id)
+            .ok_or_else(|| Refusal::NotFound(format!("no clip {key} on this canvas")))
+    }
+
+    fn clip_ids(&self) -> Vec<Id> {
+        self.seq().map(|s| s.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()).unwrap_or_default()
+    }
+
+    fn clip_answer(&self, clip: Id) -> Value {
+        let Some(view) = self.view() else { return json!({}) };
+        let Some((t, _)) = view.find(clip) else { return json!({}) };
+        let Some(c) = view.seq.clip(clip) else { return json!({}) };
+        clip_json(c, name_of(&view, c), t)
+    }
+
+    // ------------------------------------------------------------ answers
+
+    fn api_projects(&self) -> Answer {
+        let ws = self.workspace.clone().ok_or_else(|| Refusal::State("no workspace is open".into()))?;
+        let open = self.project.as_ref().map(|p| p.id);
+        let list: Vec<Value> = Project::list(&ws)
+            .into_iter()
+            .map(|p| {
+                json!({"id": p.id, "name": p.name, "modified_ms": p.modified_ms, "duration_ms": p.duration_ms, "size": [p.size.0, p.size.1], "canvases": p.canvases, "open": open == Some(p.id), "newer": p.newer})
+            })
+            .collect();
+        Ok(json!({"projects": list}))
+    }
+
+    fn api_canvases(&self) -> Answer {
+        let p = self.project.as_ref().ok_or_else(no_project)?;
+        Ok(json!({"canvases": p.canvases.iter().map(|c| json!({
+            "id": c.id,
+            "name": c.name,
+            "size": [c.sequence.size.0, c.sequence.size.1],
+            "fps": c.sequence.fps,
+            "duration_ms": c.sequence.duration_ms(),
+            "shown": c.id == self.canvas,
+        })).collect::<Vec<_>>()}))
+    }
+
+    fn api_timeline(&self) -> Answer {
+        let view = self.view().ok_or_else(no_project)?;
+        let tracks: Vec<Value> = view
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                json!({
+                    "index": i,
+                    "id": t.id,
+                    "name": super::docked::track_name(view.seq, i),
+                    "kind": if t.kind == TrackKind::Video { "video" } else { "audio" },
+                    "muted": t.muted, "hidden": t.hidden, "locked": t.locked, "solo": t.solo, "gain_db": t.gain_db, "pan": t.pan,
+                    "clips": t.clips.iter().map(|c| clip_json(c, name_of(&view, c), i)).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let name = self.canvas_label().unwrap_or_default();
+        Ok(json!({
+            "project": self.project.as_ref().map(|p| json!({"id": p.id, "name": p.name})),
+            "canvas": {"id": self.canvas, "name": name},
+            "size": [view.size.0, view.size.1],
+            "fps": view.fps,
+            "duration_ms": view.duration_ms(),
+            "duration": short(view.duration_ms()),
+            "playhead_ms": self.playhead,
+            "markers": view.markers,
+            "tracks": tracks,
+        }))
+    }
+
+    fn api_media(&self) -> Answer {
+        let p = self.project.as_ref().ok_or_else(no_project)?;
+        Ok(json!({"media": p.media.iter().map(|m| json!({
+            "id": m.id,
+            "name": m.name,
+            "kind": match m.kind { MediaKind::Video => "video", MediaKind::Audio => "audio", MediaKind::Image => "image" },
+            "duration_ms": m.duration_ms,
+            "path": m.path,
+            "used": p.media_used(m.id),
+            "bin": m.bin,
+            "tags": m.tags,
+        })).collect::<Vec<_>>()}))
     }
 }
 

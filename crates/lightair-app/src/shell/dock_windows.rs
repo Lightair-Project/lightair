@@ -120,6 +120,42 @@ pub(super) struct Arrangement {
     pub floating: Vec<FloatingLayout>,
 }
 
+/// The panels a dock's saved state holds, by name, in order.
+pub(super) fn panel_names(state: &DockAreaState) -> Vec<String> {
+    fn walk(v: &serde_json::Value, out: &mut Vec<String>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let Some(serde_json::Value::String(n)) = m.get("panel_name")
+                    && !n.is_empty()
+                {
+                    out.push(n.clone());
+                }
+                m.values().for_each(|c| walk(c, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|c| walk(c, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Ok(v) = serde_json::to_value(state) {
+        walk(&v, &mut out);
+    }
+    out
+}
+
+/// Whether a saved arrangement can be used for a place's window: its main dock shows that
+/// place's canvas (a window without its canvas isn't one).
+pub(super) fn usable(a: &Arrangement, place: DockPlace) -> bool {
+    let canvas = if place == DockPlace::Editor { "editor-canvas" } else { "canvas" };
+    panel_names(&a.main).iter().any(|n| n == canvas)
+}
+
+/// The display a saved floating window opens on: its own if it's still connected, else none
+/// (the main window's).
+pub(super) fn floating_display(f: &FloatingLayout, displays: &[u64]) -> Option<u64> {
+    f.display.filter(|d| displays.contains(d))
+}
+
 /// What a new floating window holds.
 pub(super) enum Content {
     Panels(Vec<Arc<dyn BasePanelView>>),
@@ -992,6 +1028,9 @@ impl StudioWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(dock) = self.main_dock() else { return false };
+        if !usable(&arrangement, self.dock_place()) {
+            return false;
+        }
         self.floating_stash = None;
         self.close_dock_windows(cx);
         if let Err(e) = dock.update(cx, |a, cx| a.load(arrangement.main, window, cx)) {
@@ -1006,7 +1045,7 @@ impl StudioWindow {
         let displays: Vec<u64> = cx.displays().iter().map(|d| u64::from(d.id())).collect();
         for f in arrangement.floating {
             let [x, y, w, h] = f.bounds;
-            let display = f.display.filter(|d| displays.contains(d));
+            let display = floating_display(&f, &displays);
             let bounds =
                 self.on_display(Bounds::new(point(px(x), px(y)), size(px(w.max(240.)), px(h.max(160.)))), display, cx);
             self.open_dock_window(Content::Saved(Box::new(f.layout)), bounds, display, cx);

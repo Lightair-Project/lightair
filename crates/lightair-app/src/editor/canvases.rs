@@ -33,11 +33,6 @@ fn glyph(size: (u32, u32)) -> Div {
 
 impl EditSession {
     /// The canvas shown, as its tab names it.
-    pub(super) fn canvas_label(&self) -> Option<String> {
-        let p = self.project.as_ref()?;
-        p.canvas(self.canvas).or_else(|| p.compound(self.canvas)).map(|c| c.name.clone())
-    }
-
     /// The picked clips made into a compound clip (one clip playing their own timeline).
     pub(super) fn make_compound(&mut self, cx: &mut Context<Self>) {
         let picked = self.picked_clips();
@@ -56,7 +51,8 @@ impl EditSession {
     /// Opens a compound clip's own timeline (the way back above the player).
     pub(super) fn open_compound(&mut self, clip: Id, cx: &mut Context<Self>) {
         let Some(inner) = self.seq().and_then(|s| s.clip(clip)).and_then(|c| c.compound) else { return };
-        self.compound_trail.push(self.canvas);
+        let here = self.canvas;
+        self.compound_trail.push(here);
         self.enter(inner, cx);
     }
 

@@ -37,6 +37,7 @@ mod export;
 pub(crate) mod kit;
 mod ghost;
 mod grade;
+mod model;
 mod multicam;
 mod newer;
 mod track_fx;
@@ -312,18 +313,13 @@ pub struct EditSession {
     studio: Entity<Studio>,
     /// The window's layer under the UI (Windows: the player's frames are presented there).
     pub native: crate::native_preview::Shared,
-    workspace: Option<PathBuf>,
-    project: Option<Project>,
+    /// The model: project, canvas shown, picks, playhead, undo (`EditSession` derefs to it).
+    model: model::Model,
     /// The workspace's Library, as the media panel lists it (read when it changes).
     library: Vec<Item>,
     library_seen: Option<u64>,
-    undo: Vec<Version>,
-    redo: Vec<Version>,
-    /// The canvas on screen (its tab), and one's name being typed in its tab.
-    canvas: Id,
+    /// A canvas's name being typed in its tab.
     canvas_naming: Option<(Id, Entity<InputState>)>,
-    /// Inside a compound clip: the canvases (and compounds) it was opened from, outermost first.
-    compound_trail: Vec<Id>,
     /// The project when a drag began (its undo step).
     drag_before: Option<Version>,
     renderer: Arc<Mutex<Option<SequenceRenderer>>>,
@@ -347,14 +343,12 @@ pub struct EditSession {
     marked: Vec<(Id, u64, u64)>,
     /// A voice-over being recorded.
     recorder: Option<voiceover::Recorder>,
-    /// The clips picked (with `selected`, the inspector's), and a box being dragged to pick.
-    picked: Vec<Id>,
+    /// A box being dragged to pick clips.
     marquee: Option<select::Marquee>,
     /// The timeline's tool; its switches (snapping, linkage, the
     /// preview axis) and the moment under the pointer; clips copied; the zoom slider.
     tool: tools::Tool,
     snapping: bool,
-    linkage: bool,
     /// The clip being dragged was taken with ⌥: its linked clips stay put.
     drag_alone: bool,
     /// The zoom picked on the zoom track (`Id::nil()`, its place in the project's zooms).
@@ -367,7 +361,6 @@ pub struct EditSession {
     /// A number field being dragged or typed (crate::number_field), and the project before a
     /// drag (its one undo step).
     number_fields: crate::number_field::Fields<EditSession>,
-    field_before: Option<Version>,
     /// The studio_take opened in the media panel (its parts shown), and takes' parts read so far.
     opened_studio_take: Option<Item>,
     studio_take_parts: std::collections::HashMap<Id, Option<Vec<Part>>>,
@@ -391,8 +384,6 @@ pub struct EditSession {
     export_panel: Option<export::ExportPanel>,
     fields: export::Fields,
     note: Option<SharedString>,
-    playhead: u64,
-    selected: Option<Id>,
     /// Timeline zoom (× PPS) and scroll (ms at the left edge).
     zoom: f32,
     scroll_ms: f32,
@@ -431,9 +422,7 @@ pub struct EditSession {
     /// The meters: each track's level and the master's while playing.
     levels: std::collections::HashMap<Id, (f32, f32)>,
     master_level: (f32, f32),
-    /// Counts the project's changes (a measurement is of one); the loudness measured, and
-    /// being measured.
-    revision: u64,
+    /// The loudness measured (of a revision), and being measured.
     measured: Option<mixer::Measured>,
     measuring: bool,
     /// A mixer fader being dragged; the track effect whose settings show in its strip.
@@ -664,6 +653,20 @@ fn kind_icon(k: Kind) -> &'static str {
     }
 }
 
+impl std::ops::Deref for EditSession {
+    type Target = model::Model;
+
+    fn deref(&self) -> &model::Model {
+        &self.model
+    }
+}
+
+impl std::ops::DerefMut for EditSession {
+    fn deref_mut(&mut self) -> &mut model::Model {
+        &mut self.model
+    }
+}
+
 impl EditSession {
     pub fn new(studio: Entity<Studio>) -> Self {
         let (tx, rx) = mpsc::channel();
@@ -672,15 +675,10 @@ impl EditSession {
         EditSession {
             studio,
             native: Default::default(),
-            workspace: None,
-            project: None,
+            model: model::Model::default(),
             library: Vec::new(),
             library_seen: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            canvas: Id::nil(),
             canvas_naming: None,
-            compound_trail: Vec::new(),
             drag_before: None,
             renderer: Arc::new(Mutex::new(None)),
             pending: Arc::new(Mutex::new(Pending { seq: None, preview: Some(PREVIEW_BOXES[2]), zooms_hidden: false, proxies: true })),
@@ -695,11 +693,9 @@ impl EditSession {
             transcribing: None,
             marked: Vec::new(),
             recorder: None,
-            picked: Vec::new(),
             marquee: None,
             tool: tools::Tool::Select,
             snapping: true,
-            linkage: true,
             drag_alone: false,
             zoom_sel: None,
             axis: false,
@@ -708,7 +704,6 @@ impl EditSession {
             zoom_bar: Default::default(),
             zoom_dragging: false,
             number_fields: Default::default(),
-            field_before: None,
             opened_studio_take: None,
             studio_take_parts: Default::default(),
             scrub_audio: true,
@@ -725,8 +720,6 @@ impl EditSession {
             export_panel: None,
             fields: Default::default(),
             note: None,
-            playhead: 0,
-            selected: None,
             zoom: 1.0,
             scroll_ms: 0.0,
             drag: None,
@@ -754,7 +747,6 @@ impl EditSession {
             exports_done: Vec::new(),
             levels: Default::default(),
             master_level: (0.0, 0.0),
-            revision: 0,
             measured: None,
             measuring: false,
             fader_drag: None,
@@ -1078,66 +1070,6 @@ impl EditSession {
         cx.notify();
     }
 
-    /// The canvas shown: its sequence.
-    fn seq(&self) -> Option<&Sequence> {
-        // a canvas, or a compound clip being edited
-        let p = self.project.as_ref()?;
-        p.canvas(self.canvas).or_else(|| p.compound(self.canvas)).map(|c| &c.sequence)
-    }
-
-    /// The canvas shown, with the project's media.
-    fn view(&self) -> Option<SeqRef<'_>> {
-        self.project.as_ref()?.seq(self.canvas)
-    }
-
-    /// The canvas shown, to change in place (no undo step: `change` makes one).
-    fn seq_mut(&mut self) -> Option<SeqMut<'_>> {
-        self.project.as_mut()?.seq_mut(self.canvas)
-    }
-
-    /// The canvas shown, its sequence alone, to change in place (no undo step).
-    fn sequence_mut(&mut self) -> Option<&mut Sequence> {
-        let canvas = self.canvas;
-        let p = self.project.as_mut()?;
-        if p.canvas(canvas).is_some() {
-            return p.canvas_mut(canvas).map(|c| &mut c.sequence);
-        }
-        p.compounds.iter_mut().find(|c| c.id == canvas).map(|c| &mut c.sequence)
-    }
-
-    /// A medium of the project.
-    fn medium(&self, id: Id) -> Option<&Media> {
-        self.project.as_ref()?.media(id)
-    }
-
-    /// The canvas shown, owned (for a thread).
-    fn owned(&self) -> Option<Owned> {
-        let v = self.view()?;
-        Some(Owned {
-            media: v.media.to_vec(),
-            seq: v.seq.clone(),
-            compounds: v.compounds.to_vec(),
-            multicams: v.multicams.to_vec(),
-        })
-    }
-
-    /// The project as it is now, as an undo step.
-    fn version(&self) -> Option<Version> {
-        let p = self.project.as_ref()?;
-        Some(Version { media: p.media.clone(), proxies: p.proxies, canvases: p.canvases.clone(), compounds: p.compounds.clone(), multicams: p.multicams.clone(), canvas: self.canvas })
-    }
-
-    /// Puts the project back as `v` had it, showing the canvas the change was on.
-    fn restore(&mut self, v: Version) {
-        let Some(p) = &mut self.project else { return };
-        p.media = v.media;
-        p.proxies = v.proxies;
-        p.canvases = v.canvases;
-        p.compounds = v.compounds;
-        p.multicams = v.multicams;
-        self.canvas = if p.canvas(v.canvas).is_some() || p.compound(v.canvas).is_some() { v.canvas } else { p.canvases[0].id };
-    }
-
     /// A change to the project as a whole (its media, its canvases): saved, undoable.
     fn change_project(&mut self, f: impl FnOnce(&mut Project), cx: &mut Context<Self>) {
         // (a newer Lightair's project: read-only)
@@ -1145,19 +1077,9 @@ impl EditSession {
             self.refuse_read_only(cx);
             return;
         }
-        let Some(before) = self.version() else { return };
-        let Some(p) = &mut self.project else { return };
-        f(p);
-        if p.canvas(self.canvas).is_none() && p.compound(self.canvas).is_none() {
-            self.canvas = p.canvases[0].id;
-            self.compound_trail.clear();
+        if self.model.apply_project(f) {
+            self.settle(cx);
         }
-        if self.version().as_ref() == Some(&before) {
-            return;
-        }
-        self.undo.push(before);
-        self.redo.clear();
-        self.settle(cx);
     }
 
     /// A change to the canvas shown: saved, undoable, drawn again.
@@ -1166,32 +1088,26 @@ impl EditSession {
             self.refuse_read_only(cx);
             return;
         }
-        let Some(before) = self.version() else { return };
-        let Some(mut s) = self.seq_mut() else { return };
-        f(&mut s);
-        if self.version().as_ref() == Some(&before) {
-            return;
-        }
-        // a field being dragged is one undo step, when it ends
-        if self.field_before.is_some() {
+        // (a field being dragged is one undo step, when it ends)
+        if self.model.apply(f) {
             self.settle(cx);
-            return;
         }
-        self.undo.push(before);
-        self.redo.clear();
-        self.settle(cx);
     }
 
+    /// A change made: the model saves it; the player, the background work and the panels
+    /// catch up.
     fn settle(&mut self, cx: &mut Context<Self>) {
-        let canvas = self.canvas;
-        let (Some(ws), Some(p)) = (self.workspace.clone(), self.project.as_mut()) else { return };
-        // a take just put in: its zooms onto the zoom track
-        if let Some(mut s) = p.seq_mut(canvas) {
-            s.absorb_take_zooms();
+        if self.workspace.is_none() || self.project.is_none() {
+            return;
         }
-        let _ = p.save(&ws);
-        self.revision += 1;
-        let proxies = p.proxies;
+        self.model.commit();
+        self.refresh(cx);
+    }
+
+    /// The window's side brought up to date with the model (after a change, an undo, or an edit
+    /// the model made itself).
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(proxies) = self.project.as_ref().map(|p| p.proxies) else { return };
         {
             let mut pending = self.pending.lock().unwrap();
             pending.seq = self.owned();
@@ -1205,15 +1121,9 @@ impl EditSession {
     }
 
     pub fn undo(&mut self, back: bool, cx: &mut Context<Self>) {
-        let Some(now) = self.version() else { return };
-        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        let Some(v) = from.pop() else { return };
+        let Some(name) = self.model.step_back(back) else { return };
         // named, as Live's undo is ("Undo: Split “Intro”")
-        let name = if back { docked::change_name(&v, &now) } else { docked::change_name(&now, &v) };
         self.studio.update(cx, |s, _| s.issue = Some(format!("{}: {name}", if back { "Undo" } else { "Redo" }).into()));
-        // (now, as it was, but on the canvas the step is about: that's where redo goes back to)
-        to.push(Version { canvas: v.canvas, ..now });
-        self.restore(v);
         self.settle(cx);
     }
 
@@ -1239,38 +1149,15 @@ impl EditSession {
     }
 
     fn split(&mut self, cx: &mut Context<Self>) {
-        let t = self.playhead;
-        let Some(seq) = self.seq() else { return };
-        let under = |c: &Id| seq.clip(*c).is_some_and(|c| c.start_ms < t && t < c.end_ms());
-        // what's picked under the playhead (else everything under it), linked clips along
-        let mut targets: Vec<Id> = self.picked_clips().into_iter().filter(under).collect();
-        if targets.is_empty() {
-            targets = seq.tracks.iter().filter(|tr| !tr.locked).flat_map(|tr| tr.clips.iter()).filter(|c| c.start_ms < t && t < c.end_ms()).map(|c| c.id).collect();
-        } else if self.linkage {
-            let linked: Vec<Id> = targets.iter().flat_map(|c| seq.linked(*c)).filter(under).collect();
-            for c in linked {
-                if !targets.contains(&c) {
-                    targets.push(c);
-                }
-            }
+        if self.read_only() {
+            self.refuse_read_only(cx);
+            return;
         }
-        // each linked group split together: its right halves linked anew
-        let mut groups: Vec<(Option<Id>, Vec<Id>)> = Vec::new();
-        for c in targets {
-            let link = seq.clip(c).and_then(|c| c.link);
-            match groups.iter_mut().find(|(l, _)| l.is_some() && *l == link) {
-                Some((_, g)) => g.push(c),
-                None => groups.push((link, vec![c])),
-            }
+        let revision = self.revision;
+        self.model.split_here();
+        if self.revision != revision {
+            self.refresh(cx);
         }
-        self.change(
-            |s| {
-                for (_, g) in &groups {
-                    tools::split_together(s, g, t);
-                }
-            },
-            cx,
-        );
     }
 
     /// Adds a Library item or imported medium at `at` (on `track` if given), or the main track's end.
@@ -2388,7 +2275,7 @@ impl EditSession {
                                 // one speed for the clip and its linked clips: a ramp they had goes
                                 let group = this.keyed_clips(cid, "speed");
                                 let mut ok = true;
-                                this.change(|s| ok = Self::one_speed(s, &group, v as f32 / 100.0), cx);
+                                this.change(|s| ok = kit::one_speed(s, &group, v as f32 / 100.0), cx);
                                 if !ok {
                                     this.note = Some("Slower would run into the next clip: make room first.".into());
                                     cx.notify();
