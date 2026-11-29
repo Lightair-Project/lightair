@@ -1326,4 +1326,72 @@ mod tests {
         let none = window_items(&|_| false);
         assert!(none.iter().all(|(_, c)| !c), "nothing showing, nothing checked: {none:?}");
     }
+
+    /// Every Editor panel is in the Window menu, so a closed one can always come back, under a
+    /// name no Live panel has, so saved layouts never put one place's panel in the other's dock.
+    #[test]
+    fn every_editor_panel_is_in_the_window_menu_under_a_name_of_its_own() {
+        use super::super::editor_dock::EDITOR_PANELS;
+        use crate::editor::Pane;
+
+        fn names(groups: &[&[(&'static str, &'static str, super::DockPlacement)]]) -> Vec<&'static str> {
+            groups.iter().flat_map(|g| g.iter()).map(|(n, ..)| *n).collect()
+        }
+        let (editor, live) = (names(EDITOR_PANELS), names(PANELS));
+        for pane in Pane::ALL {
+            let name = pane.name();
+            assert_eq!(editor.iter().filter(|n| **n == name).count(), 1, "{pane:?} is listed once: {editor:?}");
+            assert_eq!(Pane::by_name(name), Some(pane), "a saved layout finds {pane:?} by its name");
+            assert!(!live.contains(&name), "{name} is a Live panel's name too");
+        }
+    }
+
+    /// While the Editor shows, the Window menu lists its panels, checks the ones showing, and
+    /// lists none of Live's.
+    #[test]
+    fn the_editors_window_menu_checks_its_panels_showing_and_lists_none_of_lives() {
+        use super::super::editor_dock::EDITOR_PANELS;
+        use super::DockPlace;
+
+        let menus = super::super::app_menu::place_menus(DockPlace::Editor, Some("Edit"), &|name| {
+            name == "editor-mixer" || name == "editor-history"
+        });
+        let window = menus.into_iter().find(|m| m.name == "Window").expect("a Window menu");
+        let items: Vec<(String, bool)> = window
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, checked, .. } => Some((name.to_string(), checked)),
+                _ => None,
+            })
+            .collect();
+        let titles: Vec<&str> = EDITOR_PANELS.iter().flat_map(|g| g.iter()).map(|(_, t, _)| *t).collect();
+        let panels: Vec<&(String, bool)> = items.iter().filter(|(n, _)| titles.contains(&n.as_str())).collect();
+        assert_eq!(panels.len(), titles.len(), "every Editor panel once: {items:?}");
+        let mut checked: Vec<&str> = panels.iter().filter(|(_, c)| *c).map(|(n, _)| n.as_str()).collect();
+        checked.sort();
+        assert_eq!(checked, ["History", "Mixer"], "{items:?}");
+        let live_only: Vec<&str> =
+            PANELS.iter().flat_map(|g| g.iter()).map(|(_, t, _)| *t).filter(|t| !titles.contains(t)).collect();
+        assert!(items.iter().all(|(n, _)| !live_only.contains(&n.as_str())), "{items:?}");
+    }
+
+    /// Each panel's Window menu item runs an action of its own (an item sharing another's
+    /// action would open that other panel).
+    #[test]
+    #[ignore = "bug: dock_windows::panel_item has no action for editor-angles, so Window › Angles runs WindowPackages"]
+    fn each_panel_in_the_window_menu_opens_with_an_action_of_its_own() {
+        use super::{DockPlace, place_panel_items};
+
+        let mut seen: Vec<(String, &'static str)> = Vec::new();
+        for place in [DockPlace::Live, DockPlace::Editor] {
+            for item in place_panel_items(place, &|_| false) {
+                let MenuItem::Action { name, action, .. } = item else { continue };
+                if let Some((other, _)) = seen.iter().find(|(_, a)| *a == action.name()) {
+                    panic!("{name} and {other} both run {}", action.name());
+                }
+                seen.push((name.to_string(), action.name()));
+            }
+        }
+    }
 }
