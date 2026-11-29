@@ -583,7 +583,7 @@ impl Model {
             "read_only": self.read_only(),
         });
         let mut export = self.api_export_status();
-        export["progress"] = json!(self.exporting.map(|p| (p * 100.0).round() / 100.0));
+        export["progress"] = json!(self.exporting.map(|p| (f64::from(p) * 100.0).round() / 100.0));
         (changed, export)
     }
 
