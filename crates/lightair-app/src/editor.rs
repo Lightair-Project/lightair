@@ -103,8 +103,8 @@ enum Done {
     Thumbs(Result<(), String>),
     /// A multicam lined up (the clips it was made from).
     Multicam(Result<Multicam, String>, Vec<Id>),
-    /// Motion tracked: how far it's got, and the points.
-    Tracking(f32),
+    /// Motion tracked: each point as it's found (with how far it's got), then them all.
+    TrackPoint(lightair_render::tracking::TrackPoint, f32),
     Tracked(Result<Vec<lightair_render::tracking::TrackPoint>, String>),
     /// The ducking curve, worked out for a revision.
     Ducked(u64, Option<lightair_render::duck::DuckCurve>),
@@ -883,12 +883,7 @@ impl EditSession {
                             Done::Transcript(m, r) => this.take_transcript(m, r, cx),
                             Done::Frozen(c, t, r) => this.take_frozen(c, t, r, cx),
                             Done::Multicam(r, ids) => this.take_multicam(r, ids, cx),
-                            Done::Tracking(f) => {
-                                if let Some(t) = &mut this.tracking {
-                                    t.progress = f;
-                                }
-                                cx.notify();
-                            }
+                            Done::TrackPoint(p, f) => this.take_track_point(p, f, cx),
                             Done::Tracked(r) => this.take_tracked(r, cx),
                             Done::Ducked(rev, c) => this.take_duck_curve(rev, c, cx),
                             Done::Reversed(c, r) => this.take_reversed(c, r, cx),

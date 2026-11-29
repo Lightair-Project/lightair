@@ -304,7 +304,8 @@ impl EditSession {
                 if let Some(at) = ms(p, "at_ms") {
                     self.seek(at, cx);
                 }
-                self.api_track(clip, (r[0], r[1], r[2], r[3]), cx).map_err(Refusal::State)?;
+                self.api_track(clip, (r[0], r[1], r[2], r[3]), text(p, "direction") == Some("back"), cx)
+                    .map_err(Refusal::State)?;
                 Ok(self.tracking_json())
             }
             "editor.tracking.status" => Ok(self.tracking_json()),

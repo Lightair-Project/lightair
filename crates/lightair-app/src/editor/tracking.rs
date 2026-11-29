@@ -42,6 +42,8 @@ pub(super) struct Tracking {
     stage: Stage,
     pub(super) progress: f32,
     points: Vec<TrackPoint>,
+    /// Points kept from earlier runs (the run going on replaces those in its stretch).
+    kept: Vec<TrackPoint>,
     stop: Arc<AtomicBool>,
     dragging: bool,
 }
@@ -88,6 +90,7 @@ impl EditSession {
             stage: Stage::Picking,
             progress: 0.0,
             points: Vec::new(),
+            kept: Vec::new(),
             stop: Arc::new(AtomicBool::new(false)),
             dragging: false,
         });
@@ -148,17 +151,25 @@ impl EditSession {
         cx.notify();
     }
 
-    /// Tracks the box from the playhead to the clip's end, a point a frame, on a thread.
-    fn track_forward(&mut self, cx: &mut Context<Self>) {
+    /// Tracks the box from the playhead to the clip's end (or, `back`, to its start), a point a
+    /// frame, on a thread; each point drawn as it's found.
+    fn track_from_here(&mut self, back: bool, cx: &mut Context<Self>) {
         let Some(t) = &self.tracking else { return };
         let (clip, region) = (t.clip, t.region);
         let Some(c) = self.seq().and_then(|s| s.clip(clip)).cloned() else { return };
         let Some(mut m) = self.medium(c.media).cloned() else { return };
         let fps = self.seq().map_or(30.0, |s| s.fps).max(1.0);
         let from = c.source_held(self.playhead);
-        let to = c.out_ms.saturating_sub(1);
-        if to <= from + 50 {
-            self.note = Some("The playhead is at the clip's end: move it to where tracking should start.".into());
+        let to = if back { c.in_ms } else { c.out_ms.saturating_sub(1) };
+        if from.abs_diff(to) <= 50 {
+            self.note = Some(
+                if back {
+                    "The playhead is at the clip's start: there's nothing before it to track."
+                } else {
+                    "The playhead is at the clip's end: move it to where tracking should start."
+                }
+                .into(),
+            );
             cx.notify();
             return;
         }
@@ -171,15 +182,16 @@ impl EditSession {
             t.stage = Stage::Running;
             t.progress = 0.0;
             t.stop = stop.clone();
+            // what earlier runs found outside this stretch stays; this run is drawn as it comes
+            let (lo, hi) = (from.min(to), from.max(to));
+            let mut kept: Vec<TrackPoint> = std::mem::take(&mut t.points);
+            kept.retain(|p| p.at_ms < lo || p.at_ms > hi);
+            t.kept = kept;
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let mut told = 0.0f32;
-            let r = lightair_render::tracking::track(&m, region, (from, to), (1000.0 / fps) as u64, |f| {
-                if f - told >= 0.01 {
-                    told = f;
-                    let _ = tx.send(Done::Tracking(f));
-                }
+            let r = lightair_render::tracking::track_each(&m, region, (from, to), (1000.0 / fps) as u64, |p, f| {
+                let _ = tx.send(Done::TrackPoint(*p, f));
                 !stop.load(Ordering::Relaxed)
             })
             .map_err(|e| e.to_string());
@@ -188,12 +200,37 @@ impl EditSession {
         cx.notify();
     }
 
+    /// A point found while tracking: on the path at once.
+    pub(super) fn take_track_point(&mut self, p: TrackPoint, fraction: f32, cx: &mut Context<Self>) {
+        if let Some(t) = &mut self.tracking
+            && t.stage == Stage::Running
+        {
+            t.points.push(p);
+            t.progress = fraction;
+            cx.notify();
+        }
+    }
+
+    /// From the tracked spot at the playhead on (or back): the box put there, tracked again,
+    /// what's tracked joined to what was.
+    fn extend_from_here(&mut self, back: bool, cx: &mut Context<Self>) {
+        let Some(t) = &self.tracking else { return };
+        let src = self.seq().and_then(|s| s.clip(t.clip)).map(|c| c.source_held(self.playhead));
+        let at = src.and_then(|s| t.points.iter().min_by_key(|p| p.at_ms.abs_diff(s)).copied());
+        if let (Some(p), Some(t)) = (at, &mut self.tracking) {
+            t.region.0 = p.x;
+            t.region.1 = p.y;
+        }
+        self.track_from_here(back, cx);
+    }
+
     /// For the Remote API: `clip`'s region (centre and size, picture fractions) tracked from the
     /// playhead.
     pub(super) fn api_track(
         &mut self,
         clip: Id,
         region: (f32, f32, f32, f32),
+        back: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if self.tracking.as_ref().is_some_and(|t| t.stage == Stage::Running) {
@@ -204,7 +241,7 @@ impl EditSession {
         let Some(t) = &mut self.tracking else { return Err("that clip isn't a video that can be tracked".into()) };
         t.region =
             (region.0.clamp(0.0, 1.0), region.1.clamp(0.0, 1.0), region.2.clamp(0.02, 0.9), region.3.clamp(0.02, 0.9));
-        self.track_forward(cx);
+        self.track_from_here(back, cx);
         match self.tracking.as_ref().map(|t| t.stage) {
             Some(Stage::Running) => Ok(()),
             _ => Err(self.note.clone().map_or("it couldn't start".into(), |n| n.to_string())),
@@ -260,7 +297,12 @@ impl EditSession {
         let Some(t) = &mut self.tracking else { return };
         match r {
             Ok(points) if points.len() > 1 => {
-                t.points = points;
+                // joined to what earlier runs kept, in order of time
+                let mut all = std::mem::take(&mut t.kept);
+                all.extend(points);
+                all.sort_by_key(|p| p.at_ms);
+                all.dedup_by_key(|p| p.at_ms);
+                t.points = all;
                 t.stage = Stage::Done;
             }
             Ok(_) => {
@@ -319,15 +361,28 @@ impl EditSession {
                 ))
                 .when(!c.masks.is_empty(), |d| d.child(label("OR A MASK'S BOX")).child(masks))
                 .child(
-                    Button::new("ed-track-go")
-                        .label("Track forward")
-                        .icon(crate::ui::icon("play"))
-                        .small()
-                        .primary()
-                        .on_click(cx.listener(|this, _, _, cx| this.track_forward(cx))),
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("ed-track-back")
+                                .label("Track back")
+                                .icon(crate::ui::icon("chevrons-left"))
+                                .small()
+                                .outline()
+                                .on_click(cx.listener(|this, _, _, cx| this.track_from_here(true, cx))),
+                        )
+                        .child(
+                            Button::new("ed-track-go")
+                                .label("Track forward")
+                                .icon(crate::ui::icon("chevrons-right"))
+                                .small()
+                                .primary()
+                                .on_click(cx.listener(|this, _, _, cx| this.track_from_here(false, cx))),
+                        ),
                 )
                 .child(hint(
-                    "Drag the box to move it. Something with detail in it holds best; a flat colour can drift. Tracks from the playhead to the clip's end, a point a frame.",
+                    "Drag the box to move it. Something with detail in it holds best; a flat colour can drift. Tracks from the playhead to the clip's start or end, a point a frame.",
                 ))
             }
             Stage::Running => body
@@ -464,6 +519,28 @@ impl EditSession {
             .when(c.masks.is_empty(), |d| {
                 d.child(hint("Add a mask in the Compose tab, or put a title over the clip, to make it follow."))
             })
+            // more of it, from the spot at the playhead
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("ed-track-more-back")
+                            .label("Back from here")
+                            .icon(crate::ui::icon("chevrons-left"))
+                            .xsmall()
+                            .outline()
+                            .on_click(cx.listener(|this, _, _, cx| this.extend_from_here(true, cx))),
+                    )
+                    .child(
+                        Button::new("ed-track-more-on")
+                            .label("On from here")
+                            .icon(crate::ui::icon("chevrons-right"))
+                            .xsmall()
+                            .outline()
+                            .on_click(cx.listener(|this, _, _, cx| this.extend_from_here(false, cx))),
+                    ),
+            )
             .child(
                 Button::new("ed-track-again")
                     .label("Track again")
@@ -474,6 +551,7 @@ impl EditSession {
                         if let Some(t) = &mut this.tracking {
                             t.stage = Stage::Picking;
                             t.points.clear();
+                            t.kept.clear();
                         }
                         cx.notify();
                     })),
@@ -508,13 +586,16 @@ impl EditSession {
             // tracking, nothing back yet: where it began
             Stage::Running if t.points.is_empty() => out.push(boxed(t.region, 0xFACC15)),
             Stage::Running | Stage::Done => {
-                let pts: Vec<((f32, f32), u32)> =
-                    t.points.iter().map(|p| (to(p.x, p.y), colour_of(p.confidence))).collect();
+                // (while tracking: what earlier runs kept, and this run's path as it grows)
+                let line = |v: &[TrackPoint]| -> Vec<((f32, f32), u32)> {
+                    v.iter().map(|p| (to(p.x, p.y), colour_of(p.confidence))).collect()
+                };
+                let lines = [line(&t.kept), line(&t.points)];
                 out.push(
                     canvas(
                         |_, _, _| {},
                         move |b, _, window, _| {
-                            for w in pts.windows(2) {
+                            for w in lines.iter().flat_map(|l| l.windows(2)) {
                                 let mut p = gpui_kit::PathBuilder::stroke(px(2.));
                                 p.move_to(point(b.origin.x + px(w[0].0.0), b.origin.y + px(w[0].0.1)));
                                 p.line_to(point(b.origin.x + px(w[1].0.0), b.origin.y + px(w[1].0.1)));

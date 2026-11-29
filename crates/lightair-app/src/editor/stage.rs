@@ -390,6 +390,32 @@ impl EditSession {
             let (w, h) = (q.size.0 * k, q.size.1 * k);
             // grabbed to move it (an open hand; closed while it's dragged)
             let moving = self.stage_drag.as_ref().is_some_and(|d| d.kind == StageKind::Move);
+            // tilted or turned: outlined as it's drawn, its box (which the corners scale) faint
+            let shaped = q.tilt != (0.0, 0.0) || q.rotation.rem_euclid(360.0) != 0.0;
+            if shaped {
+                let pts: Vec<(f32, f32)> = q.outline().into_iter().map(|(px_, py_)| to_px(px_, py_)).collect();
+                layer = layer.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |b, _, window, _| {
+                            let Some(first) = pts.first() else { return };
+                            let at = |p: &(f32, f32)| point(b.origin.x + px(p.0), b.origin.y + px(p.1));
+                            let mut path = gpui_kit::PathBuilder::stroke(px(1.5));
+                            path.move_to(at(first));
+                            for p in pts.iter().skip(1).chain(std::iter::once(first)) {
+                                path.line_to(at(p));
+                            }
+                            if let Ok(p) = path.build() {
+                                window.paint_path(p, tok::accent_primary());
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                );
+            }
             layer = layer.child(
                 div()
                     .absolute()
@@ -398,7 +424,7 @@ impl EditSession {
                     .w(px(w))
                     .h(px(h))
                     .border_1()
-                    .border_color(tok::accent_primary())
+                    .border_color(if shaped { tok::accent_primary().opacity(0.35) } else { tok::accent_primary() })
                     .when(!self.hiding, |d| {
                         d.cursor(if moving { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
                     }),
