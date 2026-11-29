@@ -1047,3 +1047,7 @@ fn key_one(
         c.set_ease(prop, at, e);
     }
 }
+
+#[cfg(test)]
+#[path = "tests/api_keys.rs"]
+mod tests;
