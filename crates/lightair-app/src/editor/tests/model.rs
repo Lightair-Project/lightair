@@ -366,7 +366,7 @@ fn methods_the_window_answers_are_left_to_it() {
 }
 
 /// A project a newer Lightair wrote opens read-only: the model makes no change to it, and has
-/// nothing to undo. (The refusal's wording is the window's, `EditSession::answer`.)
+/// nothing to undo.
 #[test]
 fn a_newer_projects_timeline_is_left_as_it_was() {
     let Setup { mut m, picture, .. } = setup_with(|p| p.version = lightair_render::sequence::PROJECT_VERSION + 1);
@@ -384,7 +384,6 @@ fn a_newer_projects_timeline_is_left_as_it_was() {
 /// Driven on its own (a script, a test), the model says a newer project is read-only rather
 /// than giving another reason, or none.
 #[test]
-#[ignore = "bug: Model::answer on a newer project answers split \"doesn't cross\", move \"would overlap\", markers.add Ok (the read-only gate is only in EditSession::answer)"]
 fn a_change_to_a_newer_project_is_refused_as_read_only() {
     let Setup { mut m, picture, .. } = setup_with(|p| p.version = lightair_render::sequence::PROJECT_VERSION + 1);
 
@@ -396,6 +395,18 @@ fn a_change_to_a_newer_project_is_refused_as_read_only() {
         let r = call(&mut m, method, p);
         assert!(r.as_ref().is_err_and(|e| e.starts_with("state:") && e.contains("read-only")), "{method}: {r:?}");
     }
+}
+
+/// While a newer project is open, renaming is still let through (the window then refuses it
+/// only if the project renamed is the read-only one), and so is reading.
+#[test]
+fn a_newer_project_open_still_lets_another_project_be_renamed() {
+    let Setup { m, .. } = setup_with(|p| p.version = lightair_render::sequence::PROJECT_VERSION + 1);
+
+    for method in ["editor.projects.rename", "editor.projects.open", "editor.timeline.get", "editor.export.start"] {
+        assert!(m.refuses(method).is_none(), "{method} isn't refused");
+    }
+    assert!(m.refuses("editor.track.set").is_some(), "a change is");
 }
 
 #[test]
@@ -454,4 +465,110 @@ fn undo_and_redo_go_to_the_canvas_each_step_was_on() {
     m.step_back(false).expect("the move again");
     assert_eq!(shown(&mut m), "Vertical");
     assert_eq!(timeline(&mut m), [(0, 5_000, 8_000)]);
+}
+
+// ------------------------------------------------------------ a track's sound
+
+#[test]
+fn a_tracks_sound_is_muted_soloed_turned_down_and_given_effects() {
+    let Setup { mut m, .. } = setup();
+
+    let r = ok(call(
+        &mut m,
+        "editor.track.set",
+        json!({"track": SOUND, "muted": true, "solo": true, "gain_db": -6.0, "audio_effects_add": [{"kind": "audio.gain", "db": -3.0}, "audio.limiter"]}),
+    ));
+
+    assert_eq!((&r["muted"], &r["solo"], &r["gain_db"]), (&json!(true), &json!(true), &json!(-6.0)), "{r}");
+    let kinds: Vec<&str> = r["audio_effects"].as_array().unwrap().iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["audio.gain", "audio.limiter"], "{r}");
+    assert_eq!(
+        r["audio_effects"][0]["settings"]["db"],
+        json!(-3.0),
+        "its own setting, the catalog's for the rest: {r}"
+    );
+    let t = ok(call(&mut m, "editor.timeline.get", json!({})));
+    let track = &t["tracks"][SOUND];
+    assert_eq!((&track["muted"], &track["solo"], &track["gain_db"]), (&json!(true), &json!(true), &json!(-6.0)), "{t}");
+}
+
+#[test]
+fn a_tracks_fader_stops_at_its_ends() {
+    let Setup { mut m, .. } = setup();
+
+    let loud = ok(call(&mut m, "editor.track.set", json!({"track": SOUND, "gain_db": 40.0})));
+    let quiet = ok(call(&mut m, "editor.track.set", json!({"track": SOUND, "gain_db": -200.0})));
+
+    let (loud, quiet) = (loud["gain_db"].as_f64().unwrap(), quiet["gain_db"].as_f64().unwrap());
+    assert!(loud < 40.0 && quiet > -200.0 && quiet < loud, "{loud} {quiet}");
+}
+
+#[test]
+fn a_sound_effect_is_taken_off_and_one_not_for_sound_is_refused() {
+    let Setup { mut m, .. } = setup();
+    ok(call(&mut m, "editor.track.set", json!({"track": SOUND, "audio_effects_add": ["audio.limiter"]})));
+
+    let off = ok(call(&mut m, "editor.track.set", json!({"track": SOUND, "audio_effects_remove": ["audio.limiter"]})));
+    let picture = call(&mut m, "editor.track.set", json!({"track": SOUND, "audio_effects_add": ["fx.mono"]}));
+
+    assert_eq!(off["audio_effects"], json!([]), "{off}");
+    assert!(picture.as_ref().is_err_and(|e| e.starts_with("invalid:") && e.contains("fx.mono")), "{picture:?}");
+}
+
+// ------------------------------------------------------------ the events' payloads
+
+#[test]
+fn a_change_counts_up_the_revision_editor_changed_tells() {
+    let Setup { mut m, picture, .. } = setup();
+    let (before, _) = m.told();
+
+    ok(call(&mut m, "editor.clip.split", json!({"clip": picture.to_string(), "at_ms": 1_500})));
+    let (after, _) = m.told();
+
+    assert!(after["revision"].as_u64() > before["revision"].as_u64(), "{before} → {after}");
+    assert_eq!((&after["project"], &after["canvas"]), (&before["project"], &before["canvas"]));
+    assert_eq!(after["read_only"], json!(false));
+
+    let _ = call(&mut m, "editor.timeline.get", json!({}));
+    assert_eq!(m.told().0["revision"], after["revision"], "reading changes nothing");
+}
+
+#[test]
+fn editor_changed_says_a_newer_project_is_read_only() {
+    let Setup { m, .. } = setup_with(|p| p.version = lightair_render::sequence::PROJECT_VERSION + 1);
+
+    assert_eq!(m.told().0["read_only"], json!(true));
+}
+
+/// `editor.export` while an export runs (progress to the whole per cent) and once it's done
+/// (the file). The export's state is set as the export's thread reports it.
+#[test]
+fn editor_export_tells_the_progress_and_the_finished_file() {
+    let Setup { mut m, .. } = setup();
+    assert_eq!(m.told().1["running"], json!(false));
+
+    m.exporting = Some(0.456_78);
+    let (_, running) = m.told();
+    assert_eq!(running["running"], json!(true), "{running}");
+    assert!(running["progress"].as_f64().is_some_and(|p| (p - 0.46).abs() < 1e-6), "{running}");
+
+    m.exporting = None;
+    m.exports_done.push(Ok(std::path::PathBuf::from("/exports/Test · Landscape.mp4")));
+    let (_, done) = m.told();
+    assert_eq!(done["running"], json!(false), "{done}");
+    assert_eq!(done["last"]["file"], json!("/exports/Test · Landscape.mp4"), "{done}");
+    assert_eq!(done["finished"], json!(["/exports/Test · Landscape.mp4"]), "{done}");
+}
+
+/// The progress `editor.export` tells is to the whole per cent, as written in the payload (an
+/// MCP client reads it as text).
+#[test]
+#[ignore = "bug: Model::told rounds the progress in f32, so the payload says 0.46000000834465027"]
+fn editor_export_tells_the_progress_to_the_whole_per_cent() {
+    let Setup { mut m, .. } = setup();
+    m.exporting = Some(0.456_78);
+
+    let (_, export) = m.told();
+
+    assert_eq!(export["progress"].to_string(), "0.46", "{export}");
 }
