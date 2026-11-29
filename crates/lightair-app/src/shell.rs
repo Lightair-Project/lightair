@@ -877,6 +877,9 @@ impl StudioWindow {
                 e
             })
         };
+        // the Editor's changes and exports, told to Remote API clients (editor.changed,
+        // editor.export)
+        cx.observe(&editor, |this, _, cx| this.tell_remote(cx)).detach();
         Self {
             previews: HashMap::from([(primary, preview)]),
             place: Place::Live,

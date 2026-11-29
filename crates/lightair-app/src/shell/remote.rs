@@ -94,6 +94,8 @@ struct Told {
     outputs: HashMap<String, (&'static str, u32)>,
     /// (id, name, width, height) of each canvas.
     canvases: Vec<(Id, String, u32, u32)>,
+    /// The Editor: its open project and revision, and its export.
+    editor: (Value, Value),
 }
 
 /// A still as a small JPEG (`width` px wide at most): `{mime, data}` (base64).
@@ -473,10 +475,17 @@ impl StudioWindow {
             workspace: Arc::as_ptr(&w) as usize,
             outputs: output_states(&w),
             canvases: w.canvases.iter().map(|c| (c.id, c.name.clone(), c.width, c.height)).collect(),
+            editor: self.editor.read(cx).told(),
         };
         let Some(before) = self.remote.told.replace(now.clone()) else { return };
         if before == now {
             return;
+        }
+        if before.editor.0 != now.editor.0 {
+            server.emit("editor.changed", now.editor.0.clone());
+        }
+        if before.editor.1 != now.editor.1 {
+            server.emit("editor.export", now.editor.1.clone());
         }
         let name_of = |id: Id| w.scene(id).map(|s| s.name.clone());
         if before.program != now.program
