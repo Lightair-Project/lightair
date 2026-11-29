@@ -494,8 +494,8 @@ impl StudioWindow {
         };
         let changes = kind.is_some() || dir.is_some() || duration.is_some();
         let mut cmds = vec![];
-        let label;
-        match text(p, "scene") {
+
+        let label = match text(p, "scene") {
             None => {
                 if p.get("clear").and_then(Value::as_bool) == Some(true) {
                     return Err(ApiError::invalid("`clear` is for a scene's own transition: name the `scene`"));
@@ -515,7 +515,7 @@ impl StudioWindow {
                     show.transition_scene = ts;
                     cmds.push(Command::SetShow { show, label: "Change the transition scene".into() });
                 }
-                label = "Change the transition".to_string();
+                "Change the transition".to_string()
             }
             Some(key) => {
                 let scene = scene_by(&w, key)?;
@@ -540,9 +540,9 @@ impl StudioWindow {
                         cmds.push(Command::SetSceneTransitionScene { scene: scene.id, transition_scene: ts });
                     }
                 }
-                label = format!("Change {}'s transition", scene.name);
+                format!("Change {}'s transition", scene.name)
             }
-        }
+        };
         self.remote_exec(call.client, &label, cmds, cx)?;
         Ok(json!({}))
     }

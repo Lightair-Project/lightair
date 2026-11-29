@@ -409,7 +409,9 @@ impl EditSession {
             vec![(typed.clone(), owned, settings, self.export_range())]
         };
         let taken = |path: &std::path::Path| if settings.container == Container::Png { path.with_extension("").exists() } else { path.exists() };
-        let jobs: Vec<(PathBuf, String, Owned, ExportSettings, (u64, u64))> = jobs
+        // each: where it goes, what it's called, the canvas, its settings and range
+        type Job = (PathBuf, String, Owned, ExportSettings, (u64, u64));
+        let jobs: Vec<Job> = jobs
             .into_iter()
             .map(|(title, owned, st, range)| {
                 let base = lightair_model::file_safe(&title);

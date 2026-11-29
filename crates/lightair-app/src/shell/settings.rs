@@ -242,19 +242,11 @@ impl StudioWindow {
 
     /// An Editor command's keys (`None`: its own again). Keys another command had leave it.
     fn set_editor_key(&mut self, cmd: crate::editor::commands::Cmd, keys: Option<String>, cx: &mut Context<Self>) {
-        use crate::editor::commands::{COMMANDS, display};
-        let mut list = self.prefs.editor_keys.clone();
-        list.retain(|(id, _)| id != cmd.id());
-        self.shortcut_note = None;
-        if let Some(keys) = keys {
-            // another command with these keys gives them up
-            if let Some(other) = COMMANDS.iter().map(|c| c.0).find(|c| *c != cmd && c.keys() == keys) {
-                list.retain(|(id, _)| id != other.id());
-                list.push((other.id().to_string(), String::new()));
-                self.shortcut_note = Some(format!("{} was {}’s: it has none now.", display(&keys), other.name()).into());
-            }
-            list.push((cmd.id().to_string(), keys));
-        }
+        use crate::editor::commands::{display, reassign};
+        // assigned or restored: another command with those keys gives them up
+        let (list, gave) = reassign(&self.prefs.editor_keys, cmd, keys);
+        self.shortcut_note =
+            gave.map(|(other, keys)| format!("{} was {}’s: it has none now.", display(&keys), other.name()));
         crate::editor::commands::set_chosen(list.clone());
         self.set_pref(|p| p.editor_keys = list, cx);
     }

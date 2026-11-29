@@ -96,7 +96,7 @@ impl EditSession {
                 let t = from + clock.heard_ms().unwrap_or(0);
                 let (samples, levels) = mix.render_levels(t, frames);
                 let (mut l, mut r) = (0f32, 0f32);
-                for pair in samples.chunks_exact(2) {
+                for pair in samples.as_chunks::<2>().0 {
                     l = l.max(pair[0].abs());
                     r = r.max(pair[1].abs());
                 }

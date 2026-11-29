@@ -81,7 +81,12 @@ impl EditSession {
                 let Some(c) = clip else { return true };
                 let t = self.snap(t as i64, None);
                 let linked = if self.linkage { self.seq().map(|s| s.linked(c)).unwrap_or_else(|| vec![c]) } else { vec![c] };
-                self.change(|s| split_together(s, &linked, t), cx);
+                self.change(
+                    |s| {
+                        split_together(s, &linked, t);
+                    },
+                    cx,
+                );
                 true
             }
             Tool::Leftward | Tool::Rightward => {
@@ -628,15 +633,20 @@ impl EditSession {
 }
 
 /// Splits `clips` at `t`; the right halves linked together anew (apart from the left ones).
-pub(super) fn split_together(s: &mut Sequence, clips: &[Id], t: u64) {
+/// Splits `clips` at `t`, their right halves linked together anew; each clip split with its
+/// right half.
+pub(super) fn split_together(s: &mut Sequence, clips: &[Id], t: u64) -> Vec<(Id, Id)> {
     let link = (clips.len() > 1).then(Id::new);
+    let mut halves = Vec::new();
     for c in clips {
-        if let Some(right) = s.split(*c, t)
-            && let Some(r) = s.clip_mut(right)
-        {
-            r.link = link.or(r.link.map(|_| Id::new()));
+        if let Some(right) = s.split(*c, t) {
+            halves.push((*c, right));
+            if let Some(r) = s.clip_mut(right) {
+                r.link = link.or(r.link.map(|_| Id::new()));
+            }
         }
     }
+    halves
 }
 
 impl EditSession {

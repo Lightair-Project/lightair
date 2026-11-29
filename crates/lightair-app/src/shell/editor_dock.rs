@@ -319,7 +319,7 @@ impl StudioWindow {
                         s.canvas_away = true;
                         cx.notify();
                     });
-                    let _ = me.update(cx, |this, _| this.editor_canvas_window = Some(handle.into()));
+                    let _ = me.update(cx, |this, _| this.editor_canvas_window = Some(handle));
                 }
                 Err(e) => tracing::warn!(%e, "the Editor's canvas window"),
             }

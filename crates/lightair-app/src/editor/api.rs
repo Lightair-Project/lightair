@@ -97,7 +97,10 @@ impl EditSession {
             "editor.export.cancel",
             "editor.seek",
         ];
-        if self.read_only() && !READING.contains(&method) && method != "editor.commands" {
+        if self.read_only()
+            && !READING.contains(&method)
+            && !["editor.commands", "editor.projects.rename"].contains(&method)
+        {
             let name = self.project.as_ref().map_or(String::new(), |p| p.name.clone());
             return Err(Refusal::State(format!(
                 "“{name}” was made by a newer Lightair and is read-only here: editor.projects.save_copy makes an editable copy"
@@ -135,6 +138,11 @@ impl EditSession {
                 if let Some(other) = text(p, "project") {
                     let id = self.project_named(other)?;
                     self.open_project(id, cx);
+                }
+                // (the project renamed, not the one open before, decides)
+                if self.read_only() {
+                    let name = self.project.as_ref().map_or(String::new(), |p| p.name.clone());
+                    return Err(Refusal::State(format!("“{name}” was made by a newer Lightair and is read-only here")));
                 }
                 let (Some(ws), Some(pr)) = (self.workspace.clone(), self.project.as_mut()) else {
                     return Err(no_project());
@@ -259,12 +267,26 @@ impl EditSession {
                 self.with_canvas(p, cx)?;
                 let at = ms(p, "at_ms").unwrap_or(self.playhead);
                 match text(p, "clip") {
+                    // the clip, and its linked clips with it (as the Split command does) unless
+                    // `alone`
                     Some(c) => {
                         let clip = self.clip_named(c)?;
-                        let mut right = None;
-                        self.change(|s| right = s.split(clip, at), cx);
-                        match right {
-                            Some(r) => Ok(json!({"right": r})),
+                        let alone = p.get("alone").and_then(Value::as_bool).unwrap_or(false);
+                        let crosses = |c: &Clip| c.start_ms < at && at < c.end_ms();
+                        let mut group = vec![clip];
+                        if !alone && let Some(seq) = self.seq() {
+                            group.extend(
+                                seq.linked(clip)
+                                    .into_iter()
+                                    .filter(|l| *l != clip && seq.clip(*l).is_some_and(crosses)),
+                            );
+                        }
+                        let mut halves = Vec::new();
+                        self.change(|s| halves = super::tools::split_together(s, &group, at), cx);
+                        match halves.iter().find(|(c, _)| *c == clip) {
+                            Some((_, r)) => Ok(
+                                json!({"right": r, "split": halves.iter().map(|(c, r)| json!({"clip": c, "right": r})).collect::<Vec<_>>()}),
+                            ),
                             None => Err(Refusal::State("the clip doesn't cross that moment".into())),
                         }
                     }

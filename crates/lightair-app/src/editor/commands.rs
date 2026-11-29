@@ -173,6 +173,35 @@ pub fn set_chosen(keys: Vec<(String, String)>) {
     *CHOSEN.lock().unwrap() = Some(keys);
 }
 
+/// Keys chosen in Settings: (a command's id, its keys; "" for none).
+pub type Chosen = Vec<(String, String)>;
+
+/// `cmd`'s keys with `chosen` as the keys chosen in Settings (its own default where none was).
+pub fn keys_in(cmd: Cmd, chosen: &[(String, String)]) -> String {
+    chosen.iter().find(|(id, _)| id == cmd.id()).map(|(_, k)| k.clone()).unwrap_or_else(|| default_keys(cmd))
+}
+
+/// The keys chosen after `cmd` gets `keys` (`None`: its own default again). Keys can't do two
+/// things: another command holding them gives them up (left with none). The new list, and the
+/// command that gave its keys up, with the keys.
+pub fn reassign(chosen: &[(String, String)], cmd: Cmd, keys: Option<String>) -> (Chosen, Option<(Cmd, String)>) {
+    let mut list: Vec<(String, String)> = chosen.iter().filter(|(id, _)| id != cmd.id()).cloned().collect();
+    // what it'll answer to: the keys given, or its default (restored)
+    let wanted = keys.clone().unwrap_or_else(|| default_keys(cmd));
+    let mut gave = None;
+    if !wanted.is_empty()
+        && let Some(other) = COMMANDS.iter().map(|c| c.0).find(|c| *c != cmd && keys_in(*c, &list) == wanted)
+    {
+        list.retain(|(id, _)| id != other.id());
+        list.push((other.id().to_string(), String::new()));
+        gave = Some((other, wanted));
+    }
+    if let Some(keys) = keys {
+        list.push((cmd.id().to_string(), keys));
+    }
+    (list, gave)
+}
+
 /// The table's keys for `cmd`, as this platform writes them (Ctrl for ⌘ on Windows).
 pub fn default_keys(cmd: Cmd) -> String {
     let keys = entry(cmd).4;

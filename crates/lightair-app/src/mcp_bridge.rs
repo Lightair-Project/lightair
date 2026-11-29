@@ -165,11 +165,10 @@ impl Bridge {
             Ok(()) => {}
             Err(e) if refused(&e) => {
                 if method == "tools/call" && self.enabled && open_app(self.port) {
-                    if let Err(e) = self.send(line, method) {
-                        if let Some(a) = error_for(line, &e.to_string()) {
+                    if let Err(e) = self.send(line, method)
+                        && let Some(a) = error_for(line, &e.to_string()) {
                             self.write(&a);
                         }
-                    }
                 } else if let Some(a) = lightair_remote::mcp::answer_without_app(line.as_bytes()) {
                     self.write(&a);
                 }
@@ -200,12 +199,11 @@ impl Bridge {
             }
             a => a?,
         };
-        if method == "initialize" {
-            if let Some(id) = answer.session {
+        if method == "initialize"
+            && let Some(id) = answer.session {
                 *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
                 self.listen();
             }
-        }
         Ok(())
     }
 
