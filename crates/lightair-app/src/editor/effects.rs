@@ -8,7 +8,7 @@ use lightair_render::sequence::{Clip, ClipEffect};
 /// OBS colours (0xAABBGGRR) offered for effect colours.
 const COLOURS: [u32; 8] = [0xFFFFFFFF, 0xFF111111, 0xFF15CCFA, 0xFF1673F9, 0xFF5E3FF4, 0xFFF755A8, 0xFFF6823B, 0xFFEED367];
 
-impl Editor {
+impl EditSession {
     fn set_effects(&mut self, clip: Id, f: impl FnOnce(&mut Vec<ClipEffect>), cx: &mut Context<Self>) {
         self.change(|s| if let Some(c) = s.clip_mut(clip) { f(&mut c.effects) }, cx);
     }
@@ -138,7 +138,7 @@ fn pick_json(p: Pick) -> serde_json::Value {
     p.json()
 }
 
-impl Editor {
+impl EditSession {
     /// For the screenshot hook: the first clip through two effects with a hidden area, a
     /// sticker over it, the clip selected on the Effects tab.
     pub fn hook_more(&mut self, cx: &mut Context<Self>) {

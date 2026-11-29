@@ -45,7 +45,7 @@ fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |w, cx| gpui_kit::component::tooltip::Tooltip::new(text).build(w, cx)
 }
 
-impl Editor {
+impl EditSession {
     /// The clips the tools work on: what's picked, else what's under the playhead.
     fn targets(&self) -> Vec<Id> {
         let picked = self.picked_clips();
@@ -653,7 +653,7 @@ pub(super) fn split_together(s: &mut Sequence, clips: &[Id], t: u64) {
     }
 }
 
-impl Editor {
+impl EditSession {
     /// For the screenshot hook: every clip picked, two markers, the split tool.
     pub fn hook_tools(&mut self, cx: &mut Context<Self>) {
         self.change(
@@ -669,7 +669,7 @@ impl Editor {
     }
 }
 
-impl Editor {
+impl EditSession {
     /// For the check hook: the first clip's right edge dragged 100 points left, as a drag
     /// would (once the timeline is laid out); its length before and after, logged.
     pub fn hook_trim(&mut self, cx: &mut Context<Self>) {
@@ -692,7 +692,7 @@ impl Editor {
     }
 }
 
-impl Editor {
+impl EditSession {
     /// For the check hook: the first two video clips linked, then the second dragged 100 points
     /// right three ways (as it is; with ⌥; linkage off), and where both went, logged.
     pub fn hook_alone(&mut self, cx: &mut Context<Self>) {

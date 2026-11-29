@@ -23,7 +23,7 @@ pub(super) struct Ghost {
 const SOUND: [&str; 6] = ["wav", "m4a", "mp3", "flac", "aac", "aif"];
 const STILL: [&str; 4] = ["png", "jpg", "jpeg", "gif"];
 
-impl Editor {
+impl EditSession {
     /// The ghost for `drag` with the pointer at `pos` (`None` off the tracks).
     fn ghost_for(&self, drag: &DraggedMedia, pos: Point<Pixels>) -> Option<Ghost> {
         let seq = self.seq()?;
@@ -173,7 +173,7 @@ impl Editor {
     }
 }
 
-impl Editor {
+impl EditSession {
     /// For the screenshot hook: the workspace's newest Library item held over the main video
     /// track at 26 s (after the clips there), as a drag would, once the timeline is laid out.
     pub fn hook_ghost(&mut self, cx: &mut Context<Self>) {
@@ -192,7 +192,7 @@ impl Editor {
     }
 }
 
-impl Editor {
+impl EditSession {
     /// For the screenshot hook: the newest studio_take opened in the media panel.
     pub fn hook_open_studio_take(&mut self, cx: &mut Context<Self>) {
         self.show(cx);

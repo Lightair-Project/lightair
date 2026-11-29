@@ -15,7 +15,7 @@
 //! `full-access-ask` (the full-access question with sample text; nothing installs),
 //! `streamer-policy <json>` (AI streamer mode's policy), `streamer-log` (the action log, logged),
 //! `permission-allow` / `permission-deny` (answer the optional-permission sheet), `api <method> <json>`,
-//! `grants <package id>`.
+//! `grants <package id>`, `editor`, `editor-add <paths…>`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -127,6 +127,13 @@ impl StudioWindow {
                 let id = self.avatar_library.for_file(std::path::Path::new(rest));
                 self.avatar_library.save();
                 self.use_avatar(id, None, cx);
+            }
+            // the Editor shown; files added to its project ("editor-add <paths…>")
+            "editor" => self.show_place(super::Place::Editor, cx),
+            "editor-add" => {
+                self.show_place(super::Place::Editor, cx);
+                let paths = rest.split_whitespace().map(PathBuf::from).collect();
+                self.editor.update(cx, |e, cx| e.add_files(paths, cx));
             }
             "select" => {
                 let id = self.object_named(rest, cx);

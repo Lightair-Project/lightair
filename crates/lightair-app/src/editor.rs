@@ -33,6 +33,7 @@ mod ghost;
 mod grids;
 mod looks;
 mod menus;
+mod panels;
 mod speaker;
 mod speed;
 mod select;
@@ -43,6 +44,7 @@ mod words;
 mod zooms;
 use lightair_render::sequence::Content;
 use looks::{heading, hint, label, line};
+pub use panels::EditorView;
 
 /// What the background work sends back.
 enum Done {
@@ -236,7 +238,7 @@ const EDGE: f32 = 8.0;
 /// Where a fade's knob sits when there's no fade: clear of the clip's edge, which trims.
 const FADE_KNOB: f32 = 16.0;
 
-pub struct Editor {
+pub struct EditSession {
     studio: Entity<Studio>,
     /// The window's layer under the UI (Windows: the player's frames are presented there).
     pub native: crate::native_preview::Shared,
@@ -515,12 +517,12 @@ fn kind_icon(k: Kind) -> &'static str {
     }
 }
 
-impl Editor {
+impl EditSession {
     pub fn new(studio: Entity<Studio>) -> Self {
         let (tx, rx) = mpsc::channel();
         // cleaned voices are kept with the app's data
         lightair_render::sound::set_cache(lightair_platform::paths::data_dir().join("cache").join("sound"));
-        Editor {
+        EditSession {
             studio,
             native: Default::default(),
             workspace: None,
@@ -1054,6 +1056,19 @@ impl Editor {
             });
         })
         .detach();
+    }
+
+    /// Files added to the open project (a new one if none is open), at the main track's end.
+    pub fn add_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.show(cx);
+        if self.project.is_none() {
+            self.new_project("Untitled", cx);
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let media: Vec<Part> = paths.iter().filter_map(|p| Media::from_file(p).ok()).map(Part::of).collect();
+            let _ = tx.send(Done::Media(media, Put::End, None));
+        });
     }
 
     // ------------------------------------------------------------ the player
@@ -2515,48 +2530,53 @@ impl Editor {
     }
 }
 
-impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !cx.has_active_drag() && std::env::var("LIGHTAIR_OPEN").as_deref() != Ok("editor-ghost") {
-            self.ghost = None;
-            self.drag_hidden.set(false);
-        }
-        self.sync_text_input(window, cx);
-        // a zoom's region being set: the player shows the whole picture
-        self.sync_zoom_view();
-        self.sync_fields(window, cx);
-        self.want_peaks();
-        self.want_strips();
-        self.fit_preview();
-        // the media panel lists the workspace's Library as it is now
+impl EditSession {
+    /// The media panel: the workspace's Library as it is now.
+    fn media_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let v = self.studio.read(cx).library_version;
         if self.library_seen != Some(v) {
             self.library_seen = Some(v);
             self.library = self.workspace.as_ref().map(|ws| Index::load(ws).newest_first().into_iter().cloned().collect()).unwrap_or_default();
         }
-        use gpui_kit::component::{h_resizable, resizable_panel, v_resizable};
-        // the media, the player and the inspector over the timeline: each edge dragged
-        let top = h_resizable("ed-panels")
-            .child(resizable_panel().size(px(300.)).size_range(px(220.)..px(560.)).child(self.media_panel(cx)))
-            .child(resizable_panel().size_range(px(320.)..Pixels::MAX).child(self.player(cx)))
-            .child(resizable_panel().size(px(320.)).size_range(px(240.)..px(560.)).child(self.inspector(cx)));
-        let bottom = div()
+        self.media_panel(cx).into_any_element()
+    }
+
+    /// The player: frames at the size it shows, and the whole picture while a zoom's region
+    /// is being set.
+    fn canvas_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_zoom_view();
+        self.fit_preview();
+        self.player(cx).into_any_element()
+    }
+
+    /// The inspector, its text fields kept in step with what's picked.
+    fn inspector_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.sync_text_input(window, cx);
+        self.sync_fields(window, cx);
+        self.inspector(cx).into_any_element()
+    }
+
+    /// The tools over the timeline, its waveforms and filmstrips asked for.
+    fn timeline_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if !cx.has_active_drag() && std::env::var("LIGHTAIR_OPEN").as_deref() != Ok("editor-ghost") {
+            self.ghost = None;
+            self.drag_hidden.set(false);
+        }
+        self.want_peaks();
+        self.want_strips();
+        div()
             .flex()
             .flex_col()
             .size_full()
             .child(self.tools(cx))
-            .child(div().id("ed-timeline-wrap").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().child(self.timeline(cx)));
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(
-                v_resizable("ed-rows")
-                    .child(resizable_panel().size(px(470.)).size_range(px(220.)..Pixels::MAX).child(top))
-                    .child(resizable_panel().size_range(px(160.)..Pixels::MAX).child(bottom)),
-            )
-            .children(self.export_overlay(cx))
+            .child(div().id("ed-timeline-wrap").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().child(self.timeline(cx)))
+            .into_any_element()
+    }
+
+    /// Over every panel: the export panel, when open.
+    fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.sync_fields(window, cx);
+        self.export_overlay(cx)
     }
 }
 

@@ -352,7 +352,9 @@ pub struct StudioWindow {
     /// Library, Live or Editor.
     place: Place,
     library: Entity<crate::library::Library>,
-    pub(crate) editor: Entity<crate::editor::Editor>,
+    pub(crate) editor: Entity<crate::editor::EditSession>,
+    /// The Editor's panels, reading `editor`.
+    editor_view: Entity<crate::editor::EditorView>,
     /// A Studio studio_take's countdown: when it began.
     studio_take_countdown: Option<Instant>,
     /// A program preview made for the Library's stills, and the stills it's for.
@@ -846,18 +848,20 @@ impl StudioWindow {
             // what's connected (for the console): looked at every few seconds
             this.watch_devices(cx);
         });
+        let editor = {
+            let (s, n) = (studio.clone(), native.clone());
+            cx.new(|_| {
+                let mut e = crate::editor::EditSession::new(s);
+                e.native = n;
+                e
+            })
+        };
         Self {
             previews: HashMap::from([(primary, preview)]),
             place: Place::Live,
             library,
-            editor: {
-                let (s, n) = (studio.clone(), native.clone());
-                cx.new(|_| {
-                    let mut e = crate::editor::Editor::new(s);
-                    e.native = n;
-                    e
-                })
-            },
+            editor_view: cx.new(|cx| crate::editor::EditorView::new(editor.clone(), cx)),
+            editor,
             thumbnail_shot: None,
             studio_take_countdown: None,
             stage_bounds: Rc::default(),
@@ -2730,7 +2734,7 @@ impl Render for StudioWindow {
             .child(match self.place {
                 Place::Live => div().flex().flex_1().min_h_0().children(self.dock.clone()),
                 Place::Library => div().flex().flex_1().min_h_0().child(self.library.clone()),
-                Place::Editor => div().flex().flex_1().min_h_0().child(self.editor.clone()),
+                Place::Editor => div().flex().flex_1().min_h_0().child(self.editor_view.clone()),
             })
             .child(self.status_bar(cx))
             .children(self.widget_code_overlay(cx))

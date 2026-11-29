@@ -45,7 +45,7 @@ impl Recorder {
     }
 }
 
-impl Editor {
+impl EditSession {
     /// Starts recording a voice-over at the playhead, or stops and places it.
     pub(super) fn voice_over(&mut self, cx: &mut Context<Self>) {
         if let Some(rec) = self.recorder.take() {

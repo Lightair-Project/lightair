@@ -8,7 +8,7 @@ use lightair_render::sequence::{Clip, VoiceClean, VolumeKey};
 /// Voice clean-up strengths offered: (name, amount; negative: off).
 const VOICE: [(&str, i32); 4] = [("Off", -1), ("Light", 25), ("Medium", 50), ("Strong", 85)];
 
-impl Editor {
+impl EditSession {
     /// Waveforms for the clips on audio tracks, read on threads (once per file).
     pub(super) fn want_peaks(&mut self) {
         let Some(seq) = self.seq() else { return };
@@ -246,7 +246,7 @@ impl Editor {
 
 }
 
-impl Editor {
+impl EditSession {
     /// For the screenshot hook: the first clip's sound detached, faded and keyed, a voice
     /// cleaned, and music (a file next to the workspace) under it.
     pub fn hook_sound(&mut self, cx: &mut Context<Self>) {

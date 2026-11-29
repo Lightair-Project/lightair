@@ -66,7 +66,7 @@ fn cards() -> Div {
     div().grid().grid_cols(3).gap_2()
 }
 
-impl Editor {
+impl EditSession {
     /// Makes the thumbnails, if they aren't (on a thread).
     pub(super) fn want_thumbs(&mut self) {
         if self.thumbs.ready || self.thumbs.making {
@@ -404,7 +404,7 @@ fn catalog_defaults(kind: &str) -> serde_json::Map<String, serde_json::Value> {
     lightair_model::catalog::def(kind).map(|d| d.defaults()).unwrap_or_default()
 }
 
-impl Editor {
+impl EditSession {
     /// For the check hook: a transition and an effect put on from the grids (the Transitions
     /// tab showing); or (`second`) an animation coming in, in the inspector, with Effects shown.
     pub fn hook_grids(&mut self, second: bool, cx: &mut Context<Self>) {

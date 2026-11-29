@@ -29,7 +29,7 @@ pub(super) enum ZoomPart {
     End,
 }
 
-impl Editor {
+impl EditSession {
     /// Where a medium's clips are on the picture tracks (timeline ms).
     pub(super) fn spans_of(&self, media: Id) -> Vec<(u64, u64)> {
         let Some(s) = self.seq() else { return Vec::new() };
@@ -489,7 +489,7 @@ impl Editor {
     }
 }
 
-impl Editor {
+impl EditSession {
     /// For the check hook: a zoom added at 2 s, made a region; then moved, lengthened, undone
     /// and deleted, each logged.
     pub fn hook_zooms(&mut self, cx: &mut Context<Self>) {

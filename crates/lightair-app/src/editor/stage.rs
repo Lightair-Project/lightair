@@ -81,7 +81,7 @@ const HANDLE: f32 = 9.0;
 /// Centre lines pull within this many window pixels.
 const SNAP: f32 = 8.0;
 
-impl Editor {
+impl EditSession {
     /// How result pixels sit in the player: (its origin in the window, window pixels per
     /// result pixel, the frame's offset in the player).
     fn stage(&self) -> Option<(Point<Pixels>, f32, (f32, f32))> {

@@ -12,7 +12,7 @@ pub(super) struct Marquee {
     base: Vec<Id>,
 }
 
-impl Editor {
+impl EditSession {
     /// What's picked: the clips, the inspector's one last.
     pub(super) fn picked_clips(&self) -> Vec<Id> {
         let mut v = self.picked.clone();

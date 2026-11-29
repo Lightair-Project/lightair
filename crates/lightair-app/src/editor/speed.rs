@@ -3,7 +3,7 @@
 
 use super::*;
 
-impl Editor {
+impl EditSession {
     /// The next proxy the project wants, made on a thread (one at a time).
     pub(super) fn make_proxies(&mut self, cx: &mut Context<Self>) {
         if self.proxying.is_some() {
@@ -75,7 +75,7 @@ pub(super) struct Strip {
 /// Thumbnail height in pixels (drawn at about half that, on a Retina screen).
 const STRIP_H: u32 = 80;
 
-impl Editor {
+impl EditSession {
     /// Filmstrips for the videos on video tracks, read on threads (once per file).
     pub(super) fn want_strips(&mut self) {
         let Some(seq) = self.seq() else { return };
@@ -129,7 +129,7 @@ impl Editor {
     }
 }
 
-impl Editor {
+impl EditSession {
     /// For the screenshot hooks: a large video (next to the workspace) added, so a proxy is
     /// made; or (`play`) the project played, silent, for four seconds, counting the frames shown.
     pub fn hook_speed(&mut self, play: bool, cx: &mut Context<Self>) {

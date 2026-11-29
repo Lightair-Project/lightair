@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::*;
 
 /// What a number field does with a step (−1 or +1).
-pub(super) type Step = Rc<dyn Fn(&mut Editor, f32, &mut Context<Editor>)>;
+pub(super) type Step = Rc<dyn Fn(&mut EditSession, f32, &mut Context<EditSession>)>;
 
 /// A field being dragged: where the pointer was, the part of a step not taken yet, the step.
 pub(super) struct FieldDrag {
@@ -18,7 +18,7 @@ pub(super) struct FieldDrag {
 /// Pixels of drag per step.
 const PER_STEP: f32 = 6.0;
 
-impl Editor {
+impl EditSession {
     /// A labelled number: its value in a field dragged left or right to change it, − and +
     /// at its ends.
     pub(super) fn field(&self, id: SharedString, name: &'static str, value: String, step: Step, cx: &mut Context<Self>) -> Div {
@@ -318,7 +318,7 @@ pub(super) fn toggle_prop(c: &mut Clip, p: &str, t: u64) {
     set_base(c, p, b);
 }
 
-impl Editor {
+impl EditSession {
     /// A number field of a clip's property, keyable: its value at the playhead (dragged or
     /// stepped by `delta`, within `range`), and ‹ ◇ › for its keys.
     #[allow(clippy::too_many_arguments)]

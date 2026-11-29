@@ -76,7 +76,7 @@ fn hex(c: u32) -> Rgba {
     rgb(c)
 }
 
-impl Editor {
+impl EditSession {
     // ------------------------------------------------------------ the media panel's tabs
 
     /// A card for a text style or shape: a sample, added at the playhead on a click or dragged
@@ -655,7 +655,7 @@ pub(super) fn line(t: impl Into<SharedString>) -> Div {
     div().text_size(px(11.5)).line_height(px(16.)).text_color(tok::text_tertiary()).child(t.into())
 }
 
-impl Editor {
+impl EditSession {
     /// For the screenshot hooks: a title (moving), a shape, a filter and a crossfade on the open
     /// project; `second` shows the second clip's transition and the captions tab instead.
     pub fn hook_looks(&mut self, second: bool, cx: &mut Context<Self>) {

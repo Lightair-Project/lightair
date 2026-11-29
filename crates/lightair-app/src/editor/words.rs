@@ -6,7 +6,7 @@ use super::*;
 use lightair_render::sequence::Clip;
 use lightair_render::speech;
 
-impl Editor {
+impl EditSession {
     /// Transcribes a medium's sound (on a thread).
     fn transcribe(&mut self, media: &Media, cx: &mut Context<Self>) {
         if self.transcribing.is_some() {

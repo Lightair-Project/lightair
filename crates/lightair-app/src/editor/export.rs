@@ -20,7 +20,7 @@ use lightair_render::seqrender::SequenceRenderer;
 use lightair_store::recordings::{File as ItemFile, Index, Item, Kind};
 
 use super::looks::{hint, label, line};
-use super::{Done, Editor, fps_label};
+use super::{Done, EditSession, fps_label};
 use crate::ui::{self, tok};
 
 /// Frame sizes: (name, size).
@@ -150,7 +150,7 @@ fn megabytes(bytes: u64) -> String {
     if mb >= 1000.0 { format!("{:.1} GB", mb / 1000.0) } else if mb >= 10.0 { format!("{mb:.0} MB") } else { format!("{mb:.1} MB") }
 }
 
-impl Editor {
+impl EditSession {
     /// Keeps the text fields made and showing what they stand for (unless being typed in).
     pub(super) fn sync_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for &key in FIELDS {
@@ -430,7 +430,7 @@ impl Editor {
         id: &'static str,
         options: Vec<(String, T)>,
         current: T,
-        on: fn(&mut Editor, T, &mut Context<Editor>),
+        on: fn(&mut EditSession, T, &mut Context<EditSession>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.menu_button_named(id, None, options, current, on, cx)
@@ -443,7 +443,7 @@ impl Editor {
         name: Option<String>,
         options: Vec<(String, T)>,
         current: T,
-        on: fn(&mut Editor, T, &mut Context<Editor>),
+        on: fn(&mut EditSession, T, &mut Context<EditSession>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let me = cx.entity().downgrade();

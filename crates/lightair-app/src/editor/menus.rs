@@ -8,7 +8,7 @@ use lightair_render::sequence::Track;
 
 use super::*;
 
-type Ed = WeakEntity<Editor>;
+type Ed = WeakEntity<EditSession>;
 
 /// A key as it reads on this system ("⌘C", or "Ctrl+C").
 fn cmd(k: &str) -> String {
@@ -16,7 +16,7 @@ fn cmd(k: &str) -> String {
 }
 
 /// An item: its label, the key that does the same (if one does), what it does.
-fn entry(ed: &Ed, label: &'static str, icon: &'static str, keys: impl Into<String>, disabled: bool, f: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static) -> PopupMenuItem {
+fn entry(ed: &Ed, label: &'static str, icon: &'static str, keys: impl Into<String>, disabled: bool, f: impl Fn(&mut EditSession, &mut Window, &mut Context<EditSession>) + 'static) -> PopupMenuItem {
     let keys: SharedString = keys.into().into();
     let ed = ed.clone();
     PopupMenuItem::element(move |_, _| {
@@ -48,7 +48,7 @@ struct Facts {
     pasting: bool,
 }
 
-impl Editor {
+impl EditSession {
     fn facts(&self) -> Option<Facts> {
         let seq = self.seq()?;
         let picked = self.picked_clips();
@@ -168,7 +168,7 @@ pub(super) fn clip_menu(menu: PopupMenu, ed: &Ed, cx: &mut Context<PopupMenu>) -
     menu
 }
 
-/// On the timeline's empty space (where it was pressed: `Editor::menu_at`).
+/// On the timeline's empty space (where it was pressed: `EditSession::menu_at`).
 pub(super) fn blank_menu(menu: PopupMenu, ed: &Ed, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(e) = ed.upgrade() else { return menu };
     let pasting = !e.read(cx).clipboard.is_empty();
@@ -188,7 +188,7 @@ pub(super) fn blank_menu(menu: PopupMenu, ed: &Ed, cx: &mut Context<PopupMenu>) 
 /// On a track's header.
 pub(super) fn track_menu(menu: PopupMenu, ed: &Ed, ti: usize, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(track) = ed.upgrade().and_then(|e| e.read(cx).seq().and_then(|s| s.tracks.get(ti)).cloned()) else { return menu };
-    let toggle = move |f: fn(&mut Track)| move |e: &mut Editor, _: &mut Window, cx: &mut Context<Editor>| e.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx);
+    let toggle = move |f: fn(&mut Track)| move |e: &mut EditSession, _: &mut Window, cx: &mut Context<EditSession>| e.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx);
     let mut menu = menu
         .item(entry(ed, "Add video track", "film", "", false, |e, _, cx| e.add_track(TrackKind::Video, cx)))
         .item(entry(ed, "Add audio track", "music", "", false, |e, _, cx| e.add_track(TrackKind::Audio, cx)))
