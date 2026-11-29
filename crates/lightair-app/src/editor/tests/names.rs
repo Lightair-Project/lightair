@@ -48,7 +48,6 @@ fn a_split_is_named_for_the_clip_split() {
 }
 
 #[test]
-#[ignore = "bug: docked::change_name calls splitting a clip with its linked sound “Added 2 clips”"]
 fn a_split_of_a_clip_with_its_sound_is_named_a_split() {
     let (mut p, picture, sound) = project();
     let canvas = p.canvases[0].id;

@@ -89,7 +89,6 @@ fn a_trim_drag_comes_back_when_the_pointer_does() {
 }
 
 #[test]
-#[ignore = "bug: trim::ripple moves the later clips by the whole drag when the clip has no more head to show (gap opens)"]
 fn rippling_a_head_the_file_doesnt_have_opens_no_gap() {
     let m = long();
     let mut s = sequence();
@@ -105,7 +104,6 @@ fn rippling_a_head_the_file_doesnt_have_opens_no_gap() {
 }
 
 #[test]
-#[ignore = "bug: trim::ripple lengthens an end past the end of the clip's file (it has no media lengths)"]
 fn rippling_an_end_stops_where_the_file_ends() {
     let short = medium("Short", MediaKind::Video, 4_000);
     let mut s = sequence();
@@ -149,7 +147,6 @@ fn a_roll_stops_where_the_next_clip_has_no_more_file() {
 }
 
 #[test]
-#[ignore = "bug: trim::roll lengthens the clip before the cut past the end of its file (as does trim::slide)"]
 fn a_roll_stops_where_the_clip_before_has_no_more_file() {
     let short = medium("Short", MediaKind::Video, 4_000);
     let mut s = sequence();
@@ -160,6 +157,22 @@ fn a_roll_stops_where_the_clip_before_has_no_more_file() {
     roll(&mut s, &before, a, 5_000, |c| (c.media == short.id).then_some(short.duration_ms), false);
 
     assert!(clip(&s, a).out_ms <= short.duration_ms, "{}", span(clip(&s, a)));
+}
+
+#[test]
+fn a_slide_stops_where_the_clip_before_has_no_more_file() {
+    let short = medium("Short", MediaKind::Video, 4_000);
+    let mut s = sequence();
+    let prev = put(&mut s, PICTURE, short.id, 0, 0, 4_000);
+    let mid = put(&mut s, PICTURE, long(), 4_000, 0, 2_000);
+    put(&mut s, PICTURE, long(), 6_000, 6_000, 10_000);
+    let before = s.clone();
+
+    slide(&mut s, &before, mid, 1_000, |c| (c.media == short.id).then_some(short.duration_ms), false);
+
+    let (p, m) = (clip(&s, prev), clip(&s, mid));
+    assert!(p.out_ms <= short.duration_ms, "{}", span(p));
+    assert_eq!(m.start_ms, p.end_ms(), "it still meets the clip before: {}", span(m));
 }
 
 /// A picture and its sound cut at the same place, each linked to its own.

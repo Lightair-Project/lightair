@@ -7,6 +7,7 @@
 
 mod commands;
 mod linked;
+mod model;
 mod names;
 mod trim;
 
