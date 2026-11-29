@@ -563,7 +563,6 @@ fn editor_export_tells_the_progress_and_the_finished_file() {
 /// The progress `editor.export` tells is to the whole per cent, as written in the payload (an
 /// MCP client reads it as text).
 #[test]
-#[ignore = "bug: Model::told rounds the progress in f32, so the payload says 0.46000000834465027"]
 fn editor_export_tells_the_progress_to_the_whole_per_cent() {
     let Setup { mut m, .. } = setup();
     m.exporting = Some(0.456_78);
