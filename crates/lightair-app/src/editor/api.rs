@@ -80,33 +80,8 @@ impl EditSession {
 
     fn answer(&mut self, method: &str, p: &Value, cx: &mut Context<Self>) -> Answer {
         // a newer Lightair's project is read-only: what changes it is refused
-        const READING: [&str; 17] = [
-            "editor.levels",
-            "editor.projects.list",
-            "editor.projects.new",
-            "editor.projects.open",
-            "editor.projects.delete",
-            "editor.projects.save_copy",
-            "editor.canvases.list",
-            "editor.canvases.select",
-            "editor.timeline.get",
-            "editor.media.list",
-            "editor.markers.list",
-            "editor.multicams.list",
-            "editor.tracking.status",
-            "editor.export.start",
-            "editor.export.status",
-            "editor.export.cancel",
-            "editor.seek",
-        ];
-        if self.read_only()
-            && !READING.contains(&method)
-            && !["editor.commands", "editor.projects.rename"].contains(&method)
-        {
-            let name = self.project.as_ref().map_or(String::new(), |p| p.name.clone());
-            return Err(Refusal::State(format!(
-                "“{name}” was made by a newer Lightair and is read-only here: editor.projects.save_copy makes an editable copy"
-            )));
+        if let Some(no) = self.model.refuses(method) {
+            return Err(no);
         }
         // what only reads or changes the project, the model answers; the window catches up
         if MODEL_METHODS.contains(&method) {
@@ -583,7 +558,41 @@ impl Model {
     /// Answers an `editor.*` method that only reads or changes the project (`None`: one the
     /// window's side answers). Each change is an undo step, saved.
     pub fn answer(&mut self, method: &str, p: &Value) -> Option<Answer> {
-        MODEL_METHODS.contains(&method).then(|| self.answer_here(method, p))
+        MODEL_METHODS.contains(&method).then(|| match self.refuses(method) {
+            Some(no) => Err(no),
+            None => self.answer_here(method, p),
+        })
+    }
+
+    /// A method refused because the open project is read-only (a newer Lightair made it), when
+    /// it would change the project.
+    pub fn refuses(&self, method: &str) -> Option<Refusal> {
+        const READING: [&str; 17] = [
+            "editor.levels",
+            "editor.projects.list",
+            "editor.projects.new",
+            "editor.projects.open",
+            "editor.projects.delete",
+            "editor.projects.save_copy",
+            "editor.canvases.list",
+            "editor.canvases.select",
+            "editor.timeline.get",
+            "editor.media.list",
+            "editor.markers.list",
+            "editor.multicams.list",
+            "editor.tracking.status",
+            "editor.export.start",
+            "editor.export.status",
+            "editor.export.cancel",
+            "editor.seek",
+        ];
+        let reads = READING.contains(&method) || ["editor.commands", "editor.projects.rename"].contains(&method);
+        (self.read_only() && !reads).then(|| {
+            let name = self.project.as_ref().map_or(String::new(), |p| p.name.clone());
+            Refusal::State(format!(
+                "“{name}” was made by a newer Lightair and is read-only here: editor.projects.save_copy makes an editable copy"
+            ))
+        })
     }
 
     fn answer_here(&mut self, method: &str, p: &Value) -> Answer {
