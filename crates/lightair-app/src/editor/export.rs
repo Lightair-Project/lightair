@@ -604,6 +604,21 @@ impl EditSession {
             cx.notify();
         }, cx);
         body = body.child(row("Format", format));
+        // its loudness: as mixed, or brought to a target (measured, then set exactly)
+        if s.audio.is_some() {
+            let targets: Vec<(String, lightair_render::loudness::LoudnessTarget)> = lightair_render::loudness::LoudnessTarget::ALL.iter().map(|(n, t)| (n.to_string(), *t)).collect();
+            let now = self.measured.as_ref().filter(|m| m.revision == self.revision).and_then(|m| m.loudness).and_then(|l| l.integrated);
+            body = body.child(row(
+                "Loudness",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(self.menu_button("exp-loudness", targets, s.loudness, |this, v, cx| this.set_export(|x| x.loudness = v, cx), cx))
+                    .children(now.map(|n| div().text_size(px(11.5)).text_color(tok::text_tertiary()).child(format!("now {n:.1} LUFS"))))
+                    .into_any_element(),
+            ));
+        }
         // with several canvases: the one shown, or all of them
         let canvases = self.project.as_ref().map_or(0, |p| p.canvases.len());
         if canvases > 1 {

@@ -231,6 +231,10 @@ impl EditSession {
     /// Over every panel: the export panel, when open.
     pub(super) fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_fields(window, cx);
+        // (its loudness row says how loud the canvas is now)
+        if self.export_panel.is_some() {
+            self.want_measure(cx);
+        }
         self.export_overlay(cx)
     }
 
@@ -339,72 +343,12 @@ impl EditSession {
         scroll("ed-markers", list)
     }
 
-    /// One strip per track with sound: its name, and whether it's heard.
+    /// The mixer: a strip per track with sound, and the master (editor/mixer).
     pub(super) fn mixer_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(seq) = self.view() else { return empty("No project open") };
-        let sounding: Vec<(usize, String, bool)> = seq
-            .tracks
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                t.kind == TrackKind::Audio
-                    || t.clips.iter().any(|c| {
-                        !c.muted
-                            && seq.media(c.media).is_some_and(|m| m.kind == MediaKind::Audio || !m.audio.is_empty())
-                    })
-            })
-            .map(|(i, t)| (i, track_name(seq.seq, i), t.muted))
-            .collect();
-        if sounding.is_empty() {
-            return empty("No sound on the timeline");
+        if self.project.is_none() {
+            return empty("No project open");
         }
-        let mut row = div().flex().gap_2().p_3().h_full();
-        for (i, name, muted) in sounding {
-            row = row.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(px(132.))
-                    .h_full()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(tok::border())
-                    .bg(tok::bg_raised())
-                    .child(
-                        div()
-                            .h(px(36.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .border_b_1()
-                            .border_color(tok::border())
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        div().p_2().child(
-                            Button::new(("ed-mix-mute", i))
-                                .label("MUTE")
-                                .xsmall()
-                                .when(muted, |b| b.primary())
-                                .when(!muted, |b| b.outline())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.change(
-                                        |s| {
-                                            if let Some(t) = s.tracks.get_mut(i) {
-                                                t.muted = !t.muted
-                                            }
-                                        },
-                                        cx,
-                                    )
-                                })),
-                        ),
-                    ),
-            );
-        }
-        div().id("ed-mixer").size_full().overflow_x_scroll().child(row).into_any_element()
+        self.mixer_panel(cx)
     }
 
     /// The export running, and those finished since the Editor opened.
@@ -482,7 +426,11 @@ pub(super) fn track_name(seq: &Sequence, i: usize) -> String {
     if let Some(n) = t.name.as_ref().filter(|n| !n.trim().is_empty()) {
         return n.clone();
     }
-    let n = seq.tracks[..=i].iter().filter(|x| x.kind == t.kind).count();
+    // (video tracks count up from the bottom one, as editors number them; sound down from the top)
+    let n = match t.kind {
+        TrackKind::Video => seq.tracks[i..].iter().filter(|x| x.kind == t.kind).count(),
+        TrackKind::Audio => seq.tracks[..=i].iter().filter(|x| x.kind == t.kind).count(),
+    };
     match t.kind {
         TrackKind::Video => format!("Video {n}"),
         TrackKind::Audio => format!("Sound {n}"),

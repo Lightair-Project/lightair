@@ -36,6 +36,7 @@ mod grids;
 mod looks;
 mod docked;
 mod menus;
+mod mixer;
 mod panels;
 mod speaker;
 mod speed;
@@ -57,6 +58,10 @@ enum Done {
     Exported(Result<PathBuf, String>),
     /// One of several canvases exported (the export goes on).
     ExportedOne(Result<PathBuf, String>),
+    /// While playing: each track's level and the master's (peaks, left and right).
+    Levels(mixer::Levels, (f32, f32)),
+    /// The canvas's loudness, measured at a change (`revision`).
+    Measured(u64, Option<lightair_render::loudness::Loudness>),
     /// Media made from Library items or files (probing takes a moment), and where they go (on
     /// a track, if given).
     Media(Vec<Part>, Put, Option<usize>),
@@ -224,7 +229,7 @@ enum LeftTab {
 
 /// Pixels per second at zoom 1.
 const PPS: f32 = 40.0;
-const HEADER_W: f32 = 112.0;
+const HEADER_W: f32 = 150.0;
 const RULER_H: f32 = 26.0;
 const VIDEO_H: f32 = 58.0;
 const AUDIO_H: f32 = 44.0;
@@ -358,6 +363,17 @@ pub struct EditSession {
     pub canvas_out: Option<docked::CanvasOut>,
     /// Exports finished since the Editor opened (the Exports panel).
     exports_done: Vec<docked::ExportDone>,
+    /// The meters: each track's level and the master's while playing.
+    levels: std::collections::HashMap<Id, (f32, f32)>,
+    master_level: (f32, f32),
+    /// Counts the project's changes (a measurement is of one); the loudness measured, and
+    /// being measured.
+    revision: u64,
+    measured: Option<mixer::Measured>,
+    measuring: bool,
+    /// A mixer fader being dragged; the track effect whose settings show in its strip.
+    fader_drag: Option<mixer::FaderDrag>,
+    open_fx: Option<Id>,
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
     _subscriptions: Vec<Subscription>,
@@ -631,6 +647,13 @@ impl EditSession {
             canvas_away: false,
             canvas_out: None,
             exports_done: Vec::new(),
+            levels: Default::default(),
+            master_level: (0.0, 0.0),
+            revision: 0,
+            measured: None,
+            measuring: false,
+            fader_drag: None,
+            open_fx: None,
             tx,
             rx,
             _subscriptions: Vec::new(),
@@ -727,6 +750,16 @@ impl EditSession {
                             }
                             Done::Progress(p) => this.exporting = Some(p),
                             Done::ExportedOne(r) => this.exports_done.push(r),
+                            Done::Levels(tracks, master) => {
+                                if this.playing.is_some() {
+                                    this.levels = tracks.into_iter().collect();
+                                    this.master_level = master;
+                                }
+                            }
+                            Done::Measured(rev, l) => {
+                                this.measuring = false;
+                                this.measured = Some(mixer::Measured { revision: rev, loudness: l });
+                            }
                             Done::Exported(r) => {
                                 this.exporting = None;
                                 this.export_ended(r);
@@ -995,6 +1028,7 @@ impl EditSession {
             s.absorb_take_zooms();
         }
         let _ = p.save(&ws);
+        self.revision += 1;
         let proxies = p.proxies;
         {
             let mut pending = self.pending.lock().unwrap();
@@ -1256,6 +1290,10 @@ impl EditSession {
         self.playing = Some(stop);
         self.speaker = if sound { self.view().and_then(|s| speaker::Speaker::start(s, from)) } else { None };
         let clock = self.speaker.as_ref().map(|s| s.clock());
+        // the meters, from a level-only mix beside the sound
+        if let Some(c) = &clock {
+            self.meter_while_playing(from, flag.clone(), c.clone());
+        }
         let step = (1000.0 / self.seq().map_or(30.0, |s| s.fps.max(1.0))).round() as u64;
         // frames are made ahead on one thread and shown in time on another
         let (made, ready) = std::sync::mpsc::sync_channel::<(u64, Option<Picture>)>(4);
@@ -1354,6 +1392,8 @@ impl EditSession {
         }
         self.speaker = None;
         self.busy = false;
+        self.levels.clear();
+        self.master_level = (0.0, 0.0);
         cx.notify();
     }
 
@@ -2208,22 +2248,32 @@ impl EditSession {
             );
         }
         let mut rows = div().flex().flex_col();
-        let mut video_n = seq.tracks.iter().filter(|t| t.kind == TrackKind::Video).count();
-        let mut audio_n = 0;
         for (ti, track) in seq.tracks.iter().enumerate() {
             let h = track_h(track);
-            let name = if track.kind == TrackKind::Video {
-                let n = video_n;
-                video_n -= 1;
-                format!("V{n}")
-            } else {
-                audio_n += 1;
-                format!("A{audio_n}")
-            };
+            // its name (or what it is: "Video 2", "Sound 1"; captions say so)
+            let name = if track.captions { "Captions".to_string() } else { docked::track_name(&seq, ti) };
             let toggle = |icon: &'static str, on: bool, id: usize, f: fn(&mut lightair_render::sequence::Track), cx: &mut Context<Self>| {
                 ui::icon_button(("ed-tr", ti * 4 + id), icon, if on { tok::text_tertiary() } else { tok::text_secondary() })
                     .on_click(cx.listener(move |this, _, _, cx| this.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx)))
             };
+            // M and S on a sound track: lit when on
+            let letter = |label: &'static str, on: bool, id: usize, f: fn(&mut lightair_render::sequence::Track), cx: &mut Context<Self>| {
+                div()
+                    .id(("ed-tr-ms", ti * 4 + id))
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::BOLD)
+                    .when(on, |d| d.bg(tok::text()).text_color(tok::bg_app()))
+                    .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_selected())))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| this.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx)))
+            };
+            let level = self.levels.get(&track.id).copied();
             let header = div()
                 .id(("ed-track-head", ti))
                 .flex()
@@ -2232,13 +2282,23 @@ impl EditSession {
                 .w(px(HEADER_W))
                 .flex_none()
                 .h_full()
-                .px_1()
+                .pl_2()
+                .pr_1()
                 .border_r_1()
                 .border_color(tok::border())
-                .child(div().w(px(24.)).text_size(px(11.)).text_color(tok::text_tertiary()).child(if track.captions { "CC".to_string() } else { name }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(if track.hidden || track.muted { tok::text_tertiary() } else { tok::text() }).child(name))
+                        // a sound track's level while it plays
+                        .when(track.kind == TrackKind::Audio, |d| d.child(mixer::level_bar(level.unwrap_or((0.0, 0.0)), 48.0))),
+                )
                 .when(track.kind == TrackKind::Video, |d| d.child(toggle(if track.hidden { "eye-off" } else { "eye" }, track.hidden, 0, |t| t.hidden = !t.hidden, cx)))
-                // sound is on the audio tracks: only they're muted
-                .when(track.kind == TrackKind::Audio, |d| d.child(toggle(if track.muted { "volume-x" } else { "volume-2" }, track.muted, 1, |t| t.muted = !t.muted, cx)))
+                .when(track.kind == TrackKind::Audio, |d| d.child(letter("M", track.muted, 1, |t| t.muted = !t.muted, cx)).child(letter("S", track.solo, 3, |t| t.solo = !t.solo, cx)))
                 .child(toggle(if track.locked { "lock" } else { "lock-open" }, track.locked, 2, |t| t.locked = !t.locked, cx))
                 .context_menu({
                     let ed = ed.clone();
