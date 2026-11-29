@@ -19,7 +19,16 @@ impl EditSession {
             .iter()
             .filter(|t| t.kind == TrackKind::Audio)
             .flat_map(|t| t.clips.iter())
-            .flat_map(|c| lightair_render::sound::sources(seq, c, false))
+            .flat_map(|c| match c.compound.and_then(|id| seq.nested(id)) {
+                // a compound clip of sound: what its clips play
+                Some(nested) => nested
+                    .tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .flat_map(|ic| lightair_render::sound::sources(nested, ic, false))
+                    .collect::<Vec<_>>(),
+                None => lightair_render::sound::sources(seq, c, false),
+            })
             .filter(|k| !self.peaks.contains_key(k))
             .collect();
         wanted.dedup();
@@ -36,32 +45,69 @@ impl EditSession {
         }
     }
 
+    /// A clip's sound, as peaks of its sources added together (as they're mixed); `None` until
+    /// they've been read (or when it has none).
+    fn clip_peaks(&self, seq: lightair_render::sequence::SeqRef, c: &Clip) -> Option<Peaks> {
+        let all: Vec<Peaks> = lightair_render::sound::sources(seq, c, false)
+            .iter()
+            .map(|k| self.peaks.get(k).cloned().flatten())
+            .collect::<Option<Vec<_>>>()?;
+        match all.len() {
+            0 => None,
+            1 => Some(all[0].clone()),
+            _ => Some(Arc::new(lightair_render::sound::combine(&all.iter().map(|p| p.as_slice()).collect::<Vec<_>>()))),
+        }
+    }
+
     /// A clip's waveform, shaped by its volume and fades, for the visible part of the clip
-    /// (`left`, `width`: its place in the lane).
+    /// (`left`, `width`: its place in the lane). A compound clip's is its clips' inside it, as
+    /// it plays them.
     pub(super) fn wave(&self, c: &Clip, _media: Option<&Media>, left: f32, width: f32, height: f32) -> Option<AnyElement> {
-        // the waveform of what it plays: its sources added together, as they're mixed
         let seq = self.view()?;
-        let all: Vec<Peaks> = lightair_render::sound::sources(seq, c, false).iter().map(|k| self.peaks.get(k).cloned().flatten()).collect::<Option<Vec<_>>>()?;
-        if all.is_empty() {
+        let per = lightair_render::sound::PEAKS_PER_SECOND as f32;
+        // the loudest peak of `p` between `s0` and `s1` (ms in its file)
+        let peak_of = |p: &Peaks, s0: f32, s1: f32| {
+            let a = (s0.max(0.0) / 1000.0 * per) as usize;
+            let b = ((s1.max(0.0) / 1000.0 * per) as usize).max(a + 1);
+            p.get(a..b.min(p.len())).map_or(0.0, |p| p.iter().fold(0f32, |m, v| m.max(*v)))
+        };
+        // what it plays: its own sound, or (a compound clip) each sounding clip inside, with its peaks
+        let inner: Vec<(Clip, Peaks)> = match c.compound.and_then(|id| seq.nested(id)) {
+            Some(nested) => nested
+                .tracks
+                .iter()
+                .filter(|t| !t.muted)
+                .flat_map(|t| t.clips.iter())
+                .filter(|ic| !ic.muted)
+                .filter_map(|ic| Some((ic.clone(), self.clip_peaks(nested, ic)?)))
+                .collect(),
+            None => vec![(c.clone(), self.clip_peaks(seq, c)?)],
+        };
+        if inner.is_empty() {
             return None;
         }
-        let peaks: Peaks = if all.len() == 1 {
-            all[0].clone()
-        } else {
-            Arc::new(lightair_render::sound::combine(&all.iter().map(|p| p.as_slice()).collect::<Vec<_>>()))
-        };
         let pps = self.pps();
         let (from, to) = ((-left).max(0.0), width.min(4000.0 - left));
         let mut bars: Vec<(f32, f32)> = Vec::new();
-        let per = lightair_render::sound::PEAKS_PER_SECOND as f32;
         let mut x = (from / 2.0).floor() * 2.0;
         while x < to {
             let t0 = c.start_ms as f32 + x / pps * 1000.0;
             let t1 = t0 + 2.0 / pps * 1000.0;
-            let s = |t: f32| c.in_ms as f32 + (t - c.start_ms as f32) * c.speed;
-            let a = (s(t0) / 1000.0 * per) as usize;
-            let b = ((s(t1) / 1000.0 * per) as usize).max(a + 1);
-            let peak = peaks.get(a..b.min(peaks.len())).map_or(0.0, |p| p.iter().fold(0f32, |m, v| m.max(*v)));
+            let peak = if c.compound.is_some() {
+                // the compound's own time, then each clip's file time there
+                let (u0, u1) = (c.in_ms as f32 + (t0 - c.start_ms as f32) * c.speed, c.in_ms as f32 + (t1 - c.start_ms as f32) * c.speed);
+                inner
+                    .iter()
+                    .filter(|(ic, _)| (ic.start_ms as f32) < u1 && u0 < ic.end_ms() as f32)
+                    .map(|(ic, p)| {
+                        let s = |u: f32| ic.in_ms as f32 + (u - ic.start_ms as f32) * ic.speed;
+                        peak_of(p, s(u0), s(u1)) * ic.gain_at(u0.max(0.0) as u64)
+                    })
+                    .fold(0f32, f32::max)
+            } else {
+                let s = |t: f32| c.in_ms as f32 + (t - c.start_ms as f32) * c.speed;
+                peak_of(&inner[0].1, s(t0), s(t1))
+            };
             // drawn in decibels (48 dB tall), as editors do: quiet sound still shows
             let level = peak * c.gain_at(t0 as u64);
             let db = if level > 0.0 { 20.0 * level.log10() } else { -96.0 };
@@ -166,11 +212,11 @@ impl EditSession {
 
     // ------------------------------------------------------------ the inspector
 
-    pub(super) fn audio_section(&self, c: &Clip, m: &Media, body: Div, cx: &mut Context<Self>) -> Div {
+    pub(super) fn audio_section(&self, c: &Clip, m: Option<&Media>, body: Div, cx: &mut Context<Self>) -> Div {
         let cid = c.id;
         let t = self.playhead;
         let on_video = self.seq().and_then(|s| s.find(cid)).is_some_and(|(ti, _)| self.seq().is_some_and(|s| s.tracks[ti].kind == TrackKind::Video));
-        let detachable = on_video && !m.audio.is_empty() && !c.muted;
+        let detachable = on_video && m.is_some_and(|m| !m.audio.is_empty()) && !c.muted;
         let voice = c.voice.map_or(-1, |v| (v.amount * 100.0).round() as i32);
         let podcast = c.voice.is_some_and(|v| v.podcast);
         let _ = t;
@@ -185,8 +231,9 @@ impl EditSession {
                 this.change(|s| if let Some(c) = s.clip_mut(cid) { c.duck = v }, cx)
             }, cx))
             .map(|b| self.duck_note(c, b, cx))
-            .child(label("CLEAN UP VOICE"))
-            .child(self.chips("ed-voice", &VOICE, voice, move |this, v, cx| {
+            // (a voice's clean-up is made from its file: a compound clip has none of its own)
+            .when(m.is_some(), |d| d.child(label("CLEAN UP VOICE")))
+            .when(m.is_some(), |d| d.child(self.chips("ed-voice", &VOICE, voice, move |this, v, cx| {
                 this.change(
                     |s| {
                         if let Some(c) = s.clip_mut(cid) {
@@ -195,8 +242,8 @@ impl EditSession {
                     },
                     cx,
                 )
-            }, cx))
-            .when(voice >= 0, |d| {
+            }, cx)))
+            .when(m.is_some() && voice >= 0, |d| {
                 d.child(self.chips("ed-podcast", &[("Natural", false), ("Podcast", true)], podcast, move |this, v, cx| {
                     this.change(
                         |s| {
@@ -208,7 +255,7 @@ impl EditSession {
                     )
                 }, cx))
             })
-            .child(hint("Noise, a gate, harsh s-sounds, tone and level, as the live mixer's Voice Clarity; made once on this computer."))
+            .when(m.is_some(), |d| d.child(hint("Noise, a gate, harsh s-sounds, tone and level, as the live mixer's Voice Clarity; made once on this computer.")))
             .when(detachable, |d| {
                 d.child(label("SOUND")).child(div().flex().child(
                     Button::new("ed-detach").label("Detach sound").icon(ui::icon("unlink")).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| {

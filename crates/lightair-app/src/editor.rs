@@ -2175,6 +2175,34 @@ impl EditSession {
                     }
                 };
             }
+            // a compound clip: on a sound track, its sound; on a picture track, its picture too
+            (Some(c), None) if c.compound.is_some() => {
+                let on_sound = self.seq().and_then(|s| s.find(c.id)).is_some_and(|(ti, _)| self.seq().is_some_and(|s| s.tracks[ti].kind == TrackKind::Audio));
+                let tabs: Vec<(&'static str, InspectorTab)> = if on_sound {
+                    vec![("Audio", InspectorTab::Audio)]
+                } else {
+                    vec![("Video", InspectorTab::Video), ("Audio", InspectorTab::Audio), ("Adjust", InspectorTab::Filter), ("Compose", InspectorTab::Compose)]
+                };
+                let tab = if tabs.iter().any(|t| t.1 == self.tab) { self.tab } else { tabs[0].1 };
+                let name = self.view().map_or_else(|| "Compound clip".to_string(), |v| docked::clip_name(&v, &c));
+                head = Some(self.inspector_head(if on_sound { "audio-lines" } else { "layers" }, name, format!("Compound clip · {}", short(c.len_ms()))));
+                tab_row = Some(self.tab_bar(&tabs, tab, cx));
+                body = match tab {
+                    InspectorTab::Audio => self.audio_section(&c, None, body, cx),
+                    InspectorTab::Filter => self.grade_section(&c, self.filter_section(&c, body, cx), cx),
+                    InspectorTab::Compose => self.compose_section(&c, body, cx),
+                    _ => self.transform_section(&c, body, cx),
+                };
+                // (Open and Break Apart are in its menu; open it from here too)
+                let cid = c.id;
+                body = body.child(
+                    div().flex().gap_2().pt_2().child(
+                        Button::new("ed-open-compound").label("Open").icon(ui::icon("square-arrow-out-up-right")).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| this.open_compound(cid, cx))),
+                    ).child(
+                        Button::new("ed-break-apart").label("Break apart").icon(ui::icon("ungroup")).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| this.break_apart(cid, cx))),
+                    ),
+                );
+            }
             (Some(c), None) if c.content.is_some() => {
                 let name = match &c.content {
                     Some(Content::Shape(_)) => "Shape",
@@ -2254,7 +2282,7 @@ impl EditSession {
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
                     InspectorTab::Transition => body = self.transition_section(&c, body, cx),
                     InspectorTab::Animation => body = self.animation_section(&c, body, cx),
-                    InspectorTab::Audio => body = self.audio_section(&c, &m, body, cx),
+                    InspectorTab::Audio => body = self.audio_section(&c, Some(&m), body, cx),
                     InspectorTab::Speed => {
                         body = body.child(label("SPEED")).child(self.chips(
                             "ed-speed",

@@ -49,6 +49,10 @@ struct Facts {
     pasting: bool,
     /// One compound clip picked (its clip).
     compound: Option<Id>,
+    /// A picture is picked (a clip on a picture track): freeze, mirror, turn.
+    picture: bool,
+    /// A clip of a file is picked (it can be played backwards).
+    reversible: bool,
 }
 
 impl EditSession {
@@ -67,6 +71,11 @@ impl EditSession {
             path: media.filter(|_| picked.len() == 1 && first.content.is_none()).map(|m| m.path.clone()),
             pasting: !self.clipboard.is_empty(),
             compound: (picked.len() == 1 && first.compound.is_some()).then_some(first.id),
+            picture: picked.iter().any(|c| seq.find(*c).is_some_and(|(t, _)| seq.tracks[t].kind == TrackKind::Video)),
+            reversible: picked
+                .iter()
+                .filter_map(|c| seq.clip(*c))
+                .any(|c| c.compound.is_none() && c.content.is_none() && !c.adjustment && seq.media(c.media).is_some()),
         })
     }
 
@@ -159,11 +168,20 @@ pub(super) fn clip_menu(menu: PopupMenu, ed: &Ed, cx: &mut Context<PopupMenu>) -
     }
     menu = menu
         .item(entry(ed, if f.muted { "Unmute" } else { "Mute" }, if f.muted { "volume-2" } else { "volume-x" }, "", false, move |e, _, cx| e.set_muted(!f.muted, cx)))
-        .separator()
-        .item(entry(ed, "Freeze frame", "snowflake", "", false, |e, _, cx| e.freeze(cx)))
-        .item(entry(ed, "Reverse", "rewind", "", false, |e, _, cx| e.reverse(cx)))
-        .item(entry(ed, "Mirror", "flip-horizontal-2", "", false, |e, _, cx| e.mirror(cx)))
-        .item(entry(ed, "Rotate 90°", "rotate-cw", "", false, |e, _, cx| e.rotate(cx)))
+        .separator();
+    // (a picture's: a sound clip, or a compound of sound, has none to freeze or turn)
+    if f.picture {
+        menu = menu.item(entry(ed, "Freeze frame", "snowflake", "", false, |e, _, cx| e.freeze(cx)));
+    }
+    if f.reversible {
+        menu = menu.item(entry(ed, "Reverse", "rewind", "", false, |e, _, cx| e.reverse(cx)));
+    }
+    if f.picture {
+        menu = menu
+            .item(entry(ed, "Mirror", "flip-horizontal-2", "", false, |e, _, cx| e.mirror(cx)))
+            .item(entry(ed, "Rotate 90°", "rotate-cw", "", false, |e, _, cx| e.rotate(cx)));
+    }
+    menu = menu
         .separator()
         .item(entry(ed, "Make Compound Clip", "layers-2", "", false, |e, _, cx| e.make_compound(cx)));
     // a compound clip: open it, or take it apart
