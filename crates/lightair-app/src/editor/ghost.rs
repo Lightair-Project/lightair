@@ -26,11 +26,13 @@ const STILL: [&str; 4] = ["png", "jpg", "jpeg", "gif"];
 impl EditSession {
     /// The ghost for `drag` with the pointer at `pos` (`None` off the tracks).
     fn ghost_for(&self, drag: &DraggedMedia, pos: Point<Pixels>) -> Option<Ghost> {
-        let seq = self.seq()?;
+        let view = self.view()?;
+        let seq = view.seq;
         let t = self.time_at(pos.x).map(|t| self.snap(t as i64, None))?;
         let track = self.track_at(pos.y);
         // the drop, tried on a copy
-        let mut s = seq.clone();
+        let (mut media, mut copy) = (view.media.to_vec(), seq.clone());
+        let mut s = SeqMut::new(&mut media, &mut copy);
         let placed = match &drag.source {
             MediaSource::Media(id) => s.place(*id, t, track)?,
             MediaSource::Content(content, _) => s.place_content_on(content.clone(), t, 3_000, track),

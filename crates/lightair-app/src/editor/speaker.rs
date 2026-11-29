@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
-use lightair_render::sequence::Sequence;
+use lightair_render::sequence::SeqRef;
 
 /// Sound playing. Dropped: it stops.
 pub struct Speaker {
@@ -43,17 +43,17 @@ impl Speaker {
     /// The sequence's sound from `from_ms` on the monitor (the output the Live mixer's monitor
     /// uses, in the preferences; else the default one); `None` if it has none, or there's
     /// nowhere to play it.
-    pub fn start(seq: &Sequence, from_ms: u64) -> Option<Speaker> {
+    pub fn start(seq: SeqRef<'_>, from_ms: u64) -> Option<Speaker> {
         Self::open(seq, from_ms, None)
     }
 
     /// A moment of the sound from `from_ms`, `ms` long, faded in and out (scrubbing), then
     /// silence.
-    pub fn snippet(seq: &Sequence, from_ms: u64, ms: u64) -> Option<Speaker> {
+    pub fn snippet(seq: SeqRef<'_>, from_ms: u64, ms: u64) -> Option<Speaker> {
         Self::open(seq, from_ms, Some(ms))
     }
 
-    fn open(seq: &Sequence, from_ms: u64, limit_ms: Option<u64>) -> Option<Speaker> {
+    fn open(seq: SeqRef<'_>, from_ms: u64, limit_ms: Option<u64>) -> Option<Speaker> {
         // the headphones chosen in Settings (by their id), else the system's output
         let chosen = crate::prefs::load_from(&crate::prefs::path()).headphones_device.map(|(_, id)| id).unwrap_or_default();
         let device = lightair_host::devices::find_output(&chosen).or_else(|| lightair_host::devices::find_output(""))?;

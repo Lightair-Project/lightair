@@ -1,0 +1,338 @@
+//! A project's canvases (docs/editor-ui.md, "Canvases"): a tab per canvas over the player, each
+//! with its own size, frame rate, background, export preset, safe areas and timeline; the
+//! project's media shared by them all. **+** makes an empty canvas at a size, or copies the one
+//! shown to a new size with its pictures refitted; after that the two are edited apart.
+
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input as TextInput, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use lightair_model::Id;
+use lightair_render::exporter::PRESETS;
+use lightair_render::sequence::{Background, Refit, SafeArea};
+
+use super::EditSession;
+use super::looks::label;
+use crate::ui::{self, tok};
+
+/// The shapes **+** offers: name and size.
+const SHAPES: [(&str, (u32, u32)); 4] =
+    [("Landscape", (1920, 1080)), ("Vertical", (1080, 1920)), ("Square", (1080, 1080)), ("Portrait", (1080, 1350))];
+
+/// A canvas's shape, drawn small (as Live's canvas tabs have it).
+fn glyph(size: (u32, u32)) -> Div {
+    let (w, h) = match size.0.cmp(&size.1) {
+        std::cmp::Ordering::Greater => (14.0, 9.0),
+        std::cmp::Ordering::Less => (8.0, 13.0),
+        std::cmp::Ordering::Equal => (11.0, 11.0),
+    };
+    div().flex_none().w(px(w)).h(px(h)).rounded(px(2.)).border_1().border_color(tok::text_secondary())
+}
+
+impl EditSession {
+    /// The canvas shown, as its tab names it.
+    pub(super) fn canvas_label(&self) -> Option<String> {
+        self.project.as_ref()?.canvas(self.canvas).map(|c| c.name.clone())
+    }
+
+    /// Shows another canvas: its timeline, its picture, its settings in the inspector.
+    pub(super) fn show_canvas(&mut self, id: Id, cx: &mut Context<Self>) {
+        if id == self.canvas || self.project.as_ref().is_none_or(|p| p.canvas(id).is_none()) {
+            return;
+        }
+        self.stop(cx);
+        // what's picked and dragged is the other canvas's (its clips' ids aren't this one's)
+        self.pick_only(None);
+        self.zoom_sel = None;
+        self.marquee = None;
+        self.ghost = None;
+        self.text_edit = None;
+        self.canvas = id;
+        self.playhead = self.playhead.min(self.seq().map_or(0, |s| s.duration_ms()));
+        self.pending.lock().unwrap().seq = self.owned();
+        self.request(self.playhead);
+        self.clean_voices(cx);
+        cx.notify();
+    }
+
+    /// An empty canvas at `size` (named by its shape), shown.
+    fn new_canvas(&mut self, size: (u32, u32), cx: &mut Context<Self>) {
+        let fps = self.seq().map_or(30.0, |s| s.fps);
+        let mut made = None;
+        self.change_project(|p| made = Some(p.add_canvas(None, size, fps)), cx);
+        if let Some(id) = made {
+            self.show_canvas(id, cx);
+        }
+    }
+
+    /// The canvas shown copied at `size`, its pictures refitted, shown.
+    fn copy_canvas(&mut self, size: (u32, u32), cx: &mut Context<Self>) {
+        let from = self.canvas;
+        let mut made = None;
+        self.change_project(|p| made = p.copy_canvas(from, size, Refit::Fill, None), cx);
+        if let Some(id) = made {
+            self.show_canvas(id, cx);
+        }
+    }
+
+    fn delete_canvas(&mut self, id: Id, cx: &mut Context<Self>) {
+        let next = self.project.as_ref().and_then(|p| {
+            let i = p.canvas_index(id)?;
+            p.canvases.get(if i == 0 { 1 } else { i - 1 }).map(|c| c.id)
+        });
+        let Some(next) = next else { return };
+        if id == self.canvas {
+            self.show_canvas(next, cx);
+        }
+        self.change_project(
+            |p| {
+                p.delete_canvas(id);
+            },
+            cx,
+        );
+    }
+
+    /// For the check driver: a canvas at `size` (empty, or the one shown copied), or the `n`th
+    /// shown.
+    pub fn check_canvas(&mut self, size: Option<(u32, u32)>, copy: bool, show: Option<usize>, cx: &mut Context<Self>) {
+        match (size, show) {
+            (Some(size), _) if copy => self.copy_canvas(size, cx),
+            (Some(size), _) => self.new_canvas(size, cx),
+            // ("canvas safe": the social apps' safe area on the canvas shown)
+            (None, None) => self.change(|s| s.safe_area = Some(SafeArea::Social), cx),
+            (None, Some(n)) => {
+                if let Some(id) = self.project.as_ref().and_then(|p| p.canvases.get(n)).map(|c| c.id) {
+                    self.show_canvas(id, cx);
+                }
+            }
+        }
+    }
+
+    /// Its name being typed, in its tab.
+    fn start_renaming_canvas(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.project.as_ref().and_then(|p| p.canvas(id)).map(|c| c.name.clone()) else { return };
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |s, cx| s.set_value(name, window, cx));
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                let typed = input.read(cx).value().trim().to_string();
+                this.canvas_naming = None;
+                if !typed.is_empty() {
+                    this.change_project(
+                        |p| {
+                            p.rename_canvas(id, &typed);
+                        },
+                        cx,
+                    );
+                }
+                cx.notify();
+            }
+        });
+        self._subscriptions.push(sub);
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.canvas_naming = Some((id, input));
+        cx.notify();
+    }
+
+    /// The tabs over the player: one per canvas, then **+**.
+    pub(super) fn canvas_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(p) = &self.project else { return div().into_any_element() };
+        let me = cx.entity().downgrade();
+        let many = p.canvases.len() > 1;
+        let mut bar = div()
+            .id("ed-canvas-tabs")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .h(px(36.))
+            .px_2()
+            .overflow_x_scroll()
+            .border_b_1()
+            .border_color(tok::border());
+        for (i, c) in p.canvases.iter().enumerate() {
+            let (id, size) = (c.id, c.sequence.size);
+            let on = id == self.canvas;
+            let naming = self.canvas_naming.as_ref().filter(|(n, _)| *n == id).map(|(_, input)| input.clone());
+            let menu_me = me.clone();
+            bar = bar.child(
+                div()
+                    .id(("ed-canvas-tab", i))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1p5()
+                    .h(px(26.))
+                    .px_2()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(if on { tok::text() } else { tok::text_secondary() })
+                    .when(on, |d| d.bg(tok::bg_selected()))
+                    .hover(|d| d.bg(tok::bg_raised()))
+                    .child(glyph(size))
+                    .map(|d| match naming {
+                        Some(input) => d.child(div().w(px(140.)).child(TextInput::new(&input).xsmall())),
+                        None => d.child(c.name.clone()).child(
+                            div()
+                                .font_family(crate::ui::MONO)
+                                .text_color(tok::text_tertiary())
+                                .child(format!("{}×{}", size.0, size.1)),
+                        ),
+                    })
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                        if ev.click_count() == 2 {
+                            this.start_renaming_canvas(id, window, cx);
+                        } else {
+                            this.show_canvas(id, cx);
+                        }
+                    }))
+                    .context_menu(move |menu, _, _| {
+                        let (a, b) = (menu_me.clone(), menu_me.clone());
+                        menu.item(PopupMenuItem::new("Rename…").icon(ui::icon("pencil")).on_click(move |_, w, cx| {
+                            let _ = a.update(cx, |this, cx| this.start_renaming_canvas(id, w, cx));
+                        }))
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("Delete Canvas").icon(ui::icon("trash")).disabled(!many).on_click(
+                                move |_, _, cx| {
+                                    let _ = b.update(cx, |this, cx| this.delete_canvas(id, cx));
+                                },
+                            ),
+                        )
+                    }),
+            );
+        }
+        let current = p.canvas(self.canvas).map(|c| c.name.clone()).unwrap_or_default();
+        let add =
+            Button::new("ed-canvas-add").icon(ui::icon("plus")).ghost().xsmall().tooltip("New canvas").dropdown_menu(
+                move |mut menu, _, _| {
+                    for (name, size) in SHAPES {
+                        let me = me.clone();
+                        menu = menu.item(PopupMenuItem::new(format!("{name}  ·  {}×{}", size.0, size.1)).on_click(
+                            move |_, _, cx| {
+                                let _ = me.update(cx, |this, cx| this.new_canvas(size, cx));
+                            },
+                        ));
+                    }
+                    menu = menu.separator().label(format!("Copy {current} to"));
+                    for (name, size) in SHAPES {
+                        let me = me.clone();
+                        menu = menu.item(PopupMenuItem::new(format!("{name}  ·  {}×{}", size.0, size.1)).on_click(
+                            move |_, _, cx| {
+                                let _ = me.update(cx, |this, cx| this.copy_canvas(size, cx));
+                            },
+                        ));
+                    }
+                    menu
+                },
+            );
+        bar.child(add).into_any_element()
+    }
+
+    /// With nothing picked, the inspector shows the canvas: its size and frame rate (the
+    /// project section), what's behind the pictures, its export preset and safe areas.
+    pub(super) fn canvas_section(&self, body: Div, cx: &mut Context<Self>) -> Div {
+        let Some(seq) = self.seq() else { return body };
+        let body = self.project_section(body, cx);
+        // what's behind the pictures: nothing, a colour, the picture blurred, a backdrop
+        let mut options: Vec<(Option<Background>, &'static str)> = vec![
+            (None, "None"),
+            (Some(Background::Color { color: 0x000000 }), "Black"),
+            (Some(Background::Color { color: 0xFFFFFF }), "White"),
+            (Some(Background::Blur { amount: 0.6, dim: 0.3 }), "The picture, blurred"),
+        ];
+        options.extend(
+            Background::BACKDROPS
+                .iter()
+                .map(|(name, _, _)| (Some(Background::Backdrop { name: name.to_string() }), *name)),
+        );
+        let current = seq.background.clone();
+        let mut swatches = div().flex().flex_wrap().gap_1p5();
+        for (n, (bg, name)) in options.into_iter().enumerate() {
+            let on = match (&bg, &current) {
+                (Some(Background::Blur { .. }), Some(Background::Blur { .. })) => true,
+                (a, b) => a == b,
+            };
+            let face = match &bg {
+                None => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ui::icon("ban").size(px(13.)).text_color(tok::text_tertiary())),
+                Some(Background::Color { color }) => div().size_full().bg(rgb(*color)),
+                Some(Background::Blur { .. }) => div()
+                    .size_full()
+                    .bg(tok::bg_raised())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ui::icon("droplet").size(px(13.)).text_color(tok::text_secondary())),
+                Some(Background::Backdrop { name }) => {
+                    let (top, bottom) =
+                        Background::BACKDROPS.iter().find(|(n, _, _)| n == name).map_or((0, 0), |(_, t, b)| (*t, *b));
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .child(div().flex_1().bg(rgb(top)))
+                        .child(div().flex_1().bg(rgb(bottom)))
+                }
+            };
+            swatches = swatches.child(
+                div()
+                    .id(("ed-canvas-bg", n))
+                    .size(px(26.))
+                    .rounded(px(6.))
+                    .overflow_hidden()
+                    .border_2()
+                    .border_color(if on { tok::text() } else { tok::border() })
+                    .cursor_pointer()
+                    .tooltip(ui::tip(name))
+                    .child(face)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let bg = bg.clone();
+                        this.change(|s| s.background = bg, cx)
+                    })),
+            );
+        }
+        let export = seq.export.unwrap_or_default();
+        let preset = PRESETS.iter().position(|(_, _, s)| *s == export);
+        let me = cx.entity().downgrade();
+        let presets = Button::new("ed-canvas-preset")
+            .label(preset.map_or("Custom", |i| PRESETS[i].0))
+            .small()
+            .outline()
+            .w_full()
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                for (i, (name, _, settings)) in PRESETS.iter().enumerate() {
+                    let (me, settings) = (me.clone(), *settings);
+                    menu = menu.item(PopupMenuItem::new(*name).checked(preset == Some(i)).on_click(move |_, _, cx| {
+                        let _ = me.update(cx, |this, cx| this.change(|s| s.export = Some(settings), cx));
+                    }));
+                }
+                menu
+            });
+        let safe =
+            seq.safe_area.map_or(0, |a| SafeArea::ALL.iter().position(|(_, x)| *x == a).map_or(0, |i| i as i32 + 1));
+        let mut areas: Vec<(&'static str, i32)> = vec![("None", 0)];
+        areas.extend(SafeArea::ALL.iter().enumerate().map(|(i, (name, _))| (*name, i as i32 + 1)));
+        let areas = self.segmented(
+            "ed-canvas-safe".into(),
+            &areas,
+            safe,
+            |this, v, cx| this.change(|s| s.safe_area = (v > 0).then(|| SafeArea::ALL[v as usize - 1].1), cx),
+            cx,
+        );
+        body.child(label("BEHIND THE PICTURES"))
+            .child(swatches)
+            .child(label("EXPORT"))
+            .child(presets)
+            .child(label("SAFE AREAS"))
+            .child(areas)
+    }
+}

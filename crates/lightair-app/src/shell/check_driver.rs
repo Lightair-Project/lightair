@@ -17,7 +17,8 @@
 //! `permission-allow` / `permission-deny` (answer the optional-permission sheet), `api <method> <json>`,
 //! `grants <package id>`, `editor`, `editor-add <paths…>`, `layout <name>`, `reset-layout`,
 //! `window <panel>` (Window › a panel), `float <panel>`, `close-panel <panel>`, `canvas-display`,
-//! `select-panel <panel>`, `dock-log`, `window-menu` (the Window and View menus logged).
+//! `select-panel <panel>`, `dock-log`, `window-menu` (the Window and View menus logged),
+//! `canvas <w>x<h> [copy]`, `canvas show <n>`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -185,6 +186,19 @@ impl StudioWindow {
                     }
                 }
             }
+            // a canvas: "canvas 1080x1920" (empty), "canvas 1080x1920 copy", "canvas show 1"
+            "canvas" => {
+                let mut words = rest.split_whitespace();
+                let first = words.next().unwrap_or_default();
+                let size = first.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                let show = if first == "show" { words.next().and_then(|n| n.parse().ok()) } else { None };
+                if size.is_none() && show.is_none() && first != "safe" {
+                    return;
+                }
+                let copy = words.next() == Some("copy");
+                self.editor.update(cx, |e, cx| e.check_canvas(size, copy, show, cx));
+            }
+            "export-all" => self.editor.update(cx, |e, cx| e.check_export_all(cx)),
             "editor-add" => {
                 self.show_place(super::Place::Editor, cx);
                 let paths = rest.split_whitespace().map(PathBuf::from).collect();

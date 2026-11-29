@@ -60,7 +60,7 @@ impl EditSession {
 
     /// The pictured clips' spans on the timeline (where zooms can go).
     fn zoomable_spans(&self) -> Vec<(u64, u64)> {
-        let Some(s) = self.seq() else { return Vec::new() };
+        let Some(s) = self.view() else { return Vec::new() };
         s.tracks
             .iter()
             .filter(|t| t.kind == TrackKind::Video && !t.hidden)
@@ -75,7 +75,7 @@ impl EditSession {
 
     /// Whether a take is under timeline time `t` (a zoom there can follow its pointer).
     fn take_under(&self, t: u64) -> bool {
-        self.seq().is_some_and(|s| {
+        self.view().is_some_and(|s| {
             s.tracks.iter().filter(|tr| tr.kind == TrackKind::Video && !tr.hidden).flat_map(|tr| &tr.clips).any(|c| {
                 c.content.is_none()
                     && c.start_ms <= t
@@ -124,8 +124,8 @@ impl EditSession {
             let mut p = self.pending.lock().unwrap();
             let changed = p.zooms_hidden != hide;
             p.zooms_hidden = hide;
-            if changed && let Some(pr) = &self.project {
-                p.seq = Some(pr.sequence.clone());
+            if changed {
+                p.seq = self.owned();
             }
             changed
         };
@@ -237,9 +237,7 @@ impl EditSession {
             return;
         }
         // (a drag: one undo step when it ends)
-        if let Some(p) = self.project.as_mut()
-            && let Some(z) = p.sequence.zooms.get_mut(index)
-        {
+        if let Some(z) = self.sequence_mut().and_then(|s| s.zooms.get_mut(index)) {
             z.start_ms = start;
             z.end_ms = end;
             z.auto = false;

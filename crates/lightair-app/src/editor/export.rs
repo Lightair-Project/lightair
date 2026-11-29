@@ -17,10 +17,11 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_render::exporter::{AudioCodec, Container, ExportSettings, Rate, VideoCodec, PRESETS};
 use lightair_render::seqrender::SequenceRenderer;
+use lightair_render::sequence::SeqRef;
 use lightair_store::recordings::{File as ItemFile, Index, Item, Kind};
 
 use super::looks::{hint, label, line};
-use super::{Done, EditSession, fps_label};
+use super::{Done, EditSession, Owned, fps_label};
 use crate::ui::{self, tok};
 
 /// Frame sizes: (name, size).
@@ -113,6 +114,8 @@ pub(super) struct ExportPanel {
     started: Option<Instant>,
     stop: Option<Arc<AtomicBool>>,
     result: Option<Result<PathBuf, String>>,
+    /// Every canvas, not only the one shown.
+    all: bool,
 }
 
 /// The text fields, made once (they need the window), and keystrokes counted so only the last
@@ -306,13 +309,13 @@ impl EditSession {
 
     /// Opens the export panel (as the project was last exported, or the standard settings).
     pub(super) fn open_export(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = &self.project else { return };
-        if p.sequence.duration_ms() == 0 {
+        let Some(seq) = self.seq() else { return };
+        if seq.duration_ms() == 0 {
             self.note = Some("Put something on the timeline first.".into());
             cx.notify();
             return;
         }
-        let settings = p.sequence.export.unwrap_or_default().fixed();
+        let settings = seq.export.unwrap_or_default().fixed();
         self.stop(cx);
         self.export_panel = Some(ExportPanel {
             settings,
@@ -324,6 +327,7 @@ impl EditSession {
             started: None,
             stop: None,
             result: None,
+            all: false,
         });
         cx.notify();
     }
@@ -358,7 +362,18 @@ impl EditSession {
         }
     }
 
-    /// Exports as the panel says, in the background.
+    /// For the check driver: every canvas exported with the standard settings.
+    pub fn check_export_all(&mut self, cx: &mut Context<Self>) {
+        self.open_export(cx);
+        if let Some(p) = &mut self.export_panel {
+            p.all = true;
+        }
+        self.run_export(cx);
+    }
+
+    /// Exports as the panel says, in the background: the canvas shown, or every canvas one
+    /// after the other (each whole, at its own shape: a size chosen for the one shown scales
+    /// the others alike), each a file of its own named after its canvas.
     fn run_export(&mut self, cx: &mut Context<Self>) {
         let (Some(p), Some(ws)) = (&self.project, self.workspace.clone()) else { return };
         let Some(panel) = &self.export_panel else { return };
@@ -367,17 +382,41 @@ impl EditSession {
         }
         let settings = panel.settings;
         let typed = self.text_field("exp-name").map(|i| i.read(cx).value().trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| p.name.clone());
-        let base = lightair_model::file_safe(&typed);
         let ext = settings.container.ext();
         let folder = panel.folder.clone();
+        let all = panel.all && p.canvases.len() > 1;
+        let shown = self.seq().map_or((1920, 1080), |s| s.size);
+        // what to export: (title, sequence with the media, its settings, its range)
+        let jobs: Vec<(String, Owned, ExportSettings, (u64, u64))> = if all {
+            p.canvases
+                .iter()
+                .map(|c| {
+                    let mut st = settings;
+                    st.size = settings.size.map(|(w, _)| {
+                        let k = w as f64 / shown.0.max(1) as f64;
+                        ((c.sequence.size.0 as f64 * k).round() as u32, (c.sequence.size.1 as f64 * k).round() as u32)
+                    });
+                    (format!("{typed} · {}", c.name), (p.media.clone(), c.sequence.clone()), st, (0, c.sequence.duration_ms()))
+                })
+                .collect()
+        } else {
+            let Some(owned) = self.owned() else { return };
+            vec![(typed.clone(), owned, settings, self.export_range())]
+        };
         let taken = |path: &std::path::Path| if settings.container == Container::Png { path.with_extension("").exists() } else { path.exists() };
-        let out = (1..)
-            .map(|n| if n == 1 { folder.join(format!("{base}.{ext}")) } else { folder.join(format!("{base} {n}.{ext}")) })
-            .find(|p| !taken(p))
-            .unwrap_or_else(|| folder.join(format!("{base}.{ext}")));
-        let range = self.export_range();
-        let (seq, tx, title) = (p.sequence.clone(), self.tx.clone(), typed);
-        // remembered with the project, for next time
+        let jobs: Vec<(PathBuf, String, Owned, ExportSettings, (u64, u64))> = jobs
+            .into_iter()
+            .map(|(title, owned, st, range)| {
+                let base = lightair_model::file_safe(&title);
+                let out = (1..)
+                    .map(|n| if n == 1 { folder.join(format!("{base}.{ext}")) } else { folder.join(format!("{base} {n}.{ext}")) })
+                    .find(|p| !taken(p))
+                    .unwrap_or_else(|| folder.join(format!("{base}.{ext}")));
+                (out, title, owned, st, range)
+            })
+            .collect();
+        let tx = self.tx.clone();
+        // remembered with the canvas, for next time
         self.change(|s| s.export = Some(settings), cx);
         let stop = Arc::new(AtomicBool::new(false));
         if let Some(panel) = &mut self.export_panel {
@@ -387,21 +426,33 @@ impl EditSession {
         }
         self.exporting = Some(0.0);
         std::thread::spawn(move || {
-            let result = (|| {
-                let mut r = SequenceRenderer::new(&seq).map_err(|e| e.to_string())?;
-                let progress = tx.clone();
-                let written = r
-                    .export_with(&out, &settings, range, |f| {
-                        let _ = progress.send(Done::Progress(f));
-                        !stop.load(Ordering::Relaxed)
-                    })
-                    .map_err(|e| e.to_string())?;
-                let mut item = Item::new(Kind::Export, title, vec![ItemFile::new(written.clone())], chrono::Utc::now().timestamp_millis());
-                item.duration_ms = Some(range.1.saturating_sub(range.0));
-                let _ = Index::add_to(&ws, item);
-                Ok(written)
-            })();
-            let _ = tx.send(Done::Exported(result));
+            let n = jobs.len() as f32;
+            let mut last = Err("nothing to export".to_string());
+            for (i, (out, title, (media, seq), settings, range)) in jobs.into_iter().enumerate() {
+                let result = (|| {
+                    let mut r = SequenceRenderer::new(SeqRef::new(&media, &seq)).map_err(|e| e.to_string())?;
+                    let progress = tx.clone();
+                    let written = r
+                        .export_with(&out, &settings, range, |f| {
+                            let _ = progress.send(Done::Progress((i as f32 + f) / n));
+                            !stop.load(Ordering::Relaxed)
+                        })
+                        .map_err(|e| e.to_string())?;
+                    let mut item = Item::new(Kind::Export, title, vec![ItemFile::new(written.clone())], chrono::Utc::now().timestamp_millis());
+                    item.duration_ms = Some(range.1.saturating_sub(range.0));
+                    let _ = Index::add_to(&ws, item);
+                    Ok(written)
+                })();
+                let failed = result.is_err();
+                // (each but the last listed as it's done; the last ends the export)
+                if let Some(prev) = std::mem::replace(&mut last, result).ok().filter(|_| i > 0) {
+                    let _ = tx.send(Done::ExportedOne(Ok(prev)));
+                }
+                if failed || stop.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+            let _ = tx.send(Done::Exported(last));
         });
         cx.notify();
     }
@@ -553,10 +604,25 @@ impl EditSession {
             cx.notify();
         }, cx);
         body = body.child(row("Format", format));
+        // with several canvases: the one shown, or all of them
+        let canvases = self.project.as_ref().map_or(0, |p| p.canvases.len());
+        if canvases > 1 {
+            let shown = self.canvas_label().unwrap_or_default();
+            let choices = vec![(shown, false), (format!("All {canvases} canvases"), true)];
+            body = body.child(row(
+                "Canvas",
+                self.menu_button("exp-canvases", choices, panel.all, |this, v, cx| {
+                if let Some(p) = &mut this.export_panel {
+                    p.all = v;
+                }
+                cx.notify();
+                }, cx),
+            ));
+        }
 
         if s.container.has_video() {
             // the size: the project's, a common one, or typed
-            let mut sizes: Vec<(String, Option<(u32, u32)>)> = vec![(format!("{}×{}  (project)", project.0, project.1), None)];
+            let mut sizes: Vec<(String, Option<(u32, u32)>)> = vec![(format!("{}×{}  (canvas)", project.0, project.1), None)];
             sizes.extend(SIZES.iter().filter(|(_, z)| *z != project).map(|(n, z)| (format!("{}×{}  {n}", z.0, z.1), Some(*z))));
             let chosen = s.size.filter(|z| *z != project);
             let typed = panel.custom_size || chosen.is_some_and(|z| !SIZES.iter().any(|(_, x)| *x == z));
@@ -583,7 +649,7 @@ impl EditSession {
             }
 
             // the rate
-            let mut rates: Vec<(String, Option<f64>)> = vec![(format!("{} fps  (project)", fps_label(project_fps)), None)];
+            let mut rates: Vec<(String, Option<f64>)> = vec![(format!("{} fps  (canvas)", fps_label(project_fps)), None)];
             let list: &[f64] = if s.video == VideoCodec::Gif { &[10.0, 15.0, 20.0, 24.0, 30.0] } else { &[23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0] };
             rates.extend(list.iter().filter(|r| (**r - project_fps).abs() > 0.001 || s.video == VideoCodec::Gif).map(|r| (format!("{} fps", fps_label(*r)), Some(*r))));
             let fps = s.fps.filter(|f| (f - project_fps).abs() > 0.001 || s.video == VideoCodec::Gif);
@@ -699,12 +765,13 @@ impl EditSession {
                 }
                 body = body.child(row("Audio", cell.flex_wrap().into_any_element()));
             }
-            let mut ranges: Vec<(String, Range)> = vec![("Whole project".into(), Range::All), ("From the playhead".into(), Range::FromPlayhead)];
+            let mut ranges: Vec<(String, Range)> = vec![("Whole canvas".into(), Range::All), ("From the playhead".into(), Range::FromPlayhead)];
             if seq.markers.len() >= 2 {
                 ranges.push(("Between the markers".into(), Range::Markers));
             }
             let (a, b) = self.export_range();
-            body = body.child(row(
+            // (every canvas goes whole)
+            body = body.when(!panel.all, |body| body.child(row(
                 "Range",
                 div()
                     .flex()
@@ -718,7 +785,7 @@ impl EditSession {
                     }, cx))
                     .child(div().text_size(px(11.5)).text_color(tok::text_tertiary()).child(format!("{} – {}", clock(a), clock(b))))
                     .into_any_element(),
-            ));
+            )));
         }
 
         // how long and how big it'll be, and the buttons; or how far it's got; or how it went

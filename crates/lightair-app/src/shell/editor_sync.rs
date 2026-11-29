@@ -380,7 +380,9 @@ impl EditorSync {
                 if project.modified_ms < since {
                     return None;
                 }
-                let (w, h) = project.sequence.size;
+                // (the first canvas's shape: the list shows one picture per project)
+                let first = project.first();
+                let (w, h) = first.size;
                 let thumb = recordings::thumbnails_dir(&ws).join(format!("{}.png", project.id));
                 Some((
                     project.modified_ms,
@@ -392,9 +394,10 @@ impl EditorSync {
                         "revision": revision_of(&bytes),
                         "size": [w, h],
                         "aspect": aspect(w, h),
-                        "fps": project.sequence.fps,
-                        "duration_ms": project.sequence.duration_ms(),
-                        "media": project.sequence.media.len(),
+                        "fps": first.fps,
+                        "duration_ms": project.duration_ms(),
+                        "media": project.media.len(),
+                        "canvases": project.canvases.len(),
                         "thumbnail": thumbnail(Some(&thumb)),
                         "checked_out": checkouts.get(&project.id.to_string()).map(|c| c["device_name"].clone()),
                     }),
@@ -480,7 +483,7 @@ impl EditorSync {
         about.insert("project.json".into(), json!({"path": path}));
         // each medium's files, `media/<n>-<file>` (a take's folder whole, its own names kept),
         // each with the path the document has for it, and the medium's id
-        for (n, m) in project.sequence.media.iter().enumerate() {
+        for (n, m) in project.media.iter().enumerate() {
             let mut add = |name: String, file: &Path, extra: Value| {
                 if file.is_file() && !files.iter().any(|(x, _)| *x == name) {
                     let mut e = json!({"path": file, "medium": m.id});
@@ -946,7 +949,7 @@ mod round_trip {
         Index::add_to(&ws, take_item).unwrap();
         Index::add_to(&ws, clip).unwrap();
         let mut project = Project::new("Vlog", (1080, 1920), 30);
-        project.sequence.media.push(medium(&clip_path));
+        project.media.push(medium(&clip_path));
         project.save(&ws).unwrap();
         (ws, take_id, clip_id, project.id)
     }
@@ -1174,7 +1177,7 @@ mod round_trip {
 
         // a project made on the phone, sent here: its media beside the projects, paths pointed there
         let mut new = Project::new("From the phone", (1080, 1080), 30);
-        new.sequence.media.push(medium(Path::new("media/walk.mp4")));
+        new.media.push(medium(Path::new("media/walk.mp4")));
         let up = ws.join("recordings/from phones/1");
         std::fs::create_dir_all(up.join("media")).unwrap();
         std::fs::write(up.join("project.json"), serde_json::to_vec(&new).unwrap()).unwrap();
@@ -1190,7 +1193,7 @@ mod round_trip {
         let id: Id = serde_json::from_value(r["project"].clone()).unwrap();
         let landed = Project::load(&ws, id).unwrap();
         let walk = Project::dir(&ws).join("media").join(new.id.to_string()).join("walk.mp4");
-        assert_eq!(landed.sequence.media[0].path, walk);
+        assert_eq!(landed.media[0].path, walk);
         assert!(walk.is_file() && !up.exists());
 
         // footage added on the phone to the desktop's project: sent ahead (kind "media"), then
@@ -1214,7 +1217,7 @@ mod round_trip {
         let r = call(&sync, "edits.put", json!({"project": doc, "base_revision": revision(&path)})).unwrap();
         assert!(r.get("conflict").is_none(), "{r}");
         let saved = Project::load(&ws, project).unwrap();
-        let added = saved.sequence.media.last().unwrap();
+        let added = saved.media.last().unwrap();
         assert_eq!(added.path, beach);
         assert_eq!(added.audio[0], Project::dir(&ws).join("media").join(project.to_string()).join("beach-voice.wav"));
         assert!(call(&sync, "transfer.upload", json!({"kind": "media", "files": [{"name": "media/a.mp4", "size": 1, "sha256": "00"}]})).is_err(), "media needs its project");

@@ -9,7 +9,7 @@ impl EditSession {
         if self.proxying.is_some() {
             return;
         }
-        let Some(m) = self.seq().and_then(|s| s.proxies_missing().into_iter().next()) else { return };
+        let Some(m) = self.project.as_ref().and_then(|p| p.proxies_missing().into_iter().next()) else { return };
         if self.proxy_failed.contains(&m.path) {
             return;
         }
@@ -28,9 +28,7 @@ impl EditSession {
         match r {
             Ok(()) => {
                 // the player reads it from the next frame
-                if let Some(p) = &self.project {
-                    self.pending.lock().unwrap().seq = Some(p.sequence.clone());
-                }
+                self.pending.lock().unwrap().seq = self.owned();
                 if self.playing.is_none() {
                     self.request(self.playhead);
                 }
@@ -46,18 +44,18 @@ impl EditSession {
 
     /// The project's proxies, for the inspector.
     pub(super) fn proxies_section(&self, body: Div, cx: &mut Context<Self>) -> Div {
-        let Some(seq) = self.seq() else { return body };
-        let wanting: Vec<&Media> = seq.media.iter().filter(|m| m.wants_proxy()).collect();
+        let Some(p) = &self.project else { return body };
+        let wanting: Vec<&Media> = p.media.iter().filter(|m| m.wants_proxy()).collect();
         let made = wanting.iter().filter(|m| m.proxy().is_some()).count();
-        let status = match (&self.proxying, seq.proxies) {
+        let status = match (&self.proxying, p.proxies) {
             (_, false) => "Off: the player reads the original files.".to_string(),
             (Some((name, f)), _) => format!("Making a proxy for “{name}”… {:.0}%", f * 100.0),
             (None, _) if wanting.is_empty() => "On: videos larger than 1080p are edited through smaller copies (none here).".to_string(),
             (None, _) => format!("On: {made} of {} large videos edited through smaller copies. The export reads the originals.", wanting.len()),
         };
         body.child(label("PROXIES"))
-            .child(self.chips("ed-proxies", &[("On", true), ("Off", false)], seq.proxies, |this, v, cx| {
-                this.change(|s| s.proxies = v, cx);
+            .child(self.chips("ed-proxies", &[("On", true), ("Off", false)], p.proxies, |this, v, cx| {
+                this.change_project(|p| p.proxies = v, cx);
                 this.make_proxies(cx);
             }, cx))
             // (its state, shown as it was: hint() is an ⓘ now)
@@ -78,7 +76,7 @@ const STRIP_H: u32 = 80;
 impl EditSession {
     /// Filmstrips for the videos on video tracks, read on threads (once per file).
     pub(super) fn want_strips(&mut self) {
-        let Some(seq) = self.seq() else { return };
+        let Some(seq) = self.view() else { return };
         let mut wanted: Vec<Media> = Vec::new();
         for c in seq.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| t.clips.iter()) {
             if let Some(m) = seq.media(c.media).filter(|m| m.kind == MediaKind::Video && !self.strips.contains_key(&m.path) && !wanted.iter().any(|w| w.path == m.path)) {

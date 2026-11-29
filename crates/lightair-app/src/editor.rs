@@ -18,7 +18,7 @@ use gpui_kit::*;
 use lightair_model::Id;
 use lightair_render::edit::Edit;
 use lightair_render::seqrender::SequenceRenderer;
-use lightair_render::sequence::{Project, Media, MediaKind, Sequence, Part, TrackKind, Transform};
+use lightair_render::sequence::{Canvas, Project, Media, MediaKind, SeqMut, SeqRef, Sequence, Part, TrackKind, Transform};
 use lightair_render::zoom;
 use lightair_store::recordings::{File as ItemFile, Index, Item, Kind};
 
@@ -26,6 +26,7 @@ use crate::studio::Studio;
 use crate::ui::{self, tok};
 
 mod audio;
+mod canvases;
 mod effects;
 mod export;
 pub(crate) mod kit;
@@ -53,6 +54,8 @@ enum Done {
     Frame(u64, Option<Picture>, Vec<lightair_render::seqrender::Placed>),
     Progress(f32),
     Exported(Result<PathBuf, String>),
+    /// One of several canvases exported (the export goes on).
+    ExportedOne(Result<PathBuf, String>),
     /// Media made from Library items or files (probing takes a moment), and where they go (on
     /// a track, if given).
     Media(Vec<Part>, Put, Option<usize>),
@@ -245,10 +248,13 @@ pub struct EditSession {
     /// The workspace's Library, as the media panel lists it (read when it changes).
     library: Vec<Item>,
     library_seen: Option<u64>,
-    undo: Vec<Sequence>,
-    redo: Vec<Sequence>,
-    /// The sequence when a drag began (its undo step).
-    drag_before: Option<Sequence>,
+    undo: Vec<Version>,
+    redo: Vec<Version>,
+    /// The canvas on screen (its tab), and one's name being typed in its tab.
+    canvas: Id,
+    canvas_naming: Option<(Id, Entity<InputState>)>,
+    /// The project when a drag began (its undo step).
+    drag_before: Option<Version>,
     renderer: Arc<Mutex<Option<SequenceRenderer>>>,
     /// The sequence as last changed, for the renderer to studio_take before its next frame (it may be
     /// busy, or still being made, when the change happens).
@@ -289,7 +295,7 @@ pub struct EditSession {
     zoom_dragging: bool,
     /// A number field being dragged, and the sequence before (its one undo step).
     field_drag: Option<kit::FieldDrag>,
-    field_before: Option<Sequence>,
+    field_before: Option<Version>,
     /// The studio_take opened in the media panel (its parts shown), and takes' parts read so far.
     opened_studio_take: Option<Item>,
     studio_take_parts: std::collections::HashMap<Id, Option<Vec<Part>>>,
@@ -329,7 +335,7 @@ pub struct EditSession {
     anim_slot: lightair_render::thumbs::Slot,
     /// The selected text clip's words, being edited, and the sequence before typing began.
     text_edit: Option<(Id, Entity<InputState>)>,
-    text_before: Option<Sequence>,
+    text_before: Option<Version>,
     captioning: bool,
     downloading: bool,
     /// Waveforms by file (`None`: being read).
@@ -355,29 +361,45 @@ pub struct EditSession {
     _subscriptions: Vec<Subscription>,
 }
 
+/// A canvas's sequence with the project's media, owned (for the threads that read it).
+type Owned = (Vec<Media>, Sequence);
+
+/// The project as it was at one undo step: its media and every canvas (and which canvas the
+/// change was on, shown again when it's undone).
+#[derive(Clone, PartialEq)]
+struct Version {
+    media: Vec<Media>,
+    proxies: bool,
+    canvases: Vec<Canvas>,
+    canvas: Id,
+}
+
 /// What the renderer is to studio_take before its next frame.
 #[derive(Default)]
 struct Pending {
-    /// The sequence's last change, if it hasn't been taken.
-    seq: Option<Sequence>,
+    /// The canvas's last change, if it hasn't been taken.
+    seq: Option<Owned>,
     /// The most the player shows (always set: the player's frames are BGRA previews).
     preview: Option<(u32, u32)>,
     /// The player draws without the zooms (a zoom's region is being set on the whole picture).
     zooms_hidden: bool,
+    /// Large videos through their proxies (the project's setting).
+    proxies: bool,
 }
 
 /// The renderer brought up to the sequence's last change and the player's size.
 fn catch_up(r: &mut SequenceRenderer, pending: &Mutex<Pending>) {
     let mut p = pending.lock().unwrap();
-    if let Some(mut seq) = p.seq.take() {
+    if let Some((mut media, mut seq)) = p.seq.take() {
         if p.zooms_hidden {
             seq.zooms.clear();
-            for m in &mut seq.media {
+            for m in &mut media {
                 m.zooms = Some(Vec::new());
             }
         }
-        let _ = r.set(&seq);
+        let _ = r.set(SeqRef::new(&media, &seq));
     }
+    r.set_proxies(p.proxies);
     r.set_preview(p.preview);
 }
 
@@ -534,9 +556,11 @@ impl EditSession {
             library_seen: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            canvas: Id::nil(),
+            canvas_naming: None,
             drag_before: None,
             renderer: Arc::new(Mutex::new(None)),
-            pending: Arc::new(Mutex::new(Pending { seq: None, preview: Some(PREVIEW_BOXES[2]), zooms_hidden: false })),
+            pending: Arc::new(Mutex::new(Pending { seq: None, preview: Some(PREVIEW_BOXES[2]), zooms_hidden: false, proxies: true })),
             retired: None,
             player_px: Default::default(),
             preview_box: Some(PREVIEW_BOXES[2]),
@@ -700,6 +724,7 @@ impl EditSession {
                                 }
                             }
                             Done::Progress(p) => this.exporting = Some(p),
+                            Done::ExportedOne(r) => this.exports_done.push(r),
                             Done::Exported(r) => {
                                 this.exporting = None;
                                 this.export_ended(r);
@@ -769,9 +794,16 @@ impl EditSession {
         self.scroll_ms = 0.0;
         self.preview = None;
         // a take's own zooms go onto the zoom track (saved with the next change)
-        p.sequence.absorb_take_zooms();
-        let seq = p.sequence.clone();
+        // the first canvas, unless the one shown is the project's
+        if p.canvas(self.canvas).is_none() {
+            self.canvas = p.canvases[0].id;
+        }
+        if let Some(mut s) = p.seq_mut(self.canvas) {
+            s.absorb_take_zooms();
+        }
+        self.pending.lock().unwrap().proxies = p.proxies;
         self.project = Some(p);
+        let Some(seq) = self.owned() else { return };
         self.pending.lock().unwrap().seq = None;
         let (r, tx, pending) = (self.renderer.clone(), self.tx.clone(), self.pending.clone());
         self.busy = true;
@@ -780,7 +812,7 @@ impl EditSession {
         std::thread::spawn(move || {
             let mut guard = r.lock().unwrap();
             let preview = pending.lock().unwrap().preview;
-            *guard = SequenceRenderer::new_with(&seq, preview).ok();
+            *guard = SequenceRenderer::new_with(SeqRef::new(&seq.0, &seq.1), preview).ok();
             let frame = guard.as_mut().map(|r| {
                 // macOS: the player shows what the GPU drew, with no read back
                 r.set_zero_copy(true);
@@ -866,16 +898,75 @@ impl EditSession {
 
     // ------------------------------------------------------------ changes
 
+    /// The canvas shown: its sequence.
     fn seq(&self) -> Option<&Sequence> {
-        self.project.as_ref().map(|p| &p.sequence)
+        self.project.as_ref().and_then(|p| p.canvas(self.canvas)).map(|c| &c.sequence)
     }
 
-    /// A change to the sequence: saved, undoable, drawn again.
-    fn change(&mut self, f: impl FnOnce(&mut Sequence), cx: &mut Context<Self>) {
+    /// The canvas shown, with the project's media.
+    fn view(&self) -> Option<SeqRef<'_>> {
+        self.project.as_ref()?.seq(self.canvas)
+    }
+
+    /// The canvas shown, to change in place (no undo step: `change` makes one).
+    fn seq_mut(&mut self) -> Option<SeqMut<'_>> {
+        self.project.as_mut()?.seq_mut(self.canvas)
+    }
+
+    /// The canvas shown, its sequence alone, to change in place (no undo step).
+    fn sequence_mut(&mut self) -> Option<&mut Sequence> {
+        let canvas = self.canvas;
+        self.project.as_mut()?.canvas_mut(canvas).map(|c| &mut c.sequence)
+    }
+
+    /// A medium of the project.
+    fn medium(&self, id: Id) -> Option<&Media> {
+        self.project.as_ref()?.media(id)
+    }
+
+    /// The canvas shown, owned (for a thread).
+    fn owned(&self) -> Option<Owned> {
+        let v = self.view()?;
+        Some((v.media.to_vec(), v.seq.clone()))
+    }
+
+    /// The project as it is now, as an undo step.
+    fn version(&self) -> Option<Version> {
+        let p = self.project.as_ref()?;
+        Some(Version { media: p.media.clone(), proxies: p.proxies, canvases: p.canvases.clone(), canvas: self.canvas })
+    }
+
+    /// Puts the project back as `v` had it, showing the canvas the change was on.
+    fn restore(&mut self, v: Version) {
         let Some(p) = &mut self.project else { return };
-        let before = p.sequence.clone();
-        f(&mut p.sequence);
-        if p.sequence == before {
+        p.media = v.media;
+        p.proxies = v.proxies;
+        p.canvases = v.canvases;
+        self.canvas = if p.canvas(v.canvas).is_some() { v.canvas } else { p.canvases[0].id };
+    }
+
+    /// A change to the project as a whole (its media, its canvases): saved, undoable.
+    fn change_project(&mut self, f: impl FnOnce(&mut Project), cx: &mut Context<Self>) {
+        let Some(before) = self.version() else { return };
+        let Some(p) = &mut self.project else { return };
+        f(p);
+        if p.canvas(self.canvas).is_none() {
+            self.canvas = p.canvases[0].id;
+        }
+        if self.version().as_ref() == Some(&before) {
+            return;
+        }
+        self.undo.push(before);
+        self.redo.clear();
+        self.settle(cx);
+    }
+
+    /// A change to the canvas shown: saved, undoable, drawn again.
+    fn change(&mut self, f: impl FnOnce(&mut SeqMut), cx: &mut Context<Self>) {
+        let Some(before) = self.version() else { return };
+        let Some(mut s) = self.seq_mut() else { return };
+        f(&mut s);
+        if self.version().as_ref() == Some(&before) {
             return;
         }
         // a field being dragged is one undo step, when it ends
@@ -889,11 +980,19 @@ impl EditSession {
     }
 
     fn settle(&mut self, cx: &mut Context<Self>) {
+        let canvas = self.canvas;
         let (Some(ws), Some(p)) = (self.workspace.clone(), self.project.as_mut()) else { return };
         // a take just put in: its zooms onto the zoom track
-        p.sequence.absorb_take_zooms();
+        if let Some(mut s) = p.seq_mut(canvas) {
+            s.absorb_take_zooms();
+        }
         let _ = p.save(&ws);
-        self.pending.lock().unwrap().seq = Some(p.sequence.clone());
+        let proxies = p.proxies;
+        {
+            let mut pending = self.pending.lock().unwrap();
+            pending.seq = self.owned();
+            pending.proxies = proxies;
+        }
         self.request(self.playhead);
         self.clean_voices(cx);
         self.make_proxies(cx);
@@ -901,10 +1000,12 @@ impl EditSession {
     }
 
     pub fn undo(&mut self, back: bool, cx: &mut Context<Self>) {
-        let Some(p) = &mut self.project else { return };
+        let Some(now) = self.version() else { return };
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        let Some(s) = from.pop() else { return };
-        to.push(std::mem::replace(&mut p.sequence, s));
+        let Some(v) = from.pop() else { return };
+        // (now, as it was, but on the canvas the step is about: that's where redo goes back to)
+        to.push(Version { canvas: v.canvas, ..now });
+        self.restore(v);
         self.settle(cx);
     }
 
@@ -1142,7 +1243,7 @@ impl EditSession {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (r, tx, from, flag, pending) = (self.renderer.clone(), self.tx.clone(), self.playhead, stop.clone(), self.pending.clone());
         self.playing = Some(stop);
-        self.speaker = if sound { self.seq().and_then(|s| speaker::Speaker::start(s, from)) } else { None };
+        self.speaker = if sound { self.view().and_then(|s| speaker::Speaker::start(s, from)) } else { None };
         let clock = self.speaker.as_ref().map(|s| s.clock());
         let step = (1000.0 / self.seq().map_or(30.0, |s| s.fps.max(1.0))).round() as u64;
         // frames are made ahead on one thread and shown in time on another
@@ -1300,7 +1401,7 @@ impl EditSession {
     }
 
     fn begin_drag(&mut self, d: Drag) {
-        self.drag_before = self.project.as_ref().map(|p| p.sequence.clone());
+        self.drag_before = self.version();
         self.drag = Some(d);
     }
 
@@ -1325,18 +1426,18 @@ impl EditSession {
                     cx.notify();
                     return;
                 }
-                if let Some(p) = &mut self.project {
-                    let (cur, _) = p.sequence.find(clip).unwrap_or((0, 0));
-                    let kind = p.sequence.tracks[cur].kind;
-                    let to = track.filter(|t| p.sequence.tracks.get(*t).is_some_and(|tr| tr.kind == kind)).unwrap_or(cur);
-                    if !p.sequence.move_clip(clip, to, start) {
-                        p.sequence.move_clip(clip, cur, start);
+                if let Some(seq) = self.sequence_mut() {
+                    let (cur, _) = seq.find(clip).unwrap_or((0, 0));
+                    let kind = seq.tracks[cur].kind;
+                    let to = track.filter(|t| seq.tracks.get(*t).is_some_and(|tr| tr.kind == kind)).unwrap_or(cur);
+                    if !seq.move_clip(clip, to, start) {
+                        seq.move_clip(clip, cur, start);
                     }
                 }
             }
             Drag::FadeIn(clip) | Drag::FadeOut(clip) => {
                 let out = matches!(drag, Drag::FadeOut(_));
-                if let Some(c) = self.project.as_mut().and_then(|p| p.sequence.clip_mut(clip)) {
+                if let Some(c) = self.sequence_mut().and_then(|s| s.clip_mut(clip)) {
                     let len = c.len_ms();
                     let v = if out { c.end_ms().saturating_sub(t) } else { t.saturating_sub(c.start_ms) };
                     let v = (v / 50 * 50).min(len / 2);
@@ -1349,12 +1450,13 @@ impl EditSession {
                 self.after_drag_change();
             }
             Drag::Volume { clip, y, from } => {
+                let playhead = self.playhead;
                 // half the clip's height is a doubling
                 let v = (from + (y - f32::from(pos.y)) / ((VIDEO_H.min(AUDIO_H) - 10.0) / 2.0)).clamp(0.0, 2.0);
                 let v = (v * 20.0).round() / 20.0;
-                if let Some(c) = self.project.as_mut().and_then(|p| p.sequence.clip_mut(clip)) {
+                if let Some(c) = self.sequence_mut().and_then(|s| s.clip_mut(clip)) {
                     // with volume keys, all of them move together
-                    let d = v - c.volume_at(self.playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1)));
+                    let d = v - c.volume_at(playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1)));
                     if c.volume_keys.is_empty() {
                         c.volume = v;
                     } else {
@@ -1367,7 +1469,7 @@ impl EditSession {
             Drag::Zoom { media, index, clip, part } => self.drag_zoom(media, index, clip, part, t),
             Drag::TrackHeight { track, y, from } => {
                 let h = (from + f32::from(pos.y) - y).clamp(26.0, 220.0).round();
-                if let Some(t) = self.project.as_mut().and_then(|p| p.sequence.tracks.get_mut(track)) {
+                if let Some(t) = self.sequence_mut().and_then(|s| s.tracks.get_mut(track)) {
                     t.height = Some(h);
                 }
             }
@@ -1375,19 +1477,19 @@ impl EditSession {
                 let start = matches!(drag, Drag::TrimStart(_));
                 let t = self.snap(t as i64, Some(clip));
                 let (linkage, alone) = (self.linkage, self.drag_alone);
-                if let Some(p) = &mut self.project {
+                if let Some(mut seq) = self.seq_mut() {
                     // linked clips with the same edge (a video and its sound) trim with it
                     let edge = |c: &lightair_render::sequence::Clip| if start { c.start_ms } else { c.end_ms() };
-                    let mine = p.sequence.clip(clip).map(edge);
+                    let mine = seq.clip(clip).map(edge);
                     let mut all = vec![clip];
                     if linkage && !alone {
-                        all.extend(p.sequence.linked(clip).into_iter().filter(|c| *c != clip && p.sequence.clip(*c).map(edge).zip(mine).is_some_and(|(a, b)| a.abs_diff(b) <= 2)));
+                        all.extend(seq.linked(clip).into_iter().filter(|c| *c != clip && seq.clip(*c).map(edge).zip(mine).is_some_and(|(a, b)| a.abs_diff(b) <= 2)));
                     }
                     for c in all {
                         if start {
-                            p.sequence.trim_start(c, t);
+                            seq.trim_start(c, t);
                         } else {
-                            p.sequence.trim_end(c, t);
+                            seq.trim_end(c, t);
                         }
                     }
                 }
@@ -1409,7 +1511,7 @@ impl EditSession {
             return;
         }
         self.scrub_at = Some(t);
-        let Some(sp) = self.seq().and_then(|s| speaker::Speaker::snippet(s, t, 110)) else { return };
+        let Some(sp) = self.view().and_then(|s| speaker::Speaker::snippet(s, t, 110)) else { return };
         sp.clock().start();
         let began = std::time::Instant::now();
         self.scrub = Some((sp, began));
@@ -1434,9 +1536,7 @@ impl EditSession {
 
     /// The renderer takes a change made by dragging (one undo step when the drag ends).
     fn after_drag_change(&mut self) {
-        if let Some(p) = &self.project {
-            self.pending.lock().unwrap().seq = Some(p.sequence.clone());
-        }
+        self.pending.lock().unwrap().seq = self.owned();
         self.request(self.playhead);
     }
 
@@ -1447,9 +1547,11 @@ impl EditSession {
             self.scrub_at = None;
             return;
         }
-        if let (Some(before), Some(p)) = (self.drag_before.take(), &mut self.project) {
-            p.sequence.tidy();
-            if before != p.sequence {
+        if let Some(before) = self.drag_before.take() {
+            if let Some(s) = self.sequence_mut() {
+                s.tidy();
+            }
+            if self.version().as_ref() != Some(&before) {
                 self.undo.push(before);
                 self.redo.clear();
             } else if let Drag::Move { clip, .. } = drag {
@@ -1462,7 +1564,7 @@ impl EditSession {
 
     /// A studio_take's look, changed (saved where the media says, drawn again).
     fn change_look(&mut self, media: Id, f: impl FnOnce(&mut Edit), cx: &mut Context<Self>) {
-        let Some(m) = self.seq().and_then(|s| s.media(media)).cloned() else { return };
+        let Some(m) = self.medium(media).cloned() else { return };
         let Some(path) = m.look.clone().or_else(|| m.studio_take.as_ref().map(|t| t.join("edit.json"))) else { return };
         let mut e = Edit::load(&path).unwrap_or_else(|_| {
             let mut e = Edit::new(m.duration_ms.max(1));
@@ -1717,7 +1819,7 @@ impl EditSession {
                 );
             }
         }
-        let imported: Vec<Media> = self.seq().map(|s| s.media.iter().filter(|m| m.item.is_none()).cloned().collect()).unwrap_or_default();
+        let imported: Vec<Media> = self.view().map(|s| s.media.iter().filter(|m| m.item.is_none()).cloned().collect()).unwrap_or_default();
         let mut own = div().flex().flex_wrap().gap_2();
         for (n, m) in imported.iter().enumerate() {
             let icon = match m.kind {
@@ -1888,7 +1990,7 @@ impl EditSession {
 
     fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let clip = self.selected.and_then(|c| self.seq().and_then(|s| s.clip(c)).cloned());
-        let media = clip.as_ref().and_then(|c| self.seq().and_then(|s| s.media(c.media)).cloned());
+        let media = clip.as_ref().and_then(|c| self.medium(c.media).cloned());
         let mut body = div().flex().flex_col().gap_2().px_3().pb_4();
         // the head and the tabs stay; the sections scroll under them
         let mut head: Option<AnyElement> = None;
@@ -2019,7 +2121,7 @@ impl EditSession {
                             .child(label("ZOOMS"))
                             .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(format!("{} zooms over it, on the zoom track", self.zooms_over(mid))))
                             .child(Button::new("ed-autozoom").label("Automatic zooms").icon(ui::icon("sparkles")).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| {
-                                let Some(m) = this.seq().and_then(|s| s.media(mid)).cloned() else { return };
+                                let Some(m) = this.medium(mid).cloned() else { return };
                                 let Some(log) = m.studio_take.as_ref().and_then(|t| lightair_store::input_log::Log::read(&t.join("input.bin")).ok()) else { return };
                                 let auto = zoom::auto(&log, m.duration_ms);
                                 let spans = this.spans_of(mid);
@@ -2037,14 +2139,14 @@ impl EditSession {
                 }
             }
             _ => {
-                body = self.project_section(body, cx);
-                body = self.proxies_section(body, cx).child(div().pt_2().text_size(px(12.)).text_color(tok::text_tertiary()).child("Select a clip to change it."));
+                body = self.canvas_section(body, cx);
+                body = self.proxies_section(body, cx);
             }
         }
         }
         let head = head.unwrap_or_else(|| {
-            let p = self.project.as_ref();
-            self.inspector_head("clapperboard", p.map_or("No project".into(), |p| p.name.clone()), self.seq().map_or(String::new(), |s| format!("Project · {}×{} · {}", s.size.0, s.size.1, short(s.duration_ms()))))
+            let name = self.canvas_label().unwrap_or_else(|| "No project".into());
+            self.inspector_head("monitor", name, self.seq().map_or(String::new(), |s| format!("Canvas · {}×{} · {}", s.size.0, s.size.1, short(s.duration_ms()))))
         });
         div()
             .flex()
@@ -2067,6 +2169,7 @@ impl EditSession {
         let ed = cx.entity().downgrade();
         let pps = self.pps();
         let bounds = self.timeline_bounds.clone();
+        let media: Vec<Media> = self.project.as_ref().map(|p| p.media.clone()).unwrap_or_default();
         let Some(seq) = self.seq().cloned() else {
             return div().h(px(200.)).flex().items_center().justify_center().text_color(tok::text_tertiary()).child("Make a project to start editing.").into_any_element();
         };
@@ -2134,7 +2237,7 @@ impl EditSession {
             let mut lane = div().relative().flex_1().h_full().overflow_hidden().when(self.tool == tools::Tool::Split, |d| d.cursor(CursorStyle::ResizeColumn));
             let mut badges = Vec::new();
             for c in &track.clips {
-                let m = seq.media(c.media);
+                let m = lightair_render::sequence::media_of(&media, c.media);
                 let left = self.x_of(c.start_ms);
                 let width = (c.len_ms() as f32 / 1000.0 * pps).max(4.0);
                 if left > 4000.0 || left + width < 0.0 {

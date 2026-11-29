@@ -50,7 +50,7 @@ struct Facts {
 
 impl EditSession {
     fn facts(&self) -> Option<Facts> {
-        let seq = self.seq()?;
+        let seq = self.view()?;
         let picked = self.picked_clips();
         let first = seq.clip(*picked.first()?)?;
         let media = seq.media(first.media);
@@ -206,7 +206,9 @@ pub(super) fn track_menu(menu: PopupMenu, ed: &Ed, ti: usize, cx: &mut Context<P
 /// On a media card.
 pub(super) fn media_menu(menu: PopupMenu, ed: &Ed, source: MediaSource, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(e) = ed.upgrade() else { return menu };
-    let seq = e.read(cx).seq().cloned();
+    let path_of = |id: Id| e.read(cx).medium(id).map(|m| m.path.clone());
+    // (used on any canvas: it can't be removed)
+    let used_anywhere = |id: Id| e.read(cx).project.as_ref().is_some_and(|p| p.media_used(id));
     let (s1, s2) = (source.clone(), source.clone());
     let mut menu = menu
         .item(entry(ed, "Add to timeline", "plus", "", false, move |e, _, cx| e.add(s1.clone(), None, None, cx)))
@@ -222,7 +224,7 @@ pub(super) fn media_menu(menu: PopupMenu, ed: &Ed, source: MediaSource, cx: &mut
             }
             item.files.first().map(|f| f.path.clone())
         }
-        MediaSource::Media(id) => seq.as_ref().and_then(|s| s.media(*id)).map(|m| m.path.clone()),
+        MediaSource::Media(id) => path_of(*id),
         MediaSource::Part(p) => p.media.as_ref().map(|m| m.path.clone()),
         MediaSource::Content(..) => None,
     };
@@ -232,7 +234,7 @@ pub(super) fn media_menu(menu: PopupMenu, ed: &Ed, source: MediaSource, cx: &mut
         }));
     }
     if let MediaSource::Media(id) = source {
-        let used = seq.as_ref().is_some_and(|s| s.tracks.iter().flat_map(|t| &t.clips).any(|c| c.media == id));
+        let used = used_anywhere(id);
         menu = menu.item(entry(ed, "Remove from project", "trash", "", used, move |e, _, cx| e.change(|s| s.media.retain(|m| m.id != id), cx)));
     }
     menu

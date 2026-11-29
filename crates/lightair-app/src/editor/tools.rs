@@ -134,7 +134,7 @@ impl EditSession {
     /// The picked video clip's frame at the playhead, held for 3 s (made on a thread).
     pub(super) fn freeze(&mut self, cx: &mut Context<Self>) {
         let t = self.playhead;
-        let Some(seq) = self.seq() else { return };
+        let Some(seq) = self.view() else { return };
         let target = self.targets().into_iter().find_map(|id| {
             let c = seq.clip(id)?;
             let m = seq.media(c.media)?;
@@ -202,7 +202,7 @@ impl EditSession {
 
     /// The picked clip played backwards (its piece made into a file on a thread).
     pub(super) fn reverse(&mut self, cx: &mut Context<Self>) {
-        let Some(seq) = self.seq() else { return };
+        let Some(seq) = self.view() else { return };
         let target = self.picked_clips().into_iter().find_map(|id| {
             let c = seq.clip(id)?;
             let m = seq.media(c.media)?;
@@ -286,7 +286,7 @@ impl EditSession {
 
     pub fn copy_picked(&mut self, cx: &mut Context<Self>) {
         let picked = self.picked_with_links();
-        let Some(seq) = self.seq() else { return };
+        let Some(seq) = self.view() else { return };
         let mut copied: Vec<Copied> = picked
             .iter()
             .filter_map(|id| {

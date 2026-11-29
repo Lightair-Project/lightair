@@ -193,14 +193,13 @@ impl EditSession {
     /// Moves every picked clip by the grabbed one's move (`start` its new start), from where
     /// they were when the drag began; nothing moves if one can't.
     pub(super) fn move_picked(&mut self, grabbed: Id, start: u64) -> bool {
-        let Some(before) = self.drag_before.clone() else { return false };
+        let Some(before) = self.drag_before.as_ref().and_then(|v| v.canvases.iter().find(|c| c.id == v.canvas)).map(|c| c.sequence.clone()) else { return false };
         let picked = self.picked_clips();
         if picked.len() < 2 || !picked.contains(&grabbed) {
             return false;
         }
         let Some(was) = before.clip(grabbed).map(|c| c.start_ms) else { return false };
         let delta = start as i64 - was as i64;
-        let Some(p) = &mut self.project else { return false };
         let mut s = before.clone();
         let mut moves: Vec<(Id, usize, u64)> = picked
             .iter()
@@ -216,7 +215,9 @@ impl EditSession {
             moves.reverse();
         }
         let ok = moves.iter().all(|(id, t, at)| s.move_clip(*id, *t, *at));
-        p.sequence = if ok { s } else { before };
+        if let Some(seq) = self.sequence_mut() {
+            *seq = if ok { s } else { before };
+        }
         true
     }
 }

@@ -73,7 +73,7 @@ impl EditSession {
                             .child(value)
                             .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.field_before = this.project.as_ref().map(|p| p.sequence.clone());
+                                this.field_before = this.version();
                                 this.field_drag = Some(FieldDrag { x: f32::from(ev.position.x), carry: 0.0, step: down.clone() });
                             })),
                     )
@@ -117,8 +117,8 @@ impl EditSession {
         if self.field_drag.take().is_none() {
             return;
         }
-        if let (Some(before), Some(p)) = (self.field_before.take(), &self.project)
-            && before != p.sequence
+        if let Some(before) = self.field_before.take()
+            && self.version().as_ref() != Some(&before)
         {
             // the steps the drag made were kept out of undo; the drag is one
             self.undo.push(before);

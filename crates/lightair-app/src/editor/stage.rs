@@ -16,8 +16,8 @@ pub(super) struct StageDrag {
     /// Where it began (result pixels), and the clip's transform then.
     from: (f32, f32),
     start: Transform,
-    /// The sequence before (its undo step).
-    before: Sequence,
+    /// The project before (its undo step).
+    before: super::Version,
     /// The box being drawn (hide mode), result pixels.
     to: (f32, f32),
     /// A zoom's region being set: the box it's measured in and how it's dragged.
@@ -116,7 +116,9 @@ impl EditSession {
         if self.playing.is_some() {
             return;
         }
-        let (Some(p), Some((_, k, _)), Some(seq)) = (self.to_result(pos), self.stage(), self.seq().cloned()) else {
+        let (Some(p), Some((_, k, _)), Some(seq), Some(version)) =
+            (self.to_result(pos), self.stage(), self.seq().cloned(), self.version())
+        else {
             return;
         };
         // a zoom's region: moved, sized or drawn anew
@@ -140,7 +142,7 @@ impl EditSession {
                 kind: StageKind::Region,
                 from: p,
                 start,
-                before: seq,
+                before: version.clone(),
                 to: p,
                 region: Some(RegionDrag { zbox, grab, anchor, was: r }),
             });
@@ -149,6 +151,7 @@ impl EditSession {
         }
         let selected = self.selected.and_then(|c| self.placed_of(c));
         let playhead = self.playhead;
+        let version = version.clone();
         let start = |clip: Id, kind: StageKind| -> Option<StageDrag> {
             let c = seq.clip(clip)?;
             Some(StageDrag {
@@ -156,7 +159,7 @@ impl EditSession {
                 kind,
                 from: p,
                 start: c.transform_at(playhead),
-                before: seq.clone(),
+                before: version.clone(),
                 to: p,
                 region: None,
             })
@@ -221,9 +224,7 @@ impl EditSession {
                 tr.scale = (d.start.scale * now / was).clamp(0.05, 10.0);
             }
         }
-        if let Some(pr) = &mut self.project
-            && let Some(c) = pr.sequence.clip_mut(d.clip)
-        {
+        if let Some(c) = self.sequence_mut().and_then(|s| s.clip_mut(d.clip)) {
             // each value that changed, as a property: its key at the playhead when it's keyed
             let now = c.transform_at(t);
             for (p, a, b) in [("x", now.x, tr.x), ("y", now.y, tr.y), ("scale", now.scale, tr.scale)] {
@@ -231,8 +232,8 @@ impl EditSession {
                     kit::set_prop(c, p, t, b);
                 }
             }
-            self.pending.lock().unwrap().seq = Some(pr.sequence.clone());
         }
+        self.pending.lock().unwrap().seq = self.owned();
         self.request(t);
         cx.notify();
     }
@@ -284,9 +285,7 @@ impl EditSession {
             cx.notify();
             return;
         }
-        if let Some(p) = &self.project
-            && p.sequence != d.before
-        {
+        if self.version().as_ref().is_some_and(|now| *now != d.before) {
             self.undo.push(d.before);
             self.redo.clear();
         }
@@ -447,6 +446,37 @@ impl EditSession {
                     .border_1()
                     .border_color(rgb(0xFFFFFF)),
             );
+        }
+        // the canvas's safe areas: a dashed-looking frame each (never exported)
+        if let Some(seq) = self.seq()
+            && let Some(area) = seq.safe_area
+        {
+            let (w, h) = (seq.size.0 as f32, seq.size.1 as f32);
+            for (name, (gx, gy, gw, gh)) in area.guides(seq.size) {
+                let (x, y) = to_px(gx * w, gy * h);
+                layer = layer.child(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(gw * w * k))
+                        .h(px(gh * h * k))
+                        .border_1()
+                        .border_color(rgba(0xFFFFFF80))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(4.))
+                                .top(px(4.))
+                                .px_1()
+                                .rounded(px(3.))
+                                .bg(rgba(0x000000A0))
+                                .text_size(px(10.))
+                                .text_color(rgba(0xFFFFFFD0))
+                                .child(name),
+                        ),
+                );
+            }
         }
         let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
         if self.guides.0 {

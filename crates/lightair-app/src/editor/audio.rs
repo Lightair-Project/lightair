@@ -11,7 +11,7 @@ const VOICE: [(&str, i32); 4] = [("Off", -1), ("Light", 25), ("Medium", 50), ("S
 impl EditSession {
     /// Waveforms for the clips on audio tracks, read on threads (once per file).
     pub(super) fn want_peaks(&mut self) {
-        let Some(seq) = self.seq() else { return };
+        let Some(seq) = self.view() else { return };
         // a file and which of its audio tracks
         // everything each sound clip plays (a studio_take's track files, a file's tracks)
         let mut wanted: Vec<(PathBuf, Option<u32>)> = seq
@@ -40,7 +40,7 @@ impl EditSession {
     /// (`left`, `width`: its place in the lane).
     pub(super) fn wave(&self, c: &Clip, _media: Option<&Media>, left: f32, width: f32, height: f32) -> Option<AnyElement> {
         // the waveform of what it plays: its sources added together, as they're mixed
-        let seq = self.seq()?;
+        let seq = self.view()?;
         let all: Vec<Peaks> = lightair_render::sound::sources(seq, c, false).iter().map(|k| self.peaks.get(k).cloned().flatten()).collect::<Option<Vec<_>>>()?;
         if all.is_empty() {
             return None;
@@ -95,15 +95,15 @@ impl EditSession {
         if self.cleaning {
             return;
         }
-        let Some(seq) = self.seq().cloned() else { return };
-        if lightair_render::sound::voices_to_clean(&seq).is_empty() {
+        let Some((media, seq)) = self.owned() else { return };
+        if lightair_render::sound::sounds_to_make(SeqRef::new(&media, &seq)).is_empty() {
             return;
         }
         self.cleaning = true;
         self.note = Some("Cleaning up the voice…".into());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let r = lightair_render::sound::prepare(&seq).map_err(|e| e.to_string());
+            let r = lightair_render::sound::prepare(SeqRef::new(&media, &seq)).map_err(|e| e.to_string());
             let _ = tx.send(Done::Cleaned(r));
         });
         cx.notify();
@@ -123,7 +123,7 @@ impl EditSession {
     // ------------------------------------------------------------ the media panel's Audio tab
 
     pub(super) fn audio_tab(&self, cx: &mut Context<Self>) -> Div {
-        let sounds: Vec<Media> = self.seq().map(|s| s.media.iter().filter(|m| m.kind == MediaKind::Audio).cloned().collect()).unwrap_or_default();
+        let sounds: Vec<Media> = self.view().map(|s| s.media.iter().filter(|m| m.kind == MediaKind::Audio).cloned().collect()).unwrap_or_default();
         let mut list = div().flex().flex_col().gap_1();
         for (n, m) in sounds.iter().enumerate() {
             let (id, name) = (m.id, m.name.clone());

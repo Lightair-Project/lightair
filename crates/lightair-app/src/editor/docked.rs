@@ -11,10 +11,10 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::Id;
-use lightair_render::sequence::{Clip, MediaKind, Sequence, TrackKind};
+use lightair_render::sequence::{Clip, MediaKind, SeqRef, Sequence, TrackKind};
 
 use super::looks::{self, line};
-use super::{EditSession, Pane, short};
+use super::{EditSession, Pane, Version, short};
 use crate::ui::{self, tok};
 
 /// A finished export, for the Exports panel: the file, or why it stopped.
@@ -24,19 +24,53 @@ pub(super) type ExportDone = Result<PathBuf, String>;
 pub type CanvasOut = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A clip as a person names it: its words, or its medium's name.
-fn clip_name(s: &Sequence, c: &Clip) -> String {
+fn clip_name(s: &SeqRef, c: &Clip) -> String {
     match &c.content {
         Some(content) => looks::content_name(content),
         None => s.media(c.media).map_or_else(|| "a clip".to_string(), |m| m.name.clone()),
     }
 }
 
-/// What changed from `before` to `after`, in a few words ("Split “Intro”", "Moved 3 clips").
-pub(super) fn change_name(before: &Sequence, after: &Sequence) -> String {
-    let clips = |s: &Sequence| -> Vec<(Id, Clip)> {
+/// What changed from `before` to `after`, in a few words ("Split “Intro”", "Moved 3 clips",
+/// "New canvas").
+pub(super) fn change_name(before: &Version, after: &Version) -> String {
+    let (b, a) = (&before.canvases, &after.canvases);
+    if a.len() > b.len() {
+        return "New canvas".to_string();
+    }
+    if a.len() < b.len() {
+        return "Deleted a canvas".to_string();
+    }
+    if a.iter().zip(b).any(|(x, y)| x.id != y.id) {
+        return "Moved a canvas".to_string();
+    }
+    if a.iter().zip(b).any(|(x, y)| x.name != y.name) {
+        return "Renamed a canvas".to_string();
+    }
+    if before.proxies != after.proxies {
+        return "Proxies".to_string();
+    }
+    // the canvas the change was on (else the first one that differs)
+    let canvas = Some(after.canvas)
+        .filter(|id| a.iter().zip(b).any(|(x, y)| x.id == *id && x.sequence != y.sequence))
+        .or_else(|| a.iter().zip(b).find(|(x, y)| x.sequence != y.sequence).map(|(x, _)| x.id));
+    fn seq_of(v: &Version, id: Id) -> Option<SeqRef<'_>> {
+        v.canvases.iter().find(|c| c.id == id).map(|c| SeqRef::new(&v.media, &c.sequence))
+    }
+    match canvas.and_then(|id| seq_of(before, id).zip(seq_of(after, id))) {
+        Some((b, a)) => sequence_change(b, a),
+        None if before.media.len() < after.media.len() => "Imported media".to_string(),
+        None if before.media.len() > after.media.len() => "Removed media".to_string(),
+        None => "Change".to_string(),
+    }
+}
+
+/// What changed on one canvas.
+fn sequence_change(before: SeqRef, after: SeqRef) -> String {
+    let clips = |s: &SeqRef| -> Vec<(Id, Clip)> {
         s.tracks.iter().flat_map(|t| t.clips.iter().map(|c| (c.id, c.clone()))).collect()
     };
-    let (b, a) = (clips(before), clips(after));
+    let (b, a) = (clips(&before), clips(&after));
     let added: Vec<&Clip> = a.iter().filter(|(id, _)| !b.iter().any(|(x, _)| x == id)).map(|(_, c)| c).collect();
     let removed: Vec<&Clip> = b.iter().filter(|(id, _)| !a.iter().any(|(x, _)| x == id)).map(|(_, c)| c).collect();
     let changed: Vec<(&Clip, &Clip)> = a
@@ -44,12 +78,12 @@ pub(super) fn change_name(before: &Sequence, after: &Sequence) -> String {
         .filter_map(|(id, c)| b.iter().find(|(x, _)| x == id).map(|(_, old)| (old, c)))
         .filter(|(old, c)| old != c)
         .collect();
-    let quoted = |s: &Sequence, c: &Clip| format!("“{}”", clip_name(s, c));
+    let quoted = |s: &SeqRef, c: &Clip| format!("“{}”", clip_name(s, c));
     match (added.len(), removed.len(), changed.len()) {
-        (1, 0, 1) => format!("Split {}", quoted(before, changed[0].0)),
-        (1, 0, 0) => format!("Added {}", quoted(after, added[0])),
+        (1, 0, 1) => format!("Split {}", quoted(&before, changed[0].0)),
+        (1, 0, 0) => format!("Added {}", quoted(&after, added[0])),
         (n, 0, _) if n > 1 => format!("Added {n} clips"),
-        (0, 1, _) => format!("Deleted {}", quoted(before, removed[0])),
+        (0, 1, _) => format!("Deleted {}", quoted(&before, removed[0])),
         (0, n, _) if n > 1 => format!("Deleted {n} clips"),
         (0, 0, 1) => {
             let (old, new) = changed[0];
@@ -60,7 +94,7 @@ pub(super) fn change_name(before: &Sequence, after: &Sequence) -> String {
             } else {
                 "Changed"
             };
-            format!("{what} {}", quoted(after, new))
+            format!("{what} {}", quoted(&after, new))
         }
         (0, 0, n) if n > 1 => {
             let moved = changed.iter().all(|(o, c)| o.start_ms != c.start_ms && o.len_ms() == c.len_ms());
@@ -72,7 +106,7 @@ pub(super) fn change_name(before: &Sequence, after: &Sequence) -> String {
         (0, 0, 0) if before.markers != after.markers => "Markers".to_string(),
         (0, 0, 0) if before.zooms != after.zooms => "Zooms".to_string(),
         (0, 0, 0) if before.size != after.size || before.fps != after.fps => "Canvas settings".to_string(),
-        (0, 0, 0) if before.media.len() != after.media.len() => "Imported media".to_string(),
+        (0, 0, 0) if before.media.len() < after.media.len() => "Imported media".to_string(),
         (0, 0, 0)
             if before
                 .tracks
@@ -87,14 +121,9 @@ pub(super) fn change_name(before: &Sequence, after: &Sequence) -> String {
 }
 
 impl EditSession {
-    /// The canvas's shape, as its tab and the timeline's header name it.
-    pub(super) fn canvas_name(&self) -> Option<&'static str> {
-        let (w, h) = self.seq()?.size;
-        Some(match w.cmp(&h) {
-            std::cmp::Ordering::Greater => "Landscape",
-            std::cmp::Ordering::Less => "Vertical",
-            std::cmp::Ordering::Equal => "Square",
-        })
+    /// The canvas shown, as the timeline's header names it.
+    pub(super) fn canvas_name(&self) -> Option<String> {
+        self.canvas_label()
     }
 
     /// The buttons in a panel's header.
@@ -149,7 +178,7 @@ impl EditSession {
     pub(super) fn canvas_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.sync_zoom_view();
         self.fit_preview();
-        div().size_full().flex().flex_col().child(self.player(cx)).into_any_element()
+        div().size_full().flex().flex_col().child(self.canvas_tabs(cx)).child(self.player(cx)).into_any_element()
     }
 
     /// The dock's canvas while the canvas is in a window of its own.
@@ -213,7 +242,7 @@ impl EditSession {
     /// The picked clip's words: cut by its transcript.
     pub(super) fn words_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let picked = self.selected.and_then(|id| {
-            let s = self.seq()?;
+            let s = self.view()?;
             let c = s.clip(id)?.clone();
             let m = s.media(c.media)?.clone();
             (m.kind == MediaKind::Audio || !m.audio.is_empty()).then_some((c, m))
@@ -228,11 +257,11 @@ impl EditSession {
 
     /// Every change since the project opened, by name: one picked goes back (or forward) to it.
     pub(super) fn history_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(p) = &self.project else { return empty("No project open") };
+        let Some(current) = self.version() else { return empty("No project open") };
         // the states in order: the undo stack, now, then the redo stack (its top is next)
-        let mut states: Vec<&Sequence> = self.undo.iter().collect();
+        let mut states: Vec<&Version> = self.undo.iter().collect();
         let now = states.len();
-        states.push(&p.sequence);
+        states.push(&current);
         states.extend(self.redo.iter().rev());
         let mut list = div().flex().flex_col().py_1();
         for (i, seq) in states.iter().enumerate() {
@@ -312,7 +341,7 @@ impl EditSession {
 
     /// One strip per track with sound: its name, and whether it's heard.
     pub(super) fn mixer_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(seq) = self.seq() else { return empty("No project open") };
+        let Some(seq) = self.view() else { return empty("No project open") };
         let sounding: Vec<(usize, String, bool)> = seq
             .tracks
             .iter()
@@ -324,7 +353,7 @@ impl EditSession {
                             && seq.media(c.media).is_some_and(|m| m.kind == MediaKind::Audio || !m.audio.is_empty())
                     })
             })
-            .map(|(i, t)| (i, track_name(seq, i), t.muted))
+            .map(|(i, t)| (i, track_name(seq.seq, i), t.muted))
             .collect();
         if sounding.is_empty() {
             return empty("No sound on the timeline");

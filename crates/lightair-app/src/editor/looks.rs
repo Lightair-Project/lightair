@@ -278,7 +278,7 @@ impl EditSession {
 
     /// Listens to the project's sound (on a thread) and makes its captions.
     pub(super) fn make_captions(&mut self, cx: &mut Context<Self>) {
-        let Some(seq) = self.seq().cloned() else { return };
+        let Some((media, seq)) = self.owned() else { return };
         if self.captioning {
             return;
         }
@@ -290,7 +290,7 @@ impl EditSession {
                 let dir = std::env::temp_dir().join(format!("lightair-captions-{}", std::process::id()));
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let wav = dir.join("sound.wav");
-                let heard = lightair_render::seqrender::sound_to(&seq, &wav).map_err(|e| e.to_string());
+                let heard = lightair_render::seqrender::sound_to(SeqRef::new(&media, &seq), &wav).map_err(|e| e.to_string());
                 let words = match heard {
                     Ok(true) => lightair_render::speech::transcribe(std::slice::from_ref(&wav), &model()).map_err(|e| e.to_string()),
                     Ok(false) => Err("the project has no sound to listen to".to_string()),
@@ -372,16 +372,15 @@ impl EditSession {
         let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| match ev {
             InputEvent::Change => {
                 let value = input.read(cx).value().to_string();
-                let Some(p) = &mut this.project else { return };
-                let same = p.sequence.clip(id).is_none_or(|c| matches!(&c.content, Some(Content::Text(t)) if t.text == value));
+                let same = this.seq().is_none_or(|s| s.clip(id).is_none_or(|c| matches!(&c.content, Some(Content::Text(t)) if t.text == value)));
                 if same {
                     return;
                 }
                 // typing is one undo step, kept until the box is left
                 if this.text_before.is_none() {
-                    this.text_before = Some(p.sequence.clone());
+                    this.text_before = this.version();
                 }
-                if let Some(Content::Text(t)) = p.sequence.clip_mut(id).and_then(|c| c.content.as_mut()) {
+                if let Some(Content::Text(t)) = this.sequence_mut().and_then(|s| s.clip_mut(id)).and_then(|c| c.content.as_mut()) {
                     t.text = value;
                 }
                 this.settle(cx);
@@ -395,8 +394,8 @@ impl EditSession {
 
     /// Typing ended: what it changed is one undo step.
     pub(super) fn text_typed(&mut self) {
-        if let (Some(before), Some(p)) = (self.text_before.take(), &self.project)
-            && before != p.sequence
+        if let Some(before) = self.text_before.take()
+            && self.version().as_ref() != Some(&before)
         {
             self.undo.push(before);
             self.redo.clear();
