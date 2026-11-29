@@ -5,7 +5,9 @@
 //! What needs a running Editor (its session is an entity of the window and reads the Studio,
 //! which needs the engine) isn't reached from here: docs/plans/editor-parity-tests.md, Desktop.
 
+mod commands;
 mod linked;
+mod names;
 mod trim;
 
 use lightair_model::Id;
