@@ -840,7 +840,7 @@ fn point_media(doc: &mut Value, media: &Path) {
             *v = json!(media.join(s));
         }
     };
-    if let Some(ms) = doc["sequence"]["media"].as_array_mut() {
+    if let Some(ms) = doc["media"].as_array_mut() {
         for m in ms {
             for key in ["path", "studio_take", "look"] {
                 point(&mut m[key]);
