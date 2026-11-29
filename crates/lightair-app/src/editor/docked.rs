@@ -223,6 +223,11 @@ impl EditSession {
     pub(super) fn inspector_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.sync_text_input(window, cx);
         self.sync_fields(window, cx);
+        // another clip picked: its sections from the top
+        if self.inspector_for != self.selected {
+            self.inspector_for = self.selected;
+            self.inspector_scroll.set_offset(point(px(0.), px(0.)));
+        }
         self.inspector(cx).into_any_element()
     }
 

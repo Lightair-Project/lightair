@@ -454,6 +454,8 @@ pub struct EditSession {
     tracking: Option<tracking::Tracking>,
     /// How far the inspector's sections are scrolled.
     inspector_scroll: ScrollHandle,
+    /// What the inspector last showed (another thing picked: it starts at the top).
+    inspector_for: Option<Id>,
     /// The canvas's ducking curve (worked out on a thread after a change).
     duck: ducking::DuckState,
     /// A marker's name being typed (its time); a new bin or a medium's tags being typed.
@@ -766,6 +768,7 @@ impl EditSession {
             grade_ui: grade::GradeUi::default(),
             tracking: None,
             inspector_scroll: ScrollHandle::new(),
+            inspector_for: None,
             duck: ducking::DuckState::default(),
             media_naming: None,
             tx,
