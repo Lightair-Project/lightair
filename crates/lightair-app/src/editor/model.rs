@@ -31,6 +31,9 @@ pub struct Model {
     pub(super) field_before: Option<Version>,
     /// Counts the project's changes.
     pub(super) revision: u64,
+    /// An export running (how far it's got), and the exports finished since the Editor opened.
+    pub(super) exporting: Option<f32>,
+    pub(super) exports_done: Vec<super::docked::ExportDone>,
 }
 
 impl Default for Model {
@@ -48,6 +51,8 @@ impl Default for Model {
             linkage: true,
             field_before: None,
             revision: 0,
+            exporting: None,
+            exports_done: Vec::new(),
         }
     }
 }

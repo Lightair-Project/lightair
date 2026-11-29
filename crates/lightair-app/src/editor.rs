@@ -379,7 +379,6 @@ pub struct EditSession {
     playing: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The player's sound, while it plays.
     speaker: Option<speaker::Speaker>,
-    exporting: Option<f32>,
     /// The export panel, when open; and the text fields of it and of the project's settings.
     export_panel: Option<export::ExportPanel>,
     fields: export::Fields,
@@ -417,8 +416,6 @@ pub struct EditSession {
     /// The canvas is in a window of its own, and the shell's way to put it there.
     pub canvas_away: bool,
     pub canvas_out: Option<docked::CanvasOut>,
-    /// Exports finished since the Editor opened (the Exports panel).
-    exports_done: Vec<docked::ExportDone>,
     /// The meters: each track's level and the master's while playing.
     levels: std::collections::HashMap<Id, (f32, f32)>,
     master_level: (f32, f32),
@@ -716,7 +713,6 @@ impl EditSession {
             busy: false,
             playing: None,
             speaker: None,
-            exporting: None,
             export_panel: None,
             fields: Default::default(),
             note: None,
@@ -744,7 +740,6 @@ impl EditSession {
             watching: false,
             canvas_away: false,
             canvas_out: None,
-            exports_done: Vec::new(),
             levels: Default::default(),
             master_level: (0.0, 0.0),
             measured: None,

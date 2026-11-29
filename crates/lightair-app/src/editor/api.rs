@@ -508,29 +508,6 @@ impl EditSession {
         self.run_export(cx);
         Ok(self.api_export_status())
     }
-
-    /// What the Remote API's `editor.changed` and `editor.export` events say (the MCP resources
-    /// lightair://editor/timeline and /export are re-read on them): the open project, canvas and
-    /// revision; the export's state, its progress to the whole per cent.
-    pub fn told(&self) -> (Value, Value) {
-        let changed = json!({
-            "project": self.project.as_ref().map(|p| p.id),
-            "canvas": self.project.as_ref().map(|_| self.canvas),
-            "revision": self.revision,
-            "read_only": self.read_only(),
-        });
-        let mut export = self.api_export_status();
-        export["progress"] = json!(self.exporting.map(|p| (p * 100.0).round() / 100.0));
-        (changed, export)
-    }
-
-    fn api_export_status(&self) -> Value {
-        let last = self.exports_done.last().map(|r| match r {
-            Ok(path) => json!({"file": path}),
-            Err(e) => json!({"error": e}),
-        });
-        json!({"running": self.exporting.is_some(), "progress": self.exporting, "last": last, "finished": self.exports_done.iter().filter_map(|r| r.as_ref().ok()).collect::<Vec<_>>()})
-    }
 }
 
 /// The methods the model answers itself (no window needed).
@@ -593,6 +570,29 @@ impl Model {
                 "“{name}” was made by a newer Lightair and is read-only here: editor.projects.save_copy makes an editable copy"
             ))
         })
+    }
+
+    /// What the Remote API's `editor.changed` and `editor.export` events say (the MCP resources
+    /// lightair://editor/timeline and /export are re-read on them): the open project, canvas and
+    /// revision; the export's state, its progress to the whole per cent.
+    pub fn told(&self) -> (Value, Value) {
+        let changed = json!({
+            "project": self.project.as_ref().map(|p| p.id),
+            "canvas": self.project.as_ref().map(|_| self.canvas),
+            "revision": self.revision,
+            "read_only": self.read_only(),
+        });
+        let mut export = self.api_export_status();
+        export["progress"] = json!(self.exporting.map(|p| (p * 100.0).round() / 100.0));
+        (changed, export)
+    }
+
+    pub(super) fn api_export_status(&self) -> Value {
+        let last = self.exports_done.last().map(|r| match r {
+            Ok(path) => json!({"file": path}),
+            Err(e) => json!({"error": e}),
+        });
+        json!({"running": self.exporting.is_some(), "progress": self.exporting, "last": last, "finished": self.exports_done.iter().filter_map(|r| r.as_ref().ok()).collect::<Vec<_>>()})
     }
 
     fn answer_here(&mut self, method: &str, p: &Value) -> Answer {
