@@ -248,14 +248,19 @@ impl EditSession {
         let cid = c.id;
         let has_curve = self.duck.curve.is_some();
         let text = if d.on {
-            format!(
-                "Down {:.0} dB while someone speaks; how far and how fast is in the Mixer's Ducking strip.",
-                d.amount_db
-            )
+            format!("Down {:.0} dB under voices", d.amount_db)
         } else {
-            "Ducking is off for this canvas (the Mixer's Ducking strip).".to_string()
+            "Ducking is off for this canvas".to_string()
         };
-        body.child(super::looks::line(text)).when(has_curve && d.on, |b| {
+        body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(super::looks::line(text))
+                .child(super::looks::hint("How far and how fast: the Mixer's Ducking strip.")),
+        )
+        .when(has_curve && d.on, |b| {
             b.child(
                 div().flex().child(
                     Button::new("ed-duck-keys")

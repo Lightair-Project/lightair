@@ -159,7 +159,18 @@ impl EditSession {
                     })),
             );
         }
-        row.into_any_element()
+        // more tabs than fit: the row scrolls, faded at its edge (nothing is cut off unseen)
+        div()
+            .relative()
+            .child(row.pr_6())
+            .child(
+                div().absolute().top_0().right_0().w(px(28.)).h(px(34.)).bg(linear_gradient(
+                    90.,
+                    linear_color_stop(tok::bg_panel().opacity(0.0), 0.),
+                    linear_color_stop(tok::bg_panel(), 1.),
+                )),
+            )
+            .into_any_element()
     }
 
     /// The inspector's head: what's selected, and what it is.

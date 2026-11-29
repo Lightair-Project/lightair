@@ -307,7 +307,7 @@ impl EditSession {
                     div()
                         .text_size(px(12.))
                         .text_color(tok::text_secondary())
-                        .child("Click on the canvas on what to follow; drag to move the box. Something with detail in it holds best: a flat colour can drift."),
+                        .child("Click what to follow on the canvas."),
                 )
                 .child(label("BOX"))
                 .child(self.chips(
@@ -326,7 +326,9 @@ impl EditSession {
                         .primary()
                         .on_click(cx.listener(|this, _, _, cx| this.track_forward(cx))),
                 )
-                .child(hint("From the playhead to the clip's end, a point a frame."))
+                .child(hint(
+                    "Drag the box to move it. Something with detail in it holds best; a flat colour can drift. Tracks from the playhead to the clip's end, a point a frame.",
+                ))
             }
             Stage::Running => body
                 .child(div().text_size(px(12.)).child(format!("Tracking… {:.0}%", t.progress * 100.0)))
@@ -361,8 +363,7 @@ impl EditSession {
         let summary = match lost {
             None => format!("Followed for {:.1} s, sure all the way.", span as f32 / 1000.0),
             Some(p) => format!(
-                "Followed for {:.1} s; it lost hold at {} of the clip (sure {:.0}%). Check the path, or track again with a box on more detail.",
-                span as f32 / 1000.0,
+                "Lost hold at {} ({:.0}% sure).",
                 super::short(c.rel_of(p.at_ms.saturating_sub(c.in_ms) as f64).round() as u64),
                 (p.confidence * 100.0).floor()
             ),
@@ -424,6 +425,9 @@ impl EditSession {
         }
         body.child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(summary))
             .child(strip)
+            .when(lost.is_some(), |d| {
+                d.child(hint("Where it lost hold, the path turns red. Track again with the box on more detail, or from just after it."))
+            })
             .child(
                 div()
                     .flex()

@@ -206,6 +206,31 @@ impl EditSession {
         );
     }
 
+    /// A multicam cut's Video tab: which angle it shows (all of the cut).
+    pub(super) fn angle_section(&self, c: &Clip, body: Div, cx: &mut Context<Self>) -> Div {
+        use gpui_kit::component::Sizable;
+        use gpui_kit::component::button::{Button, ButtonVariants};
+        let Some(r) = c.angle else { return body };
+        let Some(mc) = self.view().and_then(|v| v.multicams.iter().find(|m| m.id == r.multicam).cloned()) else {
+            return body;
+        };
+        let cid = c.id;
+        let mut row = div().flex().flex_wrap().gap_1();
+        for (i, a) in mc.angles.iter().enumerate() {
+            let b = Button::new(("ed-cut-angle", i)).label(format!("{} {}", i + 1, a.name)).xsmall();
+            let b = if r.angle == i { b.primary() } else { b.outline() };
+            row = row.child(b.on_click(cx.listener(move |this, _, _, cx| {
+                this.change(
+                    |s| {
+                        s.set_angle(cid, i);
+                    },
+                    cx,
+                )
+            })));
+        }
+        body.child(super::looks::label("ANGLE")).child(row)
+    }
+
     /// The angle the multicam's sound comes from.
     fn set_sound_angle(&mut self, multicam: Id, angle: usize, cx: &mut Context<Self>) {
         self.change_project(
@@ -237,7 +262,7 @@ impl EditSession {
                         .text_size(px(11.5))
                         .text_color(tok::text_tertiary())
                         .text_center()
-                        .child("Pick clips of the same moment from several cameras and choose Make Multicam Clip. With the playhead over it, its angles show here."),
+                        .child("Clip › Make Multicam Clip, with clips of several cameras picked."),
                 )
                 .into_any_element();
         };
@@ -365,10 +390,10 @@ impl EditSession {
                     .pt_2()
                     .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(mc.name.clone()))
                     .child(
-                        div().text_size(px(11.)).text_color(tok::text_tertiary()).child(format!(
-                            "{} angles · click one, or press its number, to cut to it",
-                            mc.angles.len()
-                        )),
+                        div()
+                            .text_size(px(11.))
+                            .text_color(tok::text_tertiary())
+                            .child(format!("{} angles", mc.angles.len())),
                     ),
             )
             .child(grid)

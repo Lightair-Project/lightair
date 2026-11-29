@@ -2289,7 +2289,6 @@ impl EditSession {
                     InspectorTab::Effects => self.effects_section(&c, body, cx),
                     _ => {
                         let body = body
-                            .child(label("AMOUNT"))
                             .child(self.keyed(&c, "opacity", "Opacity", std::rc::Rc::new(|v| format!("{:.0}%", v * 100.0)), 0.1, (0.0, 1.0), cx));
                         self.grade_section(&c, self.filter_section(&c, body, cx), cx)
                     }
@@ -2368,7 +2367,7 @@ impl EditSession {
                             body = div();
                         }
                     }
-                    InspectorTab::Text | InspectorTab::Video => body = self.crop_section(&c, self.hidden_section(&c, self.transform_section(&c, body, cx), cx), cx),
+                    InspectorTab::Text | InspectorTab::Video => body = self.crop_section(&c, self.hidden_section(&c, self.transform_section(&c, self.angle_section(&c, body, cx), cx), cx), cx),
                     InspectorTab::Filter => body = self.grade_section(&c, self.filter_section(&c, body, cx), cx),
                     InspectorTab::Compose => body = self.compose_section(&c, body, cx),
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
@@ -2394,7 +2393,7 @@ impl EditSession {
                             cx,
                         ));
                         if c.speed_ramped() {
-                            body = body.child(div().pt_1().text_size(px(11.)).text_color(tok::text_tertiary()).child("Ramped: its keys set the speed. A speed above replaces the ramp."));
+                            body = body.child(looks::hint("Ramped: its keys set the speed. Choosing a speed above replaces the ramp."));
                         }
                         // a ramp: speed keyed over the clip (◇ at two moments, then shape the curve)
                         body = body.child(label("RAMP")).child(self.keyed(&c, "speed", "Speed", std::rc::Rc::new(|v| format!("{v:.2}×")), 0.1, (0.1, 16.0), cx));

@@ -64,13 +64,15 @@ impl EditSession {
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child("Made by a newer Lightair"))
                         .child(
                             div()
-                                .text_size(px(11.5))
-                                .text_color(tok::text_secondary())
-                                .child("It plays and exports here, but changing it could lose what this version doesn't understand. Save a copy to edit."),
-                        ),
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Made by a newer Lightair"),
+                        )
+                        .child(div().text_size(px(11.5)).text_color(tok::text_secondary()).child(
+                            "It plays and exports here; changing it could lose what this version doesn't know.",
+                        )),
                 )
                 .child(
                     Button::new("ed-save-copy")

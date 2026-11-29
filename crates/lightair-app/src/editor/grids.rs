@@ -316,17 +316,9 @@ impl EditSession {
                 .cursor_pointer()
                 .hover(|d| d.bg(tok::bg_raised()))
                 .child(div().size(px(30.)).rounded(px(6.)).bg(rgb(0x52525B)).flex().items_center().justify_center().child(ui::icon("layers").size(px(16.)).text_color(rgb(0xFFFFFF))))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).child("Adjustment layer"))
-                        .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("Effects, a filter and a grade over everything under it")),
-                )
+                .child(div().flex_1().min_w_0().text_size(px(12.)).font_weight(FontWeight::MEDIUM).child("Adjustment layer"))
                 .child(ui::icon("plus").size(px(14.)).text_color(tok::text_secondary()))
-                .tooltip(ui::tip("Add one at the playhead (between the in and out marks, when they're set)"))
+                .tooltip(ui::tip("Effects, a filter and a grade over everything under it. Added at the playhead, or between the in and out marks."))
                 .on_click(cx.listener(|this, _, _, cx| this.add_adjustment_layer(cx))),
         );
         let all = thumbs::effects();
