@@ -786,6 +786,22 @@ impl EditSession {
                 }
                 body = body.child(row("Audio", cell.flex_wrap().into_any_element()));
             }
+            // the captions tracks as subtitles: in the file (where the container takes them),
+            // beside it, or both
+            if seq.tracks.iter().any(|t| t.captions && !t.clips.is_empty()) {
+                use lightair_render::subtitles::{SubtitleFile, SubtitleOut};
+                let embeds = s.container.subtitle_codec().is_some();
+                let mut choices: Vec<(String, SubtitleOut)> = vec![("None".into(), SubtitleOut::default())];
+                if embeds {
+                    choices.push(("In the file".into(), SubtitleOut { embed: true, file: None }));
+                }
+                choices.push(("Beside it (.srt)".into(), SubtitleOut { embed: false, file: Some(SubtitleFile::Srt) }));
+                choices.push(("Beside it (.vtt)".into(), SubtitleOut { embed: false, file: Some(SubtitleFile::Vtt) }));
+                if embeds {
+                    choices.push(("In the file and beside it (.srt)".into(), SubtitleOut { embed: true, file: Some(SubtitleFile::Srt) }));
+                }
+                body = body.child(row("Subtitles", self.menu_button("exp-subs", choices, s.subtitles, |this, v, cx| this.set_export(|x| x.subtitles = v, cx), cx)));
+            }
             let mut ranges: Vec<(String, Range)> = vec![("Whole canvas".into(), Range::All), ("From the playhead".into(), Range::FromPlayhead)];
             if seq.markers.len() >= 2 {
                 ranges.push(("Between the markers".into(), Range::Markers));

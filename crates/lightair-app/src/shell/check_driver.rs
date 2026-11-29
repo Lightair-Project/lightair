@@ -255,7 +255,10 @@ impl StudioWindow {
             }
             "export-all" => self.editor.update(cx, |e, cx| e.check_export_all(cx)),
             "settings-editor" => self.open_settings(super::settings::Page::Editor, cx),
-            "editor-pick" => self.editor.update(cx, |e, cx| e.check_pick(rest.trim().parse().unwrap_or(0), cx)),
+            "editor-pick" => {
+                let (n, tab) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+                self.editor.update(cx, |e, cx| e.check_pick(n.parse().unwrap_or(0), tab, cx));
+            }
             "editor-add" => {
                 self.show_place(super::Place::Editor, cx);
                 let paths = rest.split_whitespace().map(PathBuf::from).collect();

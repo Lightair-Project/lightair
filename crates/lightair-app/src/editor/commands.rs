@@ -65,6 +65,8 @@ pub enum Cmd {
     End,
     VoiceOver,
     Export,
+    MakeCompound,
+    CloseCompound,
 }
 
 /// Each command: its id (kept with its keys in the preferences), name, menu and default keys
@@ -105,6 +107,8 @@ pub const COMMANDS: &[(Cmd, &str, &str, Menu, &str)] = &[
     (Cmd::End, "end", "Go to the End", Menu::Playback, "end"),
     (Cmd::VoiceOver, "voice-over", "Record a Voice-over", Menu::Playback, ""),
     (Cmd::Export, "export", "Export…", Menu::Clip, ""),
+    (Cmd::MakeCompound, "make-compound", "Make Compound Clip", Menu::Clip, "alt-g"),
+    (Cmd::CloseCompound, "close-compound", "Back Out of the Compound Clip", Menu::Clip, ""),
 ];
 
 fn entry(cmd: Cmd) -> &'static (Cmd, &'static str, &'static str, Menu, &'static str) {
@@ -316,6 +320,8 @@ menu_actions!(
     End => EditorEnd,
     VoiceOver => EditorVoiceOver,
     Export => EditorExport,
+    MakeCompound => EditorMakeCompound,
+    CloseCompound => EditorCloseCompound,
 );
 
 /// The Clip, Timeline and Playback menus' items (with a line between kinds).
@@ -343,6 +349,7 @@ pub fn menu_items(menu: Menu) -> Vec<MenuItem> {
             | Cmd::Start
             | Cmd::End => "moves",
             Cmd::Export | Cmd::VoiceOver => "end",
+            Cmd::MakeCompound | Cmd::CloseCompound => "compound",
             Cmd::MarkIn | Cmd::MarkOut | Cmd::ClearMarks => "marks",
             Cmd::Freeze | Cmd::Reverse | Cmd::Mirror | Cmd::Rotate => "change",
             _ => "first",
@@ -412,6 +419,8 @@ impl EditSession {
             }
             Cmd::VoiceOver => self.voice_over(cx),
             Cmd::Export => self.open_export(cx),
+            Cmd::MakeCompound => self.make_compound(cx),
+            Cmd::CloseCompound => self.close_compound(cx),
         }
     }
 

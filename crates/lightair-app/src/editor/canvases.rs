@@ -34,7 +34,62 @@ fn glyph(size: (u32, u32)) -> Div {
 impl EditSession {
     /// The canvas shown, as its tab names it.
     pub(super) fn canvas_label(&self) -> Option<String> {
-        self.project.as_ref()?.canvas(self.canvas).map(|c| c.name.clone())
+        let p = self.project.as_ref()?;
+        p.canvas(self.canvas).or_else(|| p.compound(self.canvas)).map(|c| c.name.clone())
+    }
+
+    /// The picked clips made into a compound clip (one clip playing their own timeline).
+    pub(super) fn make_compound(&mut self, cx: &mut Context<Self>) {
+        let picked = self.picked_clips();
+        if picked.is_empty() {
+            return;
+        }
+        let canvas = self.canvas;
+        let n = self.project.as_ref().map_or(0, |p| p.compounds.len()) + 1;
+        let mut made = None;
+        self.change_project(|p| made = p.make_compound(canvas, &picked, &format!("Compound {n}")), cx);
+        if let Some((_, clip)) = made {
+            self.pick_only(Some(clip));
+        }
+    }
+
+    /// Opens a compound clip's own timeline (the way back above the player).
+    pub(super) fn open_compound(&mut self, clip: Id, cx: &mut Context<Self>) {
+        let Some(inner) = self.seq().and_then(|s| s.clip(clip)).and_then(|c| c.compound) else { return };
+        self.compound_trail.push(self.canvas);
+        self.enter(inner, cx);
+    }
+
+    /// Back out of the compound clip being edited (to where it was opened from).
+    pub(super) fn close_compound(&mut self, cx: &mut Context<Self>) {
+        if let Some(outer) = self.compound_trail.pop() {
+            self.enter(outer, cx);
+        }
+    }
+
+    /// A compound clip taken apart: its clips back on the timeline.
+    pub(super) fn break_apart(&mut self, clip: Id, cx: &mut Context<Self>) {
+        let canvas = self.canvas;
+        let mut out = Vec::new();
+        self.change_project(|p| out = p.break_apart(canvas, clip), cx);
+        self.picked = out;
+        cx.notify();
+    }
+
+    /// Shows a canvas or a compound's timeline (as `show_canvas`, without the trail).
+    fn enter(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.stop(cx);
+        self.pick_only(None);
+        self.zoom_sel = None;
+        self.marquee = None;
+        self.ghost = None;
+        self.text_edit = None;
+        self.canvas = id;
+        self.revision += 1;
+        self.playhead = self.playhead.min(self.seq().map_or(0, |s| s.duration_ms()));
+        self.pending.lock().unwrap().seq = self.owned();
+        self.request(self.playhead);
+        cx.notify();
     }
 
     /// Shows another canvas: its timeline, its picture, its settings in the inspector.
@@ -42,6 +97,8 @@ impl EditSession {
         if id == self.canvas || self.project.as_ref().is_none_or(|p| p.canvas(id).is_none()) {
             return;
         }
+        // (out of any compound clip being edited)
+        self.compound_trail.clear();
         self.stop(cx);
         // what's picked and dragged is the other canvas's (its clips' ids aren't this one's)
         self.pick_only(None);
@@ -112,9 +169,25 @@ impl EditSession {
     }
 
     /// For the check driver: the `n`th clip of the canvas shown picked (its inspector shown).
-    pub fn check_pick(&mut self, n: usize, cx: &mut Context<Self>) {
+    pub fn check_pick(&mut self, n: usize, tab: &str, cx: &mut Context<Self>) {
         let id = self.seq().and_then(|s| s.tracks.iter().flat_map(|t| t.clips.iter()).nth(n)).map(|c| c.id);
         self.pick_only(id);
+        // ("compose": its Compose tab, with an ellipse mask and a green key, for a look)
+        if tab == "compose"
+            && let Some(id) = id
+        {
+            self.tab = super::InspectorTab::Compose;
+            self.change(
+                |s| {
+                    if let Some(c) = s.clip_mut(id) {
+                        c.key = Some(lightair_render::sequence::Keyer::green());
+                        c.masks
+                            .push(lightair_render::sequence::Mask::new(lightair_render::sequence::MaskShape::Ellipse));
+                    }
+                },
+                cx,
+            );
+        }
         cx.notify();
     }
 
@@ -147,6 +220,39 @@ impl EditSession {
     /// The tabs over the player: one per canvas, then **+**.
     pub(super) fn canvas_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(p) = &self.project else { return div().into_any_element() };
+        // inside a compound clip: the way back, and where it is
+        if let Some(outer) = self.compound_trail.last() {
+            let back = p.canvas(*outer).or_else(|| p.compound(*outer)).map(|c| c.name.clone()).unwrap_or_default();
+            let here = self.canvas_label().unwrap_or_default();
+            return div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .h(px(36.))
+                .px_2()
+                .border_b_1()
+                .border_color(tok::border())
+                .child(
+                    Button::new("ed-compound-back")
+                        .label(back)
+                        .icon(ui::icon("arrow-left"))
+                        .xsmall()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| this.close_compound(cx))),
+                )
+                .child(ui::icon("chevron-right").size(px(12.)).text_color(tok::text_tertiary()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(px(12.))
+                        .child(ui::icon("layers-2").size(px(13.)).text_color(tok::text_secondary()))
+                        .child(here),
+                )
+                .into_any_element();
+        }
         let me = cx.entity().downgrade();
         let many = p.canvases.len() > 1;
         let mut bar = div()

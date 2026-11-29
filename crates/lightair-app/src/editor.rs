@@ -28,6 +28,7 @@ use crate::ui::{self, tok};
 pub mod api;
 mod audio;
 mod canvases;
+mod compose;
 pub mod commands;
 mod effects;
 mod export;
@@ -222,6 +223,8 @@ enum InspectorTab {
     Effects,
     Transition,
     Screen,
+    /// Blend, key and masks (editor/compose).
+    Compose,
     Animation,
 }
 
@@ -304,6 +307,8 @@ pub struct EditSession {
     /// The canvas on screen (its tab), and one's name being typed in its tab.
     canvas: Id,
     canvas_naming: Option<(Id, Entity<InputState>)>,
+    /// Inside a compound clip: the canvases (and compounds) it was opened from, outermost first.
+    compound_trail: Vec<Id>,
     /// The project when a drag began (its undo step).
     drag_before: Option<Version>,
     renderer: Arc<Mutex<Option<SequenceRenderer>>>,
@@ -424,6 +429,10 @@ pub struct EditSession {
     /// The media panel's search (made when it first shows) and the kind it shows.
     media_search: Option<Entity<InputState>>,
     media_kind: MediaFilter,
+    /// A mask's shape being drawn on the canvas; the key whose curve shows (its clip and
+    /// properties).
+    drawing: Option<compose::Drawing>,
+    curve_of: Option<(Id, Vec<String>)>,
     /// A marker's name being typed (its time); a new bin or a medium's tags being typed.
     marker_naming: Option<(u64, Entity<InputState>)>,
     media_naming: Option<(Id, bool, Entity<InputState>)>,
@@ -442,6 +451,8 @@ struct Version {
     media: Vec<Media>,
     proxies: bool,
     canvases: Vec<Canvas>,
+    /// Compound clips' sequences (not shown as tabs).
+    compounds: Vec<Canvas>,
     canvas: Id,
 }
 
@@ -629,6 +640,7 @@ impl EditSession {
             redo: Vec::new(),
             canvas: Id::nil(),
             canvas_naming: None,
+            compound_trail: Vec::new(),
             drag_before: None,
             renderer: Arc::new(Mutex::new(None)),
             pending: Arc::new(Mutex::new(Pending { seq: None, preview: Some(PREVIEW_BOXES[2]), zooms_hidden: false, proxies: true })),
@@ -711,6 +723,8 @@ impl EditSession {
             media_search: None,
             media_kind: MediaFilter::All,
             marker_naming: None,
+            drawing: None,
+            curve_of: None,
             media_naming: None,
             tx,
             rx,
@@ -1004,7 +1018,9 @@ impl EditSession {
 
     /// The canvas shown: its sequence.
     fn seq(&self) -> Option<&Sequence> {
-        self.project.as_ref().and_then(|p| p.canvas(self.canvas)).map(|c| &c.sequence)
+        // a canvas, or a compound clip being edited
+        let p = self.project.as_ref()?;
+        p.canvas(self.canvas).or_else(|| p.compound(self.canvas)).map(|c| &c.sequence)
     }
 
     /// The canvas shown, with the project's media.
@@ -1020,7 +1036,11 @@ impl EditSession {
     /// The canvas shown, its sequence alone, to change in place (no undo step).
     fn sequence_mut(&mut self) -> Option<&mut Sequence> {
         let canvas = self.canvas;
-        self.project.as_mut()?.canvas_mut(canvas).map(|c| &mut c.sequence)
+        let p = self.project.as_mut()?;
+        if p.canvas(canvas).is_some() {
+            return p.canvas_mut(canvas).map(|c| &mut c.sequence);
+        }
+        p.compounds.iter_mut().find(|c| c.id == canvas).map(|c| &mut c.sequence)
     }
 
     /// A medium of the project.
@@ -1037,7 +1057,7 @@ impl EditSession {
     /// The project as it is now, as an undo step.
     fn version(&self) -> Option<Version> {
         let p = self.project.as_ref()?;
-        Some(Version { media: p.media.clone(), proxies: p.proxies, canvases: p.canvases.clone(), canvas: self.canvas })
+        Some(Version { media: p.media.clone(), proxies: p.proxies, canvases: p.canvases.clone(), compounds: p.compounds.clone(), canvas: self.canvas })
     }
 
     /// Puts the project back as `v` had it, showing the canvas the change was on.
@@ -1046,7 +1066,8 @@ impl EditSession {
         p.media = v.media;
         p.proxies = v.proxies;
         p.canvases = v.canvases;
-        self.canvas = if p.canvas(v.canvas).is_some() { v.canvas } else { p.canvases[0].id };
+        p.compounds = v.compounds;
+        self.canvas = if p.canvas(v.canvas).is_some() || p.compound(v.canvas).is_some() { v.canvas } else { p.canvases[0].id };
     }
 
     /// A change to the project as a whole (its media, its canvases): saved, undoable.
@@ -1054,8 +1075,9 @@ impl EditSession {
         let Some(before) = self.version() else { return };
         let Some(p) = &mut self.project else { return };
         f(p);
-        if p.canvas(self.canvas).is_none() {
+        if p.canvas(self.canvas).is_none() && p.compound(self.canvas).is_none() {
             self.canvas = p.canvases[0].id;
+            self.compound_trail.clear();
         }
         if self.version().as_ref() == Some(&before) {
             return;
@@ -2212,7 +2234,7 @@ impl EditSession {
                 }
                 tabs.push(("Speed", InspectorTab::Speed));
                 if !audio {
-                    tabs.extend([("Animation", InspectorTab::Animation), ("Adjust", InspectorTab::Filter)]);
+                    tabs.extend([("Animation", InspectorTab::Animation), ("Adjust", InspectorTab::Filter), ("Compose", InspectorTab::Compose)]);
                     // what's been put on it from the media panel
                     if !c.effects.is_empty() {
                         tabs.push(("Effects", InspectorTab::Effects));
@@ -2237,6 +2259,7 @@ impl EditSession {
                 match tab {
                     InspectorTab::Text | InspectorTab::Video => body = self.crop_section(&c, self.hidden_section(&c, self.transform_section(&c, body, cx), cx), cx),
                     InspectorTab::Filter => body = self.filter_section(&c, body, cx),
+                    InspectorTab::Compose => body = self.compose_section(&c, body, cx),
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
                     InspectorTab::Transition => body = self.transition_section(&c, body, cx),
                     InspectorTab::Animation => body = self.animation_section(&c, body, cx),
@@ -2256,6 +2279,8 @@ impl EditSession {
                             },
                             cx,
                         ));
+                        // a ramp: speed keyed over the clip (◇ at two moments, then shape the curve)
+                        body = body.child(label("RAMP")).child(self.keyed(&c, "speed", "Speed", std::rc::Rc::new(|v| format!("{v:.2}×")), 0.1, (0.1, 16.0), cx));
                     }
                     InspectorTab::Screen => {
                         let look = self.look_of(&m);
@@ -2318,6 +2343,12 @@ impl EditSession {
             }
         }
         }
+        // a key's curve being shaped: over the sections
+        let curve = self.selected.and_then(|id| self.seq()?.clip(id).cloned()).and_then(|c| self.curve_editor(&c, cx));
+        let body = match curve {
+            Some(c) => div().flex().flex_col().gap_2().child(div().px_3().pt_2().child(c)).child(body),
+            None => body,
+        };
         let head = head.unwrap_or_else(|| {
             let name = self.canvas_label().unwrap_or_else(|| "No project".into());
             self.inspector_head("monitor", name, self.seq().map_or(String::new(), |s| format!("Canvas · {}×{} · {}", s.size.0, s.size.1, short(s.duration_ms()))))

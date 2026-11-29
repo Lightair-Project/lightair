@@ -116,6 +116,12 @@ impl EditSession {
         if self.playing.is_some() {
             return;
         }
+        // a mask's shape being drawn: the click is a point of it
+        if let Some(p) = self.to_result(pos)
+            && self.drawing_click(p, cx)
+        {
+            return;
+        }
         let (Some(p), Some((_, k, _)), Some(seq), Some(version)) =
             (self.to_result(pos), self.stage(), self.seq().cloned(), self.version())
         else {
@@ -302,6 +308,8 @@ impl EditSession {
         let b = (*self.player_bounds.borrow())?;
         let _ = o;
         let mut layer = div().absolute().top_0().left_0().size_full();
+        // the picked clip's masks, outlined (and a shape being drawn)
+        layer = layer.children(self.masks_overlay(&|x, y| (off.0 + x * k, off.1 + y * k), k));
         let to_px = |x: f32, y: f32| (off.0 + x * k, off.1 + y * k);
         // a zoom's region on the whole picture: the rest dimmed, the region framed
         if let Some((_, z)) = self.region_zoom()

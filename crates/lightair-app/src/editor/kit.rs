@@ -13,6 +13,10 @@ fn display_of(prop: &str) -> (f32, f32, f32) {
         p if p.starts_with("crop.") => (100.0, 0.0, 1.0),
         "contrast" | "saturation" => (100.0, -100.0, 1.0),
         "x" | "y" | "rotation" => (1.0, 0.0, 1.0),
+        p if p.starts_with("key.") => (100.0, 0.0, 1.0),
+        p if p.starts_with("mask.") && (p.ends_with(".rotation")) => (1.0, 0.0, 1.0),
+        p if p.starts_with("mask.") => (100.0, 0.0, 1.0),
+        "speed" => (1.0, 0.0, 0.0),
         // an effect's setting: its own units, not snapped
         _ => (1.0, 0.0, 0.0),
     }
@@ -104,7 +108,7 @@ impl EditSession {
 
     /// Tabs: their names in a row, the one shown underlined.
     pub(super) fn tab_bar(&self, options: &[(&'static str, InspectorTab)], current: InspectorTab, cx: &mut Context<Self>) -> AnyElement {
-        let mut row = div().id("ed-tabs").flex().items_end().gap_3().px_3().h(px(34.)).overflow_x_scroll();
+        let mut row = div().id("ed-tabs").flex().items_end().gap_2().px_3().h(px(34.)).overflow_x_scroll();
         for (n, (text, t)) in options.iter().enumerate() {
             let (t, sel) = (*t, *t == current);
             row = row.child(
@@ -174,6 +178,9 @@ pub(super) fn base_of(c: &Clip, p: &str) -> f32 {
         "crop.t" => c.crop.1,
         "crop.r" => c.crop.2,
         "crop.b" => c.crop.3,
+        "speed" => c.speed,
+        p if p.starts_with("key.") => key_value(c, &p[4..]).unwrap_or(0.0),
+        p if p.starts_with("mask.") => mask_value(c, p).unwrap_or(0.0),
         _ => effect_setting(c, p).map_or(0.0, |(n, k)| c.effects.get(n).and_then(|e| e.settings.get(k)).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32),
     }
 }
@@ -196,6 +203,35 @@ fn set_base(c: &mut Clip, p: &str, v: f32) {
         "crop.t" => c.crop.1 = v,
         "crop.r" => c.crop.2 = v,
         "crop.b" => c.crop.3 = v,
+        "speed" => c.speed = v.clamp(0.1, 16.0),
+        p if p.starts_with("key.") => {
+            use lightair_render::sequence::Keyer;
+            match (&mut c.key, &p[4..]) {
+                (Some(Keyer::Chroma { similarity, .. }), "similarity") => *similarity = v,
+                (Some(Keyer::Chroma { smoothness, .. }), "smoothness") => *smoothness = v,
+                (Some(Keyer::Chroma { spill, .. }), "spill") => *spill = v,
+                (Some(Keyer::Luma { low, .. }), "low") => *low = v,
+                (Some(Keyer::Luma { high, .. }), "high") => *high = v,
+                (Some(Keyer::Luma { softness, .. }), "softness") => *softness = v,
+                _ => {}
+            }
+        }
+        p if p.starts_with("mask.") => {
+            if let Some((id, k)) = p[5..].split_once('.')
+                && let Some(m) = c.masks.iter_mut().find(|m| m.id.to_string() == id)
+            {
+                match k {
+                    "x" => m.x = v,
+                    "y" => m.y = v,
+                    "w" => m.w = v.max(0.01),
+                    "h" => m.h = v.max(0.01),
+                    "rotation" => m.rotation = v,
+                    "feather" => m.feather = v.max(0.0),
+                    "opacity" => m.opacity = v.clamp(0.0, 1.0),
+                    _ => {}
+                }
+            }
+        }
         _ => {
             if let Some((n, k)) = effect_setting(c, p).map(|(n, k)| (n, k.to_string()))
                 && let Some(e) = c.effects.get_mut(n)
@@ -204,6 +240,36 @@ fn set_base(c: &mut Clip, p: &str, v: f32) {
             }
         }
     }
+}
+
+/// A key's setting ("similarity", "low", …), when the clip has that kind of key.
+fn key_value(c: &Clip, k: &str) -> Option<f32> {
+    use lightair_render::sequence::Keyer;
+    match (c.key.as_ref()?, k) {
+        (Keyer::Chroma { similarity, .. }, "similarity") => Some(*similarity),
+        (Keyer::Chroma { smoothness, .. }, "smoothness") => Some(*smoothness),
+        (Keyer::Chroma { spill, .. }, "spill") => Some(*spill),
+        (Keyer::Luma { low, .. }, "low") => Some(*low),
+        (Keyer::Luma { high, .. }, "high") => Some(*high),
+        (Keyer::Luma { softness, .. }, "softness") => Some(*softness),
+        _ => None,
+    }
+}
+
+/// "mask.<id>.<x|y|w|h|rotation|feather|opacity>": that mask's value.
+fn mask_value(c: &Clip, p: &str) -> Option<f32> {
+    let (id, k) = p.strip_prefix("mask.")?.split_once('.')?;
+    let m = c.masks.iter().find(|m| m.id.to_string() == id)?;
+    Some(match k {
+        "x" => m.x,
+        "y" => m.y,
+        "w" => m.w,
+        "h" => m.h,
+        "rotation" => m.rotation,
+        "feather" => m.feather,
+        "opacity" => m.opacity,
+        _ => return None,
+    })
 }
 
 /// "fx.<id>.<setting>": the effect's place in the clip's effects, and the setting.
@@ -270,8 +336,9 @@ impl EditSession {
         let (cid, t) = (c.id, self.playhead);
         let v = prop_value(c, &prop, t);
         let (scale, offset, snap) = display_of(&prop);
-        // its default: a new clip's (an effect's setting has none here)
-        let reset = (!prop.starts_with("fx.")).then(|| base_of(&Clip::new(Id::nil(), 0, 1), &prop) * scale + offset);
+        // its default: a new clip's (an effect's, a key's or a mask's setting has none here)
+        let own = !["fx.", "key.", "mask."].iter().any(|k| prop.starts_with(k));
+        let reset = own.then(|| base_of(&Clip::new(Id::nil(), 0, 1), &prop) * scale + offset);
         let p = prop.clone();
         let apply: crate::number_field::Apply<Self> = Rc::new(move |this, shown, cx| {
             let at = this.playhead;
@@ -356,6 +423,8 @@ impl EditSession {
                     })),
             )
             .child(arrow("chevron-right", next, 1, cx))
+            // at a key: how it moves on to the next
+            .when(here && inside, |d| d.children(self.ease_control(c, &props, cx)))
     }
 
     /// A section's title with ‹ ◇ › for all its properties at once.

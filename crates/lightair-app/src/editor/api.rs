@@ -316,6 +316,43 @@ impl EditSession {
                     Err(Refusal::State("slower would run into the next clip: make room first".into()))
                 }
             }
+            "editor.clip.compound" => {
+                // picked clips (by id) into a compound clip; or one opened, closed, taken apart
+                match text(p, "action").unwrap_or("make") {
+                    "make" => {
+                        self.with_canvas(p, cx)?;
+                        let clips: Vec<Id> = p
+                            .get("clips")
+                            .and_then(Value::as_array)
+                            .map(|a| {
+                                a.iter().filter_map(Value::as_str).map(|c| self.clip_named(c)).collect::<Result<_, _>>()
+                            })
+                            .transpose()?
+                            .unwrap_or_default();
+                        if clips.is_empty() {
+                            return Err(Refusal::Invalid("`clips` is needed".into()));
+                        }
+                        self.picked = clips;
+                        self.make_compound(cx);
+                        Ok(json!({"clip": self.picked.first()}))
+                    }
+                    "open" => {
+                        let clip = self.clip_named(need(p, "clip")?)?;
+                        self.open_compound(clip, cx);
+                        Ok(json!({}))
+                    }
+                    "close" => {
+                        self.close_compound(cx);
+                        Ok(json!({}))
+                    }
+                    "break" => {
+                        let clip = self.clip_named(need(p, "clip")?)?;
+                        self.break_apart(clip, cx);
+                        Ok(json!({"clips": self.picked}))
+                    }
+                    other => Err(Refusal::Invalid(format!("no action {other} (make, open, close, break)"))),
+                }
+            }
             "editor.text.add" => {
                 self.with_canvas(p, cx)?;
                 let words = need(p, "text")?.to_string();

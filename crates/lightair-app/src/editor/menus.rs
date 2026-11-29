@@ -47,6 +47,8 @@ struct Facts {
     muted: bool,
     path: Option<PathBuf>,
     pasting: bool,
+    /// One compound clip picked (its clip).
+    compound: Option<Id>,
 }
 
 impl EditSession {
@@ -64,6 +66,7 @@ impl EditSession {
             muted: picked.iter().filter_map(|c| seq.clip(*c)).all(|c| c.muted),
             path: media.filter(|_| picked.len() == 1 && first.content.is_none()).map(|m| m.path.clone()),
             pasting: !self.clipboard.is_empty(),
+            compound: (picked.len() == 1 && first.compound.is_some()).then_some(first.id),
         })
     }
 
@@ -160,7 +163,15 @@ pub(super) fn clip_menu(menu: PopupMenu, ed: &Ed, cx: &mut Context<PopupMenu>) -
         .item(entry(ed, "Freeze frame", "snowflake", "", false, |e, _, cx| e.freeze(cx)))
         .item(entry(ed, "Reverse", "rewind", "", false, |e, _, cx| e.reverse(cx)))
         .item(entry(ed, "Mirror", "flip-horizontal-2", "", false, |e, _, cx| e.mirror(cx)))
-        .item(entry(ed, "Rotate 90°", "rotate-cw", "", false, |e, _, cx| e.rotate(cx)));
+        .item(entry(ed, "Rotate 90°", "rotate-cw", "", false, |e, _, cx| e.rotate(cx)))
+        .separator()
+        .item(entry(ed, "Make Compound Clip", "layers-2", "", false, |e, _, cx| e.make_compound(cx)));
+    // a compound clip: open it, or take it apart
+    if let Some(c) = f.compound {
+        menu = menu
+            .item(entry(ed, "Open Compound Clip", "square-arrow-out-up-right", "", false, move |e, _, cx| e.open_compound(c, cx)))
+            .item(entry(ed, "Break Apart", "ungroup", "", false, move |e, _, cx| e.break_apart(c, cx)));
+    }
     if let Some(path) = f.path {
         menu = menu.separator().item(entry(ed, if cfg!(windows) { "Show in Explorer" } else { "Show in Finder" }, "folder", "", false, move |_, _, _| {
             let _ = lightair_platform::files::reveal(&path);
