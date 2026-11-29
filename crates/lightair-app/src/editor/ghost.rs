@@ -49,7 +49,7 @@ impl EditSession {
                 } else {
                     MediaKind::Video
                 };
-                let mut m = Media {
+                let mut m = Media { extra: Default::default(),
                     id: Id::new(),
                     name: item.title.clone(),
                     kind,

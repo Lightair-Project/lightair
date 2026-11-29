@@ -84,8 +84,10 @@ debug = "line-tables-only"
 [profile.dev.package.lightair-audio]
 opt-level = 0
 debug = "line-tables-only"
+# (but the renderer, the mix and the tracker are pure number work, minutes unoptimised: a
+# tracked clip took three minutes; they're optimised, keeping line tables)
 [profile.dev.package.lightair-render]
-opt-level = 0
+opt-level = 3
 debug = "line-tables-only"
 [profile.dev.package.lightair-fonts]
 opt-level = 0

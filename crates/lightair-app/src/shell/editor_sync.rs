@@ -913,7 +913,7 @@ mod round_trip {
     }
 
     fn medium(path: &Path) -> Media {
-        Media {
+        Media { extra: Default::default(),
             id: Id::new(),
             name: "clip".into(),
             kind: MediaKind::Video,
