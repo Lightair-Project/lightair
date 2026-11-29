@@ -141,14 +141,14 @@ fn lightair_method(m: &str) -> bool {
         || m.starts_with("cli.")
         || m.starts_with("secret.")
         || m.starts_with("permissions.")
-        || m.starts_with("avatar.")
         || streamer_only(m))
 }
 
-/// Lightair methods that start or stop streaming and recording (they need `outputs.control`).
+/// Lightair methods that start or stop streaming and recording, all of it or one destination
+/// (they need `outputs.control`).
 fn outputs_method(m: &str) -> bool {
-    ["stream.", "record.", "outputs.", "replay."].iter().any(|p| m.starts_with(p))
-        || matches!(m, "StartStream" | "StopStream" | "StartRecord" | "StopRecord" | "ToggleStream" | "ToggleRecord")
+    ["stream.", "record.", "outputs.", "output.", "replay."].iter().any(|p| m.starts_with(p))
+        || matches!(m, "panic.stop_all" | "StartStream" | "StopStream" | "StartRecord" | "StopRecord" | "ToggleStream" | "ToggleRecord")
 }
 
 /// The stream policy's check of one call, before Lightair's other gates (permissions, AI drives,

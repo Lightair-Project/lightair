@@ -48,6 +48,8 @@ pub(crate) struct Remote {
     reading_password: bool,
     /// Lightair Live on phones: the TLS port, pairing and mDNS (phones.rs).
     pub(super) phones: super::phones::Phones,
+    /// AI agents' on-air actions ask the person first (agent_guard.rs).
+    pub(super) guard: super::agent_guard::AgentGuard,
 }
 
 struct Shot {
@@ -109,28 +111,28 @@ fn started_ms(since: Instant) -> i64 {
     now - since.elapsed().as_millis() as i64
 }
 
-fn err(kind: ErrorKind, m: impl Into<String>) -> ApiError {
+pub(super) fn err(kind: ErrorKind, m: impl Into<String>) -> ApiError {
     ApiError::new(kind, m)
 }
 
-fn id_of(s: &str) -> Option<Id> {
+pub(super) fn id_of(s: &str) -> Option<Id> {
     serde_json::from_value(json!(s)).ok()
 }
 
-fn text<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
+pub(super) fn text<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
-fn need<'a>(p: &'a Value, k: &str) -> Result<&'a str, ApiError> {
+pub(super) fn need<'a>(p: &'a Value, k: &str) -> Result<&'a str, ApiError> {
     text(p, k).ok_or_else(|| ApiError::invalid(format!("`{k}` is needed")))
 }
 
-fn num(p: &Value, k: &str) -> Option<f32> {
+pub(super) fn num(p: &Value, k: &str) -> Option<f32> {
     p.get(k).and_then(Value::as_f64).map(|v| v as f32)
 }
 
 /// By id, by name, then by name in any case.
-fn pick<'a, T>(items: impl Iterator<Item = &'a T> + Clone, key: &str, id: impl Fn(&T) -> Id, name: impl Fn(&T) -> &str) -> Option<&'a T>
+pub(super) fn pick<'a, T>(items: impl Iterator<Item = &'a T> + Clone, key: &str, id: impl Fn(&T) -> Id, name: impl Fn(&T) -> &str) -> Option<&'a T>
 where
     T: 'a,
 {
@@ -144,21 +146,21 @@ where
     items.clone().find(|t| name(t) == key).or_else(|| items.clone().find(|t| name(t).eq_ignore_ascii_case(key)))
 }
 
-fn scene_by<'a>(w: &'a Workspace, key: &str) -> Result<&'a Arc<Scene>, ApiError> {
+pub(super) fn scene_by<'a>(w: &'a Workspace, key: &str) -> Result<&'a Arc<Scene>, ApiError> {
     pick(w.scenes.iter(), key, |s| s.id, |s| s.name.as_str()).ok_or_else(|| ApiError::not_found(format!("no scene {key}")))
 }
 
-fn source_by<'a>(w: &'a Workspace, key: &str) -> Result<&'a Arc<Source>, ApiError> {
+pub(super) fn source_by<'a>(w: &'a Workspace, key: &str) -> Result<&'a Arc<Source>, ApiError> {
     pick(w.sources.values(), key, |s| s.id, |s| s.name.as_str()).ok_or_else(|| ApiError::not_found(format!("no source {key}")))
 }
 
-fn object_by<'a>(scene: &'a Scene, key: &str) -> Result<&'a Object, ApiError> {
+pub(super) fn object_by<'a>(scene: &'a Scene, key: &str) -> Result<&'a Object, ApiError> {
     pick(scene.objects.iter(), key, |o| o.id, |o| o.name.as_str())
         .ok_or_else(|| ApiError::not_found(format!("no object {key} in {}", scene.name)))
 }
 
 /// A track by its id or name, or by its source's.
-fn track_by<'a>(w: &'a Workspace, key: &str) -> Result<&'a Arc<Track>, ApiError> {
+pub(super) fn track_by<'a>(w: &'a Workspace, key: &str) -> Result<&'a Arc<Track>, ApiError> {
     if let Some(t) = pick(w.tracks.iter(), key, |t| t.id, |t| t.name.as_str()) {
         return Ok(t);
     }
@@ -298,7 +300,8 @@ impl StudioWindow {
         .detach();
         let cpu = Some((Instant::now(), process_usage().0));
         let phones = Self::new_phones(window, cx);
-        Remote { server: None, error: None, jobs, told: None, shot: None, cpu, show_password: false, password: None, reading_password: false, phones }
+        let guard = super::agent_guard::AgentGuard::new(crate::prefs::load_from(&crate::prefs::path()).remote.agents_on_air, window, cx);
+        Remote { server: None, error: None, jobs, told: None, shot: None, cpu, show_password: false, password: None, reading_password: false, phones, guard }
     }
 
     /// Starts, restarts or stops the server to match the preferences.
@@ -335,7 +338,14 @@ impl StudioWindow {
         let engine = self.studio.read(cx).engine().clone();
         let chat = self.studio.read(cx).chat.clone();
         let editor_sync = self.remote.phones.editor_sync.clone();
+        let guard = self.remote.guard.clone();
         Arc::new(move |call: Call| {
+            // an agent's on-air actions ask the person first (agent_guard.rs)
+            guard.check(&call)?;
+            // catalogs answer slowly: on the server's thread (api_packages.rs)
+            if let Some(reply) = super::api_packages::off_thread(&call) {
+                return reply;
+            }
             // Lightair Editor's takes, projects and transfers: files, on the server's thread
             if let Some(reply) = editor_sync.call(&call) {
                 return reply;
@@ -378,6 +388,7 @@ impl StudioWindow {
 
     pub(super) fn sync_remote(&mut self, cx: &mut Context<Self>) {
         let p = self.prefs.remote;
+        self.remote.guard.set_grant(p.agents_on_air);
         // a test copy keeps off the running app's port
         let port = std::env::var("LIGHTAIR_REMOTE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(p.port);
         let needs = p.enabled && (p.require_password || p.lan) && std::env::var_os("LIGHTAIR_REMOTE_OFF").is_none();
@@ -629,7 +640,7 @@ impl StudioWindow {
     }
 
     /// The scene a call is about: `scene`, or the one being edited, or the program.
-    fn scene_param(&self, p: &Value, cx: &App) -> Result<Arc<Scene>, ApiError> {
+    pub(super) fn scene_param(&self, p: &Value, cx: &App) -> Result<Arc<Scene>, ApiError> {
         let studio = self.studio.read(cx);
         let w = studio.workspace();
         match text(p, "scene") {
@@ -652,6 +663,17 @@ impl StudioWindow {
             return reply;
         }
         if let Some(reply) = self.camera_call(call, cx) {
+            return reply;
+        }
+        // effects, transitions and the mixer (api_mixer.rs); packages and plugins (api_packages.rs);
+        // avatars, the co-host, the screen zoom and the command list (api_more.rs)
+        if let Some(reply) = self.mixer_api(call, cx) {
+            return reply;
+        }
+        if let Some(reply) = self.packages_api(call, cx) {
+            return reply;
+        }
+        if let Some(reply) = self.more_api(call, cx) {
             return reply;
         }
         let p = &call.params;
@@ -710,8 +732,6 @@ impl StudioWindow {
             }
 
             "object.add" => self.remote_add(who, p, cx),
-            "packages.list" => Ok(packages_json()),
-            "packages.install" => remote_package_install(p),
             "object.update" => {
                 let scene = self.scene_param(p, cx)?;
                 let o = object_by(&scene, need(p, "object")?)?.clone();
@@ -1494,43 +1514,7 @@ struct NewSource {
 }
 
 /// `over` merged into `base`, key by key (objects merged in turn).
-/// `packages.list`: each installed package's newest version and the widgets it adds.
-fn packages_json() -> Value {
-    let widgets = crate::packages::widgets();
-    let list: Vec<Value> = crate::packages::by_package()
-        .iter()
-        .filter_map(|versions| versions.first())
-        .map(|i| {
-            let ws: Vec<Value> = widgets
-                .iter()
-                .filter(|w| &w.id == i.id() && w.overlay.is_none())
-                .map(|w| json!({"name": w.name, "folder": w.dir.file_name().map(|f| f.to_string_lossy().into_owned())}))
-                .collect();
-            json!({"id": i.id().as_str(), "name": i.manifest.name, "version": i.version().to_string(), "widgets": ws})
-        })
-        .collect();
-    json!({"packages": list})
-}
-
-/// `packages.install`: a package file or folder on this computer (`file`), installed as Install
-/// from file would. Only one that asks for no permissions: what a package may do is granted on the
-/// app's own install screen, never from here.
-fn remote_package_install(p: &Value) -> Reply {
-    let file = need(p, "file")?;
-    let prepared = crate::packages::prepare(std::path::Path::new(file)).map_err(ApiError::failed)?;
-    if prepared.full_access || !prepared.permissions.is_empty() || !prepared.optional_permissions.is_empty() {
-        let (name, asks) = (prepared.name.clone(), prepared.permissions.join(", "));
-        prepared.discard();
-        return Err(ApiError::invalid(format!(
-            "{name} asks for permissions ({asks}): install it in Lightair, where they're shown and granted"
-        )));
-    }
-    let (id, version) = (prepared.id.clone(), prepared.version.clone());
-    let done = crate::packages::install(prepared).map_err(ApiError::failed)?;
-    Ok(json!({"id": id, "version": version, "already": done.already_installed}))
-}
-
-fn merged(base: &Value, over: &Value) -> Value {
+pub(super) fn merged(base: &Value, over: &Value) -> Value {
     match (base, over) {
         (Value::Object(b), Value::Object(o)) => {
             let mut out = b.clone();

@@ -99,7 +99,7 @@ impl StudioWindow {
             "api" => {
                 let (method, params) = rest.split_once(' ').unwrap_or((rest, "{}"));
                 let params = serde_json::from_str(params).unwrap_or(serde_json::json!({}));
-                let call = lightair_remote::Call { method: method.to_string(), params, client: "check", device: None };
+                let call = lightair_remote::Call::new("check", method, params);
                 let result = self.live_call(&call, cx);
                 tracing::info!(method, ?result, "CHECK api");
             }

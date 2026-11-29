@@ -806,10 +806,14 @@ pub fn remove(id: &PackageId, version: Option<&Version>) -> Result<(), String> {
 /// in the store (pictures, video, sounds, scenes' media, LUTs), and sources marked with
 /// [`MARK`] (widgets).
 pub fn used_by(workspace: &Workspace) -> BTreeMap<PackageId, Option<Version>> {
+    serde_json::to_value(workspace).map(|v| used_in(&v)).unwrap_or_default()
+}
+
+/// [`used_by`] for any part of a show as JSON (a source, a scene).
+pub fn used_in(value: &Value) -> BTreeMap<PackageId, Option<Version>> {
     let mut out = BTreeMap::new();
     let Some(store) = store() else { return out };
     let root = store.root().to_string_lossy().into_owned();
-    let Ok(value) = serde_json::to_value(workspace) else { return out };
     fn walk(v: &Value, root: &str, out: &mut BTreeMap<PackageId, Option<Version>>) {
         match v {
             Value::String(s) => {
@@ -831,7 +835,7 @@ pub fn used_by(workspace: &Workspace) -> BTreeMap<PackageId, Option<Version>> {
             _ => {}
         }
     }
-    walk(&value, &root, &mut out);
+    walk(value, &root, &mut out);
     out
 }
 

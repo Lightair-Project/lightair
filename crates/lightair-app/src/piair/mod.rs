@@ -577,6 +577,25 @@ impl Host {
         }
     }
 
+    /// Says `text` word for word in the co-host's voice, as PiAir's own lines are said (the
+    /// remote API's `cohost.say`).
+    pub fn say_line(&self, text: &str) -> Result<(), String> {
+        if cohost_profile(&self.state().settings).is_none() {
+            return Err("The co-host has no voice yet (choose one in its Voice section).".into());
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let utterance = format!("lightair-say-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        self.say(utterance.clone(), text);
+        let open = self.0.speech.lock().unwrap_or_else(|e| e.into_inner()).open.remove(&utterance);
+        match open {
+            Some(mut u) => {
+                u.end();
+                Ok(())
+            }
+            None => Err(self.state().detail.clone().unwrap_or_else(|| "The co-host's voice didn't start.".into())),
+        }
+    }
+
     /// A prompt from the panel.
     pub fn prompt(&self, text: &str) {
         self.send(json!({"t": "prompt", "text": text}));
@@ -807,7 +826,7 @@ impl Host {
                 }
                 // in AI streamer mode, with chat.write, it may write in chat
                 "chat.send" if self.holds("chat.write") => {
-                    let call = Call { method: method.to_string(), params, client: "PiAir", device: None };
+                    let call = Call::new("PiAir", method, params);
                     let handler = self.0.handler.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     return match handler {
                         Some(h) => h(call).map_err(|e| (code_of(&e).into(), e.message)),
@@ -871,7 +890,7 @@ impl Host {
             "chat.send" => return Err(("not_allowed".into(), "PiAir speaks instead of writing in chat.".into())),
             _ => {}
         }
-        let call = Call { method: method.to_string(), params, client: "PiAir", device: None };
+        let call = Call::new("PiAir", method, params);
         let handler = self.0.handler.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(h) = handler {
             return h(call).map_err(|e| (code_of(&e).into(), e.message));
@@ -1205,7 +1224,7 @@ fn code_of(e: &ApiError) -> &'static str {
         ErrorKind::Unknown => "unknown",
         ErrorKind::Invalid => "invalid",
         ErrorKind::NotFound => "not_found",
-        ErrorKind::State => "state",
+        ErrorKind::State | ErrorKind::Confirm => "state",
         ErrorKind::Failed => "failed",
     }
 }

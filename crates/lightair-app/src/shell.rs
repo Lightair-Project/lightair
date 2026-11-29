@@ -20,6 +20,10 @@ use serde_json::json;
 
 pub(crate) mod app_menu;
 mod add_object;
+mod agent_guard;
+mod api_mixer;
+mod api_more;
+mod api_packages;
 mod avatar_props;
 mod avatar_sheets;
 mod check_driver;

@@ -510,6 +510,88 @@ pub fn prepare(catalog_url: &str, id: &str, version: Option<&str>) -> Result<cra
     Ok(crate::packages::Prepared::from_download(download, package, origin, source))
 }
 
+/// What a version in a catalog asks for, from its verified attestation (nothing downloaded).
+#[derive(Clone, Debug)]
+pub struct Asked {
+    pub version: String,
+    pub permissions: Vec<String>,
+    pub optional_permissions: Vec<String>,
+    pub full_access: bool,
+    /// Why a catalog withdrew it, when one did.
+    pub revoked: Option<String>,
+}
+
+impl Asked {
+    /// It asks for anything (so only the install screen may install it).
+    pub fn asks(&self) -> bool {
+        self.full_access || !self.permissions.is_empty() || !self.optional_permissions.is_empty()
+    }
+}
+
+/// Reads what `id` (a version, or the newest) in `catalog_url` asks for, and whether it was
+/// withdrawn, from its attestation.
+pub fn asked(catalog_url: &str, id: &str, version: Option<&str>) -> Result<Asked, String> {
+    let (state, listing) = {
+        let list = lock();
+        let l = list.iter().find(|l| l.entry.url == catalog_url).ok_or("That catalog isn't added")?;
+        let state = l.state.clone().ok_or("That catalog's keys couldn't be read")?;
+        let listing = l
+            .shards
+            .values()
+            .find_map(|s| s.packages.get(id))
+            .cloned()
+            .ok_or_else(|| format!("{id} isn't in {}", state.name()))?;
+        (state, listing)
+    };
+    let text = match version {
+        Some(v) => v.to_string(),
+        None => newest(&listing).map(|(t, _)| t).ok_or("Every version of it was withdrawn")?,
+    };
+    let listed = listing.versions.get(&text).ok_or_else(|| format!("{} {text} isn't in the catalog", listing.name))?;
+    if listed.gone {
+        return Err(format!("{} {text} is gone: its author removed the release", listing.name));
+    }
+    let att = state.verify_attestation(&listed.attestation).map_err(|e| e.to_string())?;
+    let file = att.file_for(Target::current()).ok_or("It isn't made for this computer")?;
+    let revoked = revoked_by_any(
+        &att.id,
+        &att.version,
+        Some(&att.publisher),
+        Some(&file.archive_sha256),
+        &file.content_sha256,
+        Some(catalog_url),
+    );
+    Ok(Asked {
+        version: text,
+        permissions: att.permissions.clone(),
+        optional_permissions: att.optional_permissions.clone(),
+        full_access: att.full_access,
+        revoked,
+    })
+}
+
+/// Where an installed package came from, in one word: `lightair` (Lightair's catalog),
+/// `reviewed` (Lightair's, reviewed by an admin too), `community`, `git` or `file`.
+pub fn origin_word(installed: &Installed) -> &'static str {
+    match &installed.record.source {
+        Source::Catalog { catalog, attestation, .. } => {
+            let list = lock();
+            let l = list.iter().find(|l| &l.entry.url == catalog);
+            if !l.map_or(catalog == LIGHTAIR_URL, |l| l.entry.lightair) {
+                return "community";
+            }
+            let reviewed = l
+                .and_then(|l| l.state.as_ref())
+                .zip(attestation.as_ref())
+                .and_then(|(s, e)| s.verify_attestation(e).ok())
+                .is_some_and(|a| a.reviewed.is_some());
+            if reviewed { "reviewed" } else { "lightair" }
+        }
+        Source::Git { .. } => "git",
+        _ => "file",
+    }
+}
+
 /// Asks the window to install `id` from a catalog (`None`: Lightair's, else whichever lists it;
 /// `version` `None`: the newest), through the install screen, as a `lightair://install` link
 /// would. For buttons outside the Packages panel (the co-host's "PiAir isn't installed").

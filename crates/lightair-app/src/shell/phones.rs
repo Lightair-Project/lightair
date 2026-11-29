@@ -999,7 +999,7 @@ impl StudioWindow {
             "panic.stop_all" => {
                 for method in ["stream.stop", "record.stop", "vcam.stop"] {
                     // "not live" and the like: nothing to stop
-                    let _ = self.remote_call(&Call { method: method.into(), params: json!({}), client: who, device: None }, cx);
+                    let _ = self.remote_call(&Call::new(who, method, json!({})), cx);
                 }
                 Ok(json!({}))
             }

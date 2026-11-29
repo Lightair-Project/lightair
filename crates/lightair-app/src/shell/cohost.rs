@@ -573,7 +573,7 @@ impl StudioWindow {
 }
 
 /// Co-host sources that an object still uses, in the workspace's order.
-fn live_cohosts(w: &lightair_model::Workspace) -> Vec<Source> {
+pub(super) fn live_cohosts(w: &lightair_model::Workspace) -> Vec<Source> {
     let mut out: Vec<Source> = w
         .sources
         .values()
@@ -585,7 +585,7 @@ fn live_cohosts(w: &lightair_model::Workspace) -> Vec<Source> {
 }
 
 /// The active co-host: the one marked active, else the first.
-fn active_cohost(live: &[Source]) -> Option<&Source> {
+pub(super) fn active_cohost(live: &[Source]) -> Option<&Source> {
     live.iter()
         .find(|s| s.settings[COHOST]["active"].as_bool() == Some(true))
         .or_else(|| live.iter().find(|s| s.settings[COHOST]["active"].as_bool() != Some(false)))

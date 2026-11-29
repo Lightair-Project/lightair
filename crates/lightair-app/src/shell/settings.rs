@@ -1809,6 +1809,16 @@ impl StudioWindow {
                             this.set_remote(|p| p.require_password = !r.require_password, cx)
                         }
                     })),
+                ))
+                .child(row(
+                    "AI agents may go live without asking",
+                    Some(if r.agents_on_air {
+                        "Agents connected over MCP (Claude Code, Codex, …) can go live, end the stream, start and stop destinations, switch scenes while live and remove scenes on their own."
+                    } else {
+                        "Lightair asks you first when an agent connected over MCP wants to go live, end the stream, start or stop a destination, switch scenes while live or remove a scene."
+                    }),
+                    switch("remote-agents-on-air", r.agents_on_air)
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_remote(|p| p.agents_on_air = !r.agents_on_air, cx))),
                 )),
         );
         if asks {

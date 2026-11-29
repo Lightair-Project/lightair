@@ -53,10 +53,20 @@ pub struct Setting {
     /// A choice's options.
     #[serde(default)]
     pub options: Vec<String>,
+    /// A key or password: set only in the Plugins panel, never read or set over the remote API.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
 }
 
 fn text_kind() -> String {
     "text".into()
+}
+
+impl Setting {
+    /// Marked secret, or of a secret kind.
+    pub fn is_secret(&self) -> bool {
+        self.secret || matches!(self.kind.as_str(), "secret" | "password")
+    }
 }
 
 /// An automation step it adds.
@@ -367,6 +377,17 @@ pub fn start_again(id: &str) {
     set_enabled(id, true);
 }
 
+/// Stops a helper and starts it again now (the remote API's `plugins.restart`).
+pub fn restart(id: &str) {
+    if let Some(r) = running(id) {
+        *r.gave_up.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        r.restarts.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *r.error.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        r.halt();
+    }
+    set_enabled(id, true);
+}
+
 fn sync() {
     let want: BTreeMap<String, Installed> = wanted().into_iter().filter(|(id, _)| enabled(id)).collect();
     let mut map = host().running.lock().unwrap_or_else(|e| e.into_inner());
@@ -634,13 +655,13 @@ pub fn hub() -> Option<lightair_live::Hub> {
 pub fn call_as(name: &str, method: &str, params: Value) -> Result<Value, String> {
     let handler = host().handler.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let Some(h) = handler else { return Err("Lightair isn't ready yet".into()) };
-    h(Call { method: method.to_string(), params, client: client_name(name), device: None }).map_err(|e| e.message)
+    h(Call::new(client_name(name), method, params)).map_err(|e| e.message)
 }
 
 fn lightair_call(r: &Running, method: &str, params: Value) -> Result<Value, Refusal> {
     let handler = host().handler.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let Some(h) = handler else { return Err(("not_ready".into(), "Lightair isn't ready yet".into())) };
-    h(Call { method: method.to_string(), params, client: client_name(&r.name), device: None })
+    h(Call::new(client_name(&r.name), method, params))
         .map_err(|e| ("failed".into(), e.message))
 }
 
@@ -906,18 +927,84 @@ pub fn api(method: &str, params: &Value) -> Option<Result<Value, String>> {
             }
             run_step(package, params["step"].as_str().unwrap_or_default(), rest)
         }
-        "plugins.list" => Ok(json!(
-            host()
-                .running
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .values()
-                .map(|r| json!({"package": r.id, "name": r.name, "version": r.version, "running": r.alive(), "ready": r.ready.load(Ordering::Relaxed)}))
-                .chain(crate::scripts_host::everything().into_iter().map(|(id, name, _)| json!({"package": id, "name": name, "script": true, "running": true, "ready": true})))
-                .collect::<Vec<_>>()
-        )),
+        "plugins.list" => Ok(json!(listed())),
         _ => return None,
     })
+}
+
+/// `plugins.list`: every installed helper and script (other than PiAir), newest version, with
+/// whether it's on, how it's doing, and the commands and automation steps it offers.
+fn listed() -> Vec<Value> {
+    let commands = commands();
+    let steps = steps();
+    let mut out = Vec::new();
+    for versions in crate::packages::by_package() {
+        let i = &versions[0];
+        let id = i.id().as_str();
+        let script = i.manifest.contents.iter().any(|c| c.kind == Kind::Extension);
+        if id == PIAIR || !(script || i.manifest.contents.iter().any(|c| c.kind == Kind::Helper)) {
+            continue;
+        }
+        let on = enabled(id);
+        let (running, ready, full_access, status, error) = if script {
+            use lightair_script::State;
+            let state = crate::scripts_host::status(id);
+            let running = matches!(state, Some(State::Running | State::Starting));
+            let ready = matches!(state, Some(State::Running));
+            let (status, error) = match (state, on) {
+                (_, false) => ("off", None),
+                (Some(State::Running), true) => ("running", None),
+                (Some(State::Starting), true) => ("starting", None),
+                (Some(State::Suspended(why)), true) => ("suspended", Some(why)),
+                (Some(State::Failed(why)), true) if why != "held" => ("failed", Some(why)),
+                (Some(_), true) => ("stopped", None),
+                (None, true) => ("not running", None),
+            };
+            (running, ready, false, status, error)
+        } else {
+            let st = status(id);
+            let (status, error) = match (&st, on) {
+                (_, false) => ("off", None),
+                (Some(s), true) if s.error.is_some() => ("failed", s.error.clone()),
+                (Some(s), true) if s.ready => ("running", None),
+                (Some(s), true) if s.running => ("starting", None),
+                (Some(_), true) => ("stopped", None),
+                (None, true) => ("not running", None),
+            };
+            let st = st.unwrap_or_default();
+            (st.running, st.ready, st.full_access, status, error)
+        };
+        let cmds: Vec<Value> = commands
+            .iter()
+            .filter(|(p, _, _)| p == id)
+            .map(|(_, _, c)| json!({"id": c.id, "title": c.title}))
+            .collect();
+        let stps: Vec<Value> = steps
+            .iter()
+            .filter(|(p, _, _)| p == id)
+            .map(|(_, _, s)| json!({"id": s.id, "title": s.title, "fields": s.fields}))
+            .collect();
+        let mut entry = json!({
+            "package": id, "name": i.manifest.name, "version": i.version().to_string(),
+            "enabled": on, "running": running, "ready": ready, "status": status,
+            "commands": cmds, "steps": stps,
+        });
+        if script {
+            entry["script"] = json!(true);
+        }
+        if full_access {
+            entry["full_access"] = json!(true);
+        }
+        if let Some(e) = error {
+            entry["error"] = json!(e);
+        }
+        if let Some(why) = crate::catalogs::revoked_reason(id, i.version()) {
+            entry["status"] = json!("withdrawn");
+            entry["error"] = json!(why);
+        }
+        out.push(entry);
+    }
+    out
 }
 
 /// A JSON array of strings (anything else left out).

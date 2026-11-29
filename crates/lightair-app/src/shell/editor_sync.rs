@@ -905,7 +905,7 @@ mod round_trip {
     use super::{EditorSync, revision};
 
     fn call(sync: &EditorSync, method: &str, params: Value) -> Result<Value, String> {
-        let c = Call { method: method.into(), params, client: "test", device: Some("ipad-1".into()) };
+        let c = Call { device: Some("ipad-1".into()), ..Call::new("test", method, params) };
         sync.call(&c).expect("one of the sync's methods").map_err(|e| e.message)
     }
 
@@ -1122,7 +1122,7 @@ mod round_trip {
         assert!(call(&sync, "takes.list", json!({})).unwrap()["items"][0]["checked_out"].is_null());
 
         // only for paired devices
-        let c = Call { method: "takes.fetch".into(), params: json!({"take": take}), client: "JSON-RPC", device: None };
+        let c = Call::new("JSON-RPC", "takes.fetch", json!({"take": take}));
         assert!(sync.call(&c).unwrap().is_err());
         let _ = std::fs::remove_dir_all(ws);
     }

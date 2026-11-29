@@ -71,11 +71,14 @@ pub struct RemoteApi {
     pub lan: bool,
     /// Clients must send the password (always, with LAN access on).
     pub require_password: bool,
+    /// AI agents (MCP clients) may go live, end the stream, start and stop destinations, switch
+    /// the program while live and remove scenes without asking (docs/mcp.md §5).
+    pub agents_on_air: bool,
 }
 
 impl Default for RemoteApi {
     fn default() -> Self {
-        Self { enabled: true, port: lightair_remote::DEFAULT_PORT, lan: false, require_password: true }
+        Self { enabled: true, port: lightair_remote::DEFAULT_PORT, lan: false, require_password: true, agents_on_air: false }
     }
 }
 
