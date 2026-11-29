@@ -3019,3 +3019,6 @@ pub(crate) fn fps_label(fps: f64) -> String {
     let s = format!("{fps:.3}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
+
+#[cfg(test)]
+mod tests;
