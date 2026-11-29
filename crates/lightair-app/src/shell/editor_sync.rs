@@ -1161,8 +1161,8 @@ mod round_trip {
         let m = manifest.iter().find(|m| m["name"] == "media/0-Clip 1.mp4").expect("the clip");
         let doc: Value =
             serde_json::from_slice(&std::fs::read(Project::dir(&ws).join(format!("{project}.json"))).unwrap()).unwrap();
-        assert_eq!(m["medium"], doc["sequence"]["media"][0]["id"]);
-        assert_eq!(m["path"], doc["sequence"]["media"][0]["path"], "the path as the document has it");
+        assert_eq!(m["medium"], doc["media"][0]["id"]);
+        assert_eq!(m["path"], doc["media"][0]["path"], "the path as the document has it");
         assert_eq!(manifest[0]["path"].as_str().map(|p| p.ends_with(".json")), Some(true));
 
         // back with changes: taken; again from the old revision: a copy
@@ -1215,7 +1215,7 @@ mod round_trip {
         let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         let mut m = serde_json::to_value(medium(Path::new("media/beach.mp4"))).unwrap();
         m["audio"] = json!(["media/beach-voice.wav"]);
-        doc["sequence"]["media"].as_array_mut().unwrap().push(m);
+        doc["media"].as_array_mut().unwrap().push(m);
         let r = call(&sync, "edits.put", json!({"project": doc, "base_revision": revision(&path)})).unwrap();
         assert!(r.get("conflict").is_none(), "{r}");
         let saved = Project::load(&ws, project).unwrap();

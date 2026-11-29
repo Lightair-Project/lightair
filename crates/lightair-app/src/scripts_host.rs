@@ -621,6 +621,9 @@ mod tests {
         );
         assert!(s.command("spin").is_err());
         assert!(s.command("spin").is_err());
+        // the script's thread answers a call before it records the suspension; a call it refuses
+        // for being suspended is answered only after that, so it settles the state
+        assert_eq!(s.command("spin").unwrap_err(), "the script is suspended");
         assert!(matches!(s.state(), State::Suspended(_)), "{:?}", s.state());
         let notices = notices_of("Spinner");
         assert!(notices.iter().any(|n| n.text.contains("ran too long")), "each overrun is announced: {notices:?}");
