@@ -164,8 +164,16 @@ impl EditSession {
     }
 
     /// The media panel: the workspace's Library as it is now.
-    pub(super) fn media_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn media_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.read_library(cx);
+        // its search, made once (it needs the window); typing filters as it goes
+        if self.media_search.is_none() {
+            let input =
+                cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Search media"));
+            let sub = cx.subscribe(&input, |_, _, _: &gpui_kit::component::input::InputEvent, cx| cx.notify());
+            self._subscriptions.push(sub);
+            self.media_search = Some(input);
+        }
         self.media_panel(cx).into_any_element()
     }
 
@@ -445,4 +453,54 @@ fn scroll(id: &'static str, body: impl IntoElement) -> AnyElement {
 /// A panel with nothing to show yet: one short line, in the middle.
 fn empty(text: &'static str) -> AnyElement {
     div().size_full().flex().items_center().justify_center().child(line(text)).into_any_element()
+}
+
+impl EditSession {
+    /// The media panel's search and its kinds (All, Takes, Video, Sound, Pictures).
+    pub(super) fn media_filters(&self, cx: &mut Context<Self>) -> Div {
+        use super::MediaFilter;
+        let mut chips = div().flex().flex_wrap().gap_1().pt_2();
+        for (n, (name, kind)) in [
+            ("All", MediaFilter::All),
+            ("Takes", MediaFilter::Takes),
+            ("Video", MediaFilter::Video),
+            ("Sound", MediaFilter::Sound),
+            ("Pictures", MediaFilter::Pictures),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let on = self.media_kind == kind;
+            chips = chips.child(
+                div()
+                    .id(("ed-media-kind", n))
+                    .h(px(24.))
+                    .px_2p5()
+                    .flex()
+                    .items_center()
+                    .rounded(px(12.))
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .when(on, |d| d.bg(tok::text()).text_color(tok::bg_app()))
+                    .when(!on, |d| {
+                        d.bg(tok::bg_raised()).text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text()))
+                    })
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.media_kind = kind;
+                        cx.notify();
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .pt_1()
+            .children(self.media_search.as_ref().map(|i| {
+                gpui_kit::component::input::Input::new(i)
+                    .small()
+                    .prefix(ui::icon("search").size(px(13.)).text_color(tok::text_tertiary()))
+            }))
+            .child(chips)
+    }
 }

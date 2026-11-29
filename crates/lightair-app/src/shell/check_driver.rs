@@ -18,7 +18,7 @@
 //! `grants <package id>`, `editor`, `editor-add <paths…>`, `layout <name>`, `reset-layout`,
 //! `window <panel>` (Window › a panel), `float <panel>`, `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
-//! `canvas <w>x<h> [copy]`, `canvas show <n>`.
+//! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -197,6 +197,61 @@ impl StudioWindow {
                 }
                 let copy = words.next() == Some("copy");
                 self.editor.update(cx, |e, cx| e.check_canvas(size, copy, show, cx));
+            }
+            // a mouse drag in the window ("mouse-drag 600,500>700,500", in points; "alt" after: with ⌥)
+            "mouse-drag" => {
+                let (coords, alt) = rest.split_once(' ').map_or((rest, false), |(c, m)| (c, m.trim() == "alt"));
+                let nums: Vec<f32> = coords.split([',', '>']).filter_map(|n| n.trim().parse().ok()).collect();
+                if let [x0, y0, x1, y1] = nums[..] {
+                    let modifiers = Modifiers { alt, ..Modifiers::default() };
+                    cx.spawn_in(window, async move |_, cx| {
+                        let executor = cx.background_executor().clone();
+                        let at = |x: f32, y: f32| point(px(x), px(y));
+                        let send = |cx: &mut AsyncWindowContext, e: PlatformInput| {
+                            let _ = cx.update(|window, cx| window.dispatch_event(e, cx));
+                        };
+                        send(
+                            cx,
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: at(x0, y0),
+                                pressed_button: None,
+                                modifiers,
+                            }),
+                        );
+                        send(
+                            cx,
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Left,
+                                position: at(x0, y0),
+                                modifiers,
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                        );
+                        for i in 1..=12 {
+                            let t = i as f32 / 12.;
+                            send(
+                                cx,
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    position: at(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t),
+                                    pressed_button: Some(MouseButton::Left),
+                                    modifiers,
+                                }),
+                            );
+                            executor.timer(Duration::from_millis(25)).await;
+                        }
+                        send(
+                            cx,
+                            PlatformInput::MouseUp(MouseUpEvent {
+                                button: MouseButton::Left,
+                                position: at(x1, y1),
+                                modifiers,
+                                click_count: 1,
+                            }),
+                        );
+                    })
+                    .detach();
+                }
             }
             "export-all" => self.editor.update(cx, |e, cx| e.check_export_all(cx)),
             "settings-editor" => self.open_settings(super::settings::Page::Editor, cx),

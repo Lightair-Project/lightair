@@ -41,7 +41,14 @@ pub enum Cmd {
     SplitTool,
     LeftwardTool,
     RightwardTool,
+    RippleTool,
+    RollTool,
+    SlipTool,
+    SlideTool,
     Marker,
+    MarkIn,
+    MarkOut,
+    ClearMarks,
     Snapping,
     ZoomIn,
     ZoomOut,
@@ -74,7 +81,14 @@ pub const COMMANDS: &[(Cmd, &str, &str, Menu, &str)] = &[
     (Cmd::SplitTool, "tool-split", "Split Tool", Menu::Timeline, "b"),
     (Cmd::LeftwardTool, "tool-leftward", "Select Leftward Tool", Menu::Timeline, "["),
     (Cmd::RightwardTool, "tool-rightward", "Select Rightward Tool", Menu::Timeline, "]"),
+    (Cmd::RippleTool, "tool-ripple", "Ripple Tool", Menu::Timeline, "r"),
+    (Cmd::RollTool, "tool-roll", "Roll Tool", Menu::Timeline, "n"),
+    (Cmd::SlipTool, "tool-slip", "Slip Tool", Menu::Timeline, "y"),
+    (Cmd::SlideTool, "tool-slide", "Slide Tool", Menu::Timeline, "u"),
     (Cmd::Marker, "marker", "Marker at the Playhead", Menu::Timeline, "m"),
+    (Cmd::MarkIn, "mark-in", "Mark In", Menu::Playback, "i"),
+    (Cmd::MarkOut, "mark-out", "Mark Out", Menu::Playback, "o"),
+    (Cmd::ClearMarks, "clear-marks", "Clear In and Out", Menu::Playback, "alt-x"),
     (Cmd::Snapping, "snapping", "Snapping", Menu::Timeline, "s"),
     (Cmd::ZoomIn, "zoom-in", "Zoom In", Menu::Timeline, "cmd-="),
     (Cmd::ZoomOut, "zoom-out", "Zoom Out", Menu::Timeline, "cmd--"),
@@ -278,7 +292,14 @@ menu_actions!(
     SplitTool => EditorSplitTool,
     LeftwardTool => EditorLeftwardTool,
     RightwardTool => EditorRightwardTool,
+    RippleTool => EditorRippleTool,
+    RollTool => EditorRollTool,
+    SlipTool => EditorSlipTool,
+    SlideTool => EditorSlideTool,
     Marker => EditorMarker,
+    MarkIn => EditorMarkIn,
+    MarkOut => EditorMarkOut,
+    ClearMarks => EditorClearMarks,
     Snapping => EditorSnapping,
     ZoomIn => EditorZoomIn,
     ZoomOut => EditorZoomOut,
@@ -304,7 +325,14 @@ pub fn menu_items(menu: Menu) -> Vec<MenuItem> {
     for (cmd, _, _, m, _) in COMMANDS.iter().filter(|c| c.3 == menu) {
         // a line before the tools, the zooms, the moves and Export
         let kind = match cmd {
-            Cmd::SelectTool | Cmd::SplitTool | Cmd::LeftwardTool | Cmd::RightwardTool => "tools",
+            Cmd::SelectTool
+            | Cmd::SplitTool
+            | Cmd::LeftwardTool
+            | Cmd::RightwardTool
+            | Cmd::RippleTool
+            | Cmd::RollTool
+            | Cmd::SlipTool
+            | Cmd::SlideTool => "tools",
             Cmd::ZoomIn | Cmd::ZoomOut | Cmd::ZoomFit => "zoom",
             Cmd::FrameBack
             | Cmd::FrameForward
@@ -315,6 +343,7 @@ pub fn menu_items(menu: Menu) -> Vec<MenuItem> {
             | Cmd::Start
             | Cmd::End => "moves",
             Cmd::Export | Cmd::VoiceOver => "end",
+            Cmd::MarkIn | Cmd::MarkOut | Cmd::ClearMarks => "marks",
             Cmd::Freeze | Cmd::Reverse | Cmd::Mirror | Cmd::Rotate => "change",
             _ => "first",
         };
@@ -343,7 +372,18 @@ impl EditSession {
             Cmd::SplitTool => self.set_tool(Tool::Split, cx),
             Cmd::LeftwardTool => self.set_tool(Tool::Leftward, cx),
             Cmd::RightwardTool => self.set_tool(Tool::Rightward, cx),
+            Cmd::RippleTool => self.set_tool(Tool::Ripple, cx),
+            Cmd::RollTool => self.set_tool(Tool::Roll, cx),
+            Cmd::SlipTool => self.set_tool(Tool::Slip, cx),
+            Cmd::SlideTool => self.set_tool(Tool::Slide, cx),
             Cmd::Marker => self.toggle_marker(cx),
+            Cmd::MarkIn => self.set_mark(true, cx),
+            Cmd::MarkOut => self.set_mark(false, cx),
+            Cmd::ClearMarks => {
+                self.mark_in = None;
+                self.mark_out = None;
+                cx.notify();
+            }
             Cmd::Snapping => {
                 self.snapping = !self.snapping;
                 cx.notify();

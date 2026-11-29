@@ -51,6 +51,9 @@ impl EditSession {
         self.text_edit = None;
         self.canvas = id;
         self.revision += 1;
+        // (in and out were the other canvas's)
+        self.mark_in = None;
+        self.mark_out = None;
         self.playhead = self.playhead.min(self.seq().map_or(0, |s| s.duration_ms()));
         self.pending.lock().unwrap().seq = self.owned();
         self.request(self.playhead);

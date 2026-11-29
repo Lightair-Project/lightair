@@ -98,6 +98,8 @@ pub(super) enum Range {
     All,
     FromPlayhead,
     Markers,
+    /// Between the in and out marks.
+    Marks,
 }
 
 /// The export panel, open.
@@ -317,10 +319,12 @@ impl EditSession {
         }
         let settings = seq.export.unwrap_or_default().fixed();
         self.stop(cx);
+        // in and out marked: that's what goes, unless chosen otherwise
+        let marked = self.mark_in.is_some() || self.mark_out.is_some();
         self.export_panel = Some(ExportPanel {
             settings,
             folder: crate::prefs::load_from(&crate::prefs::path()).editor.export_folder.unwrap_or_else(|| self.studio.read(cx).recording_folder()),
-            range: Range::All,
+            range: if marked { Range::Marks } else { Range::All },
             custom_size: settings.size.is_some_and(|s| !SIZES.iter().any(|(_, z)| *z == s)),
             fresh: true,
             advanced: false,
@@ -355,6 +359,13 @@ impl EditSession {
         match self.export_panel.as_ref().map_or(Range::All, |p| p.range) {
             Range::All => (0, end),
             Range::FromPlayhead => (self.playhead.min(end), end),
+            Range::Marks => match (self.mark_in, self.mark_out) {
+                (a, b) if a.is_some() || b.is_some() => {
+                    let (a, b) = (a.unwrap_or(0).min(end), b.unwrap_or(end).min(end));
+                    if b > a { (a, b) } else { (0, end) }
+                }
+                _ => (0, end),
+            },
             Range::Markers => match (seq.markers.first(), seq.markers.last()) {
                 (Some(&a), Some(&b)) if b > a => (a, b.min(end)),
                 _ => (0, end),
@@ -783,6 +794,9 @@ impl EditSession {
             let mut ranges: Vec<(String, Range)> = vec![("Whole canvas".into(), Range::All), ("From the playhead".into(), Range::FromPlayhead)];
             if seq.markers.len() >= 2 {
                 ranges.push(("Between the markers".into(), Range::Markers));
+            }
+            if self.mark_in.is_some() || self.mark_out.is_some() {
+                ranges.push(("Between in and out".into(), Range::Marks));
             }
             let (a, b) = self.export_range();
             // (every canvas goes whole)

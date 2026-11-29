@@ -44,6 +44,8 @@ mod speed;
 mod select;
 mod stage;
 mod tools;
+mod transport;
+mod trim;
 mod voiceover;
 mod words;
 mod zooms;
@@ -190,6 +192,12 @@ enum Drag {
     Move { clip: Id, grab_ms: i64 },
     TrimStart(Id),
     TrimEnd(Id),
+    /// The trim tools' drags (editor/trim): an edge rippled (its start edge or end), the cut
+    /// after a clip rolled, a clip slipped or slid (from a time grabbed).
+    Ripple { clip: Id, start: bool },
+    Roll { left: Id },
+    Slip { clip: Id, grab_ms: i64 },
+    Slide { clip: Id, grab_ms: i64 },
     Scrub,
     /// A fade's handle, dragged along the clip.
     FadeIn(Id),
@@ -215,6 +223,42 @@ enum InspectorTab {
     Transition,
     Screen,
     Animation,
+}
+
+/// What the media panel shows: everything, or one kind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MediaFilter {
+    All,
+    Takes,
+    Video,
+    Sound,
+    Pictures,
+}
+
+impl MediaFilter {
+    /// A Library item of `kind` (its first file `path`) passes.
+    fn item(self, kind: Kind, path: Option<&Path>) -> bool {
+        let ext = path.and_then(|p| p.extension()).map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let sound = ["wav", "m4a", "mp3", "flac", "aac", "aif"].contains(&ext.as_str());
+        let still = ["png", "jpg", "jpeg", "gif"].contains(&ext.as_str());
+        match self {
+            MediaFilter::All => true,
+            MediaFilter::Takes => kind == Kind::StudioTake,
+            MediaFilter::Video => kind != Kind::StudioTake && kind != Kind::Multitrack && !sound && !still,
+            MediaFilter::Sound => kind == Kind::Multitrack || sound,
+            MediaFilter::Pictures => still,
+        }
+    }
+
+    fn medium(self, kind: MediaKind) -> bool {
+        match self {
+            MediaFilter::All => true,
+            MediaFilter::Takes => false,
+            MediaFilter::Video => kind == MediaKind::Video,
+            MediaFilter::Sound => kind == MediaKind::Audio,
+            MediaFilter::Pictures => kind == MediaKind::Image,
+        }
+    }
 }
 
 /// What the Looks panel shows.
@@ -375,6 +419,14 @@ pub struct EditSession {
     /// A mixer fader being dragged; the track effect whose settings show in its strip.
     fader_drag: Option<mixer::FaderDrag>,
     open_fx: Option<Id>,
+    /// In and out marks on the canvas shown (kept while the project is open), and whether
+    /// playing goes round between them (or the whole canvas).
+    mark_in: Option<u64>,
+    mark_out: Option<u64>,
+    looping: bool,
+    /// The media panel's search (made when it first shows) and the kind it shows.
+    media_search: Option<Entity<InputState>>,
+    media_kind: MediaFilter,
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
     _subscriptions: Vec<Subscription>,
@@ -655,6 +707,11 @@ impl EditSession {
             measuring: false,
             fader_drag: None,
             open_fx: None,
+            mark_in: None,
+            mark_out: None,
+            looping: false,
+            media_search: None,
+            media_kind: MediaFilter::All,
             tx,
             rx,
             _subscriptions: Vec::new(),
@@ -791,6 +848,11 @@ impl EditSession {
                             Done::Ended => {
                                 this.playing = None;
                                 this.speaker = None;
+                                // round again: from the in mark (or the start)
+                                if this.looping {
+                                    this.playhead = this.mark_in.unwrap_or(0);
+                                    this.play_with(true, cx);
+                                }
                             }
                             Done::Downloaded(r) => {
                                 this.downloading = false;
@@ -829,6 +891,8 @@ impl EditSession {
         self.playhead = 0;
         self.scroll_ms = 0.0;
         self.preview = None;
+        self.mark_in = None;
+        self.mark_out = None;
         // a take's own zooms go onto the zoom track (saved with the next change)
         // the first canvas, unless the one shown is the project's
         if p.canvas(self.canvas).is_none() {
@@ -1525,6 +1589,28 @@ impl EditSession {
                     t.height = Some(h);
                 }
             }
+            Drag::Ripple { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. } => {
+                // from the timeline as it was when the drag began
+                let before = self.drag_before.as_ref().and_then(|v| v.canvases.iter().find(|c| c.id == v.canvas)).map(|c| c.sequence.clone());
+                let Some(before) = before else { return };
+                let alone = self.drag_alone;
+                let snapped = |this: &Self, except: Id| this.snap(t as i64, Some(except));
+                let lens: Vec<(Id, u64)> = self.project.as_ref().map(|p| p.media.iter().map(|m| (m.id, m.duration_ms)).collect()).unwrap_or_default();
+                let target = match drag {
+                    Drag::Ripple { clip, .. } | Drag::Roll { left: clip } => Some(snapped(self, clip)),
+                    _ => None,
+                };
+                if let Some(seq) = self.sequence_mut() {
+                    match drag {
+                        Drag::Ripple { clip, start } => trim::ripple(seq, &before, clip, start, target.unwrap_or(t), alone),
+                        Drag::Roll { left } => trim::roll(seq, &before, left, target.unwrap_or(t), alone),
+                        Drag::Slip { clip, grab_ms } => trim::slip(seq, &before, clip, grab_ms - t as i64, |m| lens.iter().find(|(id, _)| *id == m).map(|(_, l)| *l), alone),
+                        Drag::Slide { clip, grab_ms } => trim::slide(seq, &before, clip, t as i64 - grab_ms, alone),
+                        _ => {}
+                    }
+                }
+                self.after_drag_change();
+            }
             Drag::TrimStart(clip) | Drag::TrimEnd(clip) => {
                 let start = matches!(drag, Drag::TrimStart(_));
                 let t = self.snap(t as i64, Some(clip));
@@ -1837,7 +1923,10 @@ impl EditSession {
                 }
             }
         } else {
-            for (n, item) in self.library.iter().enumerate() {
+            // the kind picked and the words typed (in the title)
+            let query = self.media_search.as_ref().map(|i| i.read(cx).value().trim().to_lowercase()).unwrap_or_default();
+            let kind = self.media_kind;
+            for (n, item) in self.library.iter().enumerate().filter(|(_, i)| kind.item(i.kind, i.files.first().map(|f| f.path.as_path())) && (query.is_empty() || i.title.to_lowercase().contains(&query))) {
                 let detail = format!("{} · {}", item.kind.label(), item.duration_ms.map_or("—".into(), short));
                 let thumb = item.thumbnail.clone().filter(|t| t.exists());
                 let studio_take = (item.kind == Kind::StudioTake).then(|| item.clone());
@@ -1877,7 +1966,11 @@ impl EditSession {
                 );
             }
         }
-        let imported: Vec<Media> = self.view().map(|s| s.media.iter().filter(|m| m.item.is_none()).cloned().collect()).unwrap_or_default();
+        let query = self.media_search.as_ref().map(|i| i.read(cx).value().trim().to_lowercase()).unwrap_or_default();
+        let imported: Vec<Media> = self
+            .view()
+            .map(|s| s.media.iter().filter(|m| m.item.is_none() && self.media_kind.medium(m.kind) && (query.is_empty() || m.name.to_lowercase().contains(&query))).cloned().collect())
+            .unwrap_or_default();
         let mut own = div().flex().flex_wrap().gap_2();
         for (n, m) in imported.iter().enumerate() {
             let icon = match m.kind {
@@ -1909,6 +2002,7 @@ impl EditSession {
                     .child(hint("Its parts: drag one onto a track, or add it with +. Each keeps its place in the take's scene."))
                     .child(div().pt_2().child(grid)),
                 None => div()
+                    .child(self.media_filters(cx))
                     .child(heading("THIS WORKSPACE"))
                     .child(if self.library.is_empty() { line("Recordings, takes and clips appear here.") } else { grid })
                     .when(!imported.is_empty(), |d| d.child(heading("IMPORTED")).child(own)),
@@ -2041,7 +2135,7 @@ impl EditSession {
                             .font_family(crate::ui::MONO)
                             .child(div().flex().gap_1().child(div().text_color(tok::accent_primary()).child(clock(self.playhead))).child(div().text_color(tok::text_tertiary()).child(format!("/ {}", clock(duration))))),
                     )
-                    .child(ui::icon_button("ed-play", if self.playing.is_some() { "pause" } else { "play" }, tok::text()).on_click(cx.listener(|this, _, _, cx| this.play(cx))))
+                    .child(self.transport(cx))
                     .child(div().flex_1().flex().justify_end().text_size(px(11.)).text_color(tok::text_tertiary()).child(format!("{}×{} · {} fps", size.0, size.1, fps_label(self.seq().map_or(30.0, |s| s.fps))))),
             )
     }
@@ -2445,6 +2539,8 @@ impl EditSession {
                             tools::Tool::Split => d.cursor(CursorStyle::ResizeColumn),
                             tools::Tool::Leftward => d.cursor(CursorStyle::ResizeLeft),
                             tools::Tool::Rightward => d.cursor(CursorStyle::ResizeRight),
+                            tools::Tool::Ripple | tools::Tool::Roll => d.cursor(CursorStyle::ResizeLeftRight),
+                            tools::Tool::Slip | tools::Tool::Slide => d.cursor(CursorStyle::ResizeLeftRight),
                             tools::Tool::Select => d,
                         })
                         .children(wave)
@@ -2520,7 +2616,23 @@ impl EditSession {
                                 });
                                 let local = x - left;
                                 let near_line = is_audio && (top - (1.0 - vol.min(2.0) / 2.0) * inner).abs() < 5.0;
-                                let d = if local < EDGE {
+                                let tool = this.tool;
+                                let edge = local < EDGE || width - local < EDGE;
+                                // the cut before it: the clip that ends where it starts
+                                let before_it = this.seq().and_then(|s| s.tracks.get(ti)).and_then(|tr| tr.clips.iter().find(|x| x.id != cid && x.end_ms().abs_diff(start) <= 2)).map(|x| x.id);
+                                let d = if tool == tools::Tool::Ripple && edge {
+                                    Drag::Ripple { clip: cid, start: local < EDGE }
+                                } else if tool == tools::Tool::Roll && edge {
+                                    match (local < EDGE, before_it) {
+                                        (true, Some(prev)) => Drag::Roll { left: prev },
+                                        (true, None) => Drag::TrimStart(cid),
+                                        (false, _) => Drag::Roll { left: cid },
+                                    }
+                                } else if tool == tools::Tool::Slip && !edge {
+                                    Drag::Slip { clip: cid, grab_ms: t as i64 }
+                                } else if tool == tools::Tool::Slide && !edge {
+                                    Drag::Slide { clip: cid, grab_ms: t as i64 }
+                                } else if local < EDGE {
                                     Drag::TrimStart(cid)
                                 } else if width - local < EDGE {
                                     Drag::TrimEnd(cid)
@@ -2588,7 +2700,7 @@ impl EditSession {
         let marks: Vec<f32> = seq.markers.iter().map(|m| HEADER_W + self.x_of(*m)).filter(|x| *x >= HEADER_W).collect();
         let hover = self.hover.filter(|_| self.axis).map(|t| HEADER_W + self.x_of(t));
         let dragging_cursor = match self.drag {
-            Some(Drag::TrimStart(_) | Drag::TrimEnd(_) | Drag::FadeIn(_) | Drag::FadeOut(_)) => Some(CursorStyle::ResizeLeftRight),
+            Some(Drag::TrimStart(_) | Drag::TrimEnd(_) | Drag::FadeIn(_) | Drag::FadeOut(_) | Drag::Ripple { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorStyle::ResizeLeftRight),
             Some(Drag::Volume { .. }) => Some(CursorStyle::ResizeUpDown),
             Some(Drag::TrackHeight { .. }) => Some(CursorStyle::ResizeRow),
             Some(Drag::Move { .. } | Drag::Zoom { part: zooms::ZoomPart::Body { .. }, .. }) => Some(CursorStyle::ClosedHand),
@@ -2610,6 +2722,8 @@ impl EditSession {
             // the zoom track, under the ruler (when there's a screen studio_take)
             .children(zoom_lane)
             .child(rows)
+            // in and out: the range between them shaded on the ruler, a bracket at each
+            .children(self.marks_overlay())
             .children(marks.into_iter().map(|x| {
                 div().absolute().top(px(2.)).left(px(x - 5.0)).child(ui::icon("flag").size(px(11.)).text_color(rgb(0xFBBF24)))
             }))

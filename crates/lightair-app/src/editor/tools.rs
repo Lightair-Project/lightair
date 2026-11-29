@@ -20,6 +20,12 @@ pub(super) enum Tool {
     /// Picks everything to the left (or right) of where it's clicked, on every track.
     Leftward,
     Rightward,
+    /// The trim tools (editor/trim): an edge trimmed and what follows moved; a cut between two
+    /// clips moved; a clip's contents moved in it; a clip moved between its neighbours.
+    Ripple,
+    Roll,
+    Slip,
+    Slide,
 }
 
 impl Tool {
@@ -29,6 +35,10 @@ impl Tool {
             Tool::Split => "scissors-line-dashed",
             Tool::Leftward => "chevrons-left",
             Tool::Rightward => "chevrons-right",
+            Tool::Ripple => "unfold-horizontal",
+            Tool::Roll => "columns-2",
+            Tool::Slip => "arrow-left-right",
+            Tool::Slide => "move-horizontal",
         }
     }
 }
@@ -65,7 +75,8 @@ impl EditSession {
     /// A click on the timeline at `t` with the split or pick-a-side tool: true if it was used.
     pub(super) fn tool_click(&mut self, clip: Option<Id>, t: u64, cx: &mut Context<Self>) -> bool {
         match self.tool {
-            Tool::Select => false,
+            // (the trim tools drag)
+            Tool::Select | Tool::Ripple | Tool::Roll | Tool::Slip | Tool::Slide => false,
             Tool::Split => {
                 let Some(c) = clip else { return true };
                 let t = self.snap(t as i64, None);
@@ -466,6 +477,11 @@ impl EditSession {
                 .item(item("Split", Cmd::SplitTool, Tool::Split))
                 .item(item("Select leftward", Cmd::LeftwardTool, Tool::Leftward))
                 .item(item("Select rightward", Cmd::RightwardTool, Tool::Rightward))
+                .separator()
+                .item(item("Ripple", Cmd::RippleTool, Tool::Ripple))
+                .item(item("Roll (⌥: one side, a J or L cut)", Cmd::RollTool, Tool::Roll))
+                .item(item("Slip", Cmd::SlipTool, Tool::Slip))
+                .item(item("Slide", Cmd::SlideTool, Tool::Slide))
         });
         let sep = || div().w(px(1.)).h(px(16.)).mx_1().bg(tok::border());
         let button = |id: &'static str, icon: &'static str, label: &'static str| ui::icon_button(id, icon, tok::text_secondary()).tooltip(tip(label));

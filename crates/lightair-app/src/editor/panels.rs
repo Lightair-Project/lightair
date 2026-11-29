@@ -116,7 +116,7 @@ impl Render for EditorPane {
         let (pane, own_window) = (self.pane, self.own_window);
         self.session.update(cx, |s, cx| match pane {
             Pane::Canvas if s.canvas_away && !own_window => s.canvas_away_pane(cx),
-            Pane::Media => s.media_pane(cx),
+            Pane::Media => s.media_pane(window, cx),
             Pane::Looks => s.looks_pane(cx),
             Pane::Canvas => s.canvas_pane(cx),
             Pane::Inspector => s.inspector_pane(window, cx),
