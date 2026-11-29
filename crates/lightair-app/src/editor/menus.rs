@@ -16,8 +16,9 @@ fn cmd(k: &str) -> String {
 }
 
 /// An item: its label, the key that does the same (if one does), what it does.
-fn entry(ed: &Ed, label: &'static str, icon: &'static str, keys: impl Into<String>, disabled: bool, f: impl Fn(&mut EditSession, &mut Window, &mut Context<EditSession>) + 'static) -> PopupMenuItem {
+fn entry(ed: &Ed, label: impl Into<SharedString>, icon: &'static str, keys: impl Into<String>, disabled: bool, f: impl Fn(&mut EditSession, &mut Window, &mut Context<EditSession>) + 'static) -> PopupMenuItem {
     let keys: SharedString = keys.into().into();
+    let label: SharedString = label.into();
     let ed = ed.clone();
     PopupMenuItem::element(move |_, _| {
         div()
@@ -26,7 +27,7 @@ fn entry(ed: &Ed, label: &'static str, icon: &'static str, keys: impl Into<Strin
             .items_center()
             .justify_between()
             .gap_6()
-            .child(label)
+            .child(label.clone())
             .when(!keys.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(keys.clone())))
     })
     .icon(ui::icon(icon))
@@ -234,6 +235,22 @@ pub(super) fn media_menu(menu: PopupMenu, ed: &Ed, source: MediaSource, cx: &mut
         }));
     }
     if let MediaSource::Media(id) = source {
+        // its bin: one the project has, a new one, or none; and its tags
+        let (bins, current): (Vec<String>, Option<String>) = e.read(cx).project.as_ref().map_or((Vec::new(), None), |p| {
+            let mut b: Vec<String> = p.media.iter().filter_map(|m| m.bin.clone()).collect();
+            b.sort();
+            b.dedup();
+            (b, p.media(id).and_then(|m| m.bin.clone()))
+        });
+        menu = menu.separator();
+        for b in bins.into_iter().filter(|b| Some(b) != current.as_ref()) {
+            menu = menu.item(entry(ed, format!("Move to “{b}”"), "folder-input", "", false, move |e, _, cx| e.set_bin(id, Some(b.clone()), cx)));
+        }
+        menu = menu.item(entry(ed, "New Bin…", "folder-plus", "", false, move |e, w, cx| e.start_media_naming(id, false, w, cx)));
+        if current.is_some() {
+            menu = menu.item(entry(ed, "Out of Its Bin", "folder-output", "", false, move |e, _, cx| e.set_bin(id, None, cx)));
+        }
+        menu = menu.item(entry(ed, "Tags…", "tag", "", false, move |e, w, cx| e.start_media_naming(id, true, w, cx)));
         let used = used_anywhere(id);
         menu = menu.item(entry(ed, "Remove from project", "trash", "", used, move |e, _, cx| e.change(|s| s.media.retain(|m| m.id != id), cx)));
     }

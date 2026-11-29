@@ -64,6 +64,8 @@ impl EditSession {
                     transcript: None,
                     tracks: Vec::new(),
                     zooms: None,
+                    bin: None,
+                    tags: Vec::new(),
                 };
                 // a video's own sound keeps it on a picture track
                 if kind == MediaKind::Video {

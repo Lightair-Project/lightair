@@ -320,7 +320,7 @@ impl EditSession {
         let settings = seq.export.unwrap_or_default().fixed();
         self.stop(cx);
         // in and out marked: that's what goes, unless chosen otherwise
-        let marked = self.mark_in.is_some() || self.mark_out.is_some();
+        let marked = self.mark_in().is_some() || self.mark_out().is_some();
         self.export_panel = Some(ExportPanel {
             settings,
             folder: crate::prefs::load_from(&crate::prefs::path()).editor.export_folder.unwrap_or_else(|| self.studio.read(cx).recording_folder()),
@@ -359,15 +359,10 @@ impl EditSession {
         match self.export_panel.as_ref().map_or(Range::All, |p| p.range) {
             Range::All => (0, end),
             Range::FromPlayhead => (self.playhead.min(end), end),
-            Range::Marks => match (self.mark_in, self.mark_out) {
-                (a, b) if a.is_some() || b.is_some() => {
-                    let (a, b) = (a.unwrap_or(0).min(end), b.unwrap_or(end).min(end));
-                    if b > a { (a, b) } else { (0, end) }
-                }
-                _ => (0, end),
-            },
-            Range::Markers => match (seq.markers.first(), seq.markers.last()) {
-                (Some(&a), Some(&b)) if b > a => (a, b.min(end)),
+            // (the canvas's own: in and out, or the whole of it)
+            Range::Marks => seq.export_range(),
+            Range::Markers => match (seq.markers.first().map(|m| m.at_ms), seq.markers.last().map(|m| m.end_ms())) {
+                (Some(a), Some(b)) if b > a => (a, b.min(end)),
                 _ => (0, end),
             },
         }
@@ -407,7 +402,7 @@ impl EditSession {
                         let k = w as f64 / shown.0.max(1) as f64;
                         ((c.sequence.size.0 as f64 * k).round() as u32, (c.sequence.size.1 as f64 * k).round() as u32)
                     });
-                    (format!("{typed} · {}", c.name), (p.media.clone(), c.sequence.clone()), st, (0, c.sequence.duration_ms()))
+                    (format!("{typed} · {}", c.name), (p.media.clone(), c.sequence.clone()), st, c.sequence.export_range())
                 })
                 .collect()
         } else {
@@ -795,7 +790,7 @@ impl EditSession {
             if seq.markers.len() >= 2 {
                 ranges.push(("Between the markers".into(), Range::Markers));
             }
-            if self.mark_in.is_some() || self.mark_out.is_some() {
+            if self.mark_in().is_some() || self.mark_out().is_some() {
                 ranges.push(("Between in and out".into(), Range::Marks));
             }
             let (a, b) = self.export_range();

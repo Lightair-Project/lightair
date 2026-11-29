@@ -154,6 +154,32 @@ impl EditSession {
             }
             "editor.media.list" => self.api_media(),
             "editor.media.add" => self.api_media_add(p, cx),
+            "editor.media.set" => {
+                let id = self.media_named(need(p, "media")?)?;
+                let bin = p.get("bin").map(|b| b.as_str().map(str::to_string).filter(|b| !b.trim().is_empty()));
+                let tags: Option<Vec<String>> = p
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
+                let name = text(p, "name").map(str::to_string);
+                self.change_project(
+                    |pr| {
+                        if let Some(m) = pr.media.iter_mut().find(|m| m.id == id) {
+                            if let Some(b) = bin {
+                                m.bin = b;
+                            }
+                            if let Some(t) = tags {
+                                m.tags = t;
+                            }
+                            if let Some(n) = name {
+                                m.name = n;
+                            }
+                        }
+                    },
+                    cx,
+                );
+                Ok(json!({}))
+            }
             "editor.clip.add" => {
                 self.with_canvas(p, cx)?;
                 let media = self.media_named(need(p, "media")?)?;
@@ -337,12 +363,18 @@ impl EditSession {
                 self.change(
                     |s| {
                         if add {
-                            if !s.markers.contains(&at) {
-                                s.markers.push(at);
-                                s.markers.sort_unstable();
+                            if !s.markers.iter().any(|m| m.at_ms == at) {
+                                let mut m = lightair_render::sequence::Marker::at(at);
+                                m.name = text(p, "name").unwrap_or_default().to_string();
+                                m.len_ms = ms(p, "len_ms").unwrap_or(0);
+                                m.colour = p
+                                    .get("colour")
+                                    .and_then(Value::as_str)
+                                    .and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok());
+                                s.add_marker(m);
                             }
                         } else {
-                            s.markers.retain(|m| m.abs_diff(at) > 40);
+                            s.markers.retain(|m| m.at_ms.abs_diff(at) > 40);
                         }
                     },
                     cx,
@@ -536,6 +568,8 @@ impl EditSession {
             "duration_ms": m.duration_ms,
             "path": m.path,
             "used": p.media_used(m.id),
+            "bin": m.bin,
+            "tags": m.tags,
         })).collect::<Vec<_>>()}))
     }
 

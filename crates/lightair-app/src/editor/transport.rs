@@ -10,22 +10,35 @@ use super::{EditSession, HEADER_W, RULER_H};
 use crate::ui::{self, tok};
 
 impl EditSession {
-    /// The in (or out) mark at the playhead; again where it is, it goes.
+    /// The in mark (kept with the canvas: `Sequence.range`, its start; none when at 0).
+    pub(super) fn mark_in(&self) -> Option<u64> {
+        self.seq()?.range.map(|r| r.0).filter(|a| *a > 0)
+    }
+
+    /// The out mark (`Sequence.range`, its end; none when open-ended).
+    pub(super) fn mark_out(&self) -> Option<u64> {
+        self.seq()?.range.map(|r| r.1).filter(|b| *b != u64::MAX)
+    }
+
+    /// The in (or out) mark at the playhead; again where it is, it goes. Kept with the canvas
+    /// (an undo step).
     pub(super) fn set_mark(&mut self, inward: bool, cx: &mut Context<Self>) {
         let t = self.playhead;
-        let mark = if inward { &mut self.mark_in } else { &mut self.mark_out };
+        let (mut a, mut b) = (self.mark_in(), self.mark_out());
+        let mark = if inward { &mut a } else { &mut b };
         *mark = if *mark == Some(t) { None } else { Some(t) };
         // an out before the in (or the other way): the other goes
-        if let (Some(a), Some(b)) = (self.mark_in, self.mark_out)
-            && b <= a
+        if let (Some(x), Some(y)) = (a, b)
+            && y <= x
         {
             if inward {
-                self.mark_out = None;
+                b = None;
             } else {
-                self.mark_in = None;
+                a = None;
             }
         }
-        cx.notify();
+        let range = (a.is_some() || b.is_some()).then(|| (a.unwrap_or(0), b.unwrap_or(u64::MAX)));
+        self.change(|s| s.range = range, cx);
     }
 
     /// The transport under the player.
@@ -58,7 +71,7 @@ impl EditSession {
             .flex()
             .items_center()
             .gap_0p5()
-            .child(mark("ed-mark-in", "[", self.mark_in.is_some(), Cmd::MarkIn, cx))
+            .child(mark("ed-mark-in", "[", self.mark_in().is_some(), Cmd::MarkIn, cx))
             .child(button("ed-to-start", "skip-back", Cmd::Start, cx))
             .child(button("ed-frame-back", "chevron-left", Cmd::FrameBack, cx))
             .child(
@@ -78,7 +91,7 @@ impl EditSession {
             )
             .child(button("ed-frame-forward", "chevron-right", Cmd::FrameForward, cx))
             .child(button("ed-to-end", "skip-forward", Cmd::End, cx))
-            .child(mark("ed-mark-out", "]", self.mark_out.is_some(), Cmd::MarkOut, cx))
+            .child(mark("ed-mark-out", "]", self.mark_out().is_some(), Cmd::MarkOut, cx))
             .child(div().w(px(1.)).h(px(18.)).mx_1().bg(tok::border()))
             .child(
                 ui::icon_button("ed-loop", "repeat", if self.looping { tok::text() } else { tok::text_tertiary() })
@@ -94,12 +107,12 @@ impl EditSession {
     /// In and out on the timeline: the range between them shaded under the ruler, a bracket at
     /// each.
     pub(super) fn marks_overlay(&self) -> Option<AnyElement> {
-        if self.mark_in.is_none() && self.mark_out.is_none() {
+        if self.mark_in().is_none() && self.mark_out().is_none() {
             return None;
         }
         let end = self.seq().map_or(0, |s| s.duration_ms());
-        let a = HEADER_W + self.x_of(self.mark_in.unwrap_or(0));
-        let b = HEADER_W + self.x_of(self.mark_out.unwrap_or(end));
+        let a = HEADER_W + self.x_of(self.mark_in().unwrap_or(0));
+        let b = HEADER_W + self.x_of(self.mark_out().unwrap_or(end));
         let (a, b) = (a.max(HEADER_W), b.max(HEADER_W));
         let bracket = |x: f32, left: bool| {
             div()
@@ -129,8 +142,8 @@ impl EditSession {
                         .h(px(RULER_H))
                         .bg(rgba(0x60A5FA30)),
                 )
-                .when(self.mark_in.is_some(), |d| d.child(bracket(a, true)))
-                .when(self.mark_out.is_some(), |d| d.child(bracket(b, false)))
+                .when(self.mark_in().is_some(), |d| d.child(bracket(a, true)))
+                .when(self.mark_out().is_some(), |d| d.child(bracket(b, false)))
                 .into_any_element(),
         )
     }

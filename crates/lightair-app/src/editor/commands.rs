@@ -379,11 +379,7 @@ impl EditSession {
             Cmd::Marker => self.toggle_marker(cx),
             Cmd::MarkIn => self.set_mark(true, cx),
             Cmd::MarkOut => self.set_mark(false, cx),
-            Cmd::ClearMarks => {
-                self.mark_in = None;
-                self.mark_out = None;
-                cx.notify();
-            }
+            Cmd::ClearMarks => self.change(|s| s.range = None, cx),
             Cmd::Snapping => {
                 self.snapping = !self.snapping;
                 cx.notify();

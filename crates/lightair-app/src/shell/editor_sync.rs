@@ -928,6 +928,8 @@ mod round_trip {
             transcript: None,
             tracks: vec![],
             zooms: None,
+            bin: None,
+            tags: vec![],
         }
     }
 

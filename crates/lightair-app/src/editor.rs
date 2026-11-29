@@ -419,14 +419,14 @@ pub struct EditSession {
     /// A mixer fader being dragged; the track effect whose settings show in its strip.
     fader_drag: Option<mixer::FaderDrag>,
     open_fx: Option<Id>,
-    /// In and out marks on the canvas shown (kept while the project is open), and whether
-    /// playing goes round between them (or the whole canvas).
-    mark_in: Option<u64>,
-    mark_out: Option<u64>,
+    /// Playing goes round, between the in and out marks (or the whole canvas).
     looping: bool,
     /// The media panel's search (made when it first shows) and the kind it shows.
     media_search: Option<Entity<InputState>>,
     media_kind: MediaFilter,
+    /// A marker's name being typed (its time); a new bin or a medium's tags being typed.
+    marker_naming: Option<(u64, Entity<InputState>)>,
+    media_naming: Option<(Id, bool, Entity<InputState>)>,
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
     _subscriptions: Vec<Subscription>,
@@ -707,11 +707,11 @@ impl EditSession {
             measuring: false,
             fader_drag: None,
             open_fx: None,
-            mark_in: None,
-            mark_out: None,
             looping: false,
             media_search: None,
             media_kind: MediaFilter::All,
+            marker_naming: None,
+            media_naming: None,
             tx,
             rx,
             _subscriptions: Vec::new(),
@@ -850,7 +850,7 @@ impl EditSession {
                                 this.speaker = None;
                                 // round again: from the in mark (or the start)
                                 if this.looping {
-                                    this.playhead = this.mark_in.unwrap_or(0);
+                                    this.playhead = this.mark_in().unwrap_or(0);
                                     this.play_with(true, cx);
                                 }
                             }
@@ -891,8 +891,6 @@ impl EditSession {
         self.playhead = 0;
         self.scroll_ms = 0.0;
         self.preview = None;
-        self.mark_in = None;
-        self.mark_out = None;
         // a take's own zooms go onto the zoom track (saved with the next change)
         // the first canvas, unless the one shown is the project's
         if p.canvas(self.canvas).is_none() {
@@ -1967,19 +1965,40 @@ impl EditSession {
             }
         }
         let query = self.media_search.as_ref().map(|i| i.read(cx).value().trim().to_lowercase()).unwrap_or_default();
-        let imported: Vec<Media> = self
-            .view()
-            .map(|s| s.media.iter().filter(|m| m.item.is_none() && self.media_kind.medium(m.kind) && (query.is_empty() || m.name.to_lowercase().contains(&query))).cloned().collect())
-            .unwrap_or_default();
-        let mut own = div().flex().flex_wrap().gap_2();
-        for (n, m) in imported.iter().enumerate() {
-            let icon = match m.kind {
-                MediaKind::Video => "film",
-                MediaKind::Audio => "music",
-                MediaKind::Image => "image",
-            };
-            let thumb = (m.kind == MediaKind::Image).then(|| m.path.clone());
-            own = own.child(card(SharedString::from(format!("ed-imp-{n}")), m.name.clone(), short(m.duration_ms), icon, thumb, MediaSource::Media(m.id), cx));
+        // (the words typed match a name, a bin or a tag)
+        let matches = |m: &Media| {
+            query.is_empty()
+                || m.name.to_lowercase().contains(&query)
+                || m.bin.as_ref().is_some_and(|b| b.to_lowercase().contains(&query))
+                || m.tags.iter().any(|t| t.to_lowercase().contains(&query))
+        };
+        let imported: Vec<Media> = self.view().map(|s| s.media.iter().filter(|m| m.item.is_none() && self.media_kind.medium(m.kind) && matches(m)).cloned().collect()).unwrap_or_default();
+        // the project's own media, by bin (those in none first)
+        let mut bins: Vec<Option<String>> = imported.iter().map(|m| m.bin.clone()).collect();
+        bins.sort();
+        bins.dedup();
+        let mut own = div().flex().flex_col().gap_2();
+        for bin in bins {
+            let mut cards = div().flex().flex_wrap().gap_2();
+            for (n, m) in imported.iter().enumerate().filter(|(_, m)| m.bin == bin) {
+                let icon = match m.kind {
+                    MediaKind::Video => "film",
+                    MediaKind::Audio => "music",
+                    MediaKind::Image => "image",
+                };
+                let thumb = (m.kind == MediaKind::Image).then(|| m.path.clone());
+                // its tags under its length
+                let detail = if m.tags.is_empty() { short(m.duration_ms) } else { format!("{} · {}", short(m.duration_ms), m.tags.join(", ")) };
+                cards = cards.child(card(SharedString::from(format!("ed-imp-{n}")), m.name.clone(), detail, icon, thumb, MediaSource::Media(m.id), cx));
+            }
+            own = own.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when_some(bin, |d, b| d.child(div().flex().items_center().gap_1().pt_1().text_size(px(11.)).text_color(tok::text_secondary()).child(ui::icon("folder").size(px(12.))).child(b)))
+                    .child(cards),
+            );
         }
         let body = match self.opened_studio_take.clone() {
                 Some(studio_take) => div()
@@ -2003,6 +2022,9 @@ impl EditSession {
                     .child(div().pt_2().child(grid)),
                 None => div()
                     .child(self.media_filters(cx))
+                    .children(self.media_naming.as_ref().map(|(_, tags, input)| {
+                        div().flex().flex_col().gap_1().pt_2().child(label(if *tags { "TAGS" } else { "NEW BIN" })).child(TextInput::new(input).small())
+                    }))
                     .child(heading("THIS WORKSPACE"))
                     .child(if self.library.is_empty() { line("Recordings, takes and clips appear here.") } else { grid })
                     .when(!imported.is_empty(), |d| d.child(heading("IMPORTED")).child(own)),
@@ -2697,7 +2719,13 @@ impl EditSession {
         let zoom_lane = self.zoom_lane(cx);
         let head = HEADER_W + self.x_of(self.playhead);
         // markers on the ruler; the moment under the pointer (preview axis)
-        let marks: Vec<f32> = seq.markers.iter().map(|m| HEADER_W + self.x_of(*m)).filter(|x| *x >= HEADER_W).collect();
+        // (each in its colour, a stretch shaded to its end)
+        let marks: Vec<(f32, f32, u32)> = seq
+            .markers
+            .iter()
+            .map(|m| (HEADER_W + self.x_of(m.at_ms), m.len_ms as f32 / 1000.0 * self.pps(), m.colour.unwrap_or(0xFBBF24)))
+            .filter(|(x, ..)| *x >= HEADER_W)
+            .collect();
         let hover = self.hover.filter(|_| self.axis).map(|t| HEADER_W + self.x_of(t));
         let dragging_cursor = match self.drag {
             Some(Drag::TrimStart(_) | Drag::TrimEnd(_) | Drag::FadeIn(_) | Drag::FadeOut(_) | Drag::Ripple { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorStyle::ResizeLeftRight),
@@ -2724,8 +2752,15 @@ impl EditSession {
             .child(rows)
             // in and out: the range between them shaded on the ruler, a bracket at each
             .children(self.marks_overlay())
-            .children(marks.into_iter().map(|x| {
-                div().absolute().top(px(2.)).left(px(x - 5.0)).child(ui::icon("flag").size(px(11.)).text_color(rgb(0xFBBF24)))
+            .children(marks.into_iter().map(|(x, len, colour)| {
+                div()
+                    .absolute()
+                    .top(px(2.))
+                    .left(px(x - 5.0))
+                    .flex()
+                    .items_center()
+                    .child(ui::icon("flag").size(px(11.)).text_color(rgb(colour)))
+                    .when(len > 1.0, |d| d.child(div().h(px(4.)).w(px(len - 6.0)).rounded_full().bg(rgb(colour).opacity(0.6))))
             }))
             .when_some(hover.filter(|x| *x >= HEADER_W), |d, x| d.child(div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(rgba(0xFFFFFF60))))
             .when(head >= HEADER_W, |d| d.child(div().absolute().top_0().bottom_0().left(px(head)).w(px(2.)).bg(rgb(0xFFFFFF))))

@@ -308,16 +308,41 @@ impl EditSession {
         }
     }
 
-    /// The markers, in time: one picked moves the playhead there.
+    /// The markers, in time: each with its colour (a click changes it), its name (a double-click
+    /// types it), where it is (a click goes there), its length and ×.
     pub(super) fn markers_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let markers = self.seq().map(|s| s.markers.clone()).unwrap_or_default();
         if markers.is_empty() {
             return empty("No markers");
         }
+        const COLOURS: [u32; 6] = [0xFBBF24, 0xF87171, 0x34D399, 0x60A5FA, 0xA78BFA, 0xF472B6];
         let near = (6.0 / self.pps() * 1000.0) as u64;
         let mut list = div().flex().flex_col().py_1();
-        for (n, t) in markers.into_iter().enumerate() {
-            let here = self.playhead.abs_diff(t) <= near;
+        for (n, m) in markers.into_iter().enumerate() {
+            let at = m.at_ms;
+            let here = self.playhead >= at.saturating_sub(near) && self.playhead <= m.end_ms() + near;
+            let colour = m.colour.unwrap_or(COLOURS[0]);
+            let naming = self.marker_naming.as_ref().filter(|(t, _)| *t == at).map(|(_, i)| i.clone());
+            let name = if m.name.is_empty() { format!("Marker {}", n + 1) } else { m.name.clone() };
+            let len = crate::number_field::Field {
+                key: SharedString::from(format!("ed-marker-len-{n}")),
+                label: ui::icon("move-horizontal").size(px(11.)).into_any_element(),
+                value: m.len_ms as f32 / 1000.0,
+                text: if m.len_ms == 0 { "point".into() } else { format!("{:.1} s", m.len_ms as f32 / 1000.0) },
+                step: 0.05,
+                snap: 0.1,
+                reset: Some(0.0),
+                apply: Rc::new(move |this: &mut Self, v, cx| {
+                    this.change(
+                        |s| {
+                            if let Some(m) = s.markers.iter_mut().find(|m| m.at_ms == at) {
+                                m.len_ms = (v.max(0.0) * 1000.0) as u64
+                            }
+                        },
+                        cx,
+                    )
+                }),
+            };
             list = list.child(
                 div()
                     .id(("ed-marker", n))
@@ -325,15 +350,63 @@ impl EditSession {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .h(px(28.))
+                    .h(px(32.))
                     .px_3()
-                    .cursor_pointer()
                     .text_size(px(12.))
                     .when(here, |d| d.bg(tok::bg_selected()))
-                    .hover(|d| d.bg(tok::bg_selected()))
-                    .child(ui::icon("flag").size(px(12.)).text_color(tok::accent_primary()))
-                    .child(div().flex_1().child(format!("Marker {}", n + 1)))
-                    .child(div().font_family(crate::ui::MONO).text_color(tok::text_secondary()).child(short(t)))
+                    .child(
+                        div()
+                            .id(("ed-marker-colour", n))
+                            .size(px(14.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .bg(rgb(colour))
+                            .tooltip(ui::tip("Its colour"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let next = COLOURS
+                                    [(COLOURS.iter().position(|c| *c == colour).unwrap_or(0) + 1) % COLOURS.len()];
+                                this.change(
+                                    |s| {
+                                        if let Some(m) = s.markers.iter_mut().find(|m| m.at_ms == at) {
+                                            m.colour = Some(next)
+                                        }
+                                    },
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(match naming {
+                        Some(input) => div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(gpui_kit::component::input::Input::new(&input).xsmall())
+                            .into_any_element(),
+                        None => div()
+                            .id(("ed-marker-name", n))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .cursor_pointer()
+                            .text_color(if m.name.is_empty() { tok::text_secondary() } else { tok::text() })
+                            .child(name)
+                            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                                if ev.click_count() == 2 {
+                                    this.start_naming_marker(at, window, cx);
+                                } else {
+                                    this.seek(at, cx);
+                                }
+                            }))
+                            .into_any_element(),
+                    })
+                    .child(div().w(px(84.)).flex_none().child(crate::number_field::field(&self.number_fields, len, cx)))
+                    .child(
+                        div()
+                            .w(px(44.))
+                            .flex_none()
+                            .font_family(crate::ui::MONO)
+                            .text_color(tok::text_secondary())
+                            .child(short(at)),
+                    )
                     .child(
                         div()
                             .id(("ed-marker-x", n))
@@ -342,13 +415,49 @@ impl EditSession {
                             .child(ui::icon("x").size(px(12.)).text_color(tok::text_secondary()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.change(|s| s.markers.retain(|m| *m != t), cx);
+                                this.change(|s| s.markers.retain(|m| m.at_ms != at), cx);
                             })),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.seek(t, cx))),
+                    ),
             );
         }
         scroll("ed-markers", list)
+    }
+
+    /// A marker's name typed in its row.
+    fn start_naming_marker(&mut self, at: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .seq()
+            .and_then(|s| s.markers.iter().find(|m| m.at_ms == at))
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        let input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Name"));
+        input.update(cx, |s, cx| {
+            s.set_value(name, window, cx);
+            s.focus(window, cx);
+        });
+        let sub =
+            cx.subscribe_in(&input, window, move |this, input, ev: &gpui_kit::component::input::InputEvent, _, cx| {
+                if matches!(
+                    ev,
+                    gpui_kit::component::input::InputEvent::PressEnter { .. }
+                        | gpui_kit::component::input::InputEvent::Blur
+                ) {
+                    let typed = input.read(cx).value().trim().to_string();
+                    this.marker_naming = None;
+                    this.change(
+                        |s| {
+                            if let Some(m) = s.markers.iter_mut().find(|m| m.at_ms == at) {
+                                m.name = typed
+                            }
+                        },
+                        cx,
+                    );
+                    cx.notify();
+                }
+            });
+        self._subscriptions.push(sub);
+        self.marker_naming = Some((at, input));
+        cx.notify();
     }
 
     /// The mixer: a strip per track with sound, and the master (editor/mixer).
@@ -502,5 +611,67 @@ impl EditSession {
                     .prefix(ui::icon("search").size(px(13.)).text_color(tok::text_tertiary()))
             }))
             .child(chips)
+    }
+}
+
+impl EditSession {
+    /// A medium into a bin (`None`: out of its bin).
+    pub(super) fn set_bin(&mut self, id: lightair_model::Id, bin: Option<String>, cx: &mut Context<Self>) {
+        self.change_project(
+            |p| {
+                if let Some(m) = p.media.iter_mut().find(|m| m.id == id) {
+                    m.bin = bin.filter(|b| !b.trim().is_empty());
+                }
+            },
+            cx,
+        );
+    }
+
+    /// A new bin's name (or a medium's tags, comma-separated) typed at the top of the media panel.
+    pub(super) fn start_media_naming(
+        &mut self,
+        id: lightair_model::Id,
+        tags: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::input::{InputEvent, InputState};
+        let current = if tags { self.medium(id).map(|m| m.tags.join(", ")).unwrap_or_default() } else { String::new() };
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if tags { "Tags, separated by commas" } else { "New bin's name" })
+        });
+        input.update(cx, |s, cx| {
+            s.set_value(current, window, cx);
+            s.focus(window, cx);
+        });
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| match ev {
+            InputEvent::PressEnter { .. } => {
+                let typed = input.read(cx).value().trim().to_string();
+                this.media_naming = None;
+                if tags {
+                    let list: Vec<String> =
+                        typed.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+                    this.change_project(
+                        |p| {
+                            if let Some(m) = p.media.iter_mut().find(|m| m.id == id) {
+                                m.tags = list
+                            }
+                        },
+                        cx,
+                    );
+                } else if !typed.is_empty() {
+                    this.set_bin(id, Some(typed), cx);
+                }
+                cx.notify();
+            }
+            InputEvent::Blur => {
+                this.media_naming = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+        self._subscriptions.push(sub);
+        self.media_naming = Some((id, tags, input));
+        cx.notify();
     }
 }

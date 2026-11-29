@@ -396,7 +396,7 @@ impl EditSession {
     pub(super) fn jump_cut(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(seq) = self.seq() else { return };
         let mut cuts = seq.snap_points(None);
-        cuts.extend(seq.markers.iter().copied());
+        cuts.extend(seq.markers.iter().map(|m| m.at_ms));
         cuts.sort();
         cuts.dedup();
         let t = self.playhead;
