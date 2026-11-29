@@ -255,7 +255,7 @@ impl StudioWindow {
         // the workspace's Editor projects, by name
         if let Some(ws) = self.studio.read(cx).workspace_dir() {
             extra.extend(lightair_render::sequence::Project::list(&ws).into_iter().map(|p| Entry {
-                label: format!("Editor: open {}", p.name),
+                label: if p.newer { format!("Editor: open {} (read-only)", p.name) } else { format!("Editor: open {}", p.name) },
                 hint: "",
                 icon: "film",
                 action: PaletteAction::EditorProject(p.id),

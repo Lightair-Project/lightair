@@ -195,7 +195,14 @@ impl EditSession {
     pub(super) fn canvas_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.sync_zoom_view();
         self.fit_preview();
-        div().size_full().flex().flex_col().child(self.canvas_tabs(cx)).child(self.player(cx)).into_any_element()
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(self.newer_banner(cx))
+            .child(self.canvas_tabs(cx))
+            .child(self.player(cx))
+            .into_any_element()
     }
 
     /// The dock's canvas while the canvas is in a window of its own.
@@ -227,6 +234,7 @@ impl EditSession {
         }
         self.want_peaks();
         self.want_strips();
+        self.duck_for_canvas();
         div()
             .flex()
             .flex_col()

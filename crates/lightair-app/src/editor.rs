@@ -38,11 +38,13 @@ pub(crate) mod kit;
 mod ghost;
 mod grade;
 mod multicam;
+mod newer;
 mod track_fx;
 mod tracking;
 mod grids;
 mod looks;
 mod docked;
+mod ducking;
 mod menus;
 mod mixer;
 mod panels;
@@ -103,6 +105,8 @@ enum Done {
     /// Motion tracked: how far it's got, and the points.
     Tracking(f32),
     Tracked(Result<Vec<lightair_render::tracking::TrackPoint>, String>),
+    /// The ducking curve, worked out for a revision.
+    Ducked(u64, Option<lightair_render::duck::DuckCurve>),
 }
 
 /// Where media being added go.
@@ -450,6 +454,8 @@ pub struct EditSession {
     tracking: Option<tracking::Tracking>,
     /// How far the inspector's sections are scrolled.
     inspector_scroll: ScrollHandle,
+    /// The canvas's ducking curve (worked out on a thread after a change).
+    duck: ducking::DuckState,
     /// A marker's name being typed (its time); a new bin or a medium's tags being typed.
     marker_naming: Option<(u64, Entity<InputState>)>,
     media_naming: Option<(Id, bool, Entity<InputState>)>,
@@ -760,6 +766,7 @@ impl EditSession {
             grade_ui: grade::GradeUi::default(),
             tracking: None,
             inspector_scroll: ScrollHandle::new(),
+            duck: ducking::DuckState::default(),
             media_naming: None,
             tx,
             rx,
@@ -888,6 +895,7 @@ impl EditSession {
                                 cx.notify();
                             }
                             Done::Tracked(r) => this.take_tracked(r, cx),
+                            Done::Ducked(rev, c) => this.take_duck_curve(rev, c, cx),
                             Done::Reversed(c, r) => this.take_reversed(c, r, cx),
                             Done::StudioTakeParts(id, parts) => {
                                 this.studio_take_parts.insert(id, Some(parts));
@@ -985,6 +993,7 @@ impl EditSession {
             let _ = tx.send(Done::Frame(0, image, placed));
         });
         self.make_proxies(cx);
+        self.want_duck_curve();
         cx.notify();
     }
 
@@ -1019,6 +1028,7 @@ impl EditSession {
                 let name = input.read(cx).value().trim().to_string();
                 this.naming = None;
                 match rename {
+                    Some(_) if this.read_only() => this.refuse_read_only(cx),
                     Some(_) => {
                         if let (Some(ws), Some(p)) = (this.workspace.clone(), this.project.as_mut())
                             && !name.is_empty()
@@ -1127,6 +1137,11 @@ impl EditSession {
 
     /// A change to the project as a whole (its media, its canvases): saved, undoable.
     fn change_project(&mut self, f: impl FnOnce(&mut Project), cx: &mut Context<Self>) {
+        // (a newer Lightair's project: read-only)
+        if self.read_only() {
+            self.refuse_read_only(cx);
+            return;
+        }
         let Some(before) = self.version() else { return };
         let Some(p) = &mut self.project else { return };
         f(p);
@@ -1144,6 +1159,10 @@ impl EditSession {
 
     /// A change to the canvas shown: saved, undoable, drawn again.
     fn change(&mut self, f: impl FnOnce(&mut SeqMut), cx: &mut Context<Self>) {
+        if self.read_only() {
+            self.refuse_read_only(cx);
+            return;
+        }
         let Some(before) = self.version() else { return };
         let Some(mut s) = self.seq_mut() else { return };
         f(&mut s);
@@ -1178,6 +1197,7 @@ impl EditSession {
         self.request(self.playhead);
         self.clean_voices(cx);
         self.make_proxies(cx);
+        self.want_duck_curve();
         cx.notify();
     }
 
@@ -1862,7 +1882,9 @@ impl EditSession {
             .flex()
             .items_center()
             .gap_3()
-            .when(self.project.is_some(), |d| d.child(div().text_size(px(12.)).text_color(tok::text_tertiary()).child("Saved")))
+            .when(self.project.is_some(), |d| {
+                d.child(div().text_size(px(12.)).text_color(if self.read_only() { tok::warn() } else { tok::text_tertiary() }).child(if self.read_only() { "Read-only" } else { "Saved" }))
+            })
             .child(export)
             .into_any_element()
     }
@@ -1874,7 +1896,9 @@ impl EditSession {
         let picker = Button::new("ed-project").label(name).small().ghost().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
             for p in ws.as_ref().map(|w| Project::list(w)).unwrap_or_default() {
                 let (me, id) = (me.clone(), p.id);
-                menu = menu.item(PopupMenuItem::new(p.name).checked(current == Some(p.id)).on_click(move |_, _, cx| {
+                // (a newer Lightair's: opens read-only)
+                let label = if p.newer { format!("{} · read-only", p.name) } else { p.name };
+                menu = menu.item(PopupMenuItem::new(label).checked(current == Some(p.id)).on_click(move |_, _, cx| {
                     if let Some(me) = me.upgrade() {
                         me.update(cx, |this, cx| this.open_project(id, cx));
                     }
@@ -2595,6 +2619,8 @@ impl EditSession {
                 let diamonds: Vec<f32> = c.key_times().into_iter().map(|k| k as f32 / 1000.0 * pps_).collect();
                 let volume_marks: Vec<f32> = c.volume_keys.iter().map(|k| k.at_ms as f32 / 1000.0 * pps_).collect();
                 let wave = if track.kind == TrackKind::Audio { self.wave(c, m, left, width, h) } else { None };
+                // a ducked clip: how far down it goes, over time
+                let duck_line = self.duck_line(c, left, width, h - 10.0);
                 let strip = if track.kind == TrackKind::Video && c.content.is_none() { self.filmstrip(c, m, left, width, h - 6.0) } else { None };
                 let has_strip = strip.is_some();
                 // a transition straddles the cut before the clip
@@ -2705,6 +2731,7 @@ impl EditSession {
                             tools::Tool::Select => d,
                         })
                         .children(wave)
+                        .children(duck_line)
                         .children(strip)
                         .child(
                             div()

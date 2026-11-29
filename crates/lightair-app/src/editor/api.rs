@@ -78,7 +78,36 @@ impl EditSession {
     }
 
     fn answer(&mut self, method: &str, p: &Value, cx: &mut Context<Self>) -> Answer {
+        // a newer Lightair's project is read-only: what changes it is refused
+        const READING: [&str; 16] = [
+            "editor.projects.list",
+            "editor.projects.new",
+            "editor.projects.open",
+            "editor.projects.delete",
+            "editor.projects.save_copy",
+            "editor.canvases.list",
+            "editor.canvases.select",
+            "editor.timeline.get",
+            "editor.media.list",
+            "editor.markers.list",
+            "editor.multicams.list",
+            "editor.tracking.status",
+            "editor.export.start",
+            "editor.export.status",
+            "editor.export.cancel",
+            "editor.seek",
+        ];
+        if self.read_only() && !READING.contains(&method) && method != "editor.commands" {
+            let name = self.project.as_ref().map_or(String::new(), |p| p.name.clone());
+            return Err(Refusal::State(format!(
+                "“{name}” was made by a newer Lightair and is read-only here: editor.projects.save_copy makes an editable copy"
+            )));
+        }
         match method {
+            "editor.projects.save_copy" => {
+                let name = self.save_as_copy(cx).map_err(Refusal::State)?;
+                Ok(json!({"id": self.project.as_ref().map(|p| p.id), "name": name}))
+            }
             "editor.projects.list" => self.api_projects(),
             "editor.projects.new" => {
                 let name = text(p, "name").unwrap_or("Untitled").to_string();
@@ -111,7 +140,7 @@ impl EditSession {
                     return Err(no_project());
                 };
                 pr.name = name;
-                let _ = pr.save(&ws);
+                pr.save(&ws).map_err(|e| Refusal::State(e.to_string()))?;
                 cx.notify();
                 Ok(json!({}))
             }
@@ -282,6 +311,10 @@ impl EditSession {
                         }
                         if let Some(m) = p.get("muted").and_then(Value::as_bool) {
                             c.muted = m;
+                        }
+                        // turned down under voices (the canvas's ducking)
+                        if let Some(d) = p.get("duck").and_then(Value::as_bool) {
+                            c.duck = d;
                         }
                         let t = &mut c.transform;
                         if let Some(v) = num(p, "x") {
@@ -735,7 +768,7 @@ impl EditSession {
         let list: Vec<Value> = Project::list(&ws)
             .into_iter()
             .map(|p| {
-                json!({"id": p.id, "name": p.name, "modified_ms": p.modified_ms, "duration_ms": p.duration_ms, "size": [p.size.0, p.size.1], "canvases": p.canvases, "open": open == Some(p.id)})
+                json!({"id": p.id, "name": p.name, "modified_ms": p.modified_ms, "duration_ms": p.duration_ms, "size": [p.size.0, p.size.1], "canvases": p.canvases, "open": open == Some(p.id), "newer": p.newer})
             })
             .collect();
         Ok(json!({"projects": list}))

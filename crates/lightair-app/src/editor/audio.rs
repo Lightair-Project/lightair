@@ -184,7 +184,7 @@ impl EditSession {
             .child(self.chips("ed-duck", &[("As it is", false), ("Turned down", true)], c.duck, move |this, v, cx| {
                 this.change(|s| if let Some(c) = s.clip_mut(cid) { c.duck = v }, cx)
             }, cx))
-            .child(hint("Music: turned down while the other clips' sound plays, back up after."))
+            .map(|b| self.duck_note(c, b, cx))
             .child(label("CLEAN UP VOICE"))
             .child(self.chips("ed-voice", &VOICE, voice, move |this, v, cx| {
                 this.change(

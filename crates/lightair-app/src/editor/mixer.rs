@@ -168,7 +168,7 @@ impl EditSession {
         } else {
             row = row.child(div().flex_1());
         }
-        row = row.child(self.master_strip(cx));
+        row = row.child(self.ducking_strip(cx)).child(self.master_strip(cx));
         div()
             .id("ed-mixer")
             .size_full()
