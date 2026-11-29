@@ -227,20 +227,21 @@ impl EditSession {
     /// Fade in and out: the picture and the sound together.
     pub(super) fn fades_section(&self, c: &Clip, body: Div, cx: &mut Context<Self>) -> Div {
         let (cid, len) = (c.id, c.len_ms());
-        let fade = move |this: &mut Self, out: bool, d: f32, cx: &mut Context<Self>| {
+        // (in seconds, at most half the clip)
+        let fade = move |this: &mut Self, out: bool, secs: f32, cx: &mut Context<Self>| {
             this.change(
                 |s| {
                     if let Some(c) = s.clip_mut(cid) {
                         let f = if out { &mut c.fade_out_ms } else { &mut c.fade_in_ms };
-                        *f = ((*f as f32 + d * 250.0).max(0.0) as u64).min(len / 2);
+                        *f = ((secs * 1000.0).max(0.0) as u64).min(len / 2);
                     }
                 },
                 cx,
             )
         };
         body.child(label("FADES"))
-            .child(self.stepper("ed-fin", "Fade in", format!("{:.2} s", c.fade_in_ms as f32 / 1000.0), move |this, d, cx| fade(this, false, d, cx), cx))
-            .child(self.stepper("ed-fout", "Fade out", format!("{:.2} s", c.fade_out_ms as f32 / 1000.0), move |this, d, cx| fade(this, true, d, cx), cx))
+            .child(self.stepper("ed-fin", "Fade in", c.fade_in_ms as f32 / 1000.0, " s", 0.04, 0.05, move |this, v, cx| fade(this, false, v, cx), cx))
+            .child(self.stepper("ed-fout", "Fade out", c.fade_out_ms as f32 / 1000.0, " s", 0.04, 0.05, move |this, v, cx| fade(this, true, v, cx), cx))
             .child(hint("From and to black and silence: the picture and its sound together."))
     }
 

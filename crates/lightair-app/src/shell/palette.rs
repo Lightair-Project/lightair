@@ -45,6 +45,9 @@ pub(super) enum PaletteAction {
     Panel(&'static str),
     /// A plugin's command: its package id and the command's id.
     Plugin(String, String),
+    /// One of the Editor's commands (by id), and an Editor project opened.
+    Editor(&'static str),
+    EditorProject(Id),
 }
 
 pub(super) struct Entry {
@@ -229,7 +232,36 @@ impl StudioWindow {
     fn palette_matches(&self, cx: &App) -> Vec<Entry> {
         let Some(p) = &self.palette else { return vec![] };
         let query = p.input.read(cx).value().to_string();
-        matches_with(self.studio.read(cx).workspace(), self.cue_scenes, layout_entries(&self.saved_modes(cx)), &query)
+        let mut extra = if self.place == super::Place::Editor {
+            // the Editor's layouts and commands while it shows
+            let mut out: Vec<Entry> = super::editor_dock::EditorLayout::ALL
+                .iter()
+                .map(|l| Entry { label: format!("Layout: {}", l.name()), hint: "", icon: "layout-dashboard", action: PaletteAction::Layout(l.name().to_string()) })
+                .collect();
+            out.push(Entry { label: "Reset layout".into(), hint: "", icon: "rotate-ccw", action: PaletteAction::ResetLayout });
+            out.extend(crate::editor::commands::COMMANDS.iter().map(|(cmd, id, name, _, _)| {
+                let keys = cmd.keys();
+                Entry {
+                    label: format!("Editor: {}", name.trim_end_matches('…')),
+                    hint: if keys.is_empty() { "" } else { crate::editor::commands::display_static(&keys) },
+                    icon: "clapperboard",
+                    action: PaletteAction::Editor(id),
+                }
+            }));
+            out
+        } else {
+            layout_entries(&self.saved_modes(cx))
+        };
+        // the workspace's Editor projects, by name
+        if let Some(ws) = self.studio.read(cx).workspace_dir() {
+            extra.extend(lightair_render::sequence::Project::list(&ws).into_iter().map(|p| Entry {
+                label: format!("Editor: open {}", p.name),
+                hint: "",
+                icon: "film",
+                action: PaletteAction::EditorProject(p.id),
+            }));
+        }
+        matches_with(self.studio.read(cx).workspace(), self.cue_scenes, extra, &query)
     }
 
     fn run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -242,6 +274,15 @@ impl StudioWindow {
     pub(super) fn run_palette_action(&mut self, action: PaletteAction, window: &mut Window, cx: &mut Context<Self>) {
         use PaletteAction::*;
         match action {
+            Editor(id) => {
+                if let Some(cmd) = crate::editor::commands::Cmd::by_id(id) {
+                    self.editor.update(cx, |e, cx| e.run(cmd, cx));
+                }
+            }
+            EditorProject(id) => {
+                self.show_place(super::Place::Editor, cx);
+                self.editor.update(cx, |e, cx| e.open_project(id, cx));
+            }
             Scene(id) => {
                 let cue_scenes = self.cue_scenes;
                 self.studio.update(cx, |s, cx| {

@@ -5,125 +5,68 @@ use std::rc::Rc;
 
 use super::*;
 
-/// What a number field does with a step (−1 or +1).
-pub(super) type Step = Rc<dyn Fn(&mut EditSession, f32, &mut Context<EditSession>)>;
-
-/// A field being dragged: where the pointer was, the part of a step not taken yet, the step.
-pub(super) struct FieldDrag {
-    x: f32,
-    carry: f32,
-    step: Step,
+/// How a property is shown and typed: its value times `scale` plus `offset` ("32%" for a scale
+/// of 0.32; "+5" for a contrast of 1.05), and the grid it snaps to.
+fn display_of(prop: &str) -> (f32, f32, f32) {
+    match prop {
+        "scale" | "opacity" | "volume" | "brightness" | "temperature" | "vignette" | "blur" => (100.0, 0.0, 1.0),
+        p if p.starts_with("crop.") => (100.0, 0.0, 1.0),
+        "contrast" | "saturation" => (100.0, -100.0, 1.0),
+        "x" | "y" | "rotation" => (1.0, 0.0, 1.0),
+        // an effect's setting: its own units, not snapped
+        _ => (1.0, 0.0, 0.0),
+    }
 }
 
-/// Pixels of drag per step.
-const PER_STEP: f32 = 6.0;
+impl crate::number_field::Host for EditSession {
+    fn fields_of(&mut self) -> &mut crate::number_field::Fields<Self> {
+        &mut self.number_fields
+    }
+
+    /// A drag on a field: the project before it, its one undo step.
+    fn begin_gesture(&mut self, _: &mut Context<Self>) {
+        self.field_before = self.version();
+    }
+
+    /// The drag ended: what it changed is one undo step.
+    fn end_gesture(&mut self, _: &mut Context<Self>) {
+        if let Some(before) = self.field_before.take()
+            && self.version().as_ref() != Some(&before)
+        {
+            self.undo.push(before);
+            self.redo.clear();
+        }
+    }
+
+    fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.blur(cx);
+    }
+}
 
 impl EditSession {
-    /// A labelled number: its value in a field dragged left or right to change it, − and +
-    /// at its ends.
-    pub(super) fn field(&self, id: SharedString, name: &'static str, value: String, step: Step, cx: &mut Context<Self>) -> Div {
-        let (down, minus, plus) = (step.clone(), step.clone(), step);
+    /// A labelled number field (Live's: drag it, type it with sums and units, double-click for
+    /// its default).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn number(
+        &self,
+        key: SharedString,
+        name: &'static str,
+        value: f32,
+        text: String,
+        step: f32,
+        snap: f32,
+        reset: Option<f32>,
+        apply: crate::number_field::Apply<Self>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let field = crate::number_field::Field { key, label: div().into_any_element(), value, text, step, snap, reset, apply };
         div()
             .flex()
             .items_center()
             .gap_2()
             .h(px(28.))
             .child(div().w(px(84.)).flex_none().text_size(px(12.)).text_color(tok::text_secondary()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-            .child(
-                div()
-                    .id(id.clone())
-                    .group("field")
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(26.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .bg(tok::bg_app())
-                    .border_1()
-                    .border_color(tok::border())
-                    .hover(|d| d.border_color(tok::border_strong()))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("{id}-")))
-                            .w(px(22.))
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(tok::text_tertiary())
-                            .invisible()
-                            .group_hover("field", |d| d.visible())
-                            .hover(|d| d.text_color(tok::text()))
-                            .child(ui::icon("minus").size(px(11.)))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, _, cx| minus(this, -1.0, cx))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor(CursorStyle::ResizeLeftRight)
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(tok::text())
-                            .child(value)
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.field_before = this.version();
-                                this.field_drag = Some(FieldDrag { x: f32::from(ev.position.x), carry: 0.0, step: down.clone() });
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("{id}+")))
-                            .w(px(22.))
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(tok::text_tertiary())
-                            .invisible()
-                            .group_hover("field", |d| d.visible())
-                            .hover(|d| d.text_color(tok::text()))
-                            .child(ui::icon("plus").size(px(11.)))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, _, cx| plus(this, 1.0, cx))),
-                    ),
-            )
-    }
-
-    /// A field being dragged follows the pointer.
-    pub(super) fn field_move(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let Some(d) = &mut self.field_drag else { return };
-        d.carry += f32::from(x) - d.x;
-        d.x = f32::from(x);
-        let steps = (d.carry / PER_STEP).trunc();
-        if steps == 0.0 {
-            return;
-        }
-        d.carry -= steps * PER_STEP;
-        let step = d.step.clone();
-        for _ in 0..steps.abs() as usize {
-            step(self, steps.signum(), cx);
-        }
-    }
-
-    /// The drag ended: what it changed is one undo step.
-    pub(super) fn field_end(&mut self) {
-        if self.field_drag.take().is_none() {
-            return;
-        }
-        if let Some(before) = self.field_before.take()
-            && self.version().as_ref() != Some(&before)
-        {
-            // the steps the drag made were kept out of undo; the drag is one
-            self.undo.push(before);
-            self.redo.clear();
-        }
+            .child(div().flex_1().min_w_0().child(crate::number_field::field(&self.number_fields, field, cx)))
     }
 
     /// One of several, as a segmented control.
@@ -326,21 +269,25 @@ impl EditSession {
         let prop: String = prop.into();
         let (cid, t) = (c.id, self.playhead);
         let v = prop_value(c, &prop, t);
+        let (scale, offset, snap) = display_of(&prop);
+        // its default: a new clip's (an effect's setting has none here)
+        let reset = (!prop.starts_with("fx.")).then(|| base_of(&Clip::new(Id::nil(), 0, 1), &prop) * scale + offset);
         let p = prop.clone();
-        let step: Step = Rc::new(move |this, d, cx| {
+        let apply: crate::number_field::Apply<Self> = Rc::new(move |this, shown, cx| {
             let at = this.playhead;
+            let v = ((shown - offset) / scale).clamp(range.0, range.1);
             this.change(
                 |s| {
                     if let Some(c) = s.clip_mut(cid) {
-                        let cur = prop_value(c, &p, at);
-                        set_prop(c, &p, at, (cur + d * delta).clamp(range.0, range.1));
+                        set_prop(c, &p, at, v);
                     }
                 },
                 cx,
             )
         });
         let id = SharedString::from(format!("ed-k-{prop}"));
-        self.field(id, name, fmt(v), step, cx).child(self.key_control(c, vec![prop], cx))
+        // a step was 6 points of drag
+        self.number(id, name, v * scale + offset, fmt(v), delta * scale / 6.0, snap, reset, apply, cx).child(self.key_control(c, vec![prop], cx))
     }
 
     /// ‹ ◇ ›: the keys of `props` (one, or a section's): the previous and next, and one at the

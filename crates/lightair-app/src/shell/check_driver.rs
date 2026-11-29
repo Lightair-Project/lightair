@@ -17,7 +17,7 @@
 //! `permission-allow` / `permission-deny` (answer the optional-permission sheet), `api <method> <json>`,
 //! `grants <package id>`, `editor`, `editor-add <paths…>`, `layout <name>`, `reset-layout`,
 //! `window <panel>` (Window › a panel), `float <panel>`, `close-panel <panel>`, `canvas-display`,
-//! `select-panel <panel>`, `dock-log`, `window-menu` (the Window and View menus logged),
+//! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`.
 
 use std::path::PathBuf;
@@ -169,7 +169,7 @@ impl StudioWindow {
             "dock-log" => self.log_docks(cx),
             "window-menu" => {
                 for menu in cx.get_menus().unwrap_or_default() {
-                    if menu.name == "Window" || menu.name == "View" {
+                    if !matches!(menu.name.as_ref(), "Lightair" | "File" | "Edit" | "Help") {
                         let items: Vec<String> = menu
                             .items
                             .iter()
@@ -199,6 +199,8 @@ impl StudioWindow {
                 self.editor.update(cx, |e, cx| e.check_canvas(size, copy, show, cx));
             }
             "export-all" => self.editor.update(cx, |e, cx| e.check_export_all(cx)),
+            "settings-editor" => self.open_settings(super::settings::Page::Editor, cx),
+            "editor-pick" => self.editor.update(cx, |e, cx| e.check_pick(rest.trim().parse().unwrap_or(0), cx)),
             "editor-add" => {
                 self.show_place(super::Place::Editor, cx);
                 let paths = rest.split_whitespace().map(PathBuf::from).collect();

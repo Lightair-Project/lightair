@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input as TextInput, InputEvent, InputState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
@@ -24,27 +23,6 @@ pub(super) struct BoundSlider {
     value: f32,
     dragging: bool,
     on_change: Rc<dyn Fn(f32) -> Command>,
-    _events: Subscription,
-}
-
-/// A number being dragged sideways (`number`): where the drag began, the value then, how much a
-/// point of travel changes it, and the command a new value makes.
-pub(super) struct Scrub {
-    key: SharedString,
-    x0: f32,
-    v0: f32,
-    step: f32,
-    /// Values are multiples of this.
-    snap: f32,
-    moved: bool,
-    apply: Rc<dyn Fn(f32) -> Command>,
-}
-
-/// A number being typed (`number`, clicked without dragging).
-pub(super) struct NumberEdit {
-    key: SharedString,
-    input: Entity<InputState>,
-    apply: Rc<dyn Fn(f32) -> Command>,
     _events: Subscription,
 }
 
@@ -131,88 +109,12 @@ impl StudioWindow {
         apply: impl Fn(f32) -> Command + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let key: SharedString = key.into();
-        let apply: Rc<dyn Fn(f32) -> Command> = Rc::new(apply);
-        let editing = self.number_edit.as_ref().filter(|e| e.key == key).map(|e| e.input.clone());
-        let scrubbing = self.scrub.as_ref().is_some_and(|s| s.key == key);
-        let weak = cx.weak_entity();
-        div()
-            .id(ElementId::Name(key.clone()))
-            .relative()
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .h(px(26.))
-            .min_w_0()
-            .pl_2()
-            .pr_1()
-            .rounded(px(5.))
-            .bg(tok::bg_raised())
-            .border_1()
-            .border_color(if editing.is_some() || scrubbing { tok::border_strong() } else { tok::bg_raised() })
-            .hover(|d| d.border_color(tok::border_strong()))
-            .child(div().flex().flex_none().items_center().text_size(px(11.)).text_color(tok::text_tertiary()).child(label))
-            .map(|d| match editing {
-                Some(input) => d.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                            if ev.keystroke.key == "escape" {
-                                cx.stop_propagation();
-                                this.finish_number(false, window, cx);
-                            }
-                        }))
-                        .child(TextInput::new(&input).appearance(false).xsmall()),
-                ),
-                None => d
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_size(px(12.))
-                            .font_family(crate::ui::MONO)
-                            .child(format!("{}{unit}", whole(value))),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            let x0 = f32::from(ev.position.x);
-                            let key = key.clone();
-                            this.scrub = Some(Scrub { key, x0, v0: value, step, snap, moved: false, apply: apply.clone() });
-                            cx.notify();
-                        }),
-                    )
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.scrub_up(window, cx))),
-            })
-            // while dragged: the pointer followed anywhere in the window
-            .when(scrubbing, |d| {
-                d.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |_, _, window, _| {
-                            let w = weak.clone();
-                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                                if phase == DispatchPhase::Bubble {
-                                    let _ = w.update(cx, |this, cx| this.scrub_move(ev, cx));
-                                }
-                            });
-                            let w = weak.clone();
-                            window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
-                                if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
-                                    let _ = w.update(cx, |this, cx| this.scrub_up(window, cx));
-                                }
-                            });
-                        },
-                    )
-                    .absolute()
-                    .size_0(),
-                )
-            })
+        let apply: crate::number_field::Apply<Self> = Rc::new(move |this: &mut Self, v, cx| {
+            let cmd = apply(v);
+            this.exec(cmd, cx);
+        });
+        let f = crate::number_field::Field { key: key.into(), label, value, text: format!("{}{unit}", whole(value)), step, snap, reset: None, apply };
+        crate::number_field::field(&self.number_fields, f, cx)
     }
 
     /// A labelled value with small −/+ (for one that isn't a plain number: a duration, a zoom).
@@ -252,61 +154,6 @@ impl StudioWindow {
             .child(div().flex_1().min_w_0().text_size(px(12.)).font_family(crate::ui::MONO).child(value))
             .child(small(0, "minus", minus))
             .child(small(1, "plus", plus))
-    }
-
-    fn scrub_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(s) = &mut self.scrub else { return };
-        let dx = f32::from(ev.position.x) - s.x0;
-        let first = !s.moved;
-        if first {
-            if dx.abs() < 3.0 {
-                return;
-            }
-            s.moved = true;
-        }
-        let rate = if ev.modifiers.shift { 10.0 } else if ev.modifiers.alt { 0.2 } else { 1.0 };
-        let snap = s.snap.max(f32::EPSILON);
-        let cmd = (s.apply)(((s.v0 + dx * s.step * rate) / snap).round() * snap);
-        if first {
-            self.studio.update(cx, |st, _| st.begin_gesture());
-        }
-        self.exec(cmd, cx);
-    }
-
-    /// The drag ends; a click (no drag) opens the number for typing.
-    fn scrub_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.scrub.take() else { return };
-        if s.moved {
-            self.studio.update(cx, |st, _| st.end_gesture());
-        } else {
-            let input = cx.new(|cx| InputState::new(window, cx));
-            input.update(cx, |state, cx| {
-                state.set_value(whole(s.v0), window, cx);
-                state.focus(window, cx);
-                state.select_all(window, cx);
-            });
-            let events = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
-                InputEvent::PressEnter { .. } => this.finish_number(true, window, cx),
-                InputEvent::Blur => this.finish_number(true, window, cx),
-                _ => {}
-            });
-            self.number_edit = Some(NumberEdit { key: s.key, input, apply: s.apply, _events: events });
-        }
-        cx.notify();
-    }
-
-    /// Ends typing a number: the value typed is kept (`commit`), if it's a number.
-    fn finish_number(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = self.number_edit.take() else { return };
-        let typed = e.input.read(cx).value().to_string();
-        let typed = typed.trim().trim_end_matches(['°', '%']).trim_end_matches("px").trim();
-        if commit && let Ok(v) = typed.parse::<f32>() && v.is_finite() {
-            self.exec((e.apply)(v), cx);
-        }
-        if e.input.focus_handle(cx).is_focused(window) {
-            window.focus(&self.focus, cx);
-        }
-        cx.notify();
     }
 
     /// For screenshots: the selected object rounded, with a border, tilted and cropped (so every
@@ -702,5 +549,23 @@ impl StudioWindow {
             col = col.child(self.canvases_section(workspace, object, sid, cx));
         }
         col.into_any_element()
+    }
+}
+
+impl crate::number_field::Host for StudioWindow {
+    fn fields_of(&mut self) -> &mut crate::number_field::Fields<Self> {
+        &mut self.number_fields
+    }
+
+    fn begin_gesture(&mut self, cx: &mut Context<Self>) {
+        self.studio.update(cx, |st, _| st.begin_gesture());
+    }
+
+    fn end_gesture(&mut self, cx: &mut Context<Self>) {
+        self.studio.update(cx, |st, _| st.end_gesture());
+    }
+
+    fn refocus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
     }
 }

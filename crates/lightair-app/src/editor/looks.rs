@@ -463,10 +463,10 @@ impl EditSession {
                 body = body
                     .when(on_captions, |d| d.child(hint("A caption: its look changes every caption.")))
                     .child(label("LOOK"))
-                    .child(self.stepper("ed-tsize", "Size", format!("{:.0}", t.size / k), move |this, d, cx| set(this, &|t| t.size = (t.size + d * 4.0 * k).clamp(8.0 * k, 400.0 * k), cx), cx))
-                    .child(self.stepper("ed-twidth", "Line width", format!("{:.0}%", t.width / self.seq().map_or(1920.0, |s| s.size.0 as f32) * 100.0), move |this, d, cx| {
+                    .child(self.stepper("ed-tsize", "Size", t.size / k, "", 0.7, 1.0, move |this, v, cx| set(this, &|t| t.size = (v * k).clamp(8.0 * k, 400.0 * k), cx), cx))
+                    .child(self.stepper("ed-twidth", "Line width", t.width / self.seq().map_or(1920.0, |s| s.size.0 as f32) * 100.0, "%", 0.8, 1.0, move |this, v, cx| {
                         let w = this.seq().map_or(1920.0, |s| s.size.0 as f32);
-                        set(this, &|t| t.width = (t.width + d * w * 0.05).clamp(w * 0.1, w), cx)
+                        set(this, &|t| t.width = (v / 100.0 * w).clamp(w * 0.1, w), cx)
                     }, cx))
                     .child(self.swatches("ed-tcol", Some(t.color), false, move |this, c, cx| set(this, &|t| t.color = c.unwrap_or(0xFFFFFF), cx), cx))
                     .child(self.chips("ed-tbold", &[("Regular", false), ("Bold", true)], t.bold, move |this, v, cx| set(this, &|t| t.bold = v, cx), cx))
@@ -481,18 +481,18 @@ impl EditSession {
                 body = body
                     .child(label("SHAPE"))
                     .child(self.chips("ed-skind", &[("Rectangle", ShapeKind::Rectangle), ("Ellipse", ShapeKind::Ellipse), ("Arrow", ShapeKind::Arrow)], s.shape, move |this, v, cx| set(this, &|s| s.shape = v, cx), cx))
-                    .child(self.stepper("ed-sw", "Width", format!("{:.0}", s.width / k), move |this, d, cx| set(this, &|s| s.width = (s.width + d * 20.0 * k).max(8.0), cx), cx))
-                    .child(self.stepper("ed-sh", "Height", format!("{:.0}", s.height / k), move |this, d, cx| set(this, &|s| s.height = (s.height + d * 20.0 * k).max(8.0), cx), cx))
-                    .when(s.shape == ShapeKind::Rectangle, |d| d.child(self.stepper("ed-sr", "Corners", format!("{:.0}", s.radius / k), move |this, d, cx| set(this, &|s| s.radius = (s.radius + d * 8.0 * k).clamp(0.0, s.width.min(s.height) / 2.0), cx), cx)))
+                    .child(self.stepper("ed-sw", "Width", s.width / k, "", 3.0, 1.0, move |this, v, cx| set(this, &|s| s.width = (v * k).max(8.0), cx), cx))
+                    .child(self.stepper("ed-sh", "Height", s.height / k, "", 3.0, 1.0, move |this, v, cx| set(this, &|s| s.height = (v * k).max(8.0), cx), cx))
+                    .when(s.shape == ShapeKind::Rectangle, |d| d.child(self.stepper("ed-sr", "Corners", s.radius / k, "", 1.3, 1.0, move |this, v, cx| set(this, &|s| s.radius = (v * k).clamp(0.0, s.width.min(s.height) / 2.0), cx), cx)))
                     .child(label("FILL"))
                     .child(self.swatches("ed-sfill", s.fill.map(|f| f.0), true, move |this, c, cx| set(this, &|s| s.fill = c.map(|c| (c, s.fill.map_or(1.0, |f| f.1))), cx), cx))
                     .child(label("LINE"))
                     .child(self.swatches("ed-sline", s.stroke.map(|f| f.0), true, move |this, c, cx| set(this, &|s| s.stroke = c.map(|c| (c, s.stroke.map_or(10.0 * k, |f| f.1))), cx), cx))
                     .when(s.stroke.is_some(), |d| {
-                        d.child(self.stepper("ed-slw", "Line width", format!("{:.0}", s.stroke.map_or(0.0, |f| f.1) / k), move |this, d, cx| {
+                        d.child(self.stepper("ed-slw", "Line width", s.stroke.map_or(0.0, |f| f.1) / k, "", 0.3, 1.0, move |this, v, cx| {
                             set(this, &|s| {
                                 if let Some(f) = &mut s.stroke {
-                                    f.1 = (f.1 + d * 2.0 * k).clamp(k, 80.0 * k);
+                                    f.1 = (v * k).clamp(k, 80.0 * k);
                                 }
                             }, cx)
                         }, cx))

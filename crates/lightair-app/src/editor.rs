@@ -27,6 +27,7 @@ use crate::ui::{self, tok};
 
 mod audio;
 mod canvases;
+pub mod commands;
 mod effects;
 mod export;
 pub(crate) mod kit;
@@ -293,8 +294,9 @@ pub struct EditSession {
     clipboard: Vec<tools::Copied>,
     zoom_bar: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     zoom_dragging: bool,
-    /// A number field being dragged, and the sequence before (its one undo step).
-    field_drag: Option<kit::FieldDrag>,
+    /// A number field being dragged or typed (crate::number_field), and the project before a
+    /// drag (its one undo step).
+    number_fields: crate::number_field::Fields<EditSession>,
     field_before: Option<Version>,
     /// The studio_take opened in the media panel (its parts shown), and takes' parts read so far.
     opened_studio_take: Option<Item>,
@@ -584,7 +586,7 @@ impl EditSession {
             clipboard: Vec::new(),
             zoom_bar: Default::default(),
             zoom_dragging: false,
-            field_drag: None,
+            number_fields: Default::default(),
             field_before: None,
             opened_studio_take: None,
             studio_take_parts: Default::default(),
@@ -780,7 +782,7 @@ impl EditSession {
 
     // ------------------------------------------------------------ projects
 
-    fn open_project(&mut self, id: Id, cx: &mut Context<Self>) {
+    pub fn open_project(&mut self, id: Id, cx: &mut Context<Self>) {
         let Some(ws) = self.workspace.clone() else { return };
         let Ok(mut p) = Project::load(&ws, id) else {
             self.note = Some("That project couldn't be read.".into());
@@ -838,7 +840,13 @@ impl EditSession {
         let ws = self.workspace.clone().or_else(|| self.studio.read(cx).workspace_dir())?;
         self.workspace = Some(ws.clone());
         let name = if name.trim().is_empty() { "Untitled".to_string() } else { name.trim().to_string() };
-        let mut p = Project::new(&name, (1920, 1080), 30);
+        // as Settings › Editor has it: its canvas, frame rate, proxies and export preset
+        let d = crate::prefs::load_from(&crate::prefs::path()).editor;
+        let mut p = Project::new(&name, d.size, d.fps);
+        p.proxies = d.proxies;
+        if let Some((_, _, preset)) = lightair_render::exporter::PRESETS.get(d.export_preset) {
+            p.canvases[0].sequence.export = Some(*preset);
+        }
         p.save(&ws).ok()?;
         let id = p.id;
         self.open_project(id, cx);
@@ -1003,6 +1011,9 @@ impl EditSession {
         let Some(now) = self.version() else { return };
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         let Some(v) = from.pop() else { return };
+        // named, as Live's undo is ("Undo: Split “Intro”")
+        let name = if back { docked::change_name(&v, &now) } else { docked::change_name(&now, &v) };
+        self.studio.update(cx, |s, _| s.issue = Some(format!("{}: {name}", if back { "Undo" } else { "Redo" }).into()));
         // (now, as it was, but on the canvas the step is about: that's where redo goes back to)
         to.push(Version { canvas: v.canvas, ..now });
         self.restore(v);
@@ -1609,16 +1620,22 @@ impl EditSession {
         self.segmented(SharedString::from(id), options, current, on, cx)
     }
 
-    /// A labelled value with − and + beside it.
+    /// A labelled number field: `value` shown with `unit`, `step` a point of drag, `apply` the
+    /// value typed or dragged to.
+    #[allow(clippy::too_many_arguments)]
     fn stepper(
         &self,
         id: &'static str,
         label: &'static str,
-        value: String,
-        step: impl Fn(&mut Self, f32, &mut Context<Self>) + Copy + 'static,
+        value: f32,
+        unit: &'static str,
+        step: f32,
+        snap: f32,
+        apply: impl Fn(&mut Self, f32, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Div {
-        self.field(SharedString::from(id), label, value, std::rc::Rc::new(step), cx)
+        let text = if snap >= 1.0 { format!("{value:.0}{unit}") } else { format!("{value:.2}{unit}") };
+        self.number(SharedString::from(id), label, value, text, step, snap, None, std::rc::Rc::new(apply), cx)
     }
 
     /// For the window's title bar, beside the workspace: the project picker (and its name
@@ -2155,14 +2172,7 @@ impl EditSession {
             .child(head)
             .children(tab_row)
             .child(div().id("ed-inspector").flex_1().min_h_0().overflow_y_scroll().child(body))
-            // a number field dragged: it follows the pointer anywhere over the inspector
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if this.field_drag.is_some() {
-                    this.field_move(ev.position.x, cx);
-                }
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.field_end()))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.field_end()))
+
     }
 
     fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {

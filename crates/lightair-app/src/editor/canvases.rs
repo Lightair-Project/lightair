@@ -110,6 +110,13 @@ impl EditSession {
         }
     }
 
+    /// For the check driver: the `n`th clip of the canvas shown picked (its inspector shown).
+    pub fn check_pick(&mut self, n: usize, cx: &mut Context<Self>) {
+        let id = self.seq().and_then(|s| s.tracks.iter().flat_map(|t| t.clips.iter()).nth(n)).map(|c| c.id);
+        self.pick_only(id);
+        cx.notify();
+    }
+
     /// Its name being typed, in its tab.
     fn start_renaming_canvas(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.project.as_ref().and_then(|p| p.canvas(id)).map(|c| c.name.clone()) else { return };

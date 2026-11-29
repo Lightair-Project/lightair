@@ -390,8 +390,8 @@ pub struct StudioWindow {
     collapsed: RefCell<std::collections::HashSet<&'static str>>,
     sliders: RefCell<HashMap<String, inspector::BoundSlider>>,
     /// An Inspector number being dragged, or typed into.
-    scrub: Option<inspector::Scrub>,
-    number_edit: Option<inspector::NumberEdit>,
+    /// The inspector's number being dragged or typed (crate::number_field).
+    number_fields: crate::number_field::Fields<StudioWindow>,
     /// The Effect catalog sheet, when open.
     effect_sheet: Option<effects::EffectSheet>,
     /// What each source's face effects see (polled while it's selected).
@@ -555,6 +555,8 @@ pub struct StudioWindow {
     canvas_edit: Option<settings::CanvasEdit>,
     /// Settings › Shortcuts is waiting for the keys of this global shortcut.
     shortcut_capture: Option<crate::shortcuts::GlobalAction>,
+    /// An Editor command's keys being chosen (Settings › Shortcuts).
+    editor_key_capture: Option<crate::editor::commands::Cmd>,
     /// Settings › AI co-host: the field for adding an allowed site (AI streamer mode).
     streamer_site: Option<Entity<gpui_kit::component::input::InputState>>,
     shortcut_note: Option<String>,
@@ -914,6 +916,10 @@ impl StudioWindow {
                             this.capture_push_to_talk_key(&ev.keystroke, cx);
                             return Some((this.push_to_talk_capture.is_none(), this.focus.clone()));
                         }
+                        if this.editor_key_capture.is_some() {
+                            this.capture_editor_key(&ev.keystroke, cx);
+                            return Some((this.editor_key_capture.is_none(), this.focus.clone()));
+                        }
                         this.shortcut_capture?;
                         this.capture_shortcut(&ev.keystroke, cx);
                         Some((this.shortcut_capture.is_none(), this.focus.clone()))
@@ -933,8 +939,7 @@ impl StudioWindow {
             add_object: None,
             collapsed: RefCell::new(["Canvases"].into_iter().collect()),
             sliders: RefCell::default(),
-            scrub: None,
-            number_edit: None,
+            number_fields: Default::default(),
             effect_sheet: None,
             presence: Default::default(),
             avatar_status: Default::default(),
@@ -1024,6 +1029,7 @@ impl StudioWindow {
             settings_page: settings::Page::General,
             canvas_edit: None,
             shortcut_capture: None,
+            editor_key_capture: None,
             streamer_site: None,
             shortcut_note: None,
             headphones_devices: Vec::new(),
@@ -2668,11 +2674,7 @@ impl Render for StudioWindow {
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 // the Editor: space plays, and its tools' keys (unless a text field has the keys)
                 if this.place == Place::Editor && !window.context_stack().iter().any(|c| c.contains("Input")) {
-                    if ev.keystroke.key == "space" && !ev.keystroke.modifiers.modified() {
-                        this.editor.update(cx, |e, cx| e.play(cx));
-                        cx.stop_propagation();
-                        return;
-                    }
+                    // (space plays: the Editor's keys are its commands', Settings › Shortcuts)
                     if this.editor.update(cx, |e, cx| e.key(&ev.keystroke, cx)) {
                         cx.stop_propagation();
                         return;

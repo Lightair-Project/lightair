@@ -319,7 +319,7 @@ impl EditSession {
         self.stop(cx);
         self.export_panel = Some(ExportPanel {
             settings,
-            folder: self.studio.read(cx).recording_folder(),
+            folder: crate::prefs::load_from(&crate::prefs::path()).editor.export_folder.unwrap_or_else(|| self.studio.read(cx).recording_folder()),
             range: Range::All,
             custom_size: settings.size.is_some_and(|s| !SIZES.iter().any(|(_, z)| *z == s)),
             fresh: true,

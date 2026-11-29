@@ -494,6 +494,16 @@ pub(super) fn bind(cx: &mut App) {
     cx.bind_keys([KeyBinding::new(crate::ui::key("cmd-w"), super::app_menu::CloseWindow, Some("DockWindow"))]);
 }
 
+/// Runs `f` on the Editor's session (the app menu's Editor items, whichever window is in front).
+pub(super) fn with_editor(
+    cx: &mut App,
+    f: impl FnOnce(&mut crate::editor::EditSession, &mut Context<crate::editor::EditSession>) + 'static,
+) {
+    let Some((_, me)) = SHELL.with(|s| s.borrow().clone()) else { return };
+    let Some(editor) = me.upgrade().map(|s| s.read(cx).editor.clone()) else { return };
+    editor.update(cx, f);
+}
+
 fn with_shell(cx: &mut App, f: impl FnOnce(&mut StudioWindow, AnyWindowHandle, &mut Context<StudioWindow>) + 'static) {
     let Some((main, me)) = SHELL.with(|s| s.borrow().clone()) else { return };
     let _ = me.update(cx, |s, cx| f(s, main, cx));

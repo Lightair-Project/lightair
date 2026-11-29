@@ -5,6 +5,7 @@
 //! timeline); zoom, by a slider or to fit; copy, cut, paste and duplicate; and their keys.
 
 use super::*;
+use super::commands::Cmd;
 use lightair_render::sequence::Clip;
 
 /// A clip's crop: left, top, right, bottom.
@@ -437,47 +438,13 @@ impl EditSession {
 
     /// The Editor's keys (when no text field has them): true if it took the key.
     pub fn key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
-        let m = &k.modifiers;
-        let cmd = if cfg!(target_os = "macos") { m.platform } else { m.control };
-        match (k.key.as_str(), cmd, m.shift) {
-            ("a", false, false) => self.set_tool(Tool::Select, cx),
-            ("b", false, false) => self.set_tool(Tool::Split, cx),
-            ("[", false, false) => self.set_tool(Tool::Leftward, cx),
-            ("]", false, false) => self.set_tool(Tool::Rightward, cx),
-            ("b", true, false) => self.split(cx),
-            ("q", false, false) => self.delete_side(true, cx),
-            ("w", false, false) => self.delete_side(false, cx),
-            ("m", false, false) => self.toggle_marker(cx),
-            ("s", false, false) => {
-                self.snapping = !self.snapping;
-                cx.notify();
+        match super::commands::command_for(k) {
+            Some(cmd) => {
+                self.run(cmd, cx);
+                true
             }
-            ("left", false, s) => self.step(if s { -10 } else { -1 }, cx),
-            ("right", false, s) => self.step(if s { 10 } else { 1 }, cx),
-            ("up", false, false) => self.jump_cut(false, cx),
-            ("down", false, false) => self.jump_cut(true, cx),
-            ("home", _, _) => self.seek(0, cx),
-            ("end", _, _) => {
-                let end = self.seq().map_or(0, |s| s.duration_ms());
-                self.seek(end, cx)
-            }
-            ("=", true, _) | ("+", true, _) => {
-                self.zoom = (self.zoom * 1.5).min(40.0);
-                cx.notify();
-            }
-            ("-", true, _) => {
-                self.zoom = (self.zoom / 1.5).max(0.05);
-                cx.notify();
-            }
-            ("0", false, true) => self.zoom_to_fit(cx),
-            ("escape", _, _) => {
-                self.pick_only(None);
-                self.tool = Tool::Select;
-                cx.notify();
-            }
-            _ => return false,
+            None => false,
         }
-        true
     }
 
     // ------------------------------------------------------------ the bar
@@ -486,21 +453,24 @@ impl EditSession {
         let me = cx.entity().downgrade();
         let tool = self.tool;
         let picker = Button::new("ed-tool").icon(ui::icon(tool.icon())).xsmall().ghost().dropdown_caret(true).dropdown_menu(move |menu, _, _| {
-            let item = |label: &'static str, key: &'static str, t: Tool| {
+            let item = |label: &'static str, cmd: Cmd, t: Tool| {
                 let me = me.clone();
-                PopupMenuItem::new(format!("{label}    {key}")).icon(ui::icon(t.icon())).checked(tool == t).on_click(move |_, _, cx| {
+                let keys = super::commands::display(&cmd.keys());
+                PopupMenuItem::new(format!("{label}    {keys}")).icon(ui::icon(t.icon())).checked(tool == t).on_click(move |_, _, cx| {
                     if let Some(me) = me.upgrade() {
                         me.update(cx, |this, cx| this.set_tool(t, cx));
                     }
                 })
             };
-            menu.item(item("Select", "A", Tool::Select))
-                .item(item("Split", "B", Tool::Split))
-                .item(item("Select leftward", "[", Tool::Leftward))
-                .item(item("Select rightward", "]", Tool::Rightward))
+            menu.item(item("Select", Cmd::SelectTool, Tool::Select))
+                .item(item("Split", Cmd::SplitTool, Tool::Split))
+                .item(item("Select leftward", Cmd::LeftwardTool, Tool::Leftward))
+                .item(item("Select rightward", Cmd::RightwardTool, Tool::Rightward))
         });
         let sep = || div().w(px(1.)).h(px(16.)).mx_1().bg(tok::border());
         let button = |id: &'static str, icon: &'static str, label: &'static str| ui::icon_button(id, icon, tok::text_secondary()).tooltip(tip(label));
+        // a command's button: its name and keys (as chosen in Settings) in its tooltip
+        let command = |id: &'static str, icon: &'static str, cmd: Cmd| ui::icon_button(id, icon, tok::text_secondary()).tooltip(ui::tip(Self::tip_for(cmd)));
         let toggle = |id: &'static str, icon: &'static str, label: &'static str, on: bool| {
             ui::icon_button(id, icon, if on { tok::accent_primary() } else { tok::text_tertiary() }).tooltip(tip(label)).when(on, |d| d.bg(tok::bg_selected()))
         };
@@ -545,12 +515,12 @@ impl EditSession {
             .child(button("ed-t-undo", "undo-2", "Undo").on_click(cx.listener(|this, _, _, cx| this.undo(true, cx))))
             .child(button("ed-t-redo", "redo-2", "Redo").on_click(cx.listener(|this, _, _, cx| this.undo(false, cx))))
             .child(sep())
-            .child(button("ed-split", "scissors", crate::ui::keys_static("Split at the playhead (⌘B)")).on_click(cx.listener(|this, _, _, cx| this.split(cx))))
-            .child(button("ed-t-dl", "arrow-left-to-line", "Delete left of the playhead (Q)").on_click(cx.listener(|this, _, _, cx| this.delete_side(true, cx))))
-            .child(button("ed-t-dr", "arrow-right-to-line", "Delete right of the playhead (W)").on_click(cx.listener(|this, _, _, cx| this.delete_side(false, cx))))
+            .child(command("ed-split", "scissors", Cmd::Split).on_click(cx.listener(|this, _, _, cx| this.split(cx))))
+            .child(command("ed-t-dl", "arrow-left-to-line", Cmd::DeleteLeft).on_click(cx.listener(|this, _, _, cx| this.delete_side(true, cx))))
+            .child(command("ed-t-dr", "arrow-right-to-line", Cmd::DeleteRight).on_click(cx.listener(|this, _, _, cx| this.delete_side(false, cx))))
             .child(button("ed-del", "trash", "Delete (⌫)").on_click(cx.listener(|this, _, _, cx| this.delete_selected(cx))))
             .child(sep())
-            .child(button("ed-t-mark", "flag", "Marker at the playhead (M)").on_click(cx.listener(|this, _, _, cx| this.toggle_marker(cx))))
+            .child(command("ed-t-mark", "flag", Cmd::Marker).on_click(cx.listener(|this, _, _, cx| this.toggle_marker(cx))))
             .child(button("ed-t-freeze", "snowflake", "Freeze frame: 3 s of the frame at the playhead").on_click(cx.listener(|this, _, _, cx| this.freeze(cx))))
             .child(button("ed-t-rev", "rewind", "Reverse").on_click(cx.listener(|this, _, _, cx| this.reverse(cx))))
             .child(button("ed-t-mirror", "flip-horizontal-2", "Mirror").on_click(cx.listener(|this, _, _, cx| this.mirror(cx))))
@@ -576,7 +546,7 @@ impl EditSession {
                 d.child(div().pl_3().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).text_color(tok::text_tertiary()).child(format!("Proxy for “{name}” {:.0}%", f * 100.0)))
             })
             .child(div().flex_1())
-            .child(toggle("ed-t-snap", "between-horizontal-start", "Snapping (S)", self.snapping).on_click(cx.listener(|this, _, _, cx| {
+            .child(toggle("ed-t-snap", "between-horizontal-start", crate::ui::keys_static("Snapping"), self.snapping).on_click(cx.listener(|this, _, _, cx| {
                 this.snapping = !this.snapping;
                 cx.notify();
             })))
@@ -593,16 +563,16 @@ impl EditSession {
                 cx.notify();
             })))
             .child(sep())
-            .child(button("ed-zout", "zoom-out", crate::ui::keys_static("Zoom out (⌘−)")).on_click(cx.listener(|this, _, _, cx| {
+            .child(command("ed-zout", "zoom-out", Cmd::ZoomOut).on_click(cx.listener(|this, _, _, cx| {
                 this.zoom = (this.zoom / 1.5).max(0.05);
                 cx.notify();
             })))
             .child(slider)
-            .child(button("ed-zin", "zoom-in", crate::ui::keys_static("Zoom in (⌘=)")).on_click(cx.listener(|this, _, _, cx| {
+            .child(command("ed-zin", "zoom-in", Cmd::ZoomIn).on_click(cx.listener(|this, _, _, cx| {
                 this.zoom = (this.zoom * 1.5).min(40.0);
                 cx.notify();
             })))
-            .child(button("ed-zfit", "maximize-2", crate::ui::keys_static("Fit the timeline (⇧0)")).on_click(cx.listener(|this, _, _, cx| this.zoom_to_fit(cx))))
+            .child(command("ed-zfit", "maximize-2", Cmd::ZoomFit).on_click(cx.listener(|this, _, _, cx| this.zoom_to_fit(cx))))
     }
 
     fn zoom_at(&mut self, x: Pixels, cx: &mut Context<Self>) {

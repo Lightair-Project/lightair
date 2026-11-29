@@ -1,0 +1,387 @@
+//! The Editor's commands (docs/plans/editor-parity.md, phase B): one table of what the Editor
+//! can do from a key, a menu or the command palette, each with a name, the menu it's in and its
+//! keys. The keys are the person's own where they changed them (Settings › Shortcuts, Editor;
+//! kept in the preferences as `editor_keys`), else the table's.
+
+use gpui_kit::*;
+
+use super::{EditSession, tools::Tool};
+
+/// The app menu a command is listed in while the Editor shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Menu {
+    Clip,
+    Timeline,
+    Playback,
+}
+
+impl Menu {
+    pub const ALL: [Menu; 3] = [Menu::Clip, Menu::Timeline, Menu::Playback];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Menu::Clip => "Clip",
+            Menu::Timeline => "Timeline",
+            Menu::Playback => "Playback",
+        }
+    }
+}
+
+/// What the Editor can be told to do.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cmd {
+    Split,
+    DeleteLeft,
+    DeleteRight,
+    Freeze,
+    Reverse,
+    Mirror,
+    Rotate,
+    SelectTool,
+    SplitTool,
+    LeftwardTool,
+    RightwardTool,
+    Marker,
+    Snapping,
+    ZoomIn,
+    ZoomOut,
+    ZoomFit,
+    Deselect,
+    Play,
+    FrameBack,
+    FrameForward,
+    SecondBack,
+    SecondForward,
+    PreviousCut,
+    NextCut,
+    Start,
+    End,
+    VoiceOver,
+    Export,
+}
+
+/// Each command: its id (kept with its keys in the preferences), name, menu and default keys
+/// (GPUI's notation, "cmd-b"; "" for none).
+pub const COMMANDS: &[(Cmd, &str, &str, Menu, &str)] = &[
+    (Cmd::Split, "split", "Split at the Playhead", Menu::Clip, "cmd-b"),
+    (Cmd::DeleteLeft, "delete-left", "Delete Left of the Playhead", Menu::Clip, "q"),
+    (Cmd::DeleteRight, "delete-right", "Delete Right of the Playhead", Menu::Clip, "w"),
+    (Cmd::Freeze, "freeze", "Freeze Frame", Menu::Clip, ""),
+    (Cmd::Reverse, "reverse", "Reverse", Menu::Clip, ""),
+    (Cmd::Mirror, "mirror", "Mirror", Menu::Clip, ""),
+    (Cmd::Rotate, "rotate", "Rotate 90°", Menu::Clip, ""),
+    (Cmd::SelectTool, "tool-select", "Select Tool", Menu::Timeline, "a"),
+    (Cmd::SplitTool, "tool-split", "Split Tool", Menu::Timeline, "b"),
+    (Cmd::LeftwardTool, "tool-leftward", "Select Leftward Tool", Menu::Timeline, "["),
+    (Cmd::RightwardTool, "tool-rightward", "Select Rightward Tool", Menu::Timeline, "]"),
+    (Cmd::Marker, "marker", "Marker at the Playhead", Menu::Timeline, "m"),
+    (Cmd::Snapping, "snapping", "Snapping", Menu::Timeline, "s"),
+    (Cmd::ZoomIn, "zoom-in", "Zoom In", Menu::Timeline, "cmd-="),
+    (Cmd::ZoomOut, "zoom-out", "Zoom Out", Menu::Timeline, "cmd--"),
+    (Cmd::ZoomFit, "zoom-fit", "Fit the Timeline", Menu::Timeline, "shift-0"),
+    (Cmd::Deselect, "deselect", "Deselect", Menu::Timeline, "escape"),
+    (Cmd::Play, "play", "Play or Pause", Menu::Playback, "space"),
+    (Cmd::FrameBack, "frame-back", "Back a Frame", Menu::Playback, "left"),
+    (Cmd::FrameForward, "frame-forward", "Forward a Frame", Menu::Playback, "right"),
+    (Cmd::SecondBack, "ten-back", "Back 10 Frames", Menu::Playback, "shift-left"),
+    (Cmd::SecondForward, "ten-forward", "Forward 10 Frames", Menu::Playback, "shift-right"),
+    (Cmd::PreviousCut, "previous-cut", "Previous Cut", Menu::Playback, "up"),
+    (Cmd::NextCut, "next-cut", "Next Cut", Menu::Playback, "down"),
+    (Cmd::Start, "start", "Go to the Start", Menu::Playback, "home"),
+    (Cmd::End, "end", "Go to the End", Menu::Playback, "end"),
+    (Cmd::VoiceOver, "voice-over", "Record a Voice-over", Menu::Playback, ""),
+    (Cmd::Export, "export", "Export…", Menu::Clip, ""),
+];
+
+fn entry(cmd: Cmd) -> &'static (Cmd, &'static str, &'static str, Menu, &'static str) {
+    COMMANDS.iter().find(|c| c.0 == cmd).expect("every command is in the table")
+}
+
+impl Cmd {
+    pub fn id(self) -> &'static str {
+        entry(self).1
+    }
+
+    pub fn name(self) -> &'static str {
+        entry(self).2
+    }
+
+    pub fn by_id(id: &str) -> Option<Cmd> {
+        COMMANDS.iter().find(|c| c.1 == id).map(|c| c.0)
+    }
+
+    /// Its keys: the person's choice ("" when they took them off), else the table's.
+    pub fn keys(self) -> String {
+        chosen(|keys| keys.iter().find(|(id, _)| id == self.id()).map(|(_, k)| k.clone()))
+            .unwrap_or_else(|| default_keys(self))
+    }
+}
+
+/// The keys chosen in Settings (read from the preferences once, then kept here).
+static CHOSEN: std::sync::Mutex<Option<Vec<(String, String)>>> = std::sync::Mutex::new(None);
+
+fn chosen<R>(f: impl FnOnce(&[(String, String)]) -> R) -> R {
+    let mut c = CHOSEN.lock().unwrap();
+    let keys = c.get_or_insert_with(|| crate::prefs::load_from(&crate::prefs::path()).editor_keys);
+    f(keys)
+}
+
+/// Settings changed the keys (they're saved there): used from now on.
+pub fn set_chosen(keys: Vec<(String, String)>) {
+    *CHOSEN.lock().unwrap() = Some(keys);
+}
+
+/// The table's keys for `cmd`, as this platform writes them (Ctrl for ⌘ on Windows).
+pub fn default_keys(cmd: Cmd) -> String {
+    let keys = entry(cmd).4;
+    if cfg!(target_os = "macos") { keys.to_string() } else { keys.replace("cmd-", "ctrl-") }
+}
+
+/// "cmd-shift-b" as this platform shows it: "⇧⌘B", "Ctrl+Shift+B".
+pub fn display(keys: &str) -> String {
+    if keys.is_empty() {
+        return "—".into();
+    }
+    let Some(k) = parse(keys) else { return keys.to_string() };
+    let key = match k.key.as_str() {
+        "space" => "Space".to_string(),
+        "left" => "←".into(),
+        "right" => "→".into(),
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        "escape" => "Esc".into(),
+        "home" => "Home".into(),
+        "end" => "End".into(),
+        "backspace" => "⌫".into(),
+        "enter" => "↩".into(),
+        "-" => "−".into(),
+        other => other.to_uppercase(),
+    };
+    let m = &k.modifiers;
+    if cfg!(target_os = "macos") {
+        let mut out = String::new();
+        for (on, sym) in [(m.control, "⌃"), (m.alt, "⌥"), (m.shift, "⇧"), (m.platform, "⌘")] {
+            if on {
+                out.push_str(sym);
+            }
+        }
+        out + &key
+    } else {
+        let mut parts: Vec<&str> = Vec::new();
+        for (on, name) in [(m.control, "Ctrl"), (m.alt, "Alt"), (m.shift, "Shift")] {
+            if on {
+                parts.push(name);
+            }
+        }
+        parts.push(&key);
+        parts.join("+")
+    }
+}
+
+/// `display(keys)` kept for the life of the app (a palette hint is `'static`): each kept once.
+pub fn display_static(keys: &str) -> &'static str {
+    static KEPT: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let shown = display(keys);
+    let mut kept = KEPT.lock().unwrap();
+    match kept.iter().find(|k| **k == shown) {
+        Some(k) => k,
+        None => {
+            let k: &'static str = Box::leak(shown.into_boxed_str());
+            kept.push(k);
+            k
+        }
+    }
+}
+
+/// The command `k` is the keys of, if any.
+pub fn command_for(k: &Keystroke) -> Option<Cmd> {
+    COMMANDS.iter().map(|c| c.0).find(|cmd| {
+        let keys = cmd.keys();
+        parse(&keys).is_some_and(|want| same(&want, k))
+    })
+}
+
+/// Keys as stored ("cmd-shift-b", "cmd--"): their modifiers and key.
+fn parse(keys: &str) -> Option<Parsed> {
+    if keys.is_empty() {
+        return None;
+    }
+    // (the key itself may be "-": "cmd--")
+    let (mods, key) = match keys.strip_suffix("--") {
+        Some(m) => (m, "-"),
+        None => match keys.rsplit_once('-') {
+            Some((m, k)) if !k.is_empty() => (m, k),
+            _ => ("", keys),
+        },
+    };
+    let mut p = Parsed { key: key.to_lowercase(), modifiers: Modifiers::default() };
+    for m in mods.split('-').filter(|m| !m.is_empty()) {
+        match m {
+            "ctrl" => p.modifiers.control = true,
+            "alt" => p.modifiers.alt = true,
+            "shift" => p.modifiers.shift = true,
+            "cmd" | "platform" => p.modifiers.platform = true,
+            _ => return None,
+        }
+    }
+    Some(p)
+}
+
+struct Parsed {
+    key: String,
+    modifiers: Modifiers,
+}
+
+/// The same keys, whatever the platform called them.
+fn same(a: &Parsed, b: &Keystroke) -> bool {
+    let (x, y) = (&a.modifiers, &b.modifiers);
+    a.key.eq_ignore_ascii_case(&b.key)
+        && x.control == y.control
+        && x.alt == y.alt
+        && x.shift == y.shift
+        && x.platform == y.platform
+}
+
+/// A menu action per command (menus run actions), and what runs them.
+macro_rules! menu_actions {
+    ($($cmd:ident => $action:ident),* $(,)?) => {
+        actions!(lightair_editor, [$($action),*]);
+
+        /// The app menu's item for `cmd`.
+        pub fn menu_item(cmd: Cmd) -> MenuItem {
+            match cmd {
+                $(Cmd::$cmd => MenuItem::action(cmd.name().to_string(), $action),)*
+            }
+        }
+
+        /// The menu items run `run` with their command, whichever window is in front.
+        pub fn bind(cx: &mut App, run: std::rc::Rc<dyn Fn(Cmd, &mut App)>) {
+            $(
+                {
+                    let run = run.clone();
+                    cx.on_action(move |_: &$action, cx| run(Cmd::$cmd, cx));
+                }
+            )*
+        }
+    };
+}
+
+menu_actions!(
+    Split => EditorSplit,
+    DeleteLeft => EditorDeleteLeft,
+    DeleteRight => EditorDeleteRight,
+    Freeze => EditorFreeze,
+    Reverse => EditorReverse,
+    Mirror => EditorMirror,
+    Rotate => EditorRotate,
+    SelectTool => EditorSelectTool,
+    SplitTool => EditorSplitTool,
+    LeftwardTool => EditorLeftwardTool,
+    RightwardTool => EditorRightwardTool,
+    Marker => EditorMarker,
+    Snapping => EditorSnapping,
+    ZoomIn => EditorZoomIn,
+    ZoomOut => EditorZoomOut,
+    ZoomFit => EditorZoomFit,
+    Deselect => EditorDeselect,
+    Play => EditorPlay,
+    FrameBack => EditorFrameBack,
+    FrameForward => EditorFrameForward,
+    SecondBack => EditorSecondBack,
+    SecondForward => EditorSecondForward,
+    PreviousCut => EditorPreviousCut,
+    NextCut => EditorNextCut,
+    Start => EditorStart,
+    End => EditorEnd,
+    VoiceOver => EditorVoiceOver,
+    Export => EditorExport,
+);
+
+/// The Clip, Timeline and Playback menus' items (with a line between kinds).
+pub fn menu_items(menu: Menu) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    let mut last: Option<&str> = None;
+    for (cmd, _, _, m, _) in COMMANDS.iter().filter(|c| c.3 == menu) {
+        // a line before the tools, the zooms, the moves and Export
+        let kind = match cmd {
+            Cmd::SelectTool | Cmd::SplitTool | Cmd::LeftwardTool | Cmd::RightwardTool => "tools",
+            Cmd::ZoomIn | Cmd::ZoomOut | Cmd::ZoomFit => "zoom",
+            Cmd::FrameBack
+            | Cmd::FrameForward
+            | Cmd::SecondBack
+            | Cmd::SecondForward
+            | Cmd::PreviousCut
+            | Cmd::NextCut
+            | Cmd::Start
+            | Cmd::End => "moves",
+            Cmd::Export | Cmd::VoiceOver => "end",
+            Cmd::Freeze | Cmd::Reverse | Cmd::Mirror | Cmd::Rotate => "change",
+            _ => "first",
+        };
+        if last.is_some_and(|l| l != kind) {
+            items.push(MenuItem::separator());
+        }
+        last = Some(kind);
+        let _ = m;
+        items.push(menu_item(*cmd));
+    }
+    items
+}
+
+impl EditSession {
+    /// Does what `cmd` says.
+    pub fn run(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
+        match cmd {
+            Cmd::Split => self.split(cx),
+            Cmd::DeleteLeft => self.delete_side(true, cx),
+            Cmd::DeleteRight => self.delete_side(false, cx),
+            Cmd::Freeze => self.freeze(cx),
+            Cmd::Reverse => self.reverse(cx),
+            Cmd::Mirror => self.mirror(cx),
+            Cmd::Rotate => self.rotate(cx),
+            Cmd::SelectTool => self.set_tool(Tool::Select, cx),
+            Cmd::SplitTool => self.set_tool(Tool::Split, cx),
+            Cmd::LeftwardTool => self.set_tool(Tool::Leftward, cx),
+            Cmd::RightwardTool => self.set_tool(Tool::Rightward, cx),
+            Cmd::Marker => self.toggle_marker(cx),
+            Cmd::Snapping => {
+                self.snapping = !self.snapping;
+                cx.notify();
+            }
+            Cmd::ZoomIn => {
+                self.zoom = (self.zoom * 1.5).min(40.0);
+                cx.notify();
+            }
+            Cmd::ZoomOut => {
+                self.zoom = (self.zoom / 1.5).max(0.05);
+                cx.notify();
+            }
+            Cmd::ZoomFit => self.zoom_to_fit(cx),
+            Cmd::Deselect => {
+                self.pick_only(None);
+                self.tool = Tool::Select;
+                cx.notify();
+            }
+            Cmd::Play => self.play(cx),
+            Cmd::FrameBack => self.step(-1, cx),
+            Cmd::FrameForward => self.step(1, cx),
+            Cmd::SecondBack => self.step(-10, cx),
+            Cmd::SecondForward => self.step(10, cx),
+            Cmd::PreviousCut => self.jump_cut(false, cx),
+            Cmd::NextCut => self.jump_cut(true, cx),
+            Cmd::Start => self.seek(0, cx),
+            Cmd::End => {
+                let end = self.seq().map_or(0, |s| s.duration_ms());
+                self.seek(end, cx)
+            }
+            Cmd::VoiceOver => self.voice_over(cx),
+            Cmd::Export => self.open_export(cx),
+        }
+    }
+
+    /// A tooltip naming a command and its keys ("Split at the Playhead (⌘B)").
+    pub(super) fn tip_for(cmd: Cmd) -> String {
+        let keys = cmd.keys();
+        if keys.is_empty() { cmd.name().to_string() } else { format!("{} ({})", cmd.name(), display(&keys)) }
+    }
+}

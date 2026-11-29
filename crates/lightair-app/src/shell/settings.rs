@@ -40,6 +40,7 @@ pub(crate) enum Page {
     Permissions,
     CoHost,
     Voices,
+    Editor,
     About,
 }
 
@@ -50,6 +51,7 @@ const PAGES: &[(Page, &str, &str)] = &[
     (Page::Streaming, "Streaming", "radio"),
     (Page::Clips, "Clips", "scissors"),
     (Page::Canvases, "Canvases", "proportions"),
+    (Page::Editor, "Editor", "clapperboard"),
     (Page::Camera, "Camera", "camera"),
     (Page::Shortcuts, "Shortcuts", "keyboard"),
     (Page::Midi, "MIDI", "piano"),
@@ -225,6 +227,38 @@ impl StudioWindow {
         self.set_pref(|p| p.global_shortcuts = list, cx);
     }
 
+    /// A key pressed while an Editor command's keys are being chosen.
+    pub(super) fn capture_editor_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
+        let Some(cmd) = self.editor_key_capture else { return };
+        if k.key == "escape" && !k.modifiers.modified() {
+            self.editor_key_capture = None;
+            cx.notify();
+            return;
+        }
+        let Some(keys) = keystroke_keys(k) else { return };
+        self.editor_key_capture = None;
+        self.set_editor_key(cmd, Some(keys), cx);
+    }
+
+    /// An Editor command's keys (`None`: its own again). Keys another command had leave it.
+    fn set_editor_key(&mut self, cmd: crate::editor::commands::Cmd, keys: Option<String>, cx: &mut Context<Self>) {
+        use crate::editor::commands::{COMMANDS, display};
+        let mut list = self.prefs.editor_keys.clone();
+        list.retain(|(id, _)| id != cmd.id());
+        self.shortcut_note = None;
+        if let Some(keys) = keys {
+            // another command with these keys gives them up
+            if let Some(other) = COMMANDS.iter().map(|c| c.0).find(|c| *c != cmd && c.keys() == keys) {
+                list.retain(|(id, _)| id != other.id());
+                list.push((other.id().to_string(), String::new()));
+                self.shortcut_note = Some(format!("{} was {}’s: it has none now.", display(&keys), other.name()).into());
+            }
+            list.push((cmd.id().to_string(), keys));
+        }
+        crate::editor::commands::set_chosen(list.clone());
+        self.set_pref(|p| p.editor_keys = list, cx);
+    }
+
     fn clear_shortcut(&mut self, action: crate::shortcuts::GlobalAction, cx: &mut Context<Self>) {
         let mut list = self.prefs.global_shortcuts.clone();
         list.retain(|h| h.action != action);
@@ -329,6 +363,7 @@ impl StudioWindow {
             Page::Streaming => self.streaming_page(cx),
             Page::Clips => self.clips_page(cx),
             Page::Canvases => self.canvases_page(cx),
+            Page::Editor => self.editor_page(cx),
             Page::Shortcuts => self.shortcuts_page(cx),
             Page::Midi => self.midi_page(cx),
             Page::Remote => self.remote_page(cx),
@@ -905,7 +940,49 @@ impl StudioWindow {
         if let Some(n) = &self.shortcut_note {
             global = global.child(div().px_1().text_size(px(11.)).text_color(tok::warn()).child(n.clone()));
         }
-        let mut page = pages().child(global);
+        // the Editor's commands: each one's keys, changed here (first while the Editor shows)
+        let mut editor_groups: Vec<Div> = Vec::new();
+        {
+            use crate::editor::commands::{COMMANDS, Menu, default_keys, display};
+            for menu in Menu::ALL {
+                let mut g = group(&format!("Editor · {}", menu.title()));
+                for (i, (cmd, _, name, _, _)) in COMMANDS.iter().enumerate().filter(|(_, c)| c.3 == menu) {
+                    let cmd = *cmd;
+                    let keys = cmd.keys();
+                    let capturing = self.editor_key_capture == Some(cmd);
+                    let changed = keys != default_keys(cmd);
+                    let control = div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(if capturing { div().text_size(px(12.)).text_color(tok::warn()).child("Press keys… (Esc cancels)") } else { value(&display(&keys)) })
+                        .child(Button::new(("set-editor-key", i)).label("Change").xsmall().outline().on_click(cx.listener(move |this, _, window, cx| {
+                            this.editor_key_capture = Some(cmd);
+                            this.shortcut_note = None;
+                            window.focus(&this.settings_focus, cx);
+                            cx.notify();
+                        })))
+                        .when(changed, |d| {
+                            d.child(
+                                Button::new(("reset-editor-key", i))
+                                    .icon(ui::icon("rotate-ccw"))
+                                    .xsmall()
+                                    .ghost()
+                                    .tooltip("Back to its own keys")
+                                    .on_click(cx.listener(move |this, _, _, cx| this.set_editor_key(cmd, None, cx))),
+                            )
+                        });
+                    g = g.child(row(name, None, control));
+                }
+                editor_groups.push(g);
+            }
+        }
+        let editor_first = self.place == super::Place::Editor;
+        let mut page = pages();
+        if editor_first {
+            page = page.children(std::mem::take(&mut editor_groups));
+        }
+        page = page.child(global);
         // avatars' expressions (set in an avatar's Inspector)
         let workspace = self.studio.read(cx).workspace().clone();
         let bound = super::avatar_sheets::expression_keys(&workspace);
@@ -935,6 +1012,7 @@ impl StudioWindow {
             }
             page = page.child(g);
         }
+        page = page.children(editor_groups);
         for (title, items) in SHORTCUTS {
             let mut g = group(title);
             for (what, keys) in *items {
@@ -943,6 +1021,80 @@ impl StudioWindow {
             page = page.child(g);
         }
         page
+    }
+
+    /// Settings › Editor: what a new project starts with, and where exports go.
+    fn editor_page(&self, cx: &mut Context<Self>) -> Div {
+        let d = self.prefs.editor.clone();
+        let sizes: [(&str, (u32, u32)); 5] =
+            [("Landscape", (1920, 1080)), ("Vertical", (1080, 1920)), ("Square", (1080, 1080)), ("Portrait", (1080, 1350)), ("4K", (3840, 2160))];
+        let mut size_row = div().flex().flex_wrap().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+        for (i, (name, size)) in sizes.into_iter().enumerate() {
+            size_row = size_row.child(
+                pref_chip(("editor-size", i), name.to_string(), d.size == size)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_pref(|p| p.editor.size = size, cx))),
+            );
+        }
+        let mut fps_row = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+        for (i, fps) in [24u32, 25, 30, 50, 60].into_iter().enumerate() {
+            fps_row = fps_row.child(
+                pref_chip(("editor-fps", i), format!("{fps} fps"), d.fps == fps)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_pref(|p| p.editor.fps = fps, cx))),
+            );
+        }
+        let presets = lightair_render::exporter::PRESETS;
+        let current = presets.get(d.export_preset).map_or("Standard", |p| p.0);
+        let me = cx.entity().downgrade();
+        let preset = Button::new("editor-preset").label(current).small().outline().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+            for (i, (name, _, _)) in presets.iter().enumerate() {
+                let me = me.clone();
+                menu = menu.item(PopupMenuItem::new(*name).checked(i == d.export_preset).on_click(move |_, _, cx| {
+                    let _ = me.update(cx, |this, cx| this.set_pref(|p| p.editor.export_preset = i, cx));
+                }));
+            }
+            menu
+        });
+        let folder = self.prefs.editor.export_folder.clone();
+        let shown = folder.as_ref().map_or("The recordings folder".to_string(), |f| f.display().to_string());
+        let folder_control = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(value(&shown))
+            .child(Button::new("editor-folder").label("Change…").xsmall().outline().on_click(cx.listener(|this, _, window, cx| this.pick_editor_folder(window, cx))))
+            .when(folder.is_some(), |d| {
+                d.child(
+                    Button::new("editor-folder-reset")
+                        .icon(ui::icon("rotate-ccw"))
+                        .xsmall()
+                        .ghost()
+                        .tooltip("The recordings folder")
+                        .on_click(cx.listener(|this, _, _, cx| this.set_pref(|p| p.editor.export_folder = None, cx))),
+                )
+            });
+        pages()
+            .child(
+                group("New projects")
+                    .child(row("Canvas", None, size_row))
+                    .child(row("Frame rate", None, fps_row))
+                    .child(row(
+                        "Proxies",
+                        Some("Large videos edited through smaller copies"),
+                        switch("editor-proxies", d.proxies).on_click(cx.listener(move |this, _, _, cx| this.set_pref(|p| p.editor.proxies = !d.proxies, cx))),
+                    )),
+            )
+            .child(group("Export").child(row("Preset", None, preset)).child(row("Folder", None, folder_control)))
+    }
+
+    /// Where the Editor's exports go, picked.
+    fn pick_editor_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("Choose".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = picked.await else { return };
+            let Some(dir) = paths.pop() else { return };
+            let _ = this.update(cx, |this, cx| this.set_pref(|p| p.editor.export_folder = Some(dir), cx));
+        })
+        .detach();
     }
 
     fn recording_page(&self, cx: &mut Context<Self>) -> Div {

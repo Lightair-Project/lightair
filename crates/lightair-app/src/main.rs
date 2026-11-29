@@ -29,6 +29,7 @@ mod machine;
 mod mcp_bridge;
 mod mixer;
 mod native_preview;
+mod number_field;
 mod now_playing;
 #[cfg(target_os = "macos")]
 mod plugin_editor;

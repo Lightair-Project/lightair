@@ -99,7 +99,7 @@ pub(super) fn place_menus(place: super::dock_windows::DockPlace, layout: Option<
             act("Reset Layout", super::dock_windows::ResetLayout),
         ])
     };
-    vec![
+    let mut menus = vec![
         Menu::new("Lightair").items([
             act("About Lightair", About),
             MenuItem::separator(),
@@ -194,7 +194,17 @@ pub(super) fn place_menus(place: super::dock_windows::DockPlace, layout: Option<
         ]),
         window_menu,
         Menu::new("Help").items([act("Keyboard Shortcuts", KeyboardShortcuts)]),
-    ]
+    ];
+    // the Editor: its own menus after Edit, and not Live's Object and Record
+    if editor {
+        use crate::editor::commands::{Menu as EditorMenu, menu_items};
+        menus.retain(|m| m.name != "Object" && m.name != "Record");
+        let at = menus.iter().position(|m| m.name == "Edit").map_or(menus.len(), |i| i + 1);
+        for (n, menu) in EditorMenu::ALL.into_iter().enumerate() {
+            menus.insert(at + n, Menu::new(menu.title()).items(menu_items(menu)));
+        }
+    }
+    menus
 }
 
 /// What the app does whatever window is in front.
@@ -213,6 +223,11 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new(crate::ui::key("cmd-r"), ToggleRecord, Some("Studio")),
     ]);
     super::dock_windows::bind(cx);
+    // the Editor's menu items run its commands
+    crate::editor::commands::bind(
+        cx,
+        std::rc::Rc::new(|cmd, cx| super::dock_windows::with_editor(cx, move |e, cx| e.run(cmd, cx))),
+    );
     cx.set_menus(menus(&|_| false));
 }
 
