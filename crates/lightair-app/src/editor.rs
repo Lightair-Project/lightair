@@ -1693,17 +1693,18 @@ impl EditSession {
                 let Some(before) = before else { return };
                 let alone = self.drag_alone;
                 let snapped = |this: &Self, except: Id| this.snap(t as i64, Some(except));
-                let lens: Vec<(Id, u64)> = self.project.as_ref().map(|p| p.media.iter().map(|m| (m.id, m.duration_ms)).collect()).unwrap_or_default();
+                let Some(lens) = self.project.as_ref().map(trim::Lengths::of) else { return };
+                let len = |c: &lightair_render::sequence::Clip| lens.of_clip(c);
                 let target = match drag {
                     Drag::Ripple { clip, .. } | Drag::Roll { left: clip } => Some(snapped(self, clip)),
                     _ => None,
                 };
                 if let Some(seq) = self.sequence_mut() {
                     match drag {
-                        Drag::Ripple { clip, start } => trim::ripple(seq, &before, clip, start, target.unwrap_or(t), alone),
-                        Drag::Roll { left } => trim::roll(seq, &before, left, target.unwrap_or(t), alone),
-                        Drag::Slip { clip, grab_ms } => trim::slip(seq, &before, clip, grab_ms - t as i64, |m| lens.iter().find(|(id, _)| *id == m).map(|(_, l)| *l), alone),
-                        Drag::Slide { clip, grab_ms } => trim::slide(seq, &before, clip, t as i64 - grab_ms, alone),
+                        Drag::Ripple { clip, start } => trim::ripple(seq, &before, clip, start, target.unwrap_or(t), len, alone),
+                        Drag::Roll { left } => trim::roll(seq, &before, left, target.unwrap_or(t), len, alone),
+                        Drag::Slip { clip, grab_ms } => trim::slip(seq, &before, clip, grab_ms - t as i64, len, alone),
+                        Drag::Slide { clip, grab_ms } => trim::slide(seq, &before, clip, t as i64 - grab_ms, len, alone),
                         _ => {}
                     }
                 }

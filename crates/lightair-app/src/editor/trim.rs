@@ -12,7 +12,7 @@
 //!   shorter, and the one after it the other way, its own contents as they were.
 
 use lightair_model::Id;
-use lightair_render::sequence::Sequence;
+use lightair_render::sequence::{Clip, Sequence};
 
 /// A clip's length in its file (ms) for `ms` on the timeline.
 fn in_file(speed: f32, ms: i64) -> i64 {
@@ -33,17 +33,41 @@ fn group(s: &Sequence, clip: Id, alone: bool) -> Vec<Id> {
     }
 }
 
+/// How far (timeline ms) `c` can grow at its start (`head`) or end before its file runs out
+/// (`len`: the file's length for a clip, none for one with no end, a picture or a title).
+fn room(c: &Clip, head: bool, len: Option<u64>) -> i64 {
+    let k = c.speed.max(0.05) as f64;
+    if head {
+        (c.in_ms as f64 / k) as i64
+    } else {
+        len.map_or(i64::MAX, |l| (l.saturating_sub(c.out_ms) as f64 / k) as i64)
+    }
+}
+
 /// Ripple: `clip`'s start (or end) edge moved to `t`, later clips on the same tracks moved by as
-/// much. From `before`, into `s`.
-pub(super) fn ripple(s: &mut Sequence, before: &Sequence, clip: Id, start_edge: bool, t: u64, alone: bool) {
+/// much as it changed (no further than its file, and its linked clips' files, allow). From
+/// `before`, into `s`. `len`: a clip's file length (none: no end).
+pub(super) fn ripple(
+    s: &mut Sequence,
+    before: &Sequence,
+    clip: Id,
+    start_edge: bool,
+    t: u64,
+    len: impl Fn(&Clip) -> Option<u64>,
+    alone: bool,
+) {
     *s = before.clone();
     let Some(c) = before.clip(clip).cloned() else { return };
     // how much it changes length: a start edge trimmed keeps the clip's place (what it lost or
     // gained comes off the clips after it)
     let delta: i64 = if start_edge { c.start_ms as i64 - t as i64 } else { t as i64 - c.end_ms() as i64 };
-    let max_shrink = c.len_ms() as i64 - 100;
-    let delta = delta.max(-max_shrink);
-    for id in group(before, clip, alone) {
+    let ids = group(before, clip, alone);
+    // as far as every clip in the group can go: none shorter than 100 ms, none past its file
+    let members: Vec<Clip> = ids.iter().filter_map(|id| before.clip(*id).cloned()).collect();
+    let max_shrink = members.iter().map(|g| g.len_ms() as i64 - 100).min().unwrap_or(0).max(0);
+    let max_grow = members.iter().map(|g| room(g, start_edge, len(g))).min().unwrap_or(0).max(0);
+    let delta = delta.clamp(-max_shrink, max_grow);
+    for id in ids {
         let Some(g) = before.clip(id).cloned() else { continue };
         let Some((ti, _)) = before.find(id) else { continue };
         let old_end = g.end_ms();
@@ -81,7 +105,14 @@ pub(super) fn ripple(s: &mut Sequence, before: &Sequence, clip: Id, start_edge: 
 
 /// Roll: the cut between `left` and the clip right after it moved to `t` (within what either
 /// has in its file). Linked clips with a cut at the same moment roll too, unless `alone`.
-pub(super) fn roll(s: &mut Sequence, before: &Sequence, left: Id, t: u64, alone: bool) {
+pub(super) fn roll(
+    s: &mut Sequence,
+    before: &Sequence,
+    left: Id,
+    t: u64,
+    len: impl Fn(&Clip) -> Option<u64>,
+    alone: bool,
+) {
     *s = before.clone();
     let Some(l) = before.clip(left).cloned() else { return };
     let cut = l.end_ms();
@@ -99,7 +130,7 @@ pub(super) fn roll(s: &mut Sequence, before: &Sequence, left: Id, t: u64, alone:
         let lo = a.start_ms as i64 + 100;
         let hi = b.end_ms() as i64 - 100;
         let d = (t as i64).clamp(lo, hi) - cut as i64;
-        let d = d.clamp(-(b.in_ms as f64 / b.speed.max(0.05) as f64) as i64, i64::MAX);
+        let d = d.clamp(-(b.in_ms as f64 / b.speed.max(0.05) as f64) as i64, room(&a, false, len(&a)));
         if let Some(m) = s.clip_mut(a.id) {
             m.out_ms = (m.out_ms as i64 + in_file(a.speed, d)).max(m.in_ms as i64 + 1) as u64;
         }
@@ -116,26 +147,33 @@ pub(super) fn slip(
     before: &Sequence,
     clip: Id,
     d: i64,
-    media_len: impl Fn(Id) -> Option<u64>,
+    len: impl Fn(&Clip) -> Option<u64>,
     alone: bool,
 ) {
     *s = before.clone();
     for id in group(before, clip, alone) {
         let Some(c) = before.clip(id).cloned() else { continue };
-        let len = c.out_ms - c.in_ms;
-        let file = media_len(c.media).unwrap_or(u64::MAX);
+        let shown = c.out_ms - c.in_ms;
+        let file = len(&c).unwrap_or(u64::MAX);
         let fd = in_file(c.speed, d);
-        let new_in = (c.in_ms as i64 + fd).clamp(0, file.saturating_sub(len) as i64) as u64;
+        let new_in = (c.in_ms as i64 + fd).clamp(0, file.saturating_sub(shown) as i64) as u64;
         if let Some(m) = s.clip_mut(id) {
             m.in_ms = new_in;
-            m.out_ms = new_in + len;
+            m.out_ms = new_in + shown;
         }
     }
 }
 
 /// Slide: `clip` (and its linked clips) moved by `d` between the clips either side, which
 /// trim to meet it.
-pub(super) fn slide(s: &mut Sequence, before: &Sequence, clip: Id, d: i64, alone: bool) {
+pub(super) fn slide(
+    s: &mut Sequence,
+    before: &Sequence,
+    clip: Id,
+    d: i64,
+    len: impl Fn(&Clip) -> Option<u64>,
+    alone: bool,
+) {
     *s = before.clone();
     for id in group(before, clip, alone) {
         let Some(c) = before.clip(id).cloned() else { continue };
@@ -150,6 +188,10 @@ pub(super) fn slide(s: &mut Sequence, before: &Sequence, clip: Id, d: i64, alone
         let mut hi = i64::MAX;
         if let Some(p) = &prev {
             lo = lo.max(p.start_ms as i64 + 100 - c.start_ms as i64);
+            // the clip before grows into the gap: no further than its file
+            if p.end_ms().abs_diff(c.start_ms) <= 2 {
+                hi = hi.min(room(p, false, len(p)));
+            }
         }
         if let Some(n) = &next {
             hi = hi.min(n.end_ms() as i64 - 100 - c.end_ms() as i64);
@@ -173,5 +215,40 @@ pub(super) fn slide(s: &mut Sequence, before: &Sequence, clip: Id, d: i64, alone
     }
     for tr in &mut s.tracks {
         tr.sort();
+    }
+}
+
+/// How long each clip's file is (what a trim can't go past), taken from a project so a drag can
+/// read it while the timeline is being changed.
+pub(super) struct Lengths {
+    media: std::collections::HashMap<Id, Option<u64>>,
+    compounds: std::collections::HashMap<Id, u64>,
+    multicams: std::collections::HashMap<Id, u64>,
+}
+
+impl Lengths {
+    pub(super) fn of(p: &lightair_render::sequence::Project) -> Lengths {
+        use lightair_render::sequence::MediaKind;
+        Lengths {
+            // a picture has no end
+            media: p.media.iter().map(|m| (m.id, (m.kind != MediaKind::Image).then_some(m.duration_ms))).collect(),
+            compounds: p.compounds.iter().map(|c| (c.id, c.sequence.duration_ms())).collect(),
+            multicams: p.multicams.iter().map(|m| (m.id, m.duration_ms(&p.media))).collect(),
+        }
+    }
+
+    /// A clip's file length: its medium's, its compound's or its multicam's; none for a title, a
+    /// shape, a picture or an adjustment layer.
+    pub(super) fn of_clip(&self, c: &Clip) -> Option<u64> {
+        if c.content.is_some() || c.adjustment {
+            return None;
+        }
+        if let Some(id) = c.compound {
+            return self.compounds.get(&id).copied();
+        }
+        if let Some(a) = c.angle {
+            return self.multicams.get(&a.multicam).copied();
+        }
+        self.media.get(&c.media).copied().flatten()
     }
 }

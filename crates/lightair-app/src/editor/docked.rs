@@ -88,8 +88,20 @@ fn sequence_change(before: SeqRef, after: SeqRef) -> String {
         .filter(|(old, c)| old != c)
         .collect();
     let quoted = |s: &SeqRef, c: &Clip| format!("“{}”", clip_name(s, c));
+    // a split (with its linked clips, as the Split command makes it): each new clip is the rest
+    // of one that now ends where it starts
+    let split = !added.is_empty()
+        && removed.is_empty()
+        && added.len() == changed.len()
+        && added.iter().all(|n| {
+            changed.iter().any(|(old, c)| {
+                c.media == n.media && c.end_ms().abs_diff(n.start_ms) <= 2 && old.end_ms().abs_diff(n.end_ms()) <= 2
+            })
+        });
+    if split {
+        return format!("Split {}", quoted(&before, changed[0].0));
+    }
     match (added.len(), removed.len(), changed.len()) {
-        (1, 0, 1) => format!("Split {}", quoted(&before, changed[0].0)),
         (1, 0, 0) => format!("Added {}", quoted(&after, added[0])),
         (n, 0, _) if n > 1 => format!("Added {n} clips"),
         (0, 1, _) => format!("Deleted {}", quoted(&before, removed[0])),
