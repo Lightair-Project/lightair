@@ -255,6 +255,10 @@ impl StudioWindow {
             }
             "export-all" => self.editor.update(cx, |e, cx| e.check_export_all(cx)),
             "settings-editor" => self.open_settings(super::settings::Page::Editor, cx),
+            "editor-scroll" => {
+                let y = rest.trim().parse::<f32>().unwrap_or(0.0);
+                self.editor.update(cx, |e, cx| e.check_scroll(y, cx));
+            }
             "editor-pick" => {
                 let (n, tab) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
                 self.editor.update(cx, |e, cx| e.check_pick(n.parse().unwrap_or(0), tab, cx));

@@ -401,7 +401,7 @@ impl EditSession {
                         let k = w as f64 / shown.0.max(1) as f64;
                         ((c.sequence.size.0 as f64 * k).round() as u32, (c.sequence.size.1 as f64 * k).round() as u32)
                     });
-                    (format!("{typed} · {}", c.name), Owned { media: p.media.clone(), seq: c.sequence.clone(), compounds: p.compounds.clone() }, st, c.sequence.export_range())
+                    (format!("{typed} · {}", c.name), Owned { media: p.media.clone(), seq: c.sequence.clone(), compounds: p.compounds.clone(), multicams: p.multicams.clone() }, st, c.sequence.export_range())
                 })
                 .collect()
         } else {

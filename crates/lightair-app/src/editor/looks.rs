@@ -508,19 +508,24 @@ impl EditSession {
         use std::rc::Rc;
         let cid = c.id;
         let inside = c.start_ms <= self.playhead && self.playhead < c.end_ms();
-        body.child(self.keyed_title(c, "TRANSFORM", &lightair_render::keys::TRANSFORM, cx))
+        // the picture's place, and its tilt in 3D (with perspective)
+        const KEYS: [&str; 7] = ["x", "y", "scale", "rotation", "opacity", "tilt.x", "tilt.y"];
+        body.child(self.keyed_title(c, "TRANSFORM", &KEYS, cx))
             .child(self.keyed(c, "scale", "Scale", Rc::new(|v| format!("{:.0}%", v * 100.0)), 0.05, (0.05, 10.0), cx))
             .child(self.keyed(c, "x", "Position X", Rc::new(|v| format!("{v:.0}")), 10.0, (-20_000.0, 20_000.0), cx))
             .child(self.keyed(c, "y", "Position Y", Rc::new(|v| format!("{v:.0}")), 10.0, (-20_000.0, 20_000.0), cx))
             .child(self.keyed(c, "rotation", "Rotate", Rc::new(|v| format!("{v:.0}°")), 5.0, (-3_600.0, 3_600.0), cx))
             .child(self.keyed(c, "opacity", "Opacity", Rc::new(|v| format!("{:.0}%", v * 100.0)), 0.1, (0.0, 1.0), cx))
+            .child(self.keyed(c, "tilt.x", "Tilt", Rc::new(|v| format!("{v:.0}°")), 2.0, (-89.0, 89.0), cx))
+            .child(self.keyed(c, "tilt.y", "Swivel", Rc::new(|v| format!("{v:.0}°")), 2.0, (-89.0, 89.0), cx))
             .child(Button::new("ed-reset").label("Reset").icon(ui::icon("rotate-ccw")).xsmall().ghost().on_click(cx.listener(move |this, _, _, cx| {
                 this.change(
                     |s| {
                         if let Some(c) = s.clip_mut(cid) {
                             c.transform = Transform::default();
+                            c.tilt = (0.0, 0.0);
                             c.keyframes.clear();
-                            for p in lightair_render::keys::TRANSFORM {
+                            for p in KEYS {
                                 c.anim.remove(p);
                             }
                         }

@@ -78,8 +78,18 @@ impl EditSession {
     pub(super) fn want_strips(&mut self) {
         let Some(seq) = self.view() else { return };
         let mut wanted: Vec<Media> = Vec::new();
-        for c in seq.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| t.clips.iter()) {
-            if let Some(m) = seq.media(c.media).filter(|m| m.kind == MediaKind::Video && !self.strips.contains_key(&m.path) && !wanted.iter().any(|w| w.path == m.path)) {
+        // (a multicam's every angle: the Angles panel shows them)
+        let angles: Vec<Id> = seq
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter_map(|c| c.angle)
+            .filter_map(|r| seq.multicams.iter().find(|m| m.id == r.multicam))
+            .flat_map(|m| m.angles.iter().map(|a| a.media))
+            .collect();
+        let clips = seq.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| t.clips.iter()).map(|c| c.media);
+        for media in clips.chain(angles) {
+            if let Some(m) = seq.media(media).filter(|m| m.kind == MediaKind::Video && !self.strips.contains_key(&m.path) && !wanted.iter().any(|w| w.path == m.path)) {
                 wanted.push(m.clone());
             }
         }

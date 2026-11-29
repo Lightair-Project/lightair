@@ -20,6 +20,8 @@ use lightair_render::edit::Edit;
 use lightair_render::seqrender::SequenceRenderer;
 use lightair_render::sequence::{Canvas, Project, Media, MediaKind, SeqMut, SeqRef, Sequence, Part, TrackKind, Transform};
 use lightair_render::zoom;
+use lightair_render::multicam::Multicam;
+use multicam::multicam_name;
 use lightair_store::recordings::{File as ItemFile, Index, Item, Kind};
 
 use crate::studio::Studio;
@@ -34,6 +36,10 @@ mod effects;
 mod export;
 pub(crate) mod kit;
 mod ghost;
+mod grade;
+mod multicam;
+mod track_fx;
+mod tracking;
 mod grids;
 mod looks;
 mod docked;
@@ -92,6 +98,11 @@ enum Done {
     Proxied(PathBuf, Result<(), String>),
     /// The looks' thumbnails made.
     Thumbs(Result<(), String>),
+    /// A multicam lined up (the clips it was made from).
+    Multicam(Result<Multicam, String>, Vec<Id>),
+    /// Motion tracked: how far it's got, and the points.
+    Tracking(f32),
+    Tracked(Result<Vec<lightair_render::tracking::TrackPoint>, String>),
 }
 
 /// Where media being added go.
@@ -433,6 +444,12 @@ pub struct EditSession {
     /// properties).
     drawing: Option<compose::Drawing>,
     curve_of: Option<(Id, Vec<String>)>,
+    /// The Adjust tab's grading controls (a wheel or a curve point held, the curve shown).
+    grade_ui: grade::GradeUi,
+    /// A clip's motion being tracked (the box put, tracking, or tracked).
+    tracking: Option<tracking::Tracking>,
+    /// How far the inspector's sections are scrolled.
+    inspector_scroll: ScrollHandle,
     /// A marker's name being typed (its time); a new bin or a medium's tags being typed.
     marker_naming: Option<(u64, Entity<InputState>)>,
     media_naming: Option<(Id, bool, Entity<InputState>)>,
@@ -448,11 +465,13 @@ struct Owned {
     seq: Sequence,
     /// The project's compound clips' sequences (what its compound clips play).
     compounds: Vec<Canvas>,
+    /// The project's multicams (what its multicam cuts play).
+    multicams: Vec<Multicam>,
 }
 
 impl Owned {
     fn view(&self) -> SeqRef<'_> {
-        SeqRef::new(&self.media, &self.seq).with_compounds(&self.compounds)
+        SeqRef::new(&self.media, &self.seq).with_compounds(&self.compounds).with_multicams(&self.multicams)
     }
 }
 
@@ -465,6 +484,7 @@ struct Version {
     canvases: Vec<Canvas>,
     /// Compound clips' sequences (not shown as tabs).
     compounds: Vec<Canvas>,
+    multicams: Vec<Multicam>,
     canvas: Id,
 }
 
@@ -737,6 +757,9 @@ impl EditSession {
             marker_naming: None,
             drawing: None,
             curve_of: None,
+            grade_ui: grade::GradeUi::default(),
+            tracking: None,
+            inspector_scroll: ScrollHandle::new(),
             media_naming: None,
             tx,
             rx,
@@ -857,6 +880,14 @@ impl EditSession {
                             Done::Cleaned(r) => this.take_cleaned(r, cx),
                             Done::Transcript(m, r) => this.take_transcript(m, r, cx),
                             Done::Frozen(c, t, r) => this.take_frozen(c, t, r, cx),
+                            Done::Multicam(r, ids) => this.take_multicam(r, ids, cx),
+                            Done::Tracking(f) => {
+                                if let Some(t) = &mut this.tracking {
+                                    t.progress = f;
+                                }
+                                cx.notify();
+                            }
+                            Done::Tracked(r) => this.take_tracked(r, cx),
                             Done::Reversed(c, r) => this.take_reversed(c, r, cx),
                             Done::StudioTakeParts(id, parts) => {
                                 this.studio_take_parts.insert(id, Some(parts));
@@ -1028,6 +1059,12 @@ impl EditSession {
 
     // ------------------------------------------------------------ changes
 
+    /// For the check driver: the inspector scrolled `y` points down.
+    pub fn check_scroll(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.inspector_scroll.set_offset(point(px(0.), px(-y)));
+        cx.notify();
+    }
+
     /// The canvas shown: its sequence.
     fn seq(&self) -> Option<&Sequence> {
         // a canvas, or a compound clip being edited
@@ -1063,13 +1100,18 @@ impl EditSession {
     /// The canvas shown, owned (for a thread).
     fn owned(&self) -> Option<Owned> {
         let v = self.view()?;
-        Some(Owned { media: v.media.to_vec(), seq: v.seq.clone(), compounds: v.compounds.to_vec() })
+        Some(Owned {
+            media: v.media.to_vec(),
+            seq: v.seq.clone(),
+            compounds: v.compounds.to_vec(),
+            multicams: v.multicams.to_vec(),
+        })
     }
 
     /// The project as it is now, as an undo step.
     fn version(&self) -> Option<Version> {
         let p = self.project.as_ref()?;
-        Some(Version { media: p.media.clone(), proxies: p.proxies, canvases: p.canvases.clone(), compounds: p.compounds.clone(), canvas: self.canvas })
+        Some(Version { media: p.media.clone(), proxies: p.proxies, canvases: p.canvases.clone(), compounds: p.compounds.clone(), multicams: p.multicams.clone(), canvas: self.canvas })
     }
 
     /// Puts the project back as `v` had it, showing the canvas the change was on.
@@ -1079,6 +1121,7 @@ impl EditSession {
         p.proxies = v.proxies;
         p.canvases = v.canvases;
         p.compounds = v.compounds;
+        p.multicams = v.multicams;
         self.canvas = if p.canvas(v.canvas).is_some() || p.compound(v.canvas).is_some() { v.canvas } else { p.canvases[0].id };
     }
 
@@ -2208,6 +2251,26 @@ impl EditSession {
             body = b;
         } else {
         match (clip, media) {
+            // an adjustment layer: what it does to everything under it
+            (Some(c), _) if c.adjustment => {
+                let mut tabs = vec![("Adjust", InspectorTab::Filter), ("Compose", InspectorTab::Compose)];
+                if !c.effects.is_empty() {
+                    tabs.push(("Effects", InspectorTab::Effects));
+                }
+                let tab = if tabs.iter().any(|t| t.1 == self.tab) { self.tab } else { InspectorTab::Filter };
+                head = Some(self.inspector_head("layers", "Adjustment layer".into(), format!("Over everything under it · {}", short(c.len_ms()))));
+                tab_row = Some(self.tab_bar(&tabs, tab, cx));
+                body = match tab {
+                    InspectorTab::Compose => self.compose_section(&c, body, cx),
+                    InspectorTab::Effects => self.effects_section(&c, body, cx),
+                    _ => {
+                        let body = body
+                            .child(label("AMOUNT"))
+                            .child(self.keyed(&c, "opacity", "Opacity", std::rc::Rc::new(|v| format!("{:.0}%", v * 100.0)), 0.1, (0.0, 1.0), cx));
+                        self.grade_section(&c, self.filter_section(&c, body, cx), cx)
+                    }
+                };
+            }
             (Some(c), None) if c.content.is_some() => {
                 let name = match &c.content {
                     Some(Content::Shape(_)) => "Shape",
@@ -2265,12 +2328,24 @@ impl EditSession {
                     (_, MediaKind::Image) => ("image", "Picture"),
                     _ => ("video", "Video"),
                 };
-                head = Some(self.inspector_head(icon, m.name.clone(), format!("{what} · {}", short(c.len_ms()))));
+                // a multicam cut: the multicam and the angle it shows
+                let (icon, what) = if c.angle.is_some() { ("layout-grid", "Multicam") } else { (icon, what) };
+                let shown_name = self.angle_name(&c).unwrap_or_else(|| m.name.clone());
+                head = Some(self.inspector_head(icon, shown_name, format!("{what} · {}", short(c.len_ms()))));
                 tab_row = Some(self.tab_bar(&tabs, tab, cx));
                 let cid = c.id;
+                // its motion being tracked: that, over the tabs' sections
+                let tracking_here = self.tracking.as_ref().is_some_and(|t| t.clip == cid);
                 match tab {
+                    _ if tracking_here => {
+                        if let Some(b) = self.tracking_card(&c, body, cx) {
+                            body = b;
+                        } else {
+                            body = div();
+                        }
+                    }
                     InspectorTab::Text | InspectorTab::Video => body = self.crop_section(&c, self.hidden_section(&c, self.transform_section(&c, body, cx), cx), cx),
-                    InspectorTab::Filter => body = self.filter_section(&c, body, cx),
+                    InspectorTab::Filter => body = self.grade_section(&c, self.filter_section(&c, body, cx), cx),
                     InspectorTab::Compose => body = self.compose_section(&c, body, cx),
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
                     InspectorTab::Transition => body = self.transition_section(&c, body, cx),
@@ -2377,7 +2452,7 @@ impl EditSession {
             .size_full()
             .child(head)
             .children(tab_row)
-            .child(div().id("ed-inspector").flex_1().min_h_0().overflow_y_scroll().child(body))
+            .child(div().id("ed-inspector").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.inspector_scroll).child(body))
 
     }
 
@@ -2463,9 +2538,15 @@ impl EditSession {
                         // a sound track's level while it plays
                         .when(track.kind == TrackKind::Audio, |d| d.child(mixer::level_bar(level.unwrap_or((0.0, 0.0)), 48.0))),
                 )
+                .when(track.kind == TrackKind::Video && !track.captions, |d| d.child(self.track_fx_button(ti, track, cx)))
                 .when(track.kind == TrackKind::Video, |d| d.child(toggle(if track.hidden { "eye-off" } else { "eye" }, track.hidden, 0, |t| t.hidden = !t.hidden, cx)))
                 .when(track.kind == TrackKind::Audio, |d| d.child(letter("M", track.muted, 1, |t| t.muted = !t.muted, cx)).child(letter("S", track.solo, 3, |t| t.solo = !t.solo, cx)))
                 .child(toggle(if track.locked { "lock" } else { "lock-open" }, track.locked, 2, |t| t.locked = !t.locked, cx))
+                // an effect or a filter dragged from the Looks panel onto it: on the whole track
+                .when(track.kind == TrackKind::Video && !track.captions, |d| {
+                    d.drag_over::<grids::DraggedLook>(|s, _, _, _| s.bg(tok::bg_selected()))
+                        .on_drop(cx.listener(move |this, l: &grids::DraggedLook, _, cx| this.apply_track_look(ti, l.look, cx)))
+                })
                 .context_menu({
                     let ed = ed.clone();
                     move |m, _, cx| menus::track_menu(m, &ed, ti, cx)
@@ -2482,6 +2563,8 @@ impl EditSession {
                 let selected = self.is_picked(c.id);
                 let colour = match (track.kind, &c.content, m.and_then(|m| m.studio_take.as_ref())) {
                     (TrackKind::Audio, _, _) => rgb(0x1E4E8C),
+                    _ if c.adjustment => rgb(0x52525B),
+                    _ if c.angle.is_some() => rgb(0x0369A1),
                     (_, Some(Content::Text(_)), _) => rgb(0xB45309),
                     (_, Some(Content::Shape(_)), _) => rgb(0xBE185D),
                     (_, _, Some(_)) => rgb(0x6D28D9),
@@ -2493,6 +2576,9 @@ impl EditSession {
                 let linked = !partners.is_empty();
                 let slip: Option<i64> = partners.iter().find(|p| p.media == c.media).map(|p| (c.start_ms as i64 - (c.in_ms as f64 / c.speed.max(0.05) as f64) as i64) - (p.start_ms as i64 - (p.in_ms as f64 / p.speed.max(0.05) as f64) as i64)).filter(|d| d.abs() > 20);
                 let title = match (&c.content, m) {
+                    _ if c.adjustment => "Adjustment layer".to_string(),
+                    // a multicam cut: the multicam and the angle it shows
+                    _ if c.angle.is_some() => self.angle_name(c).unwrap_or_else(|| "Multicam".into()),
                     (Some(content), _) => looks::content_name(content),
                     (None, Some(m)) => match c.stream.and_then(|n| m.tracks.get(n as usize)) {
                         Some(track) => format!("{} · {track}", m.name),

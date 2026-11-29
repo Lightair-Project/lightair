@@ -308,6 +308,23 @@ impl EditSession {
                         if let (Some(words), Some(Content::Text(t))) = (text(p, "text"), c.content.as_mut()) {
                             t.text = words.to_string();
                         }
+                        // its tilt in 3D: [around the horizontal axis, around the vertical], degrees
+                        if let Some(t) = p.get("tilt").and_then(Value::as_array)
+                            && let (Some(a), Some(b)) =
+                                (t.first().and_then(Value::as_f64), t.get(1).and_then(Value::as_f64))
+                        {
+                            c.tilt = ((a as f32).clamp(-89.0, 89.0), (b as f32).clamp(-89.0, 89.0));
+                        }
+                        // its grade: wheels and curves (null: none)
+                        match p.get("grade") {
+                            Some(Value::Null) => c.grade = None,
+                            Some(g) => {
+                                if let Ok(g) = serde_json::from_value::<lightair_render::grade::Grade>(g.clone()) {
+                                    c.grade = (!g.is_none()).then_some(g);
+                                }
+                            }
+                            None => {}
+                        }
                     },
                     cx,
                 );
@@ -393,6 +410,148 @@ impl EditSession {
                     cx,
                 );
                 Ok(self.clip_answer(clip))
+            }
+            "editor.seek" => {
+                // the playhead to `at_ms` (on the canvas shown, or `canvas`)
+                self.with_canvas(p, cx)?;
+                let at = ms(p, "at_ms").ok_or_else(|| Refusal::Invalid("`at_ms` is needed".into()))?;
+                let end = self.seq().map_or(0, |s| s.duration_ms());
+                self.seek(at.min(end), cx);
+                Ok(json!({"playhead_ms": self.playhead}))
+            }
+            "editor.adjustment.add" => {
+                // an adjustment layer over everything at `at_ms` for `duration_ms`
+                self.with_canvas(p, cx)?;
+                let at = ms(p, "at_ms").unwrap_or(self.playhead);
+                let len = ms(p, "duration_ms").unwrap_or(5_000).max(100);
+                let mut placed = None;
+                self.change(|s| placed = Some(s.place_adjustment(at, len)), cx);
+                let id = placed.ok_or_else(|| Refusal::State("it couldn't be placed".into()))?;
+                Ok(self.clip_answer(id))
+            }
+            "editor.track.set" => {
+                // a video track's own filter and effects (on every clip of it)
+                self.with_canvas(p, cx)?;
+                let n = p
+                    .get("track")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| Refusal::Invalid("`track` (its index) is needed".into()))?
+                    as usize;
+                if self.seq().is_none_or(|s| n >= s.tracks.len()) {
+                    return Err(Refusal::NotFound(format!("no track {n}")));
+                }
+                let filter = match text(p, "filter") {
+                    None => None,
+                    Some(name) => Some(
+                        lightair_render::sequence::Filter::PRESETS
+                            .iter()
+                            .find(|f| f.0.eq_ignore_ascii_case(name))
+                            .map(|f| f.1)
+                            .ok_or_else(|| Refusal::Invalid(format!("no filter {name}")))?,
+                    ),
+                };
+                let kinds = |k: &str| -> Result<Vec<&'static str>, Refusal> {
+                    p.get(k)
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|kind| {
+                            lightair_model::catalog::def(kind)
+                                .map(|d| d.kind)
+                                .ok_or_else(|| Refusal::Invalid(format!("no effect {kind}")))
+                        })
+                        .collect()
+                };
+                let (add, remove) = (kinds("effects_add")?, kinds("effects_remove")?);
+                self.change(
+                    |s| {
+                        let Some(t) = s.tracks.get_mut(n) else { return };
+                        if let Some(f) = filter {
+                            t.filter = f;
+                        }
+                        t.effects.retain(|e| !remove.contains(&e.kind.as_str()));
+                        for kind in &add {
+                            if !t.effects.iter().any(|e| e.kind == *kind) {
+                                let settings =
+                                    lightair_model::catalog::def(kind).map(|d| d.defaults()).unwrap_or_default();
+                                t.effects.push(lightair_render::sequence::ClipEffect::new(*kind, settings));
+                            }
+                        }
+                    },
+                    cx,
+                );
+                let t = self.seq().and_then(|s| s.tracks.get(n));
+                Ok(json!({
+                    "track": n,
+                    "effects": t.map(|t| t.effects.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()).unwrap_or_default(),
+                    "filter": t.map(|t| t.filter),
+                }))
+            }
+            "editor.multicams.list" => Ok(self.multicams_json()),
+            "editor.multicam.make" => {
+                // the clips' media lined up by their sound, into one multicam clip (in the background)
+                self.with_canvas(p, cx)?;
+                let ids: Vec<Id> = p
+                    .get("clips")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| Refusal::Invalid("`clips` (two or more) is needed".into()))?
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|c| self.clip_named(c))
+                    .collect::<Result<_, _>>()?;
+                self.picked = ids.into_iter().collect();
+                self.try_make_multicam(cx).map_err(Refusal::State)?;
+                Ok(json!({"started": true}))
+            }
+            "editor.multicam.cut" => {
+                // the multicam cut under the playhead (or `at_ms`) switched to an angle from there
+                self.with_canvas(p, cx)?;
+                if let Some(at) = ms(p, "at_ms") {
+                    self.seek(at, cx);
+                }
+                let angle = self.angle_named(p.get("angle").unwrap_or(&Value::Null)).map_err(Refusal::Invalid)?;
+                self.cut_to_angle(angle, cx);
+                Ok(json!({}))
+            }
+            "editor.multicam.sound" => {
+                self.with_canvas(p, cx)?;
+                if let Some(at) = ms(p, "at_ms") {
+                    self.seek(at, cx);
+                }
+                let angle = self.angle_named(p.get("angle").unwrap_or(&Value::Null)).map_err(Refusal::Invalid)?;
+                self.sound_from(angle, cx).map_err(Refusal::State)?;
+                Ok(self.multicams_json())
+            }
+            "editor.tracking.start" => {
+                // a region of a video clip followed from the playhead (or `at_ms`) to its end
+                self.with_canvas(p, cx)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                let r: Vec<f32> = p
+                    .get("region")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|v| v.as_f64().map(|v| v as f32)).collect())
+                    .unwrap_or_default();
+                if r.len() != 4 {
+                    return Err(Refusal::Invalid(
+                        "`region` is needed: [centre x, centre y, width, height] as fractions of the picture".into(),
+                    ));
+                }
+                if let Some(at) = ms(p, "at_ms") {
+                    self.seek(at, cx);
+                }
+                self.api_track(clip, (r[0], r[1], r[2], r[3]), cx).map_err(Refusal::State)?;
+                Ok(self.tracking_json())
+            }
+            "editor.tracking.status" => Ok(self.tracking_json()),
+            "editor.tracking.follow" => {
+                let mask = p.get("mask").and_then(Value::as_u64).map(|n| n as usize);
+                let follower = match text(p, "follower") {
+                    Some(c) => Some(self.clip_named(c)?),
+                    None => None,
+                };
+                self.api_follow(mask, follower, cx).map_err(Refusal::State)?;
+                Ok(json!({}))
             }
             "editor.captions.add" => {
                 // caption lines given (each [start_ms, end_ms, "words"]), on the captions track
@@ -799,6 +958,12 @@ fn no_project() -> Refusal {
 
 /// A clip's name: its words, or its medium's.
 fn name_of(view: &lightair_render::sequence::SeqRef, c: &Clip) -> String {
+    if c.adjustment {
+        return "Adjustment layer".into();
+    }
+    if let Some(name) = super::multicam_name(view, c) {
+        return name;
+    }
     match &c.content {
         Some(content) => super::looks::content_name(content),
         None => match c.compound.and_then(|id| view.compound(id)) {

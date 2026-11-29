@@ -24,7 +24,13 @@ pub(super) type ExportDone = Result<PathBuf, String>;
 pub type CanvasOut = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A clip as a person names it: its words, or its medium's name.
-fn clip_name(s: &SeqRef, c: &Clip) -> String {
+pub(super) fn clip_name(s: &SeqRef, c: &Clip) -> String {
+    if c.adjustment {
+        return "Adjustment layer".to_string();
+    }
+    if let Some(name) = super::multicam_name(s, c) {
+        return name;
+    }
     match &c.content {
         Some(content) => looks::content_name(content),
         None => match c.compound.and_then(|id| s.compound(id)) {

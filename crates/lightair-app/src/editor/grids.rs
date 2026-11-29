@@ -301,7 +301,34 @@ impl EditSession {
 
     pub(super) fn effects_tab(&self, cx: &mut Context<Self>) -> Div {
         let has: Vec<String> = self.picked_picture().map(|c| c.effects.iter().map(|e| e.kind.clone()).collect()).unwrap_or_default();
-        let mut body = self.grid_head("EFFECTS", "Click to add one to the picked clips (again to take it off), or drag it onto a clip.").gap_2();
+        let mut body = self.grid_head("EFFECTS", "Click to add one to the picked clips (again to take it off), or drag it onto a clip, or onto a track's header for the whole track.").gap_2();
+        // an adjustment layer: effects, a filter and a grade over everything under it
+        body = body.child(
+            div()
+                .id("ed-adjustment-card")
+                .flex()
+                .items_center()
+                .gap_2()
+                .p_2()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(tok::border())
+                .cursor_pointer()
+                .hover(|d| d.bg(tok::bg_raised()))
+                .child(div().size(px(30.)).rounded(px(6.)).bg(rgb(0x52525B)).flex().items_center().justify_center().child(ui::icon("layers").size(px(16.)).text_color(rgb(0xFFFFFF))))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).child("Adjustment layer"))
+                        .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("Effects, a filter and a grade over everything under it")),
+                )
+                .child(ui::icon("plus").size(px(14.)).text_color(tok::text_secondary()))
+                .tooltip(ui::tip("Add one at the playhead (between the in and out marks, when they're set)"))
+                .on_click(cx.listener(|this, _, _, cx| this.add_adjustment_layer(cx))),
+        );
         let all = thumbs::effects();
         for cat in lightair_model::catalog::Category::ALL {
             let defs: Vec<_> = all.iter().filter(|d| d.category == cat).collect();

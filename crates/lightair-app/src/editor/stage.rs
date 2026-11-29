@@ -116,9 +116,9 @@ impl EditSession {
         if self.playing.is_some() {
             return;
         }
-        // a mask's shape being drawn: the click is a point of it
+        // a mask's shape being drawn: the click is a point of it; what to track: the box there
         if let Some(p) = self.to_result(pos)
-            && self.drawing_click(p, cx)
+            && (self.tracking_down(p, cx) || self.drawing_click(p, cx))
         {
             return;
         }
@@ -195,6 +195,11 @@ impl EditSession {
     }
 
     pub(super) fn stage_move(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some(p) = self.to_result(pos)
+            && self.tracking_move(p, cx)
+        {
+            return;
+        }
         let (Some(d), Some(p), Some((_, k, _))) = (self.stage_drag.clone(), self.to_result(pos), self.stage()) else {
             return;
         };
@@ -245,6 +250,9 @@ impl EditSession {
     }
 
     pub(super) fn stage_up(&mut self, cx: &mut Context<Self>) {
+        if self.tracking_up() {
+            return;
+        }
         let Some(d) = self.stage_drag.take() else { return };
         self.guides = (false, false);
         if let Some(rd) = d.region {
@@ -310,6 +318,8 @@ impl EditSession {
         let mut layer = div().absolute().top_0().left_0().size_full();
         // the picked clip's masks, outlined (and a shape being drawn)
         layer = layer.children(self.masks_overlay(&|x, y| (off.0 + x * k, off.1 + y * k), k));
+        // what's being tracked: its box, or the path it took
+        layer = layer.children(self.tracking_overlay(&|x, y| (off.0 + x * k, off.1 + y * k), k));
         let to_px = |x: f32, y: f32| (off.0 + x * k, off.1 + y * k);
         // a zoom's region on the whole picture: the rest dimmed, the region framed
         if let Some((_, z)) = self.region_zoom()

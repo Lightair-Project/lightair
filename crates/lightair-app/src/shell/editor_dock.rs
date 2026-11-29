@@ -94,6 +94,7 @@ pub(super) const EDITOR_PANELS: &[&[(&str, &str, DockPlacement)]] = &[
         ("editor-markers", "Markers", DockPlacement::Center),
         ("editor-history", "History", DockPlacement::Center),
         ("editor-exports", "Exports", DockPlacement::Center),
+        ("editor-angles", "Angles", DockPlacement::Center),
     ],
 ];
 
@@ -104,6 +105,8 @@ fn siblings(pane: Pane) -> &'static [Pane] {
         Pane::Canvas => &[Pane::Canvas],
         Pane::Inspector | Pane::History => &[Pane::Inspector, Pane::History, Pane::Mixer],
         Pane::Mixer => &[Pane::Mixer, Pane::Timeline, Pane::Inspector],
+        // a multicam's angles: beside the inspector, by the player
+        Pane::Angles => &[Pane::Inspector, Pane::History],
         _ => &[Pane::Timeline, Pane::Words, Pane::Markers, Pane::Mixer],
     }
 }

@@ -12,7 +12,8 @@ fn display_of(prop: &str) -> (f32, f32, f32) {
         "scale" | "opacity" | "volume" | "brightness" | "temperature" | "vignette" | "blur" => (100.0, 0.0, 1.0),
         p if p.starts_with("crop.") => (100.0, 0.0, 1.0),
         "contrast" | "saturation" => (100.0, -100.0, 1.0),
-        "x" | "y" | "rotation" => (1.0, 0.0, 1.0),
+        "x" | "y" | "rotation" | "tilt.x" | "tilt.y" => (1.0, 0.0, 1.0),
+        p if p.starts_with("grade.") => (100.0, 0.0, 1.0),
         p if p.starts_with("key.") => (100.0, 0.0, 1.0),
         p if p.starts_with("mask.") && (p.ends_with(".rotation")) => (1.0, 0.0, 1.0),
         p if p.starts_with("mask.") => (100.0, 0.0, 1.0),
@@ -208,6 +209,9 @@ pub(super) fn base_of(c: &Clip, p: &str) -> f32 {
         "crop.r" => c.crop.2,
         "crop.b" => c.crop.3,
         "speed" => c.speed,
+        "tilt.x" => c.tilt.0,
+        "tilt.y" => c.tilt.1,
+        p if p.starts_with("grade.") => c.grade.as_ref().and_then(|g| wheel_value(g, p)).unwrap_or(0.0),
         p if p.starts_with("key.") => key_value(c, &p[4..]).unwrap_or(0.0),
         p if p.starts_with("mask.") => mask_value(c, p).unwrap_or(0.0),
         _ => effect_setting(c, p).map_or(0.0, |(n, k)| c.effects.get(n).and_then(|e| e.settings.get(k)).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32),
@@ -233,6 +237,17 @@ fn set_base(c: &mut Clip, p: &str, v: f32) {
         "crop.r" => c.crop.2 = v,
         "crop.b" => c.crop.3 = v,
         "speed" => c.speed = v.clamp(0.1, 16.0),
+        "tilt.x" => c.tilt.0 = v.clamp(-89.0, 89.0),
+        "tilt.y" => c.tilt.1 = v.clamp(-89.0, 89.0),
+        p if p.starts_with("grade.") => {
+            let g = c.grade.get_or_insert_with(Default::default);
+            if let Some(w) = wheel_mut(g, p) {
+                *w = v;
+            }
+            if g.is_none() {
+                c.grade = None;
+            }
+        }
         p if p.starts_with("key.") => {
             use lightair_render::sequence::Keyer;
             match (&mut c.key, &p[4..]) {
@@ -269,6 +284,41 @@ fn set_base(c: &mut Clip, p: &str, v: f32) {
             }
         }
     }
+}
+
+/// "grade.<lift|gamma|gain>.<r|g|b|master>": that wheel's value.
+pub(super) fn wheel_value(g: &lightair_render::grade::Grade, p: &str) -> Option<f32> {
+    let (w, k) = p.strip_prefix("grade.")?.split_once('.')?;
+    let w = match w {
+        "lift" => &g.lift,
+        "gamma" => &g.gamma,
+        "gain" => &g.gain,
+        _ => return None,
+    };
+    Some(match k {
+        "r" => w.r,
+        "g" => w.g,
+        "b" => w.b,
+        "master" => w.master,
+        _ => return None,
+    })
+}
+
+fn wheel_mut<'a>(g: &'a mut lightair_render::grade::Grade, p: &str) -> Option<&'a mut f32> {
+    let (w, k) = p.strip_prefix("grade.")?.split_once('.')?;
+    let w = match w {
+        "lift" => &mut g.lift,
+        "gamma" => &mut g.gamma,
+        "gain" => &mut g.gain,
+        _ => return None,
+    };
+    Some(match k {
+        "r" => &mut w.r,
+        "g" => &mut w.g,
+        "b" => &mut w.b,
+        "master" => &mut w.master,
+        _ => return None,
+    })
 }
 
 /// A key's setting ("similarity", "low", …), when the clip has that kind of key.

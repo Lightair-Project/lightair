@@ -67,6 +67,18 @@ pub enum Cmd {
     Export,
     MakeCompound,
     CloseCompound,
+    AdjustmentLayer,
+    MakeMulticam,
+    TrackMotion,
+    Angle1,
+    Angle2,
+    Angle3,
+    Angle4,
+    Angle5,
+    Angle6,
+    Angle7,
+    Angle8,
+    Angle9,
 }
 
 /// Each command: its id (kept with its keys in the preferences), name, menu and default keys
@@ -109,6 +121,18 @@ pub const COMMANDS: &[(Cmd, &str, &str, Menu, &str)] = &[
     (Cmd::Export, "export", "Export…", Menu::Clip, ""),
     (Cmd::MakeCompound, "make-compound", "Make Compound Clip", Menu::Clip, "alt-g"),
     (Cmd::CloseCompound, "close-compound", "Back Out of the Compound Clip", Menu::Clip, ""),
+    (Cmd::AdjustmentLayer, "adjustment-layer", "Add Adjustment Layer", Menu::Clip, ""),
+    (Cmd::MakeMulticam, "make-multicam", "Make Multicam Clip", Menu::Clip, ""),
+    (Cmd::TrackMotion, "track-motion", "Track Motion…", Menu::Clip, ""),
+    (Cmd::Angle1, "angle-1", "Cut to Angle 1", Menu::Playback, "1"),
+    (Cmd::Angle2, "angle-2", "Cut to Angle 2", Menu::Playback, "2"),
+    (Cmd::Angle3, "angle-3", "Cut to Angle 3", Menu::Playback, "3"),
+    (Cmd::Angle4, "angle-4", "Cut to Angle 4", Menu::Playback, "4"),
+    (Cmd::Angle5, "angle-5", "Cut to Angle 5", Menu::Playback, "5"),
+    (Cmd::Angle6, "angle-6", "Cut to Angle 6", Menu::Playback, "6"),
+    (Cmd::Angle7, "angle-7", "Cut to Angle 7", Menu::Playback, "7"),
+    (Cmd::Angle8, "angle-8", "Cut to Angle 8", Menu::Playback, "8"),
+    (Cmd::Angle9, "angle-9", "Cut to Angle 9", Menu::Playback, "9"),
 ];
 
 fn entry(cmd: Cmd) -> &'static (Cmd, &'static str, &'static str, Menu, &'static str) {
@@ -322,6 +346,18 @@ menu_actions!(
     Export => EditorExport,
     MakeCompound => EditorMakeCompound,
     CloseCompound => EditorCloseCompound,
+    AdjustmentLayer => EditorAdjustmentLayer,
+    MakeMulticam => EditorMakeMulticam,
+    TrackMotion => EditorTrackMotion,
+    Angle1 => EditorAngle1,
+    Angle2 => EditorAngle2,
+    Angle3 => EditorAngle3,
+    Angle4 => EditorAngle4,
+    Angle5 => EditorAngle5,
+    Angle6 => EditorAngle6,
+    Angle7 => EditorAngle7,
+    Angle8 => EditorAngle8,
+    Angle9 => EditorAngle9,
 );
 
 /// The Clip, Timeline and Playback menus' items (with a line between kinds).
@@ -349,7 +385,17 @@ pub fn menu_items(menu: Menu) -> Vec<MenuItem> {
             | Cmd::Start
             | Cmd::End => "moves",
             Cmd::Export | Cmd::VoiceOver => "end",
-            Cmd::MakeCompound | Cmd::CloseCompound => "compound",
+            Cmd::MakeCompound | Cmd::CloseCompound | Cmd::MakeMulticam => "compound",
+            Cmd::AdjustmentLayer | Cmd::TrackMotion => "layers",
+            Cmd::Angle1
+            | Cmd::Angle2
+            | Cmd::Angle3
+            | Cmd::Angle4
+            | Cmd::Angle5
+            | Cmd::Angle6
+            | Cmd::Angle7
+            | Cmd::Angle8
+            | Cmd::Angle9 => "angles",
             Cmd::MarkIn | Cmd::MarkOut | Cmd::ClearMarks => "marks",
             Cmd::Freeze | Cmd::Reverse | Cmd::Mirror | Cmd::Rotate => "change",
             _ => "first",
@@ -421,6 +467,18 @@ impl EditSession {
             Cmd::Export => self.open_export(cx),
             Cmd::MakeCompound => self.make_compound(cx),
             Cmd::CloseCompound => self.close_compound(cx),
+            Cmd::AdjustmentLayer => self.add_adjustment_layer(cx),
+            Cmd::MakeMulticam => self.make_multicam(cx),
+            Cmd::TrackMotion => self.start_tracking(cx),
+            Cmd::Angle1 => self.cut_to_angle(0, cx),
+            Cmd::Angle2 => self.cut_to_angle(1, cx),
+            Cmd::Angle3 => self.cut_to_angle(2, cx),
+            Cmd::Angle4 => self.cut_to_angle(3, cx),
+            Cmd::Angle5 => self.cut_to_angle(4, cx),
+            Cmd::Angle6 => self.cut_to_angle(5, cx),
+            Cmd::Angle7 => self.cut_to_angle(6, cx),
+            Cmd::Angle8 => self.cut_to_angle(7, cx),
+            Cmd::Angle9 => self.cut_to_angle(8, cx),
         }
     }
 

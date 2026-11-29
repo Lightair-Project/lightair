@@ -24,10 +24,11 @@ pub enum Pane {
     Markers,
     Captions,
     Exports,
+    Angles,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 11] = [
+    pub const ALL: [Pane; 12] = [
         Pane::Media,
         Pane::Looks,
         Pane::Canvas,
@@ -39,6 +40,7 @@ impl Pane {
         Pane::Markers,
         Pane::Captions,
         Pane::Exports,
+        Pane::Angles,
     ];
 
     /// Its name in saved layouts (`BasePanel::panel_name`): apart from Live's panels.
@@ -55,6 +57,7 @@ impl Pane {
             Pane::Markers => "editor-markers",
             Pane::Captions => "editor-captions",
             Pane::Exports => "editor-exports",
+            Pane::Angles => "editor-angles",
         }
     }
 
@@ -71,6 +74,7 @@ impl Pane {
             Pane::Markers => "Markers",
             Pane::Captions => "Captions",
             Pane::Exports => "Exports",
+            Pane::Angles => "Angles",
         }
     }
 
@@ -87,6 +91,7 @@ impl Pane {
             Pane::Markers => "flag",
             Pane::Captions => "captions",
             Pane::Exports => "upload",
+            Pane::Angles => "layout-grid",
         }
     }
 
@@ -127,6 +132,7 @@ impl Render for EditorPane {
             Pane::Markers => s.markers_pane(cx),
             Pane::Captions => s.captions_pane(cx),
             Pane::Exports => s.exports_pane(cx),
+            Pane::Angles => s.angles_pane(cx),
         })
     }
 }
