@@ -258,7 +258,7 @@ void MediaPipeBackend::snap_lids(const uint8_t *bgra, int w, int h, int stride)
 
 void MediaPipeBackend::prof(double pre, double run)
 {
-	static const bool on = getenv("DEWY_PROFILE") != nullptr;
+	static const bool on = getenv("LIGHTAIR_TRACKER_PROFILE") != nullptr;
 	if (!on)
 		return;
 	p_pre += pre;

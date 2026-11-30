@@ -250,7 +250,7 @@ struct face_tracker {
 	bool pigment_calibrated = false;
 	uint64_t pigment_next_ns = 0;
 	uint64_t seg_last_ns = 0;
-	double wait_sum = 0, wait_max = 0; /* DEWY_PROFILE */
+	double wait_sum = 0, wait_max = 0; /* LIGHTAIR_TRACKER_PROFILE */
 	int wait_n = 0, wait_late = 0;
 
 	void smooth(ft_face &f, uint64_t ts);
@@ -644,8 +644,8 @@ extern "C" bool face_tracker_wait(face_tracker_t *t, uint64_t frame_id, float ti
 		ok = t->res_cv.wait_for(lk, std::chrono::microseconds((int64_t)(timeout_ms * 1000.0f)),
 					[&] { return t->processed_id >= frame_id; });
 	}
-	/* DEWY_PROFILE=1: how long the render thread waits for each frame's landmarks */
-	static const bool prof = getenv("DEWY_PROFILE") != nullptr;
+	/* LIGHTAIR_TRACKER_PROFILE=1: how long the render thread waits for each frame's landmarks */
+	static const bool prof = getenv("LIGHTAIR_TRACKER_PROFILE") != nullptr;
 	if (prof) {
 		double ms = (double)(now_ns() - t0) / 1e6;
 		t->wait_sum += ms;

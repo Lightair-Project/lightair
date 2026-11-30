@@ -25,4 +25,4 @@ Model weights © Google LLC / OpenCV contributors, used under their licenses.
 vertices, UVs, triangles) from
 [mediapipe/modules/face_geometry/data](https://github.com/google-ai-edge/mediapipe/tree/master/mediapipe/modules/face_geometry/data),
 © Google LLC, Apache-2.0. `src/face-mesh-data.h` and `data/makeup/face-{paint,liner,normal}.png` are generated from it by
-Dewy's `tools/gen-face-paint.py`.
+`tools/gen-face-paint.py`.

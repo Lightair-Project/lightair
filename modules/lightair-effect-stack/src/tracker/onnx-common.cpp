@@ -125,7 +125,7 @@ bool ort_load()
 
 Ort::Env &ort_env()
 {
-	static Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "dewy");
+	static Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "lightair-tracker");
 	return env;
 }
 
@@ -307,7 +307,7 @@ static OrtModelPtr load_model(const std::string &path, bool prefer_accel)
 				so.DisableMemPattern();
 				so.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
 				int dev = g_dml_adapter.load();
-				if (const char *env = getenv("DEWY_DML_ADAPTER")) /* dev override */
+				if (const char *env = getenv("LIGHTAIR_TRACKER_DML_ADAPTER")) /* dev override */
 					dev = atoi(env);
 				on = dml->SessionOptionsAppendExecutionProvider_DML(so, dev < 0 ? 0 : dev) == nullptr;
 			}
@@ -360,7 +360,7 @@ OrtModelPtr ort_model(const std::string &path, bool prefer_accel)
 {
 	if (!ort_load())
 		return nullptr;
-	if (const char *cpu = getenv("DEWY_ORT_CPU"); cpu && *cpu == '1')
+	if (const char *cpu = getenv("LIGHTAIR_TRACKER_ORT_CPU"); cpu && *cpu == '1')
 		prefer_accel = false; /* dev knob: compare CPU against the GPU execution provider */
 	/* one load at a time, so filters created together share the first one's sessions */
 	static std::mutex load_m;

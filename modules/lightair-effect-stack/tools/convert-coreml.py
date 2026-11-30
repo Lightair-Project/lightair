@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert Dewy's ONNX models to Core ML (macOS): ONNX -> PyTorch (onnx2torch) -> ML Program.
+"""Convert the trackers' ONNX models to Core ML (macOS): ONNX -> PyTorch (onnx2torch) -> ML Program.
 
     python3 -m venv venv && venv/bin/pip install onnx onnx2torch "torch==2.7.0" coremltools
     venv/bin/python tools/convert-coreml.py
@@ -142,7 +142,7 @@ def build(name, wrap, in_shape, image, outs, precision=ct.precision.FLOAT16):
                      inputs=[ct.ImageType(name="image", shape=x.shape, **image)],
                      outputs=[ct.TensorType(name=o) for o in outs],
                      compute_precision=precision)
-    mlm.short_description = f"Dewy: {name} converted from ONNX by tools/convert-coreml.py"
+    mlm.short_description = f"{name} converted from ONNX to Core ML by Lightair's tools/convert-coreml.py"
     mlm.save(os.path.join(OUT, name + ".mlpackage"))
 
 

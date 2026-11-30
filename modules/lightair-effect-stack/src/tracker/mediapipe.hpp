@@ -38,7 +38,7 @@ protected:
 	static void crop_affine(const Crop &c, float m[6]);
 	static void crop_to_image(const Crop &c, float u, float v, float &x, float &y);
 
-	/* DEWY_PROFILE=1: logs mean preprocess / inference time every 300 landmark runs */
+	/* LIGHTAIR_TRACKER_PROFILE=1: logs mean preprocess / inference time every 300 landmark runs */
 	void prof(double pre_ms, double run_ms);
 
 	bool ready = false;

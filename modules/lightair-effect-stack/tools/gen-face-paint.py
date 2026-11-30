@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bake Dewy's face-paint map and the face-mesh source file from MediaPipe's canonical face model.
+"""Bake the makeup's face-paint map and the face-mesh source file from MediaPipe's canonical face model.
 
     python3 tools/gen-face-paint.py art/face-mesh/canonical_face_model.obj [--preview out.png]
 
