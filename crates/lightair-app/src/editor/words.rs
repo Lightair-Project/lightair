@@ -49,8 +49,10 @@ impl EditSession {
             cx.notify();
             return;
         }
+        // (with linkage, its linked clips cut at the same moments: a picture and its sound in step)
+        let alone = !self.linkage;
         let mut removed = 0;
-        self.change(|s| removed = s.cut_out(clip, &ranges), cx);
+        self.change(|s| removed = super::model::Model::cut_with_links(s, clip, &ranges, alone), cx);
         self.marked.clear();
         self.note = Some(format!("{:.1} s taken out", removed as f32 / 1000.0).into());
         cx.notify();

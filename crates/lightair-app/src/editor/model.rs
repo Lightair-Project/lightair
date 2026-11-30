@@ -274,4 +274,43 @@ impl Model {
             }
         });
     }
+
+    /// Source ranges cut out of `clip` and (unless `alone`) out of the clips linked with it at
+    /// the same moments on the timeline, so a picture and its sound stay in step; what's cut
+    /// closes up on each track. How much of `clip` went (ms).
+    pub(super) fn cut_with_links(s: &mut SeqMut, clip: Id, ranges: &[(u64, u64)], alone: bool) -> u64 {
+        let Some(c) = s.clip(clip).cloned() else { return 0 };
+        // each range on the timeline, as the clip named plays it (worked out before anything moves)
+        let at = |src: u64| {
+            c.start_ms + c.rel_of(src.clamp(c.in_ms, c.out_ms).saturating_sub(c.in_ms) as f64).round() as u64
+        };
+        let spans: Vec<(u64, u64)> = ranges.iter().map(|(a, b)| (at(*a), at(*b))).filter(|(a, b)| b > a).collect();
+        let others: Vec<(Id, Vec<(u64, u64)>)> = if alone {
+            Vec::new()
+        } else {
+            s.linked(clip)
+                .into_iter()
+                .filter(|l| *l != clip)
+                .filter_map(|l| {
+                    let lc = s.clip(l)?.clone();
+                    // the same moments in the linked clip's file
+                    let r: Vec<(u64, u64)> = spans
+                        .iter()
+                        .filter(|(t0, t1)| *t0 < lc.end_ms() && *t1 > lc.start_ms)
+                        .filter_map(|(t0, t1)| {
+                            let a = lc.source_at((*t0).max(lc.start_ms))?;
+                            let b = if *t1 >= lc.end_ms() { lc.out_ms } else { lc.source_at(*t1)? };
+                            (b > a).then_some((a, b))
+                        })
+                        .collect();
+                    (!r.is_empty()).then_some((l, r))
+                })
+                .collect()
+        };
+        let removed = s.cut_out(clip, ranges);
+        for (l, r) in others {
+            s.cut_out(l, &r);
+        }
+        removed
+    }
 }

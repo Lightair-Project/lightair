@@ -979,8 +979,10 @@ impl Model {
                 if ranges.is_empty() {
                     return Ok(json!({"removed_ms": 0}));
                 }
+                // its linked clips (its sound) cut at the same moments, unless `alone`
+                let alone = flag(p, "alone").unwrap_or(false) || !self.linkage;
                 let mut removed = 0;
-                self.edit(|s| removed = s.cut_out(clip, &ranges));
+                self.edit(|s| removed = Self::cut_with_links(s, clip, &ranges, alone));
                 Ok(json!({"removed_ms": removed, "ranges": ranges}))
             }
             // ---------------------------------------------------------------- zooms
