@@ -14,6 +14,8 @@ use lightair_store::recordings::Index;
 use serde_json::{Value, json};
 
 use super::model::Model;
+
+mod more;
 use super::{EditSession, MediaSource, Put, commands::Cmd, short};
 use gpui_kit::*;
 
@@ -84,7 +86,7 @@ impl EditSession {
             return Err(no);
         }
         // what only reads or changes the project, the model answers; the window catches up
-        if MODEL_METHODS.contains(&method) {
+        if Model::handles(method) {
             self.with_canvas(p, cx)?;
             let (revision, playhead) = (self.revision, self.playhead);
             let answer =
@@ -249,6 +251,45 @@ impl EditSession {
                 Ok(
                     json!({"playing": self.playing.is_some(), "master": {"left_db": db(l), "right_db": db(r)}, "tracks": tracks}),
                 )
+            }
+            "editor.words.transcribe" => {
+                // a clip's speech heard on this computer (in the background)
+                self.with_canvas(p, cx)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                let c = self
+                    .seq()
+                    .and_then(|s| s.clip(clip))
+                    .cloned()
+                    .ok_or_else(|| Refusal::NotFound("that clip is gone".into()))?;
+                let m = self
+                    .medium(c.media)
+                    .cloned()
+                    .ok_or_else(|| Refusal::Invalid("that clip has no file of its own to hear".into()))?;
+                if m.kind == MediaKind::Image {
+                    return Err(Refusal::Invalid("a picture has no sound to hear".into()));
+                }
+                if !super::looks::model().is_file() {
+                    return Err(Refusal::State(
+                        "the speech model isn't on this computer yet: get it from the Captions panel".into(),
+                    ));
+                }
+                if let Some(busy) = self.transcribing {
+                    return Err(Refusal::State(format!("already listening to {busy}: see editor.words.status")));
+                }
+                self.transcribe_medium(&m, cx);
+                Ok(json!({"started": true, "media": m.id}))
+            }
+            "editor.words.status" => {
+                let words = self
+                    .with_canvas(p, cx)
+                    .ok()
+                    .and_then(|_| text(p, "clip"))
+                    .and_then(|c| self.clip_named(c).ok())
+                    .and_then(|c| {
+                        let c = self.seq()?.clip(c)?.clone();
+                        Some(self.medium(c.media)?.transcript.as_ref()?.words.len())
+                    });
+                Ok(json!({"transcribing": self.transcribing, "words": words}))
             }
             "editor.multicams.list" => Ok(self.multicams_json()),
             "editor.multicam.make" => {
@@ -546,10 +587,16 @@ impl Model {
     /// Answers an `editor.*` method that only reads or changes the project (`None`: one the
     /// window's side answers). Each change is an undo step, saved.
     pub fn answer(&mut self, method: &str, p: &Value) -> Option<Answer> {
-        MODEL_METHODS.contains(&method).then(|| match self.refuses(method) {
+        Self::handles(method).then(|| match self.refuses(method) {
             Some(no) => Err(no),
-            None => self.answer_here(method, p),
+            None if MODEL_METHODS.contains(&method) => self.answer_here(method, p),
+            None => self.answer_more(method, p),
         })
+    }
+
+    /// Whether `method` is one the model answers itself.
+    pub fn handles(method: &str) -> bool {
+        MODEL_METHODS.contains(&method) || more::METHODS.contains(&method)
     }
 
     /// A method refused because the open project is read-only (a newer Lightair made it), when
@@ -574,7 +621,9 @@ impl Model {
             "editor.export.cancel",
             "editor.seek",
         ];
-        let reads = READING.contains(&method) || ["editor.commands", "editor.projects.rename"].contains(&method);
+        let reads = READING.contains(&method)
+            || more::READS.contains(&method)
+            || ["editor.commands", "editor.projects.rename", "editor.words.status"].contains(&method);
         (self.read_only() && !reads).then(|| {
             let name = self.project.as_ref().map_or(String::new(), |p| p.name.clone());
             Refusal::State(format!(
@@ -725,6 +774,10 @@ impl Model {
             "editor.clip.set" => {
                 self.on_canvas(p)?;
                 let clip = self.clip_named(need(p, "clip")?)?;
+                // its crop, flips, corners and border (checked first: a wrong one changes nothing)
+                if ["crop", "flip_h", "flip_v", "radius", "border"].iter().any(|k| p.get(*k).is_some()) {
+                    self.answer_more("editor.clip.extras", p)?;
+                }
                 let mut speed_ok = true;
                 let group = self.keyed_clips(clip, "speed");
                 self.edit(|s| {

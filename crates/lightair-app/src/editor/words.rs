@@ -8,6 +8,11 @@ use lightair_render::speech;
 
 impl EditSession {
     /// Transcribes a medium's sound (on a thread).
+    pub(super) fn transcribe_medium(&mut self, media: &Media, cx: &mut Context<Self>) {
+        self.transcribe(media, cx);
+    }
+
+    /// Transcribes a medium's sound (on a thread).
     fn transcribe(&mut self, media: &Media, cx: &mut Context<Self>) {
         if self.transcribing.is_some() {
             return;
