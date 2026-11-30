@@ -794,7 +794,7 @@ impl Model {
                 let c = self.clip_now(clip)?;
                 Ok(json!({
                     "effects": c.audio_effects.iter().map(effect_json).collect::<Vec<_>>(),
-                    "voice": c.voice.map(|v| json!({"amount": v.amount, "podcast": v.podcast})),
+                    "voice": c.voice.map(|v| json!({"amount": v.amount, "podcast": v.podcast, "isolate": v.isolate})),
                     "duck": c.duck,
                     "volume": c.volume,
                     "muted": c.muted,
@@ -819,14 +819,19 @@ impl Model {
                         Some(VoiceClean {
                             amount: a as f32,
                             podcast: flag(p, "podcast").unwrap_or(c.voice.is_some_and(|v| v.podcast)),
+                            isolate: flag(p, "isolate").unwrap_or(c.voice.is_some_and(|v| v.isolate)),
                         })
                     }
-                    None => match (c.voice, flag(p, "podcast")) {
-                        (Some(v), Some(pod)) => Some(VoiceClean { podcast: pod, ..v }),
-                        (None, Some(_)) => {
+                    None => match (c.voice, flag(p, "podcast"), flag(p, "isolate")) {
+                        (_, None, None) => {
+                            return Err(Refusal::Invalid("`amount`, `podcast` or `isolate` is needed".into()));
+                        }
+                        (Some(v), pod, iso) => {
+                            Some(VoiceClean { podcast: pod.unwrap_or(v.podcast), isolate: iso.unwrap_or(v.isolate), ..v })
+                        }
+                        (None, _, _) => {
                             return Err(Refusal::State("the voice isn't cleaned: set `amount` too".into()));
                         }
-                        _ => return Err(Refusal::Invalid("`amount` or `podcast` is needed".into())),
                     },
                 };
                 self.edit(|s| {
@@ -834,7 +839,7 @@ impl Model {
                         c.voice = voice;
                     }
                 });
-                Ok(json!({"voice": voice.map(|v| json!({"amount": v.amount, "podcast": v.podcast}))}))
+                Ok(json!({"voice": voice.map(|v| json!({"amount": v.amount, "podcast": v.podcast, "isolate": v.isolate}))}))
             }
             "editor.sound.ducking" => {
                 let now = self.seq().map(|s| s.ducking).unwrap_or_default();

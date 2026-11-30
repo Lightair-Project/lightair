@@ -116,7 +116,15 @@ pub fn params(e: &Effect) -> Option<Params> {
             hold_ms: r.num("hold_ms"),
             release_ms: r.num("release_ms"),
         }),
-        "audio.noise" => Params::Noise(NoiseParams { strength: r.num("strength"), vad_threshold: r.num("vad_threshold") }),
+        "audio.noise" => Params::Noise(NoiseParams {
+            strength: r.num("strength"),
+            vad_threshold: r.num("vad_threshold"),
+            model: if r.num("model") as i64 == lightair_model::catalog::NOISE_ISOLATION {
+                lightair_audio::dsp::NoiseModel::Isolation
+            } else {
+                lightair_audio::dsp::NoiseModel::Light
+            },
+        }),
         "audio.reverb" => Params::Reverb(ReverbParams {
             size: r.num("size"),
             damping: r.num("damping"),

@@ -45,6 +45,7 @@ mod piair;
 mod catalogs;
 mod grants;
 mod helpers_host;
+mod isolation;
 mod links;
 mod permission_ask;
 mod plugin_activity;
@@ -112,6 +113,8 @@ fn main() {
         .init();
     // Chromium's profile (cookies: platforms signed in to) kept with Lightair's data
     lightair_web::set_profile_dir(lightair_platform::paths::data_dir().join("Chromium"));
+    // voice isolation's models, in the data folder (Settings › Audio downloads them)
+    isolation::init();
     // Plugins' refused requests and permission uses, for the notices and the activity panel.
     plugin_activity::connect();
     // Catalogs: loaded, checked now and every 6 hours, their revoked lists enforced.

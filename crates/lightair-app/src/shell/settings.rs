@@ -513,6 +513,80 @@ impl StudioWindow {
             )))
     }
 
+    /// Voice isolation's two models: their size, and Download, Remove or the download's progress.
+    fn isolation_group(&self, cx: &mut Context<Self>) -> Div {
+        use crate::isolation::{MODELS, State};
+        static REPAINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let mut g = group_tip(
+            "Voice isolation",
+            "A neural model that keeps only the voice: fans, music, other people and the room's echo go. \
+             Live, choose it in Noise suppression's Model (about 93 ms of delay; best on a Pro or Max chip). \
+             For recordings, switch it on in the Editor's voice clean-up. Each model is a one-time download \
+             (Apache-2.0).",
+        );
+        let mut busy = false;
+        for (i, m) in MODELS.iter().enumerate() {
+            let size = format!("{} MB", m.bytes / 1_000_000);
+            let (status, control) = match crate::isolation::state(i) {
+                State::Downloading(f) => {
+                    busy = true;
+                    (
+                        format!("Downloading {size}"),
+                        Button::new(("isolation-get", i))
+                            .label(format!("{:.0}%", f * 100.0))
+                            .small()
+                            .outline()
+                            .loading(true)
+                            .into_any_element(),
+                    )
+                }
+                _ if crate::isolation::present(i) => (
+                    format!("Downloaded · {size}"),
+                    Button::new(("isolation-remove", i))
+                        .label("Remove")
+                        .small()
+                        .outline()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            crate::isolation::remove(i);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+                state => (
+                    match state {
+                        State::Failed(e) => format!("Couldn't download: {e}"),
+                        _ => format!("Not downloaded · {size}"),
+                    },
+                    Button::new(("isolation-get", i))
+                        .label("Download")
+                        .small()
+                        .outline()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            crate::isolation::download(i);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+            };
+            let tip = if i == 0 {
+                "For live sound: Noise suppression with the Voice isolation model."
+            } else {
+                "For recordings: the Editor's voice clean-up with Voice isolation."
+            };
+            g = g.child(row_status(m.name, &status, tip, control));
+        }
+        // drawn again while a download runs, for its progress
+        if busy && !REPAINT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                REPAINT.store(false, std::sync::atomic::Ordering::Relaxed);
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        g
+    }
+
     fn audio_page(&self, cx: &mut Context<Self>) -> Div {
         let prefs = &self.prefs;
         let current = prefs.headphones_device.clone().unwrap_or((crate::mixer::SYSTEM_DEFAULT.into(), "default".into()));
@@ -588,6 +662,7 @@ impl StudioWindow {
                 ),
             ));
         }
+        let isolation = crate::isolation::supported().then(|| self.isolation_group(cx));
         let target = prefs.loudness_target;
         let mut targets = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
         for (i, (t, label)) in
@@ -615,6 +690,7 @@ impl StudioWindow {
                     .child(row("Hear", Some("The tracks you cue, or exactly what viewers hear."), hear)),
             )
             .child(templates)
+            .children(isolation)
             .child(
                 group_tip("Loudness", "YouTube, Twitch and Spotify even out to about −14 LUFS; Apple Podcasts −16; TV −23.")
                     .child(row("Target", Some("The mixer's LUFS readout turns green on it."), targets)),

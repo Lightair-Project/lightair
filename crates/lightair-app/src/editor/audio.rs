@@ -219,6 +219,7 @@ impl EditSession {
         let detachable = on_video && m.is_some_and(|m| !m.audio.is_empty()) && !c.muted;
         let voice = c.voice.map_or(-1, |v| (v.amount * 100.0).round() as i32);
         let podcast = c.voice.is_some_and(|v| v.podcast);
+        let isolate = c.voice.is_some_and(|v| v.isolate);
         let _ = t;
         body.child(label("VOLUME"))
             .child(self.keyed(c, "volume", "Volume", std::rc::Rc::new(|v| format!("{:.0}%", v * 100.0)), 0.1, (0.0, 4.0), cx))
@@ -237,7 +238,7 @@ impl EditSession {
                 this.change(
                     |s| {
                         if let Some(c) = s.clip_mut(cid) {
-                            c.voice = (v >= 0).then(|| VoiceClean { amount: v as f32 / 100.0, podcast: c.voice.is_some_and(|w| w.podcast) });
+                            c.voice = (v >= 0).then(|| VoiceClean { amount: v as f32 / 100.0, ..c.voice.unwrap_or_default() });
                         }
                     },
                     cx,
@@ -255,7 +256,26 @@ impl EditSession {
                     )
                 }, cx))
             })
-            .when(m.is_some(), |d| d.child(hint("Noise, a gate, harsh s-sounds, tone and level, as the live mixer's Voice Clarity; made once on this computer.")))
+            .when(m.is_some() && voice >= 0 && crate::isolation::supported(), |d| {
+                d.child(self.chips("ed-isolate", &[("Voice Clarity", false), ("Voice isolation", true)], isolate, move |this, v, cx| {
+                    this.change(
+                        |s| {
+                            if let Some(w) = s.clip_mut(cid).and_then(|c| c.voice.as_mut()) {
+                                w.isolate = v;
+                            }
+                        },
+                        cx,
+                    )
+                }, cx))
+                .when(isolate && !crate::isolation::present(1), |d| {
+                    d.child(hint("Voice isolation's model for recordings isn't downloaded: Settings › Audio › Voice isolation."))
+                })
+            })
+            .when(m.is_some(), |d| d.child(hint(if isolate {
+                "Only the voice is kept (a neural model removes noise, music, other people and echo), then a gate, harsh s-sounds, tone and level; made once on this computer."
+            } else {
+                "Noise, a gate, harsh s-sounds, tone and level, as the live mixer's Voice Clarity; made once on this computer."
+            })))
             .when(detachable, |d| {
                 d.child(label("SOUND")).child(div().flex().child(
                     Button::new("ed-detach").label("Detach sound").icon(ui::icon("unlink")).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| {
@@ -307,7 +327,7 @@ impl EditSession {
                 if let Some(c) = sound.and_then(|id| s.clip_mut(id)) {
                     c.fade_in_ms = 1_500;
                     c.fade_out_ms = 2_000;
-                    c.voice = Some(VoiceClean { amount: 0.25, podcast: false });
+                    c.voice = Some(VoiceClean { amount: 0.25, ..VoiceClean::default() });
                 }
                 if let Some(m) = music {
                     let id = s.add_media(m);
