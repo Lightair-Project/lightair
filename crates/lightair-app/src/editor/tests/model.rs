@@ -45,7 +45,7 @@ fn project_with(more: impl FnOnce(&mut Project)) -> (Project, Id, Id, Id) {
 }
 
 /// A call the model answers: its reply, or why it was refused ("state: …").
-fn call(m: &mut Model, method: &str, p: Value) -> Result<Value, String> {
+pub(super) fn call(m: &mut Model, method: &str, p: Value) -> Result<Value, String> {
     match m.answer(method, &p).unwrap_or_else(|| panic!("{method} is the model's to answer")) {
         Ok(v) => Ok(v),
         Err(Refusal::Invalid(e)) => Err(format!("invalid: {e}")),
@@ -54,7 +54,7 @@ fn call(m: &mut Model, method: &str, p: Value) -> Result<Value, String> {
     }
 }
 
-fn ok(r: Result<Value, String>) -> Value {
+pub(super) fn ok(r: Result<Value, String>) -> Value {
     r.unwrap_or_else(|e| panic!("refused: {e}"))
 }
 
