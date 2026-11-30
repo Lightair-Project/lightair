@@ -13,6 +13,6 @@
 	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
-	<key>NSHumanReadableCopyright</key><string>Includes code from OBS Studio (GPL-2.0)</string>
+	<key>NSHumanReadableCopyright</key><string>© 2026 Bregas S. Wicaksono (MoonGoblin)</string>
 </dict>
 </plist>

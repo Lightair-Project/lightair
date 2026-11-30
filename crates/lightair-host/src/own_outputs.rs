@@ -678,6 +678,23 @@ struct TapCopy {
     copier: pictures::TapCopier,
     last: Option<pictures::TapPicture>,
     last_pts: Option<i64>,
+    /// The size asked for when the tap was made, and the size copied now.
+    base: (u32, u32),
+    size: (u32, u32),
+    format: TapFormat,
+}
+
+/// What a tap's receiver asks of it, from any thread (the virtual camera's watch): nothing copied
+/// while `paused`, and pictures of `size` (`None`: the tap's own).
+#[derive(Default)]
+pub(crate) struct TapControl {
+    pub paused: AtomicBool,
+    pub size: Mutex<Option<(u32, u32)>>,
+}
+
+/// A picture size made even and at least 2 by 2, as the copiers take it.
+fn even((w, h): (u32, u32)) -> (u32, u32) {
+    (w.max(2) & !1, h.max(2) & !1)
 }
 
 /// A canvas's frames taken unencoded (the virtual camera, NDI): copied on the canvas's thread,
@@ -689,12 +706,31 @@ struct Tap {
     tx: Mutex<Option<Sender<(pictures::TapPicture, i64)>>>,
     /// Pictures the receiver wasn't ready for.
     skipped: AtomicU32,
+    control: Option<Arc<TapControl>>,
 }
 
 impl Consumer for Tap {
     fn push(&self, frame: Option<&Buffer>, _slot: i64, pts: i64) {
         let picture = {
             let mut c = self.copy.lock();
+            if let Some(control) = &self.control {
+                if control.paused.load(Ordering::Relaxed) {
+                    c.last = None;
+                    return;
+                }
+                let size = even(control.size.lock().unwrap_or(c.base));
+                if size != c.size {
+                    match pictures::TapCopier::new(size.0, size.1, c.format) {
+                        Ok(copier) => {
+                            tracing::info!(width = size.0, height = size.1, "own outputs: a tap's pictures resized");
+                            c.copier = copier;
+                            c.last = None;
+                        }
+                        Err(e) => tracing::warn!(%e, "own outputs: a tap's pictures couldn't be resized"),
+                    }
+                    c.size = size;
+                }
+            }
             if c.last_pts.is_some_and(|last| pts - last < self.min_gap_ns) {
                 return;
             }
@@ -730,7 +766,7 @@ static TAPS: Mutex<Option<HashMap<u64, TapEntry>>> = Mutex::new(None);
 /// for [`remove_tap`]. Engine thread.
 pub fn add_tap(canvas: Id, size: Option<(u32, u32)>, max_fps: Option<u32>, f: TapFn) -> Result<u64, String> {
     let shape = canvas_shape(canvas).ok_or_else(|| "The canvas isn't ready yet.".to_string())?;
-    add_tap_on(canvas, shape, size, max_fps, TapFormat::Bgra, f)
+    add_tap_on(canvas, shape, size, max_fps, TapFormat::Bgra, None, f)
 }
 
 /// [`add_tap`] on the frames handed over under `feed` (a canvas, or a scene drawn for an
@@ -741,10 +777,10 @@ fn add_tap_on(
     size: Option<(u32, u32)>,
     max_fps: Option<u32>,
     format: TapFormat,
+    control: Option<Arc<TapControl>>,
     mut f: TapFn,
 ) -> Result<u64, String> {
-    let (w, h) = size.unwrap_or((cw, ch));
-    let (w, h) = (w.max(2) & !1, h.max(2) & !1);
+    let (w, h) = even(size.unwrap_or((cw, ch)));
     let copier = pictures::TapCopier::new(w, h, format)?;
     let (tx, rx) = bounded::<(pictures::TapPicture, i64)>(1);
     let thread = std::thread::Builder::new()
@@ -757,10 +793,11 @@ fn add_tap_on(
         .map_err(|e| format!("Couldn't start sending pictures: {e}"))?;
     let min_gap_ns = max_fps.filter(|f| *f > 0).map_or(0, |f| 1_000_000_000 / f as i64 * 9 / 10);
     let tap = Arc::new(Tap {
-        copy: Mutex::new(TapCopy { copier, last: None, last_pts: None }),
+        copy: Mutex::new(TapCopy { copier, last: None, last_pts: None, base: (w, h), size: (w, h), format }),
         min_gap_ns,
         tx: Mutex::new(Some(tx)),
         skipped: AtomicU32::new(0),
+        control,
     });
     let id = next_id();
     add_to_feed(feed, tap.clone(), (num, den));
@@ -1951,6 +1988,8 @@ struct State {
     /// The scene the compositor draws for the virtual camera alone (its "one scene" mode), by
     /// the key its frames are handed over under.
     camera_scene: Option<Id>,
+    /// Follows what the apps reading the virtual camera want (macOS).
+    camera_follow: Option<camera::Follow>,
     rtsp: Option<RtspOut>,
 }
 
@@ -3243,9 +3282,71 @@ pub fn sample() {
 /// camera extension (macOS); the camera's 1080p in NV12 for Lightair's camera (Windows).
 #[cfg(target_os = "macos")]
 mod camera {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::TapControl;
     pub use crate::vcam_mac::{FPS, Sink};
     pub const SIZE: Option<(u32, u32)> = None;
     pub const FORMAT: super::TapFormat = super::TapFormat::Bgra;
+
+    /// Follows what the apps reading the camera want, a few times a second: nothing copied while
+    /// none reads, and pictures at the size they chose when that's smaller than the canvas (the
+    /// canvas's shape kept: the extension letterboxes whatever doesn't fit). Stops when dropped.
+    pub struct Follow {
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for Follow {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// The canvas's size, shrunk to fit inside `wanted` (never grown).
+    fn fit((cw, ch): (u32, u32), (ww, wh): (u32, u32)) -> (u32, u32) {
+        if cw <= ww && ch <= wh || cw == 0 || ch == 0 {
+            return (cw, ch);
+        }
+        let k = (ww as f64 / cw as f64).min(wh as f64 / ch as f64);
+        ((cw as f64 * k).round() as u32, (ch as f64 * k).round() as u32)
+    }
+
+    pub fn follow(sink: &Sink, control: Arc<TapControl>, canvas: (u32, u32)) -> Option<Follow> {
+        let watch = sink.watch();
+        let stop = Arc::new(AtomicBool::new(false));
+        let quit = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("lightair-camera-watch".into())
+            .spawn(move || {
+                let mut last = None;
+                while !quit.load(Ordering::Relaxed) {
+                    let wanted = watch.wanted();
+                    if wanted != last {
+                        // a camera that doesn't say (an older extension): everything, as before
+                        let (paused, size) =
+                            wanted.map_or((false, None), |w| (w.readers == 0, Some(fit(canvas, w.size))));
+                        control.paused.store(paused, Ordering::Relaxed);
+                        *control.size.lock() = size;
+                        tracing::debug!(?wanted, "virtual camera: what the apps reading it want");
+                        last = wanted;
+                    }
+                    for _ in 0..5 {
+                        if quit.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            })
+            .ok()?;
+        Some(Follow { stop, thread: Some(thread) })
+    }
 }
 
 #[cfg(windows)]
@@ -3253,6 +3354,13 @@ mod camera {
     use super::{Picture, TapFormat};
     pub use crate::vcam::win::{FPS, SIZE};
     pub const FORMAT: TapFormat = TapFormat::Nv12Bt601;
+
+    /// Lightair's Windows camera always takes its own size.
+    pub struct Follow;
+
+    pub fn follow(_: &Sink, _: std::sync::Arc<super::TapControl>, _: (u32, u32)) -> Option<Follow> {
+        None
+    }
 
     /// Lightair's camera, given the tap's pictures.
     pub struct Sink(crate::vcam::win::Sink);
@@ -3288,10 +3396,15 @@ pub fn start_virtual_camera(canvas: Id) -> Result<(), String> {
         Ok(c) => c,
         Err(e) => return fail(e),
     };
+    let control = Arc::new(TapControl::default());
+    let follow = camera::follow(&camera, control.clone(), (shape.0, shape.1));
     let send: TapFn = Box::new(move |picture, pts| camera.send(picture, pts));
-    match add_tap_on(canvas, shape, camera::SIZE, Some(camera::FPS), camera::FORMAT, send) {
+    match add_tap_on(canvas, shape, camera::SIZE, Some(camera::FPS), camera::FORMAT, Some(control), send) {
         Ok(id) => {
-            with(|st| st.camera = Some(id));
+            with(|st| {
+                st.camera = Some(id);
+                st.camera_follow = follow;
+            });
             runtime().update(key, |s| s.state = OutputState::Active { since: Instant::now() });
             tracing::info!(%canvas, "own outputs: the virtual camera shows the compositor's frames");
             Ok(())
@@ -3319,8 +3432,10 @@ pub fn start_virtual_camera_scene(scene: Id, canvas: Id) -> Result<(), String> {
         Err(e) => return fail(e),
     };
     let feed = Id::new();
+    let control = Arc::new(TapControl::default());
+    let follow = camera::follow(&camera, control.clone(), (shape.0, shape.1));
     let send: TapFn = Box::new(move |picture, pts| camera.send(picture, pts));
-    match add_tap_on(feed, shape, camera::SIZE, Some(camera::FPS), camera::FORMAT, send) {
+    match add_tap_on(feed, shape, camera::SIZE, Some(camera::FPS), camera::FORMAT, Some(control), send) {
         Ok(id) => {
             crate::program::add_scene_target(crate::program::SceneTarget {
                 key: feed,
@@ -3331,6 +3446,7 @@ pub fn start_virtual_camera_scene(scene: Id, canvas: Id) -> Result<(), String> {
             with(|st| {
                 st.camera = Some(id);
                 st.camera_scene = Some(feed);
+                st.camera_follow = follow;
             });
             runtime().update(key, |s| s.state = OutputState::Active { since: Instant::now() });
             tracing::info!(%scene, %canvas, "own outputs: the virtual camera shows one scene drawn by the compositor");
@@ -3342,6 +3458,7 @@ pub fn start_virtual_camera_scene(scene: Id, canvas: Id) -> Result<(), String> {
 
 /// Stops the virtual camera Lightair sends itself; false when it wasn't running here.
 pub fn stop_virtual_camera() -> bool {
+    drop(with(|st| st.camera_follow.take()));
     if let Some(feed) = with(|st| st.camera_scene.take()) {
         crate::program::remove_scene_target(feed);
     }

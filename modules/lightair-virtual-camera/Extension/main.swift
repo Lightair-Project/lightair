@@ -1,32 +1,21 @@
-//
-//  main.swift
-//  Lightair Virtual Camera: adapted from OBS Studio's mac-virtualcam camera extension (GPL-2.0)
-//
-//  Created by Sebastian Beckmann on 2022-09-30.
-//  Changed by Patrick Heyer on 2022-10-16.
-//
-
 import CoreMediaIO
 import Foundation
-import os.log
 
-let LightairCameraDeviceUUID = Bundle.main.object(forInfoDictionaryKey: "LightairCameraDeviceUUID") as? String
-let LightairCameraSourceUUID = Bundle.main.object(forInfoDictionaryKey: "LightairCameraSourceUUID") as? String
-let LightairCameraSinkUUID = Bundle.main.object(forInfoDictionaryKey: "LightairCameraSinkUUID") as? String
+// The extension's entry point: build the camera, offer it to the system, then serve forever.
 
-guard let LightairCameraDeviceUUID = LightairCameraDeviceUUID, let LightairCameraSourceUUID = LightairCameraSourceUUID,
-    let LightairCameraSinkUUID = LightairCameraSinkUUID
-else {
-    fatalError("Unable to retrieve Camera Extension UUIDs from Info.plist.")
+guard let ids = LightairCameraIDs(bundle: .main) else {
+    LightairCameraSpec.log.fault("the camera's identifiers are missing; stopping")
+    exit(1)
 }
 
-guard let deviceUUID = UUID(uuidString: LightairCameraDeviceUUID), let sourceUUID = UUID(uuidString: LightairCameraSourceUUID),
-    let sinkUUID = UUID(uuidString: LightairCameraSinkUUID)
-else {
-    fatalError("Unable to generate Camera Extension UUIDs from Info.plist values.")
+let camera: LightairVirtualCamera
+do {
+    camera = try LightairVirtualCamera(ids: ids)
+} catch {
+    LightairCameraSpec.log.fault("\(error.localizedDescription, privacy: .public)")
+    exit(1)
 }
 
-let providerSource = LightairCameraProviderSource(
-    clientQueue: nil, deviceUUID: deviceUUID, sourceUUID: sourceUUID, sinkUUID: sinkUUID)
-CMIOExtensionProvider.startService(provider: providerSource.provider)
+CMIOExtensionProvider.startService(provider: camera.provider)
+LightairCameraSpec.log.info("Lightair Virtual Camera is running")
 CFRunLoopRun()

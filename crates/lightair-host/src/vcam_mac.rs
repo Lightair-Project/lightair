@@ -33,6 +33,10 @@ const ELEMENT_MAIN: u32 = 0;
 const HARDWARE_DEVICES: u32 = code(b"dev#");
 const DEVICE_UID: u32 = code(b"uid ");
 const DEVICE_STREAMS: u32 = code(b"stm#");
+/// Lightair's camera extension's own device properties (strings): how many apps read the
+/// camera ("2"), and the format they chose ("1920x1080@60").
+const CAMERA_READERS: u32 = code(b"LArd");
+const CAMERA_FORMAT: u32 = code(b"LAfm");
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -152,28 +156,36 @@ fn ids(object: ObjectId, selector: u32) -> Vec<ObjectId> {
     out
 }
 
-/// A device's unique id.
-fn device_uid(device: ObjectId) -> Option<String> {
-    let address = Address { selector: DEVICE_UID, scope: SCOPE_GLOBAL, element: ELEMENT_MAIN };
-    let mut uid: *const c_void = ptr::null();
+/// A string property of `object` (`None` when it has none).
+fn string_property(object: ObjectId, selector: u32) -> Option<String> {
+    if property_size(object, selector) == 0 {
+        return None;
+    }
+    let address = Address { selector, scope: SCOPE_GLOBAL, element: ELEMENT_MAIN };
+    let mut value: *const c_void = ptr::null();
     let mut used = 0;
     let status = unsafe {
         CMIOObjectGetPropertyData(
-            device,
+            object,
             &address,
             0,
             ptr::null(),
             std::mem::size_of::<*const c_void>() as u32,
             &mut used,
-            (&mut uid as *mut *const c_void).cast(),
+            (&mut value as *mut *const c_void).cast(),
         )
     };
-    if status != 0 || uid.is_null() {
+    if status != 0 || value.is_null() {
         return None;
     }
-    let s = unsafe { text(uid) };
-    unsafe { CFRelease(uid) };
+    let s = unsafe { text(value) };
+    unsafe { CFRelease(value) };
     s
+}
+
+/// A device's unique id.
+fn device_uid(device: ObjectId) -> Option<String> {
+    string_property(device, DEVICE_UID)
 }
 
 /// The camera whose unique id is `uuid` among CoreMediaIO's devices.
@@ -217,6 +229,37 @@ fn obs_camera_uuid() -> Option<String> {
 /// The sink queue's "it changed" callback: nothing to do (frames are only ever added).
 unsafe extern "C" fn queue_altered(_: ObjectId, _: *mut c_void, _: *mut c_void) {}
 
+/// What the apps reading the camera want, as Lightair's camera extension says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    /// How many apps read the camera now.
+    pub readers: u32,
+    /// The size they chose.
+    pub size: (u32, u32),
+    pub fps: u32,
+}
+
+impl Wanted {
+    /// Parses the extension's two properties: "2" and "1920x1080@60".
+    fn parse(readers: &str, format: &str) -> Option<Wanted> {
+        let readers = readers.trim().parse().ok()?;
+        let (size, fps) = format.trim().split_once('@')?;
+        let (w, h) = size.split_once('x')?;
+        Some(Wanted { readers, size: (w.parse().ok()?, h.parse().ok()?), fps: fps.parse().ok()? })
+    }
+}
+
+/// Reads what the apps on a camera want, from any thread.
+#[derive(Clone, Copy)]
+pub struct Watch(ObjectId);
+
+impl Watch {
+    /// `None` from a camera that doesn't say (an older extension, OBS's).
+    pub fn wanted(self) -> Option<Wanted> {
+        Wanted::parse(&string_property(self.0, CAMERA_READERS)?, &string_property(self.0, CAMERA_FORMAT)?)
+    }
+}
+
 /// The camera's sink stream, started: pictures sent here are what apps see.
 pub struct Sink {
     device: ObjectId,
@@ -232,6 +275,11 @@ pub struct Sink {
 unsafe impl Send for Sink {}
 
 impl Sink {
+    /// A [`Watch`] on this camera.
+    pub fn watch(&self) -> Watch {
+        Watch(self.device)
+    }
+
     /// Finds the camera and starts its sink stream.
     pub fn open() -> Result<Sink, String> {
         let device = find_camera(LIGHTAIR_CAMERA_UUID).or_else(|| obs_camera_uuid().and_then(|u| find_camera(&u)));
