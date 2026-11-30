@@ -389,16 +389,27 @@ impl EditSession {
         if self.project.is_none() {
             return Err(no_project());
         }
-        let size = size_of(p).ok_or_else(|| {
-            Refusal::Invalid(
-                "`size` is needed: [width, height], or \"landscape\", \"vertical\", \"square\", \"portrait\"".into(),
-            )
-        })?;
-        let name = text(p, "name").map(str::to_string);
         let copy = match text(p, "copy_of") {
             Some(c) => Some(self.canvas_named(c)?),
             None => None,
         };
+        // a copy without a size is a duplicate at its own size ("Landscape copy")
+        let own = copy.and_then(|c| self.project.as_ref()?.canvas(c).map(|c| (c.sequence.size, c.name.clone())));
+        let size = match (size_of(p), &own) {
+            (Some(size), _) => size,
+            (None, Some((size, _))) => *size,
+            (None, None) => {
+                return Err(Refusal::Invalid(
+                    "`size` is needed: [width, height], or \"landscape\", \"vertical\", \"square\", \"portrait\""
+                        .into(),
+                ));
+            }
+        };
+        let name = text(p, "name").map(str::to_string).or_else(|| {
+            let (own_size, own_name) = own.as_ref()?;
+            let project = self.project.as_ref()?;
+            (*own_size == size).then(|| super::canvases::copy_name(project, own_name))
+        });
         let fps = self.seq().map_or(30.0, |s| s.fps);
         let mut made = None;
         self.change_project(

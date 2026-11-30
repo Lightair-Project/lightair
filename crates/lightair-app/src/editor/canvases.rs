@@ -22,6 +22,16 @@ const SHAPES: [(&str, (u32, u32)); 4] =
     [("Landscape", (1920, 1080)), ("Vertical", (1080, 1920)), ("Square", (1080, 1080)), ("Portrait", (1080, 1350))];
 
 /// A canvas's shape, drawn small (as Live's canvas tabs have it).
+/// A free name for a copy of the canvas called `name`: "Landscape copy", then "Landscape copy 2"…
+pub(crate) fn copy_name(project: &lightair_render::sequence::Project, name: &str) -> String {
+    let taken = |n: &str| project.canvases.iter().any(|c| c.name.eq_ignore_ascii_case(n));
+    let base = format!("{name} copy");
+    if !taken(&base) {
+        return base;
+    }
+    (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).expect("a free name")
+}
+
 fn glyph(size: (u32, u32)) -> Div {
     let (w, h) = match size.0.cmp(&size.1) {
         std::cmp::Ordering::Greater => (14.0, 9.0),
@@ -135,6 +145,22 @@ impl EditSession {
         let from = self.canvas;
         let mut made = None;
         self.change_project(|p| made = p.copy_canvas(from, size, Refit::Fill, None), cx);
+        if let Some(id) = made {
+            self.show_canvas(id, cx);
+        }
+    }
+
+    /// A copy of canvas `id` at its own size, just after it ("Landscape copy"), shown: the same
+    /// timeline, edited apart from then on.
+    pub(super) fn duplicate_canvas(&mut self, id: Id, cx: &mut Context<Self>) {
+        let Some((size, name)) = self.project.as_ref().and_then(|p| {
+            let c = p.canvas(id)?;
+            Some((c.sequence.size, copy_name(p, &c.name)))
+        }) else {
+            return;
+        };
+        let mut made = None;
+        self.change_project(|p| made = p.copy_canvas(id, size, Refit::Fill, Some(&name)), cx);
         if let Some(id) = made {
             self.show_canvas(id, cx);
         }
@@ -316,9 +342,12 @@ impl EditSession {
                         }
                     }))
                     .context_menu(move |menu, _, _| {
-                        let (a, b) = (menu_me.clone(), menu_me.clone());
+                        let (a, b, d) = (menu_me.clone(), menu_me.clone(), menu_me.clone());
                         menu.item(PopupMenuItem::new("Rename…").icon(ui::icon("pencil")).on_click(move |_, w, cx| {
                             let _ = a.update(cx, |this, cx| this.start_renaming_canvas(id, w, cx));
+                        }))
+                        .item(PopupMenuItem::new("Duplicate").icon(ui::icon("copy")).on_click(move |_, _, cx| {
+                            let _ = d.update(cx, |this, cx| this.duplicate_canvas(id, cx));
                         }))
                         .separator()
                         .item(

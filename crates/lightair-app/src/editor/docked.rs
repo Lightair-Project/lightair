@@ -45,6 +45,20 @@ pub(super) fn clip_name(s: &SeqRef, c: &Clip) -> String {
 pub(super) fn change_name(before: &Version, after: &Version) -> String {
     let (b, a) = (&before.canvases, &after.canvases);
     if a.len() > b.len() {
+        // a copy goes just after the canvas it came from, with that canvas's tracks
+        let new = a.iter().position(|c| !b.iter().any(|o| o.id == c.id));
+        let from = new.filter(|&i| i > 0).map(|i| (&a[i], &a[i - 1]));
+        if let Some((made, source)) = from {
+            let clips =
+                |c: &lightair_render::sequence::Canvas| c.sequence.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
+            if clips(made) > 0 && clips(made) == clips(source) {
+                return if made.sequence.size == source.sequence.size {
+                    format!("Duplicated “{}”", source.name)
+                } else {
+                    format!("Copied “{}” to a new size", source.name)
+                };
+            }
+        }
         return "New canvas".to_string();
     }
     if a.len() < b.len() {
