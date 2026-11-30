@@ -246,6 +246,7 @@ fn bundle(release: bool) -> anyhow::Result<()> {
         std::fs::copy(icns, app.join("Resources/Lightair.icns"))?;
     }
     stream_deck_plugin(&app.join("Resources/Lightair.streamDeckPlugin"))?;
+    licences(&app.join("Resources/Licences"))?;
     speech_helper(&app.join("MacOS/lightair-speech"))?;
     // The launcher that starts package helpers in their sandbox (lightair-helpers).
     std::fs::copy(root.join(format!("target/{profile}/lightair-sandbox")), app.join("MacOS/lightair-sandbox"))?;
@@ -693,6 +694,32 @@ fn cargo() -> Command {
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     cmd.current_dir(root());
     cmd
+}
+
+/// Third-party notices the app must carry, from the crates that bring them (Apache-2.0 §4: the
+/// licence's text and the original's notice travel with the binary). Settings › About › Licences
+/// shows the same texts.
+fn licences(dir: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let out = cargo().args(["metadata", "--format-version", "1", "--offline"]).output()?;
+    anyhow::ensure!(out.status.success(), "cargo metadata failed");
+    let meta: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let package = |name: &str| -> anyhow::Result<PathBuf> {
+        meta["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["name"] == name)
+            .and_then(|p| p["manifest_path"].as_str())
+            .and_then(|m| Path::new(m).parent().map(Path::to_path_buf))
+            .ok_or_else(|| anyhow::anyhow!("{name} isn't among the dependencies"))
+    };
+    // the voice isolator (Noise suppression's Voice isolation, the Editor's voice clean-up)
+    let isolate = package("lightair-isolate")?;
+    let notice = std::fs::read_to_string(isolate.join("NOTICE.md"))?;
+    let licence = std::fs::read_to_string(isolate.join("LICENSE-APACHE-2.0"))?;
+    std::fs::write(dir.join("Voice isolation.txt"), format!("{notice}\n\n{licence}"))?;
+    Ok(())
 }
 
 /// Workspace packages: name, folder (relative to the root), and the workspace packages each one

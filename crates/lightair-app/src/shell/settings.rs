@@ -2137,6 +2137,7 @@ impl StudioWindow {
             .child(group("Lightair").child(row("Version", None, value(env!("CARGO_PKG_VERSION")))))
             .child(where_)
             .child(self.updates_group(cx))
+            .child(licences_group())
     }
 
     /// Settings › About › Updates: the newest release, checked and installed from here.
@@ -2453,3 +2454,20 @@ pub(super) fn keystroke_keys(k: &Keystroke) -> Option<String> {
     parts.push(k.key.to_lowercase());
     Some(parts.join("-"))
 }
+
+/// Settings › About › Licences: third-party work Lightair includes, with the notice and licence
+/// each one asks to travel with the app (the same texts are in the bundle's Resources/Licences).
+fn licences_group() -> Div {
+    group("Licences").child(row(
+        "Voice isolation",
+        Some("The neural voice isolator behind Noise suppression's Voice isolation and the Editor's voice clean-up: the Inworld Voice Isolator (Copyright 2026 Inworld AI), Apache License 2.0."),
+        Button::new("ack-voice-isolation").label("Show").xsmall().outline().on_click(|_, _, cx| {
+            let text = lightair_audio::isolate::notice::text();
+            let path = lightair_platform::paths::data_dir().join("Licences").join("Voice isolation.txt");
+            if std::fs::create_dir_all(path.parent().unwrap_or(&path)).is_ok() && std::fs::write(&path, text).is_ok() {
+                cx.open_url(&format!("file://{}", path.to_string_lossy().replace(' ', "%20")));
+            }
+        }),
+    ))
+}
+
