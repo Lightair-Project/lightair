@@ -109,12 +109,20 @@ impl EditSession {
                 let name = text(p, "name").unwrap_or("Untitled").to_string();
                 match self.new_project(&name, cx) {
                     Some(id) => {
-                        // a size or frame rate asked for: its first canvas
-                        if let Some(size) = size_of(p) {
-                            self.change(|s| s.size = size, cx);
-                        }
-                        if let Some(fps) = num(p, "fps").filter(|f| (1.0..=240.0).contains(f)) {
-                            self.change(|s| s.fps = fps as f64, cx);
+                        // a size or frame rate asked for: its first canvas (one step)
+                        let (size, fps) = (size_of(p), num(p, "fps").filter(|f| (1.0..=240.0).contains(f)));
+                        if size.is_some() || fps.is_some() {
+                            self.change(
+                                |s| {
+                                    if let Some(size) = size {
+                                        s.size = size;
+                                    }
+                                    if let Some(fps) = fps {
+                                        s.fps = fps as f64;
+                                    }
+                                },
+                                cx,
+                            );
                         }
                         Ok(json!({"id": id}))
                     }
@@ -774,17 +782,26 @@ impl Model {
             "editor.clip.set" => {
                 self.on_canvas(p)?;
                 let clip = self.clip_named(need(p, "clip")?)?;
-                // its crop, flips, corners and border (checked first: a wrong one changes nothing)
-                if ["crop", "flip_h", "flip_v", "radius", "border"].iter().any(|k| p.get(*k).is_some()) {
-                    self.answer_more("editor.clip.extras", p)?;
+                // everything checked first (its extras, whether its speed fits), so a wrong value
+                // changes nothing; then all of it in one undo step
+                let extras = more::Extras::of(p)?;
+                if extras.any() {
+                    self.picture_clip(clip)?;
                 }
-                let mut speed_ok = true;
                 let group = self.keyed_clips(clip, "speed");
+                let speed = num(p, "speed").map(|sp| sp.clamp(0.1, 16.0));
+                if let Some(sp) = speed {
+                    let mut probe = self.seq().cloned().ok_or_else(no_project)?;
+                    if !super::kit::one_speed(&mut probe, &group, sp) {
+                        return Err(Refusal::State("slower would run into the next clip: make room first".into()));
+                    }
+                }
                 self.edit(|s| {
-                    if let Some(sp) = num(p, "speed") {
-                        speed_ok = super::kit::one_speed(s, &group, sp.clamp(0.1, 16.0));
+                    if let Some(sp) = speed {
+                        super::kit::one_speed(s, &group, sp);
                     }
                     let Some(c) = s.clip_mut(clip) else { return };
+                    extras.apply(c);
                     if let Some(v) = num(p, "volume") {
                         c.volume = v.clamp(0.0, 4.0);
                     }
@@ -838,11 +855,7 @@ impl Model {
                         None => {}
                     }
                 });
-                if speed_ok {
-                    Ok(self.clip_answer(clip))
-                } else {
-                    Err(Refusal::State("slower would run into the next clip: make room first".into()))
-                }
+                Ok(self.clip_answer(clip))
             }
             "editor.clip.key" => {
                 // a key for a property at a moment (its value there, how it moves on); `remove`

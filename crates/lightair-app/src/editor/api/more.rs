@@ -207,6 +207,91 @@ fn focus_of(p: &Value, now: Option<Focus>) -> Result<Option<Focus>, Refusal> {
     }
 }
 
+/// A clip's crop, flips, corners and border as a call asks (each checked).
+#[derive(Default)]
+pub(super) struct Extras {
+    crop: Option<(f32, f32, f32, f32)>,
+    radius: Option<f32>,
+    border: Option<Option<(u32, f32)>>,
+    flip_h: Option<bool>,
+    flip_v: Option<bool>,
+}
+
+impl Extras {
+    /// What `p` asks of them; a wrong one refused (nothing is changed before).
+    pub(super) fn of(p: &Value) -> Result<Extras, Refusal> {
+        let crop = match p.get("crop") {
+            None => None,
+            Some(v) => {
+                let a: Vec<f32> = v
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect())
+                    .unwrap_or_default();
+                if a.len() != 4
+                    || a.iter().any(|x| !(0.0..=0.9).contains(x))
+                    || a[0] + a[2] >= 0.95
+                    || a[1] + a[3] >= 0.95
+                {
+                    return Err(Refusal::Invalid(
+                        "`crop` is [left, top, right, bottom], each a fraction 0 to 0.9 (leaving some picture)".into(),
+                    ));
+                }
+                Some((a[0], a[1], a[2], a[3]))
+            }
+        };
+        let radius = match num(p, "radius") {
+            None => None,
+            Some(r) if (0.0..=0.5).contains(&r) => Some(r),
+            Some(_) => {
+                return Err(Refusal::Invalid("`radius` is its corners' rounding, 0 to 0.5 of its short side".into()));
+            }
+        };
+        let border = match p.get("border") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(v) => {
+                let color = v.get("color").or_else(|| v.get("colour")).and_then(colour_of).ok_or_else(|| {
+                    Refusal::Invalid("`border` is {\"color\": \"#RRGGBB\", \"width\": pixels}, or null".into())
+                })?;
+                let width = v.get("width").and_then(Value::as_f64).unwrap_or(8.0) as f32;
+                if !(0.5..=200.0).contains(&width) {
+                    return Err(Refusal::Invalid("a border's `width` is 0.5 to 200 pixels".into()));
+                }
+                Some(Some((color, width)))
+            }
+        };
+        let (fh, fv) = (flag(p, "flip_h"), flag(p, "flip_v"));
+        Ok(Extras { crop, radius, border, flip_h: fh, flip_v: fv })
+    }
+
+    /// Whether it asks for any.
+    pub(super) fn any(&self) -> bool {
+        self.crop.is_some()
+            || self.radius.is_some()
+            || self.border.is_some()
+            || self.flip_h.is_some()
+            || self.flip_v.is_some()
+    }
+
+    pub(super) fn apply(&self, c: &mut Clip) {
+        if let Some(v) = self.crop {
+            c.crop = v;
+        }
+        if let Some(v) = self.radius {
+            c.radius = v;
+        }
+        if let Some(v) = self.border {
+            c.border = v;
+        }
+        if let Some(v) = self.flip_h {
+            c.flip_h = v;
+        }
+        if let Some(v) = self.flip_v {
+            c.flip_v = v;
+        }
+    }
+}
+
 impl Model {
     /// The clips a call names: `clip`, or `clips`.
     fn clips_named(&self, p: &Value) -> Result<Vec<Id>, Refusal> {
@@ -234,7 +319,7 @@ impl Model {
     }
 
     /// A picture: on a picture track, and not a title over nothing (anything drawn).
-    fn picture_clip(&self, clip: Id) -> Result<(), Refusal> {
+    pub(super) fn picture_clip(&self, clip: Id) -> Result<(), Refusal> {
         let s = self.seq().ok_or_else(no_project)?;
         let (t, _) = s.find(clip).ok_or_else(|| Refusal::NotFound("that clip is gone".into()))?;
         if s.tracks[t].kind != TrackKind::Video {
@@ -1138,86 +1223,6 @@ impl Model {
                 Ok(json!({}))
             }
             // ---------------------------------------------------------------- clip extras
-            "editor.clip.extras" => {
-                let clips = self.clips_named(p)?;
-                for c in &clips {
-                    self.picture_clip(*c)?;
-                }
-                let crop = match p.get("crop") {
-                    None => None,
-                    Some(v) => {
-                        let a: Vec<f32> = v
-                            .as_array()
-                            .map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect())
-                            .unwrap_or_default();
-                        if a.len() != 4
-                            || a.iter().any(|x| !(0.0..=0.9).contains(x))
-                            || a[0] + a[2] >= 0.95
-                            || a[1] + a[3] >= 0.95
-                        {
-                            return Err(Refusal::Invalid(
-                                "`crop` is [left, top, right, bottom], each a fraction 0 to 0.9 (leaving some picture)"
-                                    .into(),
-                            ));
-                        }
-                        Some((a[0], a[1], a[2], a[3]))
-                    }
-                };
-                let radius = match num(p, "radius") {
-                    None => None,
-                    Some(r) if (0.0..=0.5).contains(&r) => Some(r),
-                    Some(_) => {
-                        return Err(Refusal::Invalid(
-                            "`radius` is its corners' rounding, 0 to 0.5 of its short side".into(),
-                        ));
-                    }
-                };
-                let border = match p.get("border") {
-                    None => None,
-                    Some(Value::Null) => Some(None),
-                    Some(v) => {
-                        let color =
-                            v.get("color").or_else(|| v.get("colour")).and_then(colour_of).ok_or_else(|| {
-                                Refusal::Invalid(
-                                    "`border` is {\"color\": \"#RRGGBB\", \"width\": pixels}, or null".into(),
-                                )
-                            })?;
-                        let width = v.get("width").and_then(Value::as_f64).unwrap_or(8.0) as f32;
-                        if !(0.5..=200.0).contains(&width) {
-                            return Err(Refusal::Invalid("a border's `width` is 0.5 to 200 pixels".into()));
-                        }
-                        Some(Some((color, width)))
-                    }
-                };
-                let (fh, fv) = (flag(p, "flip_h"), flag(p, "flip_v"));
-                if crop.is_none() && radius.is_none() && border.is_none() && fh.is_none() && fv.is_none() {
-                    return Err(Refusal::Invalid("nothing to set: crop, flip_h, flip_v, radius or border".into()));
-                }
-                self.edit(|s| {
-                    for id in &clips {
-                        let Some(c) = s.clip_mut(*id) else { continue };
-                        if let Some(v) = crop {
-                            c.crop = v;
-                        }
-                        if let Some(v) = radius {
-                            c.radius = v;
-                        }
-                        if let Some(v) = border {
-                            c.border = v;
-                        }
-                        if let Some(v) = fh {
-                            c.flip_h = v;
-                        }
-                        if let Some(v) = fv {
-                            c.flip_v = v;
-                        }
-                    }
-                });
-                let c = self.clip_now(clips[0])?;
-                Ok(
-                    json!({"crop": [c.crop.0, c.crop.1, c.crop.2, c.crop.3], "flip_h": c.flip_h, "flip_v": c.flip_v, "radius": c.radius, "border": c.border.map(|(col, w)| json!({"color": hex(col), "width": w}))}),
-                )
-            }
             _ => Err(Refusal::NotFound(format!("no method {method}"))),
         }
     }
