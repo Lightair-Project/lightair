@@ -974,7 +974,7 @@ impl StudioWindow {
                     })),
             );
         }
-        // how strongly (a VRM's, a Live2D model's; Inochi2D and Umamo hold theirs at full)
+        // how strongly (a VRM's, a Live2D model's; Inochi2D holds its at full)
         let weight = (matches!(kind, "VRM" | "Live2D") && !expression.is_empty()).then(|| {
             let w = s["expression_weight"].as_f64().unwrap_or(1.0) as f32;
             let base = s.clone();
@@ -1075,7 +1075,7 @@ impl StudioWindow {
             .flex()
             .items_center()
             .gap_1()
-            .when(kind == "Inochi2D" || kind == "Umamo", |d| {
+            .when(kind == "Inochi2D", |d| {
                 d.child(ui::info(
                     "avatar-expressions-info",
                     "This model's file has no expressions: these are its parameters the face doesn't move. Choosing one holds it fully on.",

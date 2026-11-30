@@ -12,7 +12,7 @@
 //!   Skinned on the GPU: the posed joints' matrices are uploaded each frame and every vertex is
 //!   skinned in the vertex shader; the expressions' morph targets in use are added on the GPU (a
 //!   compute dispatch per target) to a copy of the rest vertices first.
-//! - **Live2D** and **Umamo**: each mesh in draw order with its opacity, multiply and screen
+//! - **Live2D**: each mesh in draw order with its opacity, multiply and screen
 //!   colours and blend mode (normal, additive, multiply); a clipped mesh's masks drawn first into
 //!   a mask texture of the frame's size, sampled by position (inverted masks too).
 //! - **Inochi2D**: each part in the puppet's order with its tint, screen tint, opacity and blend
@@ -40,7 +40,7 @@ use lightair_avatar::inochi2d::{self, Look, Op, TextureFrame};
 use lightair_avatar::lightair_moc3::moc3::Moc3DrawableBlendMode;
 use lightair_avatar::source::{self, Flat, Input, Pngtuber, Posable, Poser, Settings};
 use lightair_avatar::vrm::{AlphaMode, Material, mip_chain};
-use lightair_avatar::{Avatar, live2d, uma};
+use lightair_avatar::{Avatar, live2d};
 use lightair_host::avatar_pins::{AtRest, Spot};
 use lightair_render::media::Picture;
 use lightair_render::scene::Shot;
@@ -58,7 +58,7 @@ pub struct Status {
     /// The model's own name, or its file's.
     pub name: String,
     /// Its expressions (a VRM's moods and its own; a Live2D model's; the parameters an Inochi2D
-    /// or Umamo puppet's face doesn't drive; a PNGtuber's).
+    /// puppet's face doesn't drive; a PNGtuber's).
     pub expressions: Vec<String>,
     /// Which of its expressions are costumes (a PNGtuber's).
     pub costumes: Vec<String>,
@@ -1493,7 +1493,7 @@ struct Mesh2 {
     count: u32,
 }
 
-/// A flat model (Live2D, Inochi2D, Umamo, PNGtuber) on the GPU: its meshes' texture coordinates
+/// A flat model (Live2D, Inochi2D, PNGtuber) on the GPU: its meshes' texture coordinates
 /// and triangles, their posed vertices (written each frame), its textures.
 struct FlatGpu {
     meshes: Vec<Mesh2>,
@@ -1537,12 +1537,6 @@ impl FlatGpu {
                 }
                 p.textures().iter().map(|t| upload(t.width, t.height, &t.rgba)).collect()
             }
-            Flat::Uma(p) => {
-                for d in p.drawables() {
-                    add(&mut d.uvs.iter().copied(), &mut d.indices.iter().copied());
-                }
-                p.textures().iter().map(|t| upload(t.width, t.height, &t.rgba)).collect()
-            }
             // (the pictures are only needed here: the runtime keeps going without them)
             Flat::Png(p) => {
                 std::mem::take(&mut p.pictures).iter().map(|pic| upload(pic.width, pic.height, &pic.rgba)).collect()
@@ -1568,11 +1562,6 @@ impl FlatGpu {
             Flat::Live2d(_) => [Blend2::Normal, Blend2::Additive, Blend2::Multiply]
                 .into_iter()
                 .map(|b| PipeKey::new(Vs::Main, Fs::Live2d, b))
-                .chain([PipeKey::new(Vs::Main, Fs::AlphaMask, Blend2::Normal)])
-                .collect(),
-            Flat::Uma(_) => [Blend2::Normal, Blend2::Additive, Blend2::Multiply]
-                .into_iter()
-                .map(|b| PipeKey::new(Vs::Main, Fs::Uma, b))
                 .chain([PipeKey::new(Vs::Main, Fs::AlphaMask, Blend2::Normal)])
                 .collect(),
             Flat::Inochi2d(_) => [PipeKey::new(Vs::Main, Fs::Inochi, Blend2::Normal)]
@@ -1608,13 +1597,6 @@ impl FlatGpu {
             Flat::Inochi2d(p) => {
                 for (i, pos) in p.positions().iter().enumerate() {
                     put(i, &mut pos.iter().copied());
-                }
-            }
-            Flat::Uma(p) => {
-                for (i, d) in p.drawables().iter().enumerate() {
-                    if d.posed {
-                        put(i, &mut d.positions.iter().copied());
-                    }
                 }
             }
             Flat::Png(_) => return,
@@ -1656,9 +1638,8 @@ impl Vs {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Fs {
     Live2d,
-    /// A mask: the texture's alpha (Live2D, Umamo).
+    /// A mask: the texture's alpha (Live2D).
     AlphaMask,
-    Uma,
     Inochi,
     /// A composite's layer, sampled where it lies on the frame.
     InochiLayer,
@@ -1672,7 +1653,6 @@ impl Fs {
         match self {
             Fs::Live2d => "fs_live2d",
             Fs::AlphaMask => "fs_alpha_mask",
-            Fs::Uma => "fs_uma",
             Fs::Inochi => "fs_inochi",
             Fs::InochiLayer => "fs_inochi_layer",
             Fs::InochiMask => "fs_inochi_mask",
@@ -1686,9 +1666,9 @@ impl Fs {
 enum Blend2 {
     /// `src + dst·(1 − src.a)`.
     Normal,
-    /// Live2D and Umamo: colour added, alpha kept.
+    /// Live2D: colour added, alpha kept.
     Additive,
-    /// Live2D and Umamo: colour multiplied, alpha kept.
+    /// Live2D: colour multiplied, alpha kept.
     Multiply,
     /// Inochi2D's modes (colour and alpha alike).
     InochiMultiply,
@@ -1918,7 +1898,6 @@ fn plan_flat(plan: &mut Plan, f: &Flat, g: &FlatGpu, settings: &Settings) {
     };
     match f {
         Flat::Live2d(p) => plan_live2d(plan, p, g, base),
-        Flat::Uma(p) => plan_uma(plan, p, g, base),
         Flat::Inochi2d(p) => plan_inochi(plan, p, g, base, (left, right, top, bottom)),
         Flat::Png(p) => plan_png(plan, p, g, settings),
     }
@@ -1965,47 +1944,6 @@ fn plan_live2d(plan: &mut Plan, p: &live2d::Puppet, g: &FlatGpu, base: U2) {
         let u = U2 { a: [mul[0], mul[1], mul[2], m.opacity()], b: [scr[0], scr[1], scr[2], mode], ..base };
         let mask = (mode > 0.0).then_some(Tgt::Mask);
         plan.draw(PipeKey::new(Vs::Main, Fs::Live2d, blend), Geo::Mesh(i), Tex::Model(t), mask, u);
-    }
-}
-
-fn plan_uma(plan: &mut Plan, p: &uma::Puppet, g: &FlatGpu, base: U2) {
-    let drawables = p.drawables();
-    let texture = |i: usize| -> Option<usize> {
-        let d = drawables.get(i)?;
-        (d.posed && g.drawable(i) && g.has_texture(d.texture)).then_some(d.texture)
-    };
-    let mut masked: Option<&[usize]> = None;
-    for i in p.draw_order() {
-        let Some(d) = drawables.get(i) else { continue };
-        if !d.posed || d.opacity <= 0.001 {
-            continue;
-        }
-        let mode = if d.masks.is_empty() {
-            0.0
-        } else {
-            if masked != Some(d.masks.as_slice()) {
-                plan.target(Tgt::Mask, Some(0.0));
-                for &mi in &d.masks {
-                    if let Some(t) = texture(mi) {
-                        let key = PipeKey::new(Vs::Main, Fs::AlphaMask, Blend2::Normal);
-                        plan.draw(key, Geo::Mesh(mi), Tex::Model(t), None, base);
-                    }
-                }
-                plan.target(Tgt::Out, None);
-                masked = Some(d.masks.as_slice());
-            }
-            if d.inverted_mask { 2.0 } else { 1.0 }
-        };
-        let Some(t) = texture(i) else { continue };
-        let blend = match d.blend {
-            uma::Blend::Normal => Blend2::Normal,
-            uma::Blend::Additive => Blend2::Additive,
-            uma::Blend::Multiply => Blend2::Multiply,
-        };
-        let (mul, scr) = (d.multiply, d.screen);
-        let u = U2 { a: [mul[0], mul[1], mul[2], d.opacity], b: [scr[0], scr[1], scr[2], mode], ..base };
-        let mask = (mode > 0.0).then_some(Tgt::Mask);
-        plan.draw(PipeKey::new(Vs::Main, Fs::Uma, blend), Geo::Mesh(i), Tex::Model(t), mask, u);
     }
 }
 
@@ -2247,17 +2185,6 @@ fn fs_live2d(v: Out) -> @location(0) vec4<f32> {
 fn fs_alpha_mask(v: Out) -> @location(0) vec4<f32> {
     let a = textureSample(image, samp, v.uv).a;
     return vec4<f32>(a);
-}
-
-// Umamo: premultiplied texels, their colour multiplied then screened, faded and clipped
-@fragment
-fn fs_uma(v: Out) -> @location(0) vec4<f32> {
-    let t = textureSample(image, samp, v.uv);
-    let m = textureSample(mask, samp, v.muv).a;
-    let k = d.a.a * clipped(m);
-    var c = t.rgb * d.a.rgb;
-    c = c + d.b.rgb * t.a - c * d.b.rgb;
-    return vec4<f32>(c, t.a) * k;
 }
 
 // Inochi2D: premultiplied colour, screened then tinted, faded; masked where a mask is set

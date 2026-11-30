@@ -54,8 +54,6 @@ pub fn kind_of(file: &str) -> &'static str {
         "Live2D"
     } else if f.ends_with(".inp") || f.ends_with(".inx") {
         "Inochi2D"
-    } else if f.ends_with(".uma") {
-        "Umamo"
     } else if f.ends_with(".lairava") {
         "PNGtuber"
     } else {

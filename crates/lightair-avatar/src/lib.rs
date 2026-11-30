@@ -3,7 +3,6 @@
 //! - [`vrm`]: VRM 0.x and 1.0 models.
 //! - [`live2d`]: Live2D models (on lightair-moc3, the built-in .moc3 runtime).
 //! - [`inochi2d`]: Inochi2D puppets (on lightair-inochi2d, the built-in puppet runtime).
-//! - [`uma`]: Umamo puppets (`.uma`), evaluated the way Umamo's runtime does.
 //! - [`rig`]: from face landmarks to the head's turn, eyes, gaze, brows and mouth.
 //! - [`pose`]: a model posed by a face: bones, expressions, look-at, spring bones, then
 //!   skinned and morphed on the CPU, ready to draw (or left to a renderer to skin on the GPU).
@@ -18,7 +17,6 @@ pub mod live2d;
 pub mod pose;
 pub mod rig;
 pub mod source;
-pub mod uma;
 pub mod vrm;
 
 #[derive(Debug, thiserror::Error)]

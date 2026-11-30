@@ -109,7 +109,7 @@ const KINDS: &[(Kind, Group, &str, &str, &str)] = &[
         Group::Capture,
         "scan-face",
         "Avatar",
-        "A VRM, Live2D, Inochi2D or Umamo character that moves with you",
+        "A VRM, Live2D or Inochi2D character that moves with you",
     ),
     (Kind::CoHost, Group::Capture, "bot", "AI co-host", "An avatar that talks with chat, hears you and can use the computer"),
     (Kind::Shared, Group::Capture, "share-2", SHARED_NAME, "Another app's picture: VTube Studio, Resolume, TouchDesigner, a game"),

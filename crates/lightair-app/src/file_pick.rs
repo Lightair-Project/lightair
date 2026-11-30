@@ -23,10 +23,10 @@ pub struct Choose {
 /// The avatar formats Lightair loads (`lightair_host::avatar`).
 pub const AVATAR: Choose = Choose {
     title: "Choose an avatar",
-    message: "VRM (.vrm, or .glb with VRM data) · Live2D (.model3.json) · Inochi2D (.inp, .inx) · Umamo (.uma) · PNGtuber (.lairava)",
+    message: "VRM (.vrm, or .glb with VRM data) · Live2D (.model3.json) · Inochi2D (.inp, .inx) · PNGtuber (.lairava)",
     button: "Choose",
     // (a plain glTF without VRM's extension doesn't load: lightair-avatar's vrm.rs)
-    suffixes: &[".vrm", ".glb", ".model3.json", ".inp", ".inx", ".uma", ".lairava"],
+    suffixes: &[".vrm", ".glb", ".model3.json", ".inp", ".inx", ".lairava"],
 };
 
 /// What an avatar can wear: a picture or a video.

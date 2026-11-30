@@ -235,7 +235,7 @@ pub struct Item {
 const IMAGE: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tga", "heic"];
 const VIDEO: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "avi"];
 const AUDIO: &[&str] = &["mp3", "wav", "m4a", "aac", "flac", "ogg", "aiff"];
-const AVATAR: &[&str] = &["vrm", "glb", "inp", "inx", "uma", "lairava"];
+const AVATAR: &[&str] = &["vrm", "glb", "inp", "inx", "lairava"];
 
 fn ext_of(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()

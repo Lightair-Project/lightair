@@ -3,9 +3,8 @@
 //! canvas ([`Placement`]), and a point of the picture on the canvas ([`on_canvas`]).
 //!
 //! What a model can be pinned to: a VRM's bones ([`vrm_anchors`]); a flat model's meshes
-//! ([`flat_anchors`]: a Live2D model's art meshes by part, an Inochi2D puppet's parts, an Umamo
-//! puppet's art meshes, a PNGtuber's anchors and layers), the face and head ones first as
-//! suggestions. [`AtRest`] keeps a model's anchors as they are at rest (its idle pose, nothing
+//! ([`flat_anchors`]: a Live2D model's art meshes by part, an Inochi2D puppet's parts, a
+//! PNGtuber's anchors and layers), the face and head ones first as suggestions. [`AtRest`] keeps a model's anchors as they are at rest (its idle pose, nothing
 //! tracked), to give each one's place at rest and as the model is posed now.
 
 use std::collections::HashMap;
@@ -206,7 +205,6 @@ fn flat_names(f: &Flat) -> Vec<(String, String)> {
             })
             .collect(),
         Flat::Inochi2d(p) => p.parts().iter().map(|x| (x.name.clone(), "Parts".into())).collect(),
-        Flat::Uma(p) => p.drawables().iter().map(|d| (d.name.clone(), "Art meshes".into())).collect(),
         Flat::Png(p) => png_names(p),
     }
 }
@@ -277,7 +275,6 @@ pub fn flat_points(f: &Flat, i: usize) -> Vec<[f32; 2]> {
             p.meshes().get(i).map(|m| m.vertices().iter().map(|v| v.position()).collect()).unwrap_or_default()
         }
         Flat::Inochi2d(p) => p.positions().get(i).cloned().unwrap_or_default(),
-        Flat::Uma(p) => p.drawables().get(i).filter(|d| d.posed).map(|d| d.positions.clone()).unwrap_or_default(),
         Flat::Png(p) => png_points(p, i),
     }
 }

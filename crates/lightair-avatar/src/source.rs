@@ -1,6 +1,6 @@
 //! An avatar source apart from how it's drawn: its settings (as the document keeps them, the
-//! keys the source reads), the model read from its file (a VRM, a Live2D model, an Inochi2D or
-//! Umamo puppet, or a PNGtuber) and each frame's pose from the face, the body, an expression and
+//! keys the source reads), the model read from its file (a VRM, a Live2D model, an Inochi2D
+//! puppet or a PNGtuber) and each frame's pose from the face, the body, an expression and
 //! the mic. A renderer reads the model in the background with [`load`], poses it every frame with
 //! a [`Poser`], then draws what the model holds.
 //!
@@ -19,12 +19,12 @@ use crate::body::{BodyFrame, BodyMode, BodyState};
 use crate::pose::{Avatar, Controls, Framing};
 use crate::rig::{Calibration, Face, Measures, Smoother};
 use crate::vrm::Model;
-use crate::{inochi2d, live2d, uma};
+use crate::{inochi2d, live2d};
 
 /// An avatar source's settings.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
-    /// A .vrm, a Live2D .model3.json, an Inochi2D .inp/.inx, an Umamo .uma or a PNGtuber .lairava.
+    /// A .vrm, a Live2D .model3.json, an Inochi2D .inp/.inx or a PNGtuber .lairava.
     pub file: String,
     /// The camera's unique id (none: no tracking).
     pub device: String,
@@ -144,18 +144,14 @@ pub fn calibration_json(c: &Calibration) -> String {
     .to_string()
 }
 
-/// Whether a file is a flat avatar's (`.model3.json`, `.inp`, `.inx`, `.uma`, `.lairava`).
+/// Whether a file is a flat avatar's (`.model3.json`, `.inp`, `.inx`, `.lairava`).
 pub fn is_flat(file: &str) -> bool {
-    is_live2d(file) || is_inochi2d(file) || is_uma(file) || is_png(file)
+    is_live2d(file) || is_inochi2d(file) || is_png(file)
 }
 
 /// A PNGtuber (`.lairava`).
 pub fn is_png(file: &str) -> bool {
     file.to_ascii_lowercase().ends_with(".lairava")
-}
-
-pub fn is_uma(file: &str) -> bool {
-    file.to_ascii_lowercase().ends_with(".uma")
 }
 
 pub fn is_live2d(file: &str) -> bool {
@@ -171,7 +167,7 @@ pub fn is_inochi2d(file: &str) -> bool {
 pub fn model_name(path: &str) -> String {
     let file = Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let lower = file.to_ascii_lowercase();
-    for ext in [".model3.json", ".vrm", ".inp", ".inx", ".uma", ".lairava"] {
+    for ext in [".model3.json", ".vrm", ".inp", ".inx", ".lairava"] {
         if lower.ends_with(ext) {
             return file[..file.len() - ext.len()].to_string();
         }
@@ -261,12 +257,11 @@ impl Pngtuber {
     }
 }
 
-/// A flat (2D) avatar: a Live2D model, an Inochi2D or Umamo puppet or a PNGtuber, posed by the
+/// A flat (2D) avatar: a Live2D model, an Inochi2D puppet or a PNGtuber, posed by the
 /// face only (a PNGtuber by the mic).
 pub enum Flat {
     Live2d(Box<live2d::Puppet>),
     Inochi2d(Box<inochi2d::Puppet>),
-    Uma(Box<uma::Puppet>),
     Png(Box<Pngtuber>),
 }
 
@@ -277,21 +272,18 @@ impl Flat {
             Pngtuber::load(path).map(|p| Flat::Png(Box::new(p)))
         } else if is_inochi2d(&file) {
             inochi2d::Puppet::load(path).map(|p| Flat::Inochi2d(Box::new(p))).map_err(|e| e.to_string())
-        } else if is_uma(&file) {
-            uma::Puppet::load(path).map(|p| Flat::Uma(Box::new(p))).map_err(|e| e.to_string())
         } else {
             live2d::Puppet::load(path).map(|p| Flat::Live2d(Box::new(p))).map_err(|e| e.to_string())
         }
     }
 
-    /// The model's expressions: a Live2D model's own; for an Inochi2D or Umamo puppet (whose files
-    /// carry none), the parameters the face doesn't drive, each held at its maximum when chosen; a
+    /// The model's expressions: a Live2D model's own; for an Inochi2D puppet (whose files carry
+    /// none), the parameters the face doesn't drive, each held at its maximum when chosen; a
     /// PNGtuber's.
     pub fn expressions(&self) -> Vec<String> {
         match self {
             Flat::Live2d(p) => p.expression_names(),
             Flat::Inochi2d(p) => p.toggles(),
-            Flat::Uma(p) => p.toggles(),
             Flat::Png(p) => p.puppet.expressions(),
         }
     }
@@ -328,14 +320,6 @@ impl Flat {
                 p.hold(expression);
                 p.update(face, dt)
             }
-            Flat::Uma(p) => {
-                p.update(face, dt);
-                let max = expression.and_then(|e| p.parameters().iter().find(|x| x.id == e).map(|x| (e, x.max)));
-                if let Some((e, max)) = max {
-                    p.set_parameter(e, max);
-                    p.pose();
-                }
-            }
             Flat::Png(p) => p.update(expression, dt),
         }
     }
@@ -346,7 +330,6 @@ impl Flat {
         match self {
             Flat::Live2d(p) => p.frame(framing, aspect, zoom),
             Flat::Inochi2d(p) => p.frame(framing, aspect, zoom),
-            Flat::Uma(p) => p.frame(framing, aspect, zoom),
             Flat::Png(p) => p.frame(framing, aspect, zoom),
         }
     }

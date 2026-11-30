@@ -27,7 +27,7 @@ pub(crate) enum AssetKind {
     Video,
     Audio,
     /// An avatar model: VRM (or a GLB with VRM data), Live2D (its `.model3.json`, or the folder
-    /// holding one), Inochi2D, Umamo.
+    /// holding one), Inochi2D, a PNGtuber.
     Avatar,
     /// A folder of assets.
     Folder,
@@ -62,7 +62,7 @@ impl AssetKind {
         match ext.as_str() {
             "prefab" => AssetKind::Prefab,
             "scene" => AssetKind::Scene,
-            "vrm" | "glb" | "inp" | "inx" | "uma" | "lairava" => AssetKind::Avatar,
+            "vrm" | "glb" | "inp" | "inx" | "lairava" => AssetKind::Avatar,
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tga" | "heic" => AssetKind::Image,
             "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" => AssetKind::Video,
             "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "aiff" => AssetKind::Audio,
