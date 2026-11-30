@@ -453,11 +453,8 @@ fn tightening_takes_out_fillers_and_long_pauses_by_the_thresholds_given() {
     assert_eq!(removed(json!({"pause_ms": 1_000, "keep_ms": 1_000})), 600 + 1_700, "a second of it kept");
 }
 
-/// A picture and its own sound, linked: cutting words from one takes them from both, or
-/// the sound runs on out of step with the picture.
-#[test]
-#[ignore = "bug: editor.words.cut (Sequence::cut_out) cuts only the clip named, leaving its linked sound uncut and out of step"]
-fn cutting_words_from_a_picture_cuts_its_linked_sound_too() {
+/// “Talk” (its words written) on the picture track, 0–10 s, and its own sound under it, linked.
+fn talk_with_sound() -> (Model, Id) {
     let mut p = Project::new("Test", (1920, 1080), 30);
     let mut talk = medium("Talk", MediaKind::Video, 20_000);
     talk.transcript = Some(words());
@@ -466,13 +463,36 @@ fn cutting_words_from_a_picture_cuts_its_linked_sound_too() {
     let sound = put(s, SOUND, talk.id, 0, 0, 10_000);
     link(s, &[picture, sound]);
     p.media.push(talk);
-    let mut m = Model::with_project(None, p);
+    (Model::with_project(None, p), picture)
+}
+
+/// Where each track's clips end.
+fn ends(m: &Model) -> (u64, u64) {
+    let s = m.seq().unwrap();
+    let end = |t: usize| s.tracks[t].clips.iter().map(|c| c.end_ms()).max().unwrap();
+    (end(PICTURE), end(SOUND))
+}
+
+/// A picture and its own sound, linked: cutting words from one takes them from both, or
+/// the sound runs on out of step with the picture; one undo puts both back.
+#[test]
+fn cutting_words_from_a_picture_cuts_its_linked_sound_too() {
+    let (mut m, picture) = talk_with_sound();
 
     ask(&mut m, "editor.words.cut", json!({"clip": id(picture), "words": [1]}));
 
-    let s = m.seq().unwrap();
-    let ends = |t: usize| s.tracks[t].clips.iter().map(|c| c.end_ms()).max().unwrap();
-    assert_eq!(ends(SOUND), ends(PICTURE), "picture ends {}, sound {}", ends(PICTURE), ends(SOUND));
+    assert_eq!(ends(&m), (9_700, 9_700), "(picture, sound)");
+    m.step_back(true).expect("a step");
+    assert_eq!(ends(&m), (10_000, 10_000), "both back in one undo");
+}
+
+#[test]
+fn cutting_words_alone_cuts_only_the_clip_named() {
+    let (mut m, picture) = talk_with_sound();
+
+    ask(&mut m, "editor.words.cut", json!({"clip": id(picture), "words": [1], "alone": true}));
+
+    assert_eq!(ends(&m), (9_700, 10_000), "(picture, sound)");
 }
 
 // ------------------------------------------------------------ zooms
