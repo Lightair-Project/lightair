@@ -17,7 +17,7 @@ BEGIN
             VALUE "FileDescription", "Lightair"
             VALUE "FileVersion", "0.1.0"
             VALUE "InternalName", "lightair"
-            VALUE "LegalCopyright", "GPL-3.0-or-later"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Bregas S. Wicaksono (MoonGoblin). GPL-3.0-or-later or commercial terms."
             VALUE "OriginalFilename", "lightair.exe"
             VALUE "ProductName", "Lightair"
             VALUE "ProductVersion", "0.1.0"

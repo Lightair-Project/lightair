@@ -27,7 +27,6 @@ const OWN_WITH_NOTICES: &[(&str, &str)] = &[
     ("lightair-isolate", "Voice isolation"),
     ("lightair-moc3", "Live2D avatars (moc3 runtime)"),
     ("lightair-inochi2d", "Inochi2D avatars (runtime)"),
-    ("lightair-avatar", "UMA avatars (runtime)"),
     ("lightair-engine", "Camera looks (face model)"),
 ];
 
@@ -45,9 +44,17 @@ pub(crate) fn write(contents: &Path, dir: &Path) -> anyhow::Result<()> {
     std::fs::write(
         dir.join("Lightair.txt"),
         format!(
-            "Lightair is free software: you can redistribute it and/or modify it under the terms of the\n\
+            "Lightair\nCopyright © 2026 Bregas S. Wicaksono (MoonGoblin).\n\n\
+             Lightair is free software: you can redistribute it and/or modify it under the terms of the\n\
              GNU General Public License as published by the Free Software Foundation, either version 3 of\n\
              the License, or (at your option) any later version. Its source is listed in \"Source code\".\n\
+             It comes with ABSOLUTELY NO WARRANTY, to the extent permitted by law (the licence's sections\n\
+             15 and 16). Lightair is also available from its copyright holder under commercial terms, for\n\
+             use the GPL doesn't allow.\n\n\
+             \"Lightair\" and the Lightair logo and app icon are trademarks of Bregas S. Wicaksono\n\
+             (MoonGoblin). Neither licence grants any right to use them, and the brand's files and the\n\
+             icon and logo in the app are not licensed under the GPL: a version of Lightair that isn't the\n\
+             owner's must carry its own name and icon.\n\
              {SEPARATOR}{gpl}"
         ),
     )?;
@@ -106,7 +113,7 @@ pub(crate) fn write(contents: &Path, dir: &Path) -> anyhow::Result<()> {
         ),
     )?;
 
-    // platform logos (public domain; listed for where they come from)
+    // the streaming platforms' logos (Simple Icons' CC0 drawings of other brands' trademarks)
     let logos = root.join("crates/lightair-app/assets/icons/platforms/SOURCE.md");
     if logos.exists() {
         std::fs::write(dir.join("Platform logos.txt"), std::fs::read_to_string(logos)?)?;

@@ -163,6 +163,7 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>0.1.0</string>
 	<key>CFBundleVersion</key><string>1</string>
+	<key>NSHumanReadableCopyright</key><string>© 2026 Bregas S. Wicaksono (MoonGoblin). GPL-3.0-or-later or commercial terms.</string>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSCameraUsageDescription</key><string>Lightair shows your camera in your scenes and recordings.</string>

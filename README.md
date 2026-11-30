@@ -105,4 +105,8 @@ On Windows, `cargo xtask dev` and `cargo run` (the Windows app is still being mo
 
 ## License
 
-GPL-3.0-or-later; see [LICENSE](LICENSE). Lightair is built on GPUI and gpui-kit (Apache-2.0).
+GPL-3.0-or-later ([LICENSE](LICENSE)), or commercial terms from the copyright holder: Lightair is
+dual-licensed ([LICENSING.md](LICENSING.md)). Contributions need the contributor licence agreement
+([CONTRIBUTING.md](CONTRIBUTING.md)). The Lightair name, logo and icon are trademarks and aren't
+licensed with the code ([LICENSING.md](LICENSING.md#trademarks-the-name-and-the-logo)). Lightair is
+built on GPUI and gpui-kit (Apache-2.0).

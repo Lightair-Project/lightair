@@ -2478,7 +2478,7 @@ fn licences_group() -> Div {
     files.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
     let mut g = group_tip(
         "Licences",
-        "Lightair is free software under the GNU GPL, version 3 or later. These are the licences of Lightair and of everything it includes, and where the source is.",
+        "Lightair is free software under the GNU GPL, version 3 or later, with no warranty; its copyright holder also offers it under commercial terms. These are the licences of Lightair and of everything it includes, and where the source is.",
     );
     if files.is_empty() {
         return g.child(row("Licences", Some("They ship inside Lightair.app (cargo xtask bundle builds one)."), div()));
