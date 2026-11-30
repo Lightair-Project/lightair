@@ -27,8 +27,9 @@
 //! Faces are found with Apple's Vision on a small copy of the source's picture every third
 //! frame, on a thread of each source's own; a picture made here (not a buffer) has none.
 //!
-//! They're drawn here only while they come before every other picture effect of the source (the
-//! order libobs runs a source's filters in); otherwise libobs draws the source, filters and all.
+//! They're drawn on the picture before every other picture effect of the source. A source with
+//! them after another picture effect in its stack is still drawn so, and the log says once that
+//! its effects aren't all drawn as stacked (`compose`'s `skipped_effects`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};

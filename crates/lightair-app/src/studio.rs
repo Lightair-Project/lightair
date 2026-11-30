@@ -1838,7 +1838,7 @@ fn free_gb(path: &std::path::Path) -> Option<f64> {
 }
 
 /// The virtual cameras Lightair sends to, by their device ids, and what apps call them: its own
-/// (modules/lightair-virtual-camera), else OBS's (as lightair-effect-stack's virtualcam.m picks).
+/// (modules/lightair-virtual-camera), else OBS's when OBS is installed (macOS).
 const VIRTUAL_CAMERAS: [&str; 1] = ["2DF109AC-DE07-42DF-A0D7-098033FFE986"];
 
 /// Whether a camera's unique id is Lightair's own virtual camera.
@@ -1848,7 +1848,7 @@ pub fn is_virtual_camera(uid: &str) -> bool {
 pub const VIRTUAL_CAMERA_NAMES: [&str; 2] = ["Lightair Virtual Camera", "OBS Virtual Camera"];
 
 fn virtual_camera_name() -> &'static str {
-    // Windows: Lightair's camera (Windows 11) where it's installed, else OBS's
+    // Windows: Lightair's camera (Windows 11)
     if cfg!(windows) {
         return lightair_host::vcam::camera().unwrap_or(lightair_host::vcam::Camera::Lightair).name();
     }

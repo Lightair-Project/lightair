@@ -151,13 +151,13 @@ mod frames {
 
     static LIBOBS_IN_USE: OnceLock<fn(Id) -> bool> = OnceLock::new();
 
-    /// Whether outputs libobs still makes take a canvas (installed by libobs's side, once).
+    /// A hook saying whether other outputs take a canvas (once; nothing installs it now).
     pub fn set_libobs_in_use(f: fn(Id) -> bool) {
         let _ = LIBOBS_IN_USE.set(f);
     }
 
-    /// Whether something records or streams `canvas`'s program: Lightair's own encoders, or
-    /// libobs's outputs while there are any. Any thread.
+    /// Whether something records or streams `canvas`'s program: Lightair's own encoders (or the
+    /// hook's outputs, had one been installed). Any thread.
     pub fn in_use(canvas: Id) -> bool {
         let own = crate::own_outputs::uses(canvas);
         own || LIBOBS_IN_USE.get().is_some_and(|f| f(canvas))

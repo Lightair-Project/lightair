@@ -1,12 +1,10 @@
 //! Web pages (the browser source and the HTML widgets drawn by a page) as a picture provider.
 //!
-//! The page is the one libobs's web page source already runs (`lightair_obs::web`): no second
-//! browser. libobs still opens and closes it as it's shown and hidden (so "close off air", its
-//! size, zoom, custom CSS and transparency are the source's own) and still plays its sound. While
-//! a compositor shows the page, each frame Chromium paints is copied on the GPU into a BGRA
-//! IOSurface of the source's own (premultiplied, transparent where the page is), and the newest
-//! finished copy is handed over here. When the compositor draws it in libobs's place (no effect
-//! libobs would have to draw over it), libobs stops drawing the page itself.
+//! The page is the one the source's runtime already runs (`lightair_host::web`, run by the
+//! document host): no second browser. The runtime opens and closes it as it's shown and hidden,
+//! gives it the source's size, zoom, custom CSS and transparency, and puts its sound into the
+//! mixer. While a compositor shows the page, the newest frame Chromium painted is handed over
+//! here (on macOS Chromium's own surface, held in use; on Windows a copy in a Lightair buffer).
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -35,7 +33,7 @@ struct State {
 }
 
 struct Page {
-    /// Its picture has effects (libobs may draw it through them, so it keeps drawing the page).
+    /// Its picture has effects (its frames then aren't counted as taken: `web::Feed::frame`).
     effects: bool,
     /// When no canvas showed it any more (`None`: one does).
     hidden_since: Option<Instant>,

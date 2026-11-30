@@ -1,23 +1,20 @@
 //! Another computer's picture and sound over SRT ("From another computer": a media source with a
-//! `link_port`, listening for MPEG-TS from another Lightair or OBS) as a picture provider, with
-//! `LIGHTAIR_ENGINE=own`.
+//! `link_port`, listening for MPEG-TS from another Lightair or OBS) as a picture provider.
 //!
 //! - **Received only while shown.** Once a canvas's compositor shows the source, this provider
 //!   listens on its port (SRT, the other computer calling) on a thread of its own; a second after
 //!   no compositor shows it, it stops listening, and nothing listens until it's shown again (the
 //!   other computer keeps calling until then).
-//! - **The port.** While the switch is on, the reconciler gives libobs's media source for the
-//!   link no address (`bridge::link_received_by_compositor`), so libobs never listens on the port
-//!   this provider listens on. The document keeps the address.
+//! - **The port.** The compositor receives every link itself
+//!   (`bridge::link_received_by_compositor`): only this provider listens on its port. The
+//!   document keeps the address.
 //! - **Pictures.** The stream is split into access units as it arrives (the same MPEG-TS
 //!   demuxer as the phone cameras') and decoded by VideoToolbox into BGRA IOSurfaces (Media
 //!   Foundation into Lightair's buffers on Windows), shown the
 //!   moment they're decoded, after a reorder of a few frames when the stream has B-frames. Each
 //!   picture is a buffer of the decoder's own, which it doesn't reuse while it's held.
-//! - **Sound.** AAC decoded by AudioToolbox is handed to libobs's media source for the link as
-//!   its sound, so it reaches the mix, its meters and its track as before.
-//! - **What libobs shows** of the source (thumbnails, Studio mode) is no longer the stream's
-//!   picture while the switch is on: libobs receives nothing for it.
+//! - **Sound.** AAC decoded by AudioToolbox goes into the mixer by the link's id
+//!   (`bridge::sound`), for a track taking the source.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};

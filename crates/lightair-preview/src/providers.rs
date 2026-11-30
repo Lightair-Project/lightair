@@ -1,7 +1,7 @@
 //! Picture providers: modules that make one kind of source's picture themselves (web pages,
 //! NDI, Syphon, SRT from another computer, the phone camera, media files…), asked each frame.
 //! A source a provider has a frame for is drawn from that frame, as a captured screen or camera
-//! is, with the effects the compositor draws; until it has one, libobs's picture stands in.
+//! is, with the effects the compositor draws; until it has one, nothing is drawn for it.
 //!
 //! A provider gives Lightair's own BGRA pictures (`lightair_host::buffers`) with premultiplied
 //! colours (opaque pictures are both), and must not draw into a buffer again while the
@@ -16,7 +16,7 @@ use std::sync::{Arc, OnceLock};
 use lightair_host::bridge;
 use lightair_model::{Id, Source};
 
-/// One kind of source whose picture is made outside libobs.
+/// One kind of source whose picture a module makes.
 pub trait Provider: Send + Sync {
     /// Whether this provider makes `source`'s picture (its kind, and settings it can handle).
     fn handles(&self, source: &Source) -> bool;
@@ -80,8 +80,8 @@ pub(crate) fn want(canvas: Id, shown: &[&Source]) {
     }
 }
 
-/// The newest picture of each of `shown` a provider has one for, as the compositor draws
-/// pictures given without libobs's filters.
+/// The newest picture of each of `shown` a provider has one for, bare (without the source's
+/// effects, which the compositor draws).
 pub(crate) fn frames(shown: &[&Source]) -> HashMap<Id, bridge::Picture> {
     let mut out = HashMap::new();
     for source in shown {

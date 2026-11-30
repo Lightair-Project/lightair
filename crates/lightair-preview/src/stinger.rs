@@ -2,12 +2,12 @@
 //! [`lightair_host::ffmpeg_media::Frames`], into Lightair buffers).
 //!
 //! A [`Player`] decodes its file on a thread of its own with the desktop's hardware path
-//! (AVFoundation and VideoToolbox, `lightair_obs::media_source::Frames`): BGRA IOSurface-backed
-//! frames with the file's alpha, drawn by the renderer with no copy. It starts reading when it's
-//! made, as libobs preloads a stinger, so the first frames are ready when a switch starts; it
-//! keeps a few frames ahead and hands the one for a time. After a switch it's rewound for the
-//! next. A file AVFoundation can't read is `failed`: libobs draws that switch (its stinger reads
-//! more formats), for the video's length when FFmpeg can tell it.
+//! (AVFoundation and VideoToolbox, `lightair_host::media_player::Frames`; FFmpeg for what they
+//! can't read): BGRA IOSurface-backed frames with the file's alpha, drawn by the renderer with no
+//! copy. It starts reading when it's made, so the first frames are ready when a switch starts;
+//! it keeps a few frames ahead and hands the one for a time. After a switch it's rewound for the
+//! next. A file neither can read is `failed`: the compositor steps aside for that switch and
+//! draws nothing, for the video's length when FFmpeg can tell it.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -217,12 +217,12 @@ fn read(path: &str, shared: &Shared) {
                 None if !s.failed => {
                     tracing::warn!(
                         path,
-                        "compositor: neither AVFoundation nor ffmpeg reads the stinger; libobs plays it"
+                        "compositor: neither AVFoundation nor ffmpeg reads the stinger; its switches aren't drawn"
                     );
                     s.failed = true;
                     s.ended = true;
                     drop(s);
-                    // its length, for how long libobs draws the switch
+                    // its length, for how long the compositor steps aside
                     let duration = lightair_render::media::probe(Path::new(path))
                         .ok()
                         .map(|p| p.duration_ms.min(u32::MAX as u64) as u32);

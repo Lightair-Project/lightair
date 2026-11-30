@@ -1,39 +1,37 @@
 //! Screens (displays, windows, apps; games on Windows) and cameras captured by Lightair itself
 //! (`lightair-capture`: ScreenCaptureKit and AVFoundation on macOS; Windows Graphics Capture,
-//! Desktop Duplication and Media Foundation on Windows) for the compositor, instead of through
-//! libobs.
+//! Desktop Duplication and Media Foundation on Windows) for the compositor.
 //!
 //! - **One capture per source**, shared by every canvas's compositor. A compositor says which
 //!   sources the scenes it draws show ([`want`]); a capture runs while any compositor wants it and
-//!   is let go a second after none does (as libobs's own wrappers do, `lightair_obs::on_screen`),
-//!   so a scene being rebuilt or a switch's hand-over doesn't restart it.
+//!   is let go a second after none does, so a scene being rebuilt or a switch's hand-over
+//!   doesn't restart it.
 //! - **Off the compositor's and the main thread.** Starting, changing and stopping a capture can
 //!   block (the window server answering, a camera opening or closing), so a thread of this
 //!   module's own looks after the captures and each start, change and stop runs on a short-lived
 //!   thread. Nothing here asks the user for access: a capture starts only once screen recording or
-//!   the camera is already allowed, and until then libobs's capture runs (and asks, as it always
-//!   has). Nothing is listed or opened at startup: only when a compositor draws the source.
+//!   the camera is already allowed, and until then the source isn't drawn. Nothing is listed or
+//!   opened at startup: only when a compositor draws the source.
 //! - **Pictures.** Each new frame (a BGRA IOSurface-backed pixel buffer, never copied) becomes the
-//!   source's newest picture ([`frame`]) and is handed to the source's libobs wrapper
-//!   (`on_screen::publish`), which then runs no capture of its own and draws these frames instead:
-//!   libobs's picture of the source (through its filters, in its own canvases, thumbnails and
-//!   Studio mode) stays right with one capture running. On Windows a frame is the capture's
-//!   shared Direct3D 11 texture (or, from some cameras, bytes), copied on the GPU into one of
-//!   Lightair's own pictures (`lightair_host::buffers::Copier`, after waiting on the GPU for the
-//!   capture's shared fence): the capture gets its texture back at once.
+//!   source's newest picture ([`frame`]) and is published by the source's id
+//!   (`bridge::publish_capture`, for a Studio take recording it). On Windows a frame is the
+//!   capture's shared Direct3D 11 texture (or, from some cameras, bytes), copied on the GPU into
+//!   one of Lightair's own pictures (`lightair_host::buffers::Copier`, after waiting on the GPU
+//!   for the capture's shared fence): the capture gets its texture back at once.
 //! - **Windows's settings:** a display is its monitor's device path (none, or a Mac's display:
-//!   the primary monitor); a window, an app or a game is libobs's window string
+//!   the primary monitor); a window, an app or a game is OBS's window string
 //!   (`title:class:executable`), the window found again when its capture starts; a camera is
-//!   Media Foundation's symbolic link, or libobs's DirectShow id (`name:path`) of an older
+//!   Media Foundation's symbolic link, or OBS's DirectShow id (`name:path`) of an older
 //!   project.
-//! - **What stays libobs's:** a capture card whose sound comes in the same stream as its pictures
-//!   (a muxed device: libobs's capture carries that sound into the mix), screens and cameras
-//!   before access is given, and a capture that couldn't start or ended by itself (a window
-//!   closed, a camera unplugged), tried again every few seconds.
+//! - **What isn't captured:** a capture card whose sound comes in the same stream as its pictures
+//!   (a muxed device; not tried again until its settings change), screens and cameras before
+//!   access is given, and a capture that couldn't start or ended by itself (a window closed, a
+//!   camera unplugged), tried again every few seconds. The compositor draws no picture of such a
+//!   source meanwhile.
 //!
 //! The pointer: a capture draws the system's pointer as the source's `cursor` setting says,
 //! except while Lightair draws its own (the drawn pointer effect, or a scene's screen look that
-//! draws or hides it), as the libobs capture is set up (`reconcile::source_settings`).
+//! draws or hides it).
 
 use std::collections::HashMap;
 #[cfg(target_os = "macos")]
@@ -57,8 +55,8 @@ const LINGER: Duration = Duration::from_secs(1);
 const PERIOD: Duration = Duration::from_millis(50);
 /// A capture that ended by itself (a window closed, a camera unplugged) is tried again after this.
 const RETRY_ENDED: Duration = Duration::from_secs(3);
-/// Pixel buffers a screen capture may have in flight: the newest picture, the one libobs's
-/// wrapper draws, one per compositor drawing it, the looks' analysis, and spares for the window
+/// Pixel buffers a screen capture may have in flight: the newest picture, the one a Studio take
+/// records, one per compositor drawing it, the looks' analysis, and spares for the window
 /// server.
 #[cfg(target_os = "macos")]
 const SCREEN_QUEUE_DEPTH: u32 = 8;
@@ -78,7 +76,7 @@ pub(crate) enum Aim {
     /// A display by its UUID or device path ("" for the main display), a window by its id, or
     /// an app's windows.
     Target(screen::Target),
-    /// Windows: a window by libobs's window string, found when its capture starts.
+    /// Windows: a window by OBS's window string, found when its capture starts.
     #[cfg(windows)]
     Window(String),
     /// Windows: a game, by its executable (its file name), captured as the game capture sees
@@ -174,7 +172,7 @@ fn screen_aim(mode: i64, text: impl Fn(&str) -> Option<String>) -> Option<Aim> {
 }
 
 /// What a screen source in `mode` takes, from its settings (`text`); `None` with nothing chosen.
-/// A window, app or game is libobs's window string (a window's id is taken too); an app or game
+/// A window, app or game is OBS's window string (a window's id is taken too); an app or game
 /// by its executable. A game with none chosen is "any full-screen application".
 #[cfg(windows)]
 fn screen_aim(mode: i64, text: impl Fn(&str) -> Option<String>) -> Option<Aim> {
@@ -223,8 +221,7 @@ fn preset_height(s: &serde_json::Value) -> Option<u32> {
 
 /// Whether Lightair draws (or hides) the pointer over `source`, so its capture leaves the
 /// system's out: the drawn pointer effect, or the screen look of the scene that has it (the scene
-/// on air first, else the first scene with a look that shows the source), as the reconciler sets
-/// libobs's capture up.
+/// on air first, else the first scene with a look that shows the source).
 fn pointer_hidden(ws: &Workspace, source: &Source) -> bool {
     let drawn = source
         .effects
@@ -270,8 +267,7 @@ pub(crate) struct Captured {
 }
 
 impl Captured {
-    /// As the bridge's pictures are given to the keyers and the looks: without any libobs
-    /// filter.
+    /// As a picture for the keyers and the looks: bare, without the source's effects.
     pub(crate) fn picture(&self) -> bridge::Picture {
         bridge::Picture { buffer: self.buffer.clone(), unfiltered: true, serial: self.serial }
     }
@@ -287,7 +283,7 @@ unsafe impl Sync for Captured {}
 /// What a running capture's sink shares with the rest.
 struct Latest {
     /// The newest picture, and whether pictures are still taken (false once the capture is
-    /// being let go: a late frame isn't handed to libobs's wrapper after it got its capture back).
+    /// being let go: a late frame isn't published after the capture was let go).
     frame: Mutex<(bool, Option<Captured>)>,
     serial: AtomicU64,
     /// The capture ended by itself.
@@ -312,7 +308,7 @@ impl Latest {
         })
     }
 
-    /// No more pictures are taken, and libobs's wrapper gets its capture back.
+    /// No more pictures are taken, and the source's published picture is let go.
     fn let_go(&self, source: Id) {
         let mut f = self.frame.lock();
         f.0 = false;
@@ -322,8 +318,8 @@ impl Latest {
         drop(old);
     }
 
-    /// No more pictures are taken, but libobs's wrapper keeps drawing the last one: another
-    /// capture of the same source is starting (a camera isn't opened by libobs in between).
+    /// No more pictures are taken, but the source's published picture stays: another capture of
+    /// the same source is starting.
     fn quiet(&self) {
         let mut f = self.frame.lock();
         f.0 = false;
@@ -376,7 +372,7 @@ impl VideoSink for Sink {
     }
 
     fn stopped(&mut self, reason: &str) {
-        tracing::info!(source = %self.source, reason, "capture: ended by itself; libobs captures it until it's back");
+        tracing::info!(source = %self.source, reason, "capture: ended by itself; not drawn until it's back");
         self.latest.ended.store(true, Ordering::Release);
     }
 }
@@ -459,7 +455,7 @@ enum State {
     /// A thread is starting it.
     Starting,
     Running(Arc<Running>),
-    /// libobs captures it: until then (`None`: until its plan changes).
+    /// Not captured: until then (`None`: until its plan changes).
     Libobs(Option<Instant>),
 }
 
@@ -504,7 +500,7 @@ pub(crate) fn want(canvas: Id, plans: HashMap<Id, Plan>) {
         host.started = std::thread::Builder::new()
             .name("lightair-captures".into())
             .spawn(run)
-            .map_err(|e| tracing::error!(%e, "capture: no thread; libobs captures every screen and camera"))
+            .map_err(|e| tracing::error!(%e, "capture: no thread; no screen or camera is captured"))
             .is_ok();
     }
 }
@@ -589,7 +585,7 @@ impl Host {
                     // a change already under way: this one next time round
                     continue;
                 }
-                // anything else: started again (libobs's wrapper keeps the last picture meanwhile)
+                // anything else: started again (the last published picture stays meanwhile)
                 entry.latest.quiet();
                 if let State::Running(capture) = std::mem::replace(&mut entry.state, State::Starting) {
                     jobs.push(Job::Stop(capture));
@@ -696,12 +692,12 @@ fn start(source: Id, plan: &Plan, generation: u64, latest: Arc<Latest>) {
         let replaced = host.entries.contains_key(&source);
         let unwanted = match (host.entries.get_mut(&source).filter(|e| e.generation == generation), outcome) {
             (Some(entry), Ok(capture)) => {
-                tracing::info!(source = %source, how = capture.describe(), "capture: Lightair captures it (libobs's capture stops)");
+                tracing::info!(source = %source, how = capture.describe(), "capture: Lightair captures it");
                 entry.state = State::Running(Arc::new(capture));
                 None
             }
             (Some(entry), Err(refused)) => {
-                tracing::info!(source = %source, reason = refused.reason, "capture: libobs captures it");
+                tracing::info!(source = %source, reason = refused.reason, "capture: not captured");
                 latest.let_go(source);
                 entry.state = State::Libobs(refused.retry.map(|d| Instant::now() + d));
                 None
@@ -712,7 +708,7 @@ fn start(source: Id, plan: &Plan, generation: u64, latest: Arc<Latest>) {
         (unwanted, replaced)
     };
     // let go meanwhile, or another capture of the source started since: stopped here, off the
-    // lock (the source given back to libobs only when nothing captures it now)
+    // lock (its published picture let go only when nothing captures it now)
     if let Some(capture) = unwanted {
         if replaced {
             latest.quiet();
@@ -783,7 +779,7 @@ fn open(source: Id, plan: &Plan, latest: &Arc<Latest>) -> Result<Running, Refuse
                 return Err(later("the camera isn't connected"));
             };
             if found.muxed {
-                // its sound comes in the same stream: libobs's capture keeps both
+                // its sound comes in the same stream: not captured here
                 return Err(Refused { reason: "its sound comes with its pictures".into(), retry: None });
             }
             let config =
@@ -807,7 +803,7 @@ fn display_of(display: &str) -> Option<String> {
     if monitor { Some(display.to_string()) } else { lightair_host::displays::main_display_uuid() }
 }
 
-/// A game's executable (its file name, as libobs's window string has it) as a full path, from
+/// A game's executable (its file name, as OBS's window string has it) as a full path, from
 /// the game running now (its file name while it isn't: the game capture waits for it).
 #[cfg(windows)]
 fn game_path(exe: &str) -> String {
@@ -824,7 +820,7 @@ fn same_camera(device: &str, camera: &camera::Camera) -> bool {
     camera.id == device
 }
 
-/// Whether `camera` is the one a `device` setting names: its symbolic link; or libobs's
+/// Whether `camera` is the one a `device` setting names: its symbolic link; or OBS's
 /// DirectShow id of an older project (`name:path`, `:` written `#3A`): the same device (its
 /// path but for its device class, the last `#{…}` part), else the same name.
 #[cfg(windows)]

@@ -1,8 +1,7 @@
-//! Recording, streaming, replay buffers and the virtual camera without libobs: the same calls
-//! the app makes on the libobs engine's `Outputs`, taking canvas ids where that took libobs
-//! videos (`None`: the primary canvas), all made by Lightair's own encoders and senders from the
-//! canvases' compositor frames (`crate::own_outputs`, macOS and Windows). Their state goes to
-//! [`crate::outputs::runtime`] as before.
+//! Recording, streaming, replay buffers and the virtual camera: the calls the app makes on the
+//! engine's `Outputs`, taking canvas ids (`None`: the primary canvas), all made by Lightair's own
+//! encoders and senders from the canvases' compositor frames (`crate::own_outputs`, macOS and
+//! Windows). Their state goes to [`crate::outputs::runtime`].
 
 use lightair_model::Id;
 
@@ -42,7 +41,7 @@ fn canvas_or_primary(canvas: Option<Id>) -> Result<Id, String> {
 
 /// What an output says where Lightair's own outputs don't run yet.
 #[cfg(not(any(target_os = "macos", windows)))]
-const NOT_HERE: &str = "Recording and streaming without libobs work on macOS and Windows only for now.";
+const NOT_HERE: &str = "Recording and streaming work on macOS and Windows only for now.";
 
 impl Outputs {
     /// Starts recording one canvas (`None`: the primary). Several canvases can record at once,
@@ -103,8 +102,7 @@ impl Outputs {
         #[cfg(any(target_os = "macos", windows))]
         {
             if !crate::own_outputs::can_stream(cfg) {
-                let why =
-                    "This destination isn't available without libobs yet (RIST, MPEG-TS over TCP, or AV1).".to_string();
+                let why = "This destination isn't available yet (RIST, MPEG-TS over TCP, or AV1).".to_string();
                 crate::outputs::mark_failed(crate::outputs::OutputKey::Stream(cfg.id), &why);
                 return Err(why);
             }

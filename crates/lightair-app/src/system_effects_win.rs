@@ -1,7 +1,7 @@
 //! The OS's own camera effects on Windows: Windows Studio Effects, where the camera and PC have
 //! them (docs/plans/windows.md, phase 3). They need a Copilot+ PC's NPU (or a camera whose
 //! driver brings them); where present, Windows applies them inside the camera driver, so the
-//! picture OBS captures already has them, and they're switched in Settings › Camera, which the
+//! picture Lightair captures already has them, and they're switched in Settings › Camera, which the
 //! button opens. Lightair doesn't read or switch them itself: that's the camera's extended
 //! controls (KSPROPERTY_CAMERACONTROL_EXTENDED_BACKGROUNDSEGMENTATION), which can only be
 //! tried on hardware that has them.

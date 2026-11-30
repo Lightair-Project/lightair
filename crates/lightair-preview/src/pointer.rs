@@ -1,18 +1,16 @@
-//! Lightair's own pointer and its follow-zoom, drawn by the compositor (macOS, with
-//! `LIGHTAIR_ENGINE=own`) on the screens it captures: a scene's screen look, or a source's drawn
-//! pointer effect, as libobs's pointer filter draws them (`lightair_obs::pointer`).
+//! Lightair's own pointer and its follow-zoom, drawn by the compositor on the screens it
+//! captures: a scene's screen look, or a source's drawn pointer effect.
 //!
-//! - **One state, two renderers.** The pointer's state (followed on a spring, tilted, faded,
-//!   its shape, the clicks, the follow-zoom's camera) is `lightair_host::pointer::Pointer`, which
-//!   the libobs filter draws from too; each canvas's compositor keeps one per source it draws a
-//!   pointer on, stepped every frame.
+//! - **The state.** The pointer's state (followed on a spring, tilted, faded, its shape, the
+//!   clicks, the follow-zoom's camera) is `lightair_host::pointer::Pointer`; each canvas's
+//!   compositor keeps one per source it draws a pointer on, stepped every frame.
 //! - **The pass.** The capture's picture is copied into a texture of the source's own, through
 //!   the zoom's view when it's zoomed in (a crop scaled up), then the sprites (clicks, then the
 //!   pointer) are drawn over it: Lightair's shapes (`lightair_render::shapes`, premultiplied, in
 //!   the look's colour) or the system pointer's own picture, blended as premultiplied colour.
-//! - **Only alone.** The compositor draws a pointer only on a source with no other effect
-//!   (the look comes last, after the source's effects, as libobs puts it); a source with others
-//!   is drawn by libobs, filters and all.
+//! - **Alone first.** The look comes last, after the source's effects. The compositor draws a
+//!   pointer on a source with no other effect, and on one with others too while nothing else
+//!   draws sources (`compose`'s `alone`, always now).
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -253,8 +251,7 @@ pub(crate) fn styles(ws: &Workspace, shown: &HashSet<Id>) -> HashMap<Id, Style> 
         .collect()
 }
 
-/// Whether `source` has an enabled picture effect other than the drawn pointer (then libobs
-/// draws it, pointer and all).
+/// Whether `source` has an enabled picture effect other than the drawn pointer.
 pub(crate) fn has_other_effects(source: &Source) -> bool {
     source.effects.iter().any(|e| e.enabled && !e.kind.starts_with("audio.") && !is_pointer(e))
 }
@@ -265,7 +262,7 @@ pub(crate) fn is_pointer(e: &lightair_model::Effect) -> bool {
 }
 
 impl Pointers {
-    /// Lets go of the pointers of sources not in `keep` (no longer shown, or drawn by libobs).
+    /// Lets go of the pointers of sources not in `keep` (no longer shown, or with no pointer).
     pub(crate) fn keep(&mut self, keep: &HashMap<Id, Style>) {
         self.drawn.retain(|id, _| {
             let kept = keep.contains_key(id);
@@ -428,7 +425,7 @@ fn coloured(art: Art) -> bool {
     matches!(art, Art::Dot | Art::Ring | Art::ClickDisc)
 }
 
-/// Lightair's picture for `art` (premultiplied RGBA, `RES` square), as the libobs filter makes it.
+/// Lightair's picture for `art` (premultiplied RGBA, `RES` square).
 fn bitmap(art: Art, color: u32) -> Vec<u8> {
     let rgb =
         [(color & 0xFF) as f32 / 255.0, ((color >> 8) & 0xFF) as f32 / 255.0, ((color >> 16) & 0xFF) as f32 / 255.0];

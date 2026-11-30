@@ -1,5 +1,6 @@
-//! Lightair's portable source kinds (`lightair_model::kinds`) as this platform's libobs sources:
-//! which source type plays each, and its settings under libobs's names.
+//! Lightair's portable source kinds (`lightair_model::kinds`) as OBS-format source types on this
+//! platform: which type each maps to, and its settings under OBS's names. The option lists go
+//! by those names ([`libobs_key`]).
 //!
 //! | Kind | macOS | Windows |
 //! |---|---|---|
@@ -13,22 +14,21 @@
 //! | app audio | `lightair_system_audio` (type 1) | `wasapi_process_output_capture` |
 //! | media file (`ffmpeg_source`) | MP4/QuickTime: `lightair_media`; others `ffmpeg_source` | `ffmpeg_source` |
 //!
-//! \* through `lightair_screen_capture` / `lightair_camera_capture`, which run them only while
-//! something shows them (`crate::on_screen`).
+//! \* as Lightair's own types, `lightair_screen_capture` / `lightair_camera_capture`.
 //!
 //! Settings that aren't Lightair's own (a camera's preset, say) pass through as they are.
 
 use lightair_model::kinds::{APP, APP_AUDIO, CAMERA, DESKTOP_AUDIO, DISPLAY, GAME, MIC, SCREEN, WINDOW};
 use serde_json::{Value, json};
 
-/// The libobs source type and settings for a source, or `None` when its kind is libobs's own.
+/// The OBS-format source type and settings for a source, or `None` when its kind is already one.
 pub fn resolve(kind: &str, settings: &Value) -> Option<(&'static str, Value)> {
     // the soundboard: a media source with no file until a pad plays one
     if kind == crate::soundboard::KIND {
         return Some(("ffmpeg_source", crate::soundboard::settings("", false)));
     }
     if kind == "ffmpeg_source" {
-        // a playlist plays through OBS's media source (any file type, one after another)
+        // a playlist maps to OBS's media source type (any file type, one after another)
         if !crate::playlists::files(settings).is_empty() {
             return Some(("ffmpeg_source", crate::playlists::media_settings(settings)));
         }
@@ -89,7 +89,7 @@ pub fn resolve(kind: &str, settings: &Value) -> Option<(&'static str, Value)> {
             CAMERA => {
                 let id = device.as_ref().and_then(|d| d.as_str()).map(str::to_owned);
                 set("video_device_id", device);
-                // nothing off air runs (macOS: crate::on_screen); OBS's DirectShow source has
+                // nothing off air runs; OBS's DirectShow source has
                 // this itself (display capture already stops while hidden on Windows)
                 set("deactivate_when_not_showing", Some(json!(true)));
                 // the camera's own format nearest the height asked for (DirectShow shows nothing
@@ -130,7 +130,7 @@ pub fn resolve(kind: &str, settings: &Value) -> Option<(&'static str, Value)> {
                 set("window", window);
                 set("application", app);
                 set("show_cursor", Some(cursor));
-                // OBS's screen_capture, run only while shown (crate::on_screen)
+                // OBS's screen_capture, as Lightair's own type
                 "lightair_screen_capture"
             }
             CAMERA => {
@@ -145,7 +145,7 @@ pub fn resolve(kind: &str, settings: &Value) -> Option<(&'static str, Value)> {
                     set("use_preset", Some(json!(true)));
                     set("preset", Some(json!(preset)));
                 }
-                // OBS's macos-avcapture, run only while shown (crate::on_screen)
+                // OBS's macos-avcapture, as Lightair's own type
                 "lightair_camera_capture"
             }
             MIC => {
@@ -175,8 +175,8 @@ pub fn resolve(kind: &str, settings: &Value) -> Option<(&'static str, Value)> {
     Some((id, Value::Object(out)))
 }
 
-/// The resolution ("1280x720") of camera `device` that best gives a height (Windows: read by
-/// libobs's DirectShow source, which installs this; `None` without it).
+/// The resolution ("1280x720") of camera `device` that best gives a height (Windows; `None`
+/// until something installs how it's chosen, and nothing does now).
 static CAMERA_RESOLUTION: std::sync::OnceLock<fn(&str, u64) -> Option<String>> = std::sync::OnceLock::new();
 
 /// Installs how a camera's resolution is chosen (once).
@@ -205,8 +205,8 @@ pub const NATIVE_MEDIA: &str = "lightair_media";
 
 /// Whether a media source (`ffmpeg_source`'s settings) plays with [`NATIVE_MEDIA`]: on macOS,
 /// a local file AVFoundation plays (MP4, QuickTime), at normal speed. Anything else (other
-/// containers, streams, a changed speed) stays with OBS's media source; `LIGHTAIR_MEDIA=ffmpeg`
-/// sends everything there (for comparison).
+/// containers, streams, a changed speed) maps to OBS's media source type; `LIGHTAIR_MEDIA=ffmpeg`
+/// maps everything there.
 pub fn native_media(settings: &Value) -> bool {
     if !cfg!(target_os = "macos") || std::env::var("LIGHTAIR_MEDIA").is_ok_and(|v| v == "ffmpeg") {
         return false;
@@ -236,12 +236,12 @@ fn windows_hardware_decoding(settings: &Value) -> Option<Value> {
     Some(Value::Object(s))
 }
 
-/// The libobs source type a source plays as (its own kind when that's libobs's).
+/// The OBS-format source type a source maps to (its own kind when it's already one).
 pub fn libobs_kind<'a>(kind: &'a str, settings: &Value) -> &'a str {
     resolve(kind, settings).map_or(kind, |(id, _)| id)
 }
 
-/// The libobs setting holding a portable one (`key`), for listing its choices.
+/// The OBS-format setting holding a portable one (`key`), as the option lists name it.
 pub fn libobs_key(kind: &str, key: &str) -> Option<&'static str> {
     let win = cfg!(windows);
     Some(match (kind, key) {

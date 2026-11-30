@@ -385,7 +385,7 @@ pub fn own_audio(data: &[u8], at_ns: i64) {
     audio_packet(&mut s, data, ts);
 }
 
-// ------------------------------------------------------------------ serving, without libobs
+// ------------------------------------------------------------------ serving
 
 /// Whether Lightair's own encoders serve the program now (`set`).
 static SERVING: AtomicBool = AtomicBool::new(false);
@@ -398,7 +398,7 @@ pub fn address() -> Option<String> {
 }
 
 /// Serves the primary canvas's program over RTSP with Lightair's own encoders (or stops).
-/// `_available_encoders`: libobs's, which aren't used here.
+/// `_available_encoders`: not used here.
 pub fn set(on: bool, _available_encoders: &[String]) -> Result<(), String> {
     if SERVING.swap(false, Ordering::Relaxed) {
         #[cfg(any(target_os = "macos", windows))]
@@ -440,5 +440,5 @@ pub fn set(on: bool, _available_encoders: &[String]) -> Result<(), String> {
         Ok(())
     }
     #[cfg(not(any(target_os = "macos", windows)))]
-    Err("Serving over RTSP without libobs works on macOS and Windows only for now.".into())
+    Err("Serving over RTSP works on macOS and Windows only for now.".into())
 }

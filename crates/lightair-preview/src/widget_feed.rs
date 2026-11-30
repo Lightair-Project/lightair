@@ -1,12 +1,12 @@
-//! macOS, with `LIGHTAIR_ENGINE=own`: what the compositor's native widgets show, from the same
-//! places their pages read it: the app's chat hub (chat, events and this session's totals), the
-//! widget server's storage (a counter's value, a subathon timer's state) and the widget server's
-//! alert queue (the alert an alert box shows now).
+//! macOS: what the compositor's native widgets show, from the same places their pages read it:
+//! the app's chat hub (chat, events and this session's totals), the widget server's storage (a
+//! counter's value, a subathon timer's state) and the widget server's alert queue (the alert an
+//! alert box shows now).
 //!
 //! The alert queue lives in the widget server, which hands each alert to the alert box's page
 //! over its event feed when the page is ready. The compositor listens on that feed too (one more
 //! connection for the same widget, read only), so it draws each alert when the page shows it;
-//! the page still plays its sound and speech, which reach the mix through libobs.
+//! the page still plays its sound and speech, which go into the mixer as the page's sound.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;

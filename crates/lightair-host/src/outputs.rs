@@ -251,13 +251,13 @@ pub fn mark_starting(key: OutputKey) {
 }
 
 /// Marks an output as failed with a reason the user should see (a start that never reached
-/// libobs, such as a bad address, would otherwise leave no trace).
+/// the encoders, such as a bad address, would otherwise leave no trace).
 pub fn mark_failed(key: OutputKey, reason: &str) {
     runtime().update(key, |s| s.state = OutputState::Failed(reason.to_string()));
 }
 
-/// Marks an output as off again: a start called off before it reached libobs (the person said
-/// no to a platform's plan).
+/// Marks an output as off again: a start called off before it reached the encoders (the person
+/// said no to a platform's plan).
 pub fn mark_idle(key: OutputKey) {
     runtime().update(key, |s| *s = OutputStatus::default());
 }
@@ -288,7 +288,8 @@ impl Container {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EncoderConfig {
-    /// libobs video encoder id (e.g. `com.apple.videotoolbox.videoencoder.ave.avc`, `obs_x264`).
+    /// Video encoder id, as workspaces store them (e.g.
+    /// `com.apple.videotoolbox.videoencoder.ave.avc`, `obs_x264`).
     pub video_encoder: String,
     pub video_bitrate_kbps: u32,
     pub audio_encoder: String,
@@ -301,7 +302,7 @@ pub struct EncoderConfig {
     pub keyint_sec: u32,
     /// Encode at this size instead of the canvas's (scaled on the GPU).
     pub scaled: Option<(u32, u32)>,
-    /// The libobs mix its audio is (0: Program, the master; 1–5: the audio engine's mixes).
+    /// The mix its audio is (0: Program, the master; 1–5: the audio engine's mixes).
     pub audio_mix: usize,
     /// The output lowers and raises this encoder's bitrate with the connection (RTMP's dynamic
     /// bitrate). Such an encoder is its own: its output changes the bitrate, so others on it
@@ -364,7 +365,7 @@ pub struct RecordingConfig {
     pub split_minutes: Option<u32>,
     pub container: Container,
     pub encoders: EncoderConfig,
-    /// libobs mixes recorded as extra audio tracks after the program (the audio engine's mixes,
+    /// Mixes recorded as extra audio tracks after the program (the audio engine's mixes,
     /// 1-5).
     pub extra_mixes: Vec<usize>,
 }
@@ -427,9 +428,9 @@ pub struct StreamConfig {
     pub server: String,
     pub key: String,
     pub encoders: EncoderConfig,
-    /// (retries, seconds apart) when the connection drops; `None`: libobs's defaults.
+    /// (retries, seconds apart) when the connection drops; `None`: the defaults.
     pub reconnect: Option<(u32, u32)>,
-    /// A second audio track (Twitch's VOD track): the libobs mix it carries (RTMP only).
+    /// A second audio track (Twitch's VOD track): the mix it carries (RTMP only).
     pub vod_mix: Option<usize>,
     /// Which way out it goes, and any delay.
     pub net: StreamNet,
@@ -442,7 +443,7 @@ pub struct StreamNet {
     pub bind_ip: Option<String>,
     pub ip_family: lightair_model::IpFamily,
     /// Seconds to hold the stream back, and whether a dropped connection carries on from where
-    /// it stopped (libobs's "preserve cutoff point").
+    /// it stopped ("preserve cutoff point").
     pub delay: Option<(u32, bool)>,
 }
 
@@ -456,14 +457,14 @@ pub struct Multitrack {
     /// The VOD track's audio settings, on `StreamConfig::vod_mix` (none without one).
     pub vod_audio: Vec<serde_json::Value>,
     /// The connection's bitrate table for adaptive bitrate: a JSON array with one table per video
-    /// track, when the plan has one for every track (else libobs's own).
+    /// track, when the plan has one for every track (else in proportion).
     pub bitrate_table: Option<String>,
 }
 
 /// One video encode of a [`Multitrack`] stream.
 #[derive(Debug, Clone)]
 pub struct MultitrackVideo {
-    /// The libobs encoder id.
+    /// The encoder id, as workspaces store them.
     pub encoder: String,
     /// Scaled to this size from its canvas, on the GPU.
     pub width: u32,
@@ -497,7 +498,7 @@ pub const HEVC_ENCODERS: &[&str] = &[
     "obs_qsv11_hevc",
 ];
 
-/// ProRes encoders (Apple's; Windows has none in libobs).
+/// ProRes encoders (Apple's; Windows has none).
 pub const PRORES_ENCODERS: &[&str] =
     &["com.apple.videotoolbox.videoencoder.appleproreshw.422", "com.apple.videotoolbox.videoencoder.prores-422"];
 

@@ -1,6 +1,6 @@
 //! Each canvas's program drawn by Lightair's own compositor (`lightair-render`'s
-//! `SceneRenderer`) instead of libobs, for the canvas's previews and its outputs: on macOS with
-//! Metal into IOSurfaces, on Windows with Direct3D 12 into shared Direct3D 11 textures.
+//! `SceneRenderer`), for the canvas's previews and its outputs: on macOS with Metal into
+//! IOSurfaces, on Windows with Direct3D 12 into shared Direct3D 11 textures.
 //!
 //! A hub thread follows the document's canvases and runs one compositor thread per canvas, at
 //! the canvas's frame rate. A canvas's compositor draws while one of the canvas's previews shows
@@ -10,11 +10,10 @@
 //!
 //! Each frame it reads the document the engine last applied (`bridge::snapshot`), makes the
 //! pictures of the sources the program and the show's overlays show, and draws the program (or
-//! the switch under way) on the GPU, then the overlays ("Show over every scene") over it, as
-//! libobs draws its overlay channels over what's on air. The frame is copied into a BGRA
-//! IOSurface from a small ring: the previews show that buffer as they show libobs's Metal frames
-//! (the window's layer takes it as it is, GPUI's `surface()` an NV12 copy), and the canvas's
-//! `lightair_program` sources draw it for libobs's outputs.
+//! the switch under way) on the GPU, then the overlays ("Show over every scene") over it. The
+//! frame is copied into a BGRA IOSurface from a small ring: the previews show that buffer (the
+//! window's layer takes it as it is, GPUI's `surface()` an NV12 copy), and Lightair's outputs
+//! take it (`program_source::publish`).
 //!
 //! Windows: the ring's buffers are Lightair's own pictures there (`lightair_host::buffers`: BGRA
 //! Direct3D 11 textures with NT shared handles), opened on the compositor's Direct3D 12 device
@@ -28,55 +27,54 @@
 //!
 //! - **Made here**, with `lightair-engine`'s pictures: images (GIFs animated), colours (and so
 //!   the shapes, which are colours cut by their layout); text and timers (their text from the
-//!   engine's timers) as libobs's text source draws them, in the faces it finds (`text`); and
-//!   the built-in widgets the native widgets draw (chat box, alert box, event list, goal,
-//!   label, counter, subathon timer), from the app's chat hub, the widget server's storage and
-//!   its alert queue (`widget_feed`); and avatars (`avatars::AvatarRenderer`), posed from what
-//!   their libobs sources publish each tick (the face, body, co-host mood, mic and push to talk
-//!   their camera, trackers and calibration give: `bridge::avatar_posing`); and image
-//!   slideshows, their slides and the switches between them (`slideshow`). Until one is ready
-//!   (an image decoding, a timer before its first tick, an avatar's model loading) libobs's
-//!   picture stands in.
+//!   engine's timers), in the faces it finds (`text`); and the built-in widgets the native
+//!   widgets draw (chat box, alert box, event list, goal, label, counter, subathon timer), from
+//!   the app's chat hub, the widget server's storage and its alert queue (`widget_feed`); and
+//!   avatars (`avatars::AvatarRenderer`), posed from what their runtimes publish each tick (the
+//!   face, body, co-host mood, mic and push to talk their camera, trackers and calibration give:
+//!   `bridge::avatar_posing`); and image slideshows, their slides and the switches between them
+//!   (`slideshow`). Until one is ready (an image decoding, a timer before its first tick, an
+//!   avatar's model loading) nothing is drawn for it.
 //! - **Captured here** (`capture`, with `lightair-capture`): screens (displays, windows, apps)
 //!   and cameras, one capture per source for every canvas, running while a compositor draws a
 //!   scene that shows the source; their frames are drawn straight from the capture's IOSurfaces.
-//!   The source's libobs wrapper runs no capture of its own meanwhile and draws these frames, so
-//!   a source whose effects libobs draws is still captured once. Until a capture's first frame
-//!   (or where it stays libobs's: access not yet given, a capture card with its sound in the same
-//!   stream), libobs's picture stands in.
-//! - **From libobs** (`bridge`), for everything else: media files, web pages, other widgets,
-//!   devices, NDI, Syphon, the phone camera…
+//!   Until a capture's first frame (or where it doesn't run: access not yet given, a capture card
+//!   with its sound in the same stream), nothing is drawn for the source.
+//! - **Provided** (`providers`): media files, web pages, NDI, Syphon, SRT from another computer,
+//!   the phone camera, and what lightair-host's runtimes make (`provide_frames`).
 //!
-//! Objects pinned to an avatar's anchors follow them as libobs's pinned items do: each frame the
-//! anchors' places the avatar's libobs source published move the pinned objects' layouts in the
-//! document the renderer is given (`Doc::follow_pins`).
+//! A source nothing here makes, captures or provides is drawn as nothing. (`bridge`'s hooks for
+//! pictures drawn elsewhere are still asked, but nothing installs them.)
+//!
+//! Objects pinned to an avatar's anchors follow them: each frame the anchors' places the
+//! avatar's runtime published move the pinned objects' layouts in the document the renderer is
+//! given (`Doc::follow_pins`).
 //!
 //! Effects: the compositor draws a source's effects when it can draw all of them: the
 //! renderer's (shader effects, the colour filter, a `.cube` LUT), the engine's sharpen and
 //! keyers (chroma, colour, luma key), and the engine's camera looks (the Effect Stack's
 //! beauty, makeup, face shape, light, grade and background effects, with faces and masks from
 //! the module's own models: `looks`); the looks first in the stack, then the keyers, as
-//! they're drawn in that order here. Such a source's picture is made bare (the bridge draws it
-//! without its libobs filters), looked and keyed on the GPU, then given to the renderer with
-//! its effects. A source with any other effect (stickers, camera motion, ambience, masks,
-//! freeze, scroll…) is drawn by libobs through all its filters, and the renderer is given it
-//! without its effects so nothing is drawn twice. The renderer does the rest: position, fit,
-//! crop, turn, flip, tilt, shape, opacity, and the switch between scenes.
+//! they're drawn in that order here. Such a source's picture is made bare, looked and keyed on
+//! the GPU, then given to the renderer with its effects. A source with any other effect, or
+//! with its effects in an order the compositor can't keep, is still drawn here, with the effects
+//! the compositor draws, and the log says once that the others aren't (`skipped_effects`). The
+//! renderer does the rest: position, fit, crop, turn, flip, tilt, shape, opacity, and the switch
+//! between scenes.
 //!
 //! Scenes shown in the program's place (`Preview::set_source` with a scene: Studio mode's
 //! preview of the scene not on air, the phones' and the remote's shots, thumbnails, a
 //! multiview's views) are drawn by the compositor of the canvas they're laid out in, each by a
 //! renderer of its own at the view's size ([`View`]), from the same pictures the program is
-//! drawn from that frame: their sources are gathered, captured and asked of libobs with the
-//! program's, so nothing is captured or drawn by libobs twice. A view is drawn only while its
-//! preview is active, at its own rate (`Preview::set_rate`; a view a quarter of the canvas's
-//! area or smaller at most [`THUMBNAIL_FPS`] a second), without the show's overlays, as libobs
-//! draws a scene there. A source other than a scene shown there is still libobs's.
+//! drawn from that frame: their sources are gathered and captured with the program's, so
+//! nothing is captured twice. A view is drawn only while its preview is active, at its own rate
+//! (`Preview::set_rate`; a view a quarter of the canvas's area or smaller at most
+//! [`THUMBNAIL_FPS`] a second), without the show's overlays.
 //!
-//! Switches are drawn as libobs draws them: a stinger plays its video (`stinger`, decoded here)
-//! for the video's length, cutting at its cut point; a stinger with no video, and a Scene
-//! transition with no scene to play, are crossfades. A stinger video the compositor can't read
-//! is drawn by libobs: the compositor steps aside for that switch.
+//! Switches: a stinger plays its video (`stinger`, decoded here) for the video's length,
+//! cutting at its cut point; a stinger with no video, and a Scene transition with no scene to
+//! play, are crossfades. While a stinger video the compositor can't read plays, the compositor
+//! steps aside: nothing is drawn for that switch.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -123,14 +121,14 @@ const RECENT: usize = 2;
 const GPU_WAIT: Duration = Duration::from_secs(1);
 /// How often the hub looks for canvases added or removed and outputs started or stopped.
 const HUB_PERIOD: Duration = Duration::from_millis(100);
-/// Overlay scenes drawn at most, bottom first (as many as libobs has overlay channels for).
+/// Overlay scenes drawn at most, bottom first.
 const OVERLAYS: usize = 8;
 /// A widget's picture is made again at most this often (a busy chat changes it many times a
 /// second).
 const WIDGET_PERIOD: Duration = Duration::from_millis(100);
 /// How long a stinger switch is drawn while its video's length isn't known yet.
 const UNKNOWN_LENGTH_MS: u32 = 3_600_000;
-/// An avatar's posing older than this is stale (its libobs source stopped ticking): the
+/// An avatar's posing older than this is stale (its runtime stopped publishing): the
 /// avatar is drawn as with nothing tracked.
 const POSING_STALE: Duration = Duration::from_millis(500);
 /// The most frames a second a small view of a scene (a quarter of the canvas's area or less) is
@@ -142,9 +140,9 @@ const THUMBNAIL_FPS: f64 = 30.0;
 /// The canvas a preview shows.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Target {
-    /// The primary canvas (libobs's main canvas), whichever it is.
+    /// The primary canvas (the workspace's first), whichever it is.
     Primary,
-    /// Another canvas, by its id as text (the name the engine gives its libobs canvas).
+    /// Another canvas, by its id as text.
     Canvas(String),
 }
 
@@ -183,7 +181,7 @@ pub(crate) fn start() -> bool {
     static STARTED: OnceLock<bool> = OnceLock::new();
     *STARTED.get_or_init(|| {
         if let Err(e) = lightair_render::shared_gpu() {
-            tracing::error!(%e, "compositor: no GPU; libobs draws the program");
+            tracing::error!(%e, "compositor: no GPU; the program isn't drawn");
             return false;
         }
         #[cfg(windows)]
@@ -211,7 +209,7 @@ pub(crate) fn watch_scenes(preview: &Arc<Shared>) {
     }
 }
 
-/// Stops giving `preview` frames: libobs draws its program, and any scene in its place, again.
+/// Stops giving `preview` frames of its program, and of any scene in its place.
 pub(crate) fn unwatch(preview: &Arc<Shared>) {
     {
         let mut hub = HUB.lock();
@@ -253,7 +251,7 @@ fn viewers(canvas: Id, name: &str, primary: bool) -> (Vec<Arc<Shared>>, bool) {
 
 /// The hub's thread: a compositor for each canvas of the document, and which are in use.
 fn run_hub() {
-    // the faces libobs's text finds, before any compositor draws text
+    // the faces text finds in the system's font folders, before any compositor draws text
     crate::text::install_fonts();
     let mut running: HashMap<Id, Compositor> = HashMap::new();
     loop {
@@ -319,7 +317,7 @@ fn run(canvas: Id, stop: &AtomicBool) {
     let gpu = match lightair_render::shared_gpu() {
         Ok(gpu) => gpu,
         Err(e) => {
-            tracing::error!(%e, "compositor: no GPU; libobs draws the program");
+            tracing::error!(%e, "compositor: no GPU; the program isn't drawn");
             return;
         }
     };
@@ -384,9 +382,11 @@ struct State {
     doc: Doc,
     /// The pictures made here and the keyers (made at the first frame).
     native: Option<Native>,
-    /// No GPU for them: every picture comes from libobs, with its filters unless it has no keys.
+    /// No GPU for them: no picture is made here, and a captured or provided one is drawn only
+    /// when it needs no keys or looks.
     native_failed: bool,
-    /// Sources made here whose picture wasn't there last frame: libobs's stands in meanwhile.
+    /// Sources made here whose picture wasn't there last frame: nothing is drawn for them
+    /// meanwhile.
     missing: HashSet<Id>,
     /// The sources last asked of the bridge, and whether each was asked for without its filters.
     wanted: Option<HashMap<Id, bool>>,
@@ -432,7 +432,7 @@ enum ViewTo {
 }
 
 impl ViewTo {
-    /// The preview stops being given frames of this view: libobs draws its scene again.
+    /// The preview stops being given frames of this view.
     fn unfeed(&self) {
         if let ViewTo::Preview(w) = self
             && let Some(preview) = w.upgrade()
@@ -455,7 +455,7 @@ struct View {
     drawn: Option<Instant>,
     /// Its renderer and buffers (no overlays drawn).
     drawer: Option<Drawer>,
-    /// A size nothing could be made for (not tried again; libobs draws it).
+    /// A size nothing could be made for (not tried again; the view isn't drawn).
     failed: Option<(u32, u32)>,
 }
 
@@ -509,7 +509,7 @@ impl State {
         let period = frame_period(Some(&canvas));
         let primary = snapshot.workspace.canvases.first().is_some_and(|c| c.id == self.canvas);
         let (viewers, in_use) = viewers(self.canvas, &self.name, primary);
-        // previews that no longer look at this canvas show libobs's frames again
+        // previews that no longer look at this canvas aren't given its frames any more
         self.unfeed(&viewers);
         let showing: Vec<&Arc<Shared>> = viewers.iter().filter(|v| v.wants_program()).collect();
         // the program is drawn for its previews and the canvas's outputs
@@ -541,7 +541,7 @@ impl State {
         let now = Instant::now();
         let due: Vec<ViewKey> = self.views.iter().filter(|(_, v)| v.due(now, period)).map(|(k, _)| *k).collect();
         if !program {
-            // only views: the outputs show libobs's picture
+            // only views: no program picture for the outputs
             program_source::withdraw(self.canvas);
             if due.is_empty() {
                 // nothing to draw this tick; what's asked for stays asked for
@@ -549,14 +549,13 @@ impl State {
             }
         }
         self.keep_stingers(&base);
-        // the switch to what's on air, while it runs, as libobs draws it
+        // the switch to what's on air, while it runs
         let switch =
             snapshot.switch.filter(|s| program && base.program == Some(s.to)).and_then(|s| self.plan(&base, s, now));
         self.played(switch.as_ref().and_then(|p| p.stinger.as_ref().map(|(st, _)| (p.started, st.path.as_str()))));
         if switch.as_ref().is_some_and(|p| p.stand_in) {
-            // libobs draws this switch (a stinger video the compositor can't read), and the views
-            // meanwhile; the captures keep running (libobs's wrappers draw their frames), so they
-            // don't restart after it
+            // a stinger video the compositor can't read: nothing is drawn for this switch, nor the
+            // views meanwhile; the captures keep running, so they don't restart after it
             self.idle();
             self.unfeed(&[]);
             self.drop_views();
@@ -583,7 +582,7 @@ impl State {
             if self.failed != Some(size) {
                 self.drawer = Drawer::new(&self.gpu, size);
                 if self.drawer.is_none() {
-                    tracing::error!(?size, "compositor: no renderer at this size; libobs draws the program");
+                    tracing::error!(?size, "compositor: no renderer at this size; the program isn't drawn");
                     self.failed = Some(size);
                 }
             }
@@ -606,13 +605,14 @@ impl State {
         // the camera looks: with the engine's pictures, and a module that gives faces and masks
         let looked = keyers && looks::available();
         // Lightair's own pointer and zoom (a screen look, a drawn pointer effect): drawn here on a
-        // source with no other effect, else by libobs with its filters
+        // source with no other effect, and on the others too while nothing else draws sources
+        // (`alone`)
         let pointed: HashMap<Id, lightair_host::pointer::Style> = crate::pointer::styles(&base, &shown);
         let pointer_here = |source: &Source| {
             !pointed.contains_key(&source.id) || (keyers && !crate::pointer::has_other_effects(source))
         };
-        // with nothing else to draw a source (no libobs), every source is drawn here, with the
-        // effects the compositor draws (the others are left out)
+        // with nothing else to draw a source (no `bridge` hooks: none are installed now), every
+        // source is drawn here, with the effects the compositor draws (the others are left out)
         let alone = !bridge::elsewhere();
         let drawn_here = |source: &Source| {
             let all = effects_drawn(source, keyers, looked) && pointer_here(source);
@@ -638,8 +638,9 @@ impl State {
         let shown_sources: Vec<&Source> = shown.iter().filter_map(|id| base.sources.get(id).map(|s| &**s)).collect();
         crate::providers::want(canvas.id, &shown_sources);
         let provided: HashMap<Id, bridge::Picture> = crate::providers::frames(&shown_sources);
-        // what libobs is asked for: the sources not made or captured here (bare when the
-        // compositor draws all their effects), and those made here whose picture isn't ready
+        // what the bridge's hooks are asked for (none are installed now): the sources not made or
+        // captured here (bare when the compositor draws all their effects), and those made here
+        // whose picture isn't ready
         let want: HashMap<Id, bool> = shown
             .iter()
             .filter_map(|id| base.sources.get(id))
@@ -659,7 +660,7 @@ impl State {
         // every picture, before drawing: which sources keep their effects depends on them
         let mut shots: HashMap<Id, Shot> = HashMap::new();
         let mut kept: BTreeSet<Id> = BTreeSet::new();
-        // libobs's buffers, held until the GPU is done with the frame
+        // the pictures' buffers, held until the GPU is done with the frame
         let mut held: Vec<bridge::Buffer> = Vec::new();
         let pts_ns = self.clock.elapsed().as_nanos() as i64;
         if let Some(native) = self.native.as_mut() {
@@ -795,7 +796,7 @@ impl State {
                 }
                 view.drawer = Drawer::new(&self.gpu, view.size);
                 if view.drawer.is_none() {
-                    tracing::error!(size = ?view.size, "compositor: no renderer for a scene's view; libobs draws it");
+                    tracing::error!(size = ?view.size, "compositor: no renderer for a scene's view; it isn't drawn");
                     view.failed = Some(view.size);
                     continue;
                 }
@@ -825,8 +826,8 @@ impl State {
         period
     }
 
-    /// Draws nothing: the bridge stops drawing sources for it, and its outputs show libobs's
-    /// picture.
+    /// Draws nothing: the bridge's hooks are asked for no pictures, and the outputs are given
+    /// none.
     /// `ws` with a faint copy of the object in crop view under it, whole, where it sits
     /// uncropped (its picture's size from `shots`); fading in, and out as crop view closes.
     fn crop_ghost(&mut self, ws: Arc<Workspace>, canvas: Id, shots: &HashMap<Id, Shot>) -> Arc<Workspace> {
@@ -909,8 +910,8 @@ impl State {
 
     /// Keeps a view for each scene shown in the program's place in `wanted`, and for each scene
     /// drawn for an output in `targets`: one no longer wanted (its preview inactive, showing
-    /// something else, or gone; its output stopped) is let go, and libobs draws a preview's
-    /// again; one whose preview shows something new is drawn at the next tick.
+    /// something else, or gone; its output stopped) is let go; one whose preview shows something
+    /// new is drawn at the next tick.
     fn keep_views(
         &mut self,
         wanted: &[(Arc<Shared>, SceneView)],
@@ -973,14 +974,14 @@ impl State {
         }
     }
 
-    /// Draws no scene in the program's place any more: libobs draws them again.
+    /// Draws no scene in the program's place any more.
     fn drop_views(&mut self) {
         for (_, view) in self.views.drain() {
             view.to.unfeed();
         }
     }
 
-    /// Previews given frames that aren't among `viewers` any more: libobs draws them again.
+    /// Previews given frames that aren't among `viewers` any more are given none.
     fn unfeed(&mut self, viewers: &[Arc<Shared>]) {
         self.fed.retain(|w| {
             let keep = viewers.iter().any(|v| std::ptr::eq(w.as_ptr(), Arc::as_ptr(v)));
@@ -991,7 +992,7 @@ impl State {
         });
     }
 
-    /// The switch `s` as it's drawn at `now`, as libobs plays it: `None` once it's over.
+    /// The switch `s` as it's drawn at `now`: `None` once it's over.
     fn plan(&mut self, ws: &Workspace, s: bridge::Switch, now: Instant) -> Option<Planned> {
         let elapsed = now.saturating_duration_since(s.started).as_millis().min(u32::MAX as u128) as u32;
         let mut settings = s.settings;
@@ -1001,11 +1002,11 @@ impl State {
         let mut stand_in = false;
         match settings.kind {
             TransitionKind::Stinger => match stinger_for(ws, s.to) {
-                // no video: libobs crossfades
+                // no video: a crossfade
                 None => settings.kind = TransitionKind::Fade,
                 Some(st) => {
                     let player = self.stingers.entry(st.path.clone()).or_insert_with(|| Player::new(&st.path));
-                    // it lasts the video's length, as libobs's stinger does
+                    // it lasts the video's length
                     let duration = player.duration_ms();
                     if player.failed() {
                         stand_in = true;
@@ -1022,7 +1023,7 @@ impl State {
                     .and_then(|sc| sc.transition_scene)
                     .or(ws.show.transition_scene)
                     .filter(|o| *o != s.from && *o != s.to && ws.scene(*o).is_some());
-                // no scene to play: libobs crossfades
+                // no scene to play: a crossfade
                 if over.is_none() {
                     settings.kind = TransitionKind::Fade;
                 }
@@ -1097,7 +1098,7 @@ fn draw_program(
         Some(p) => {
             let _ = drawer.renderer.transition(ws, p.from, p.to, canvas, &p.settings, p.progress, pictures, time);
         }
-        // nothing on air: black, as libobs shows it
+        // nothing on air: black
         None => {
             let _ = drawer.renderer.frame(ws, ws.program.unwrap_or(Id::nil()), canvas, pictures, time);
         }
@@ -1173,8 +1174,8 @@ impl Handover {
 struct Planned {
     from: Id,
     to: Id,
-    /// What's drawn: the kind libobs falls back to when it can't play the one asked for, and a
-    /// stinger's length as its video's.
+    /// What's drawn: a crossfade when the kind asked for can't be played, and a stinger's length
+    /// as its video's.
     settings: TransitionSettings,
     progress: f32,
     /// The transition scene drawn over a Scene transition.
@@ -1182,12 +1183,12 @@ struct Planned {
     /// A stinger switch: its video, and how far into it (ms).
     stinger: Option<(Stinger, u32)>,
     started: Instant,
-    /// libobs draws it (a stinger video the compositor can't read).
+    /// Not drawn: a stinger video the compositor can't read.
     stand_in: bool,
 }
 
-/// The stinger a switch to `to` plays, as libobs's is chosen: the scene's own when it has its
-/// own transition, else the workspace's.
+/// The stinger a switch to `to` plays: the scene's own when it has its own transition, else the
+/// workspace's.
 fn stinger_for(ws: &Workspace, to: Id) -> Option<Stinger> {
     ws.scene(to)
         .filter(|s| s.transition.is_some())
@@ -1289,10 +1290,9 @@ impl Doc {
     }
 
     /// `ws` with the objects pinned to avatars' anchors in `scenes` moved to where the anchors are
-    /// now, as the avatars' libobs sources move their pinned scene items: each anchor's place at
-    /// rest and now (the avatar's last tick) gives a move, a turn and a change of size, kept
-    /// relative to the anchor. A scene with a moved object is given flattened (each picture at
-    /// its world layout), the moved ones at their new layouts.
+    /// now: each anchor's place at rest and now (the avatar's last tick) gives a move, a turn
+    /// and a change of size, kept relative to the anchor. A scene with a moved object is given
+    /// flattened (each picture at its world layout), the moved ones at their new layouts.
     /// (`local`: an avatar's pins as the compositor's own renderer poses it, when whatever poses
     /// it gives none: the anchors at rest and now, and the picture's size.)
     fn follow_pins(
@@ -1314,7 +1314,7 @@ impl Doc {
         let mut spots: HashMap<Id, Spots> = HashMap::new();
         let mut moved: HashMap<Id, Layout> = HashMap::new();
         for pin in pins {
-            // (held where it was last moved while the avatar doesn't tick, as libobs's items are)
+            // (held where it was last moved while the avatar doesn't tick)
             let avatar_spots = spots.entry(pin.avatar).or_insert_with(|| {
                 let posed = bridge::avatar_posing(pin.avatar)
                     .map(|(p, _)| p)
@@ -1463,8 +1463,7 @@ fn pins_of(ws: &Workspace, canvas: Id) -> Vec<Pinned> {
 }
 
 /// One scene (`id`) holding the objects of every overlay scene of the show, bottom first (a
-/// scene that is also on air is drawn once more on top, as libobs does); `None` when no overlay
-/// shows anything.
+/// scene that is also on air is drawn once more on top); `None` when no overlay shows anything.
 fn overlay_scene(ws: &Workspace, id: Id) -> Option<Scene> {
     let objects: Vec<_> = ws
         .show
@@ -1483,8 +1482,8 @@ fn overlay_scene(ws: &Workspace, id: Id) -> Option<Scene> {
     Some(scene)
 }
 
-/// `ws` with no effects on the sources not in `kept`: libobs has drawn them into those
-/// sources' pictures already.
+/// `ws` with no effects on the sources not in `kept`: their pictures, if any, came with their
+/// effects drawn in already.
 fn without_effects(ws: &Workspace, kept: &BTreeSet<Id>) -> Workspace {
     let mut out = ws.clone();
     for source in out.sources.values_mut() {
@@ -1515,10 +1514,10 @@ impl Pictures for Ready<'_> {
 
 // ---------------------------------------------------------------- pictures made here
 
-/// `source`'s picture from `picture` (libobs's, or a capture's): drawn as it is when it came with
-/// its effects in it or has none the engine draws before the renderer; else (bare) through its
-/// looks, then its keys, by the engine (`None` without the engine's pictures: a bare picture is
-/// asked for only with them). The buffer must be held until the GPU is done.
+/// `source`'s picture from `picture` (a capture's or a provider's): drawn as it is when it came
+/// with its effects in it or has none the engine draws before the renderer; else (bare) through
+/// its looks, then its keys, by the engine (`None` without the engine's pictures: a bare picture
+/// is asked for only with them). The buffer must be held until the GPU is done.
 /// `shot` (of `buffer`, `source`'s picture) with Lightair's own pointer drawn over it and zoomed,
 /// when the compositor draws one on `source` (`pointed`); `on_air`: it counts for the badge.
 fn with_pointer(
@@ -1534,7 +1533,7 @@ fn with_pointer(
     pointers.draw(gpu, source, *style, buffer, on_air).unwrap_or(shot)
 }
 
-/// `shot` (of `buffer`, `source`'s picture, if it's libobs's or captured) with the effects that
+/// `shot` (of `buffer`, `source`'s picture, if it's captured or provided) with the effects that
 /// work across frames drawn on it (`crate::timed`), when `source` has any.
 fn with_timed(
     native: Option<&mut Native>,
@@ -1603,7 +1602,7 @@ fn with_makeup_luts(ws: Arc<Workspace>) -> Arc<Workspace> {
 const CROP_GHOST: f32 = 0.42;
 
 /// The pictures object masks cut to this frame, by source: made here, captured or provided
-/// (a source drawn only by libobs can't be one).
+/// (a source with no such picture can't be one).
 fn mask_pictures(
     native: Option<&mut Native>,
     base: &Workspace,
@@ -1657,8 +1656,8 @@ fn shot_of(native: Option<&mut Native>, source: &Source, picture: &bridge::Pictu
 }
 
 /// Whether the compositor makes `source`'s picture itself (when it draws all its effects). A
-/// source with camera looks isn't: the engine draws looks on a feed, which is given libobs's bare
-/// picture.
+/// source with camera looks isn't: the engine draws looks on a feed, which is given the source's
+/// bare picture (captured or provided).
 fn made_here(source: &Source) -> bool {
     if looks::has_looks(source) {
         return false;
@@ -1680,8 +1679,8 @@ fn made_here(source: &Source) -> bool {
 /// renderer's (shader effects, the colour filter, a LUT from a `.cube` file, as
 /// `lightair_render::scene::unsupported` counts them); with `keyers`, sharpen and the keyers,
 /// which must come before the renderer's in the stack (they're drawn first here); and with
-/// `looks` too, the camera looks the engine draws (`looks::drawable`), which libobs draws as one
-/// filter at the first one's place: that place must come before any keyer or renderer effect
+/// `looks` too, the camera looks the engine draws (`looks::drawable`), drawn as one pass at the
+/// first one's place: that place must come before any keyer or renderer effect
 /// (they're drawn before the keys here). With `keyers`, freeze, render delay and scroll too
 /// (`crate::timed`), before any renderer effect. Sound effects don't count.
 fn effects_drawn(source: &Source, keyers: bool, looks: bool) -> bool {
@@ -1744,12 +1743,13 @@ fn file_text(path: &str) -> String {
     text
 }
 
-/// Says once per source that some of its effects aren't drawn (no libobs to draw them).
+/// Says once per source that some of its effects aren't drawn (the compositor doesn't draw them
+/// yet).
 fn skipped_effects(source: &Source) {
     static SAID: std::sync::LazyLock<parking_lot::Mutex<HashSet<Id>>> = std::sync::LazyLock::new(Default::default);
     if SAID.lock().insert(source.id) {
         let kinds: Vec<&str> = source.effects.iter().filter(|e| e.enabled).map(|e| e.kind.as_str()).collect();
-        tracing::info!(source = %source.id, name = source.name, ?kinds, "compositor: some of these effects aren't drawn without libobs yet");
+        tracing::info!(source = %source.id, name = source.name, ?kinds, "compositor: some of these effects aren't drawn yet");
     }
 }
 
@@ -1765,8 +1765,8 @@ fn renderer_draws(e: &lightair_model::Effect) -> bool {
 }
 
 /// The pictures made here, with `lightair-engine`'s pictures (decoded images and GIFs, colours),
-/// text as libobs's text source draws it and the native widgets (kept as textures while they're
-/// the same), and the keyers for libobs's bare pictures, on the renderer's GPU.
+/// text (`crate::text`) and the native widgets (kept as textures while they're the same), and
+/// the keyers for bare pictures (captured or provided), on the renderer's GPU.
 struct Native {
     gpu: Gpu,
     cache: lightair_engine::pictures::Cache,
@@ -1778,7 +1778,7 @@ struct Native {
     /// The workspace the per-source textures were last kept for.
     sources_of: usize,
     /// Each image file's own size (a GIF's frames are kept smaller; the layout's crop is in the
-    /// file's pixels, as libobs has it).
+    /// file's pixels).
     sizes: HashMap<PathBuf, Option<(u32, u32)>>,
     /// Text and timers drawn here, by what decides their picture (`text::key`), and the ones
     /// this frame used.
@@ -1803,8 +1803,8 @@ struct Native {
     persons: HashMap<Id, ((u64, u64), bool)>,
 }
 
-/// An avatar source drawn here: its renderer (`None`: none could be made, libobs's picture
-/// stands in) and the settings it was last given.
+/// An avatar source drawn here: its renderer (`None`: none could be made, and the avatar isn't
+/// drawn) and the settings it was last given.
 struct Avatar {
     renderer: Option<AvatarRenderer>,
     settings: serde_json::Value,
@@ -1942,7 +1942,7 @@ impl Native {
         Some(shot)
     }
 
-    /// libobs's bare `picture` of `source` through its looks, then its sharpen and keyer passes,
+    /// The bare `picture` of `source` through its looks, then its sharpen and keyer passes,
     /// drawn by the engine from the camera's feed (given the picture here; the faces and masks
     /// its analysis pushed); the bare picture as it is if that can't be drawn. The buffer must
     /// be held until the GPU is done.
@@ -2017,14 +2017,14 @@ impl Native {
     }
 
     /// While nothing is drawn: the analyses of cameras not drawn lately stop (a short pause,
-    /// such as a switch libobs draws, keeps them).
+    /// such as a stinger switch the compositor steps aside for, keeps them).
     fn forget_looks(&mut self) {
         for feed in self.looks.sweep(|_| true, &self.hot, &mut self.program.feeds) {
             self.cache.forget_feed(feed);
         }
     }
 
-    /// libobs's bare picture of source `id` (colours multiplied by alpha) through its sharpen and
+    /// The bare picture of source `id` (colours multiplied by alpha) through its sharpen and
     /// keyer passes, as a straight-alpha texture. The buffer must be held until the GPU is done.
     fn keyed(&mut self, id: Id, buffer: &bridge::Buffer, steps: &[keying::Step]) -> Option<Shot> {
         let texture = buffer_gpu::sampled(self.gpu.device(), buffer)?;
@@ -2033,8 +2033,8 @@ impl Native {
         Some(Shot { picture: Picture::Texture(out), size, premultiplied: false })
     }
 
-    /// A text object's picture (`settings` showing `text`), drawn as libobs's text source draws
-    /// it; `None` when it draws nothing.
+    /// A text object's picture (`settings` showing `text`, drawn by `crate::text`); `None` when
+    /// it draws nothing.
     /// A backdrop's picture, drawn again when its settings change.
     fn backdrop(&mut self, source: &Source) -> Option<Shot> {
         let params = crate::backdrop::Params::of(&source.settings);
@@ -2083,9 +2083,9 @@ impl Native {
         Some(Shot { picture: Picture::Texture(w.texture.clone()), size: w.size, premultiplied: true })
     }
 
-    /// An avatar's picture: posed from what its libobs source published last tick (nothing
-    /// tracked when it published nothing lately) and drawn on the GPU; `None` while its model
-    /// loads or if it can't be drawn (libobs's picture stands in).
+    /// An avatar's picture: posed from what its runtime published last tick (nothing tracked
+    /// when it published nothing lately) and drawn on the GPU; `None` while its model loads or
+    /// if it can't be drawn (nothing is drawn for it then).
     /// Where `keys` (anchors of avatar `source`) are in its picture at rest and now, as this
     /// compositor's renderer poses it, and the picture's size.
     fn avatar_pins(&mut self, source: Id, keys: &[String]) -> Option<AvatarPins> {
@@ -2097,7 +2097,7 @@ impl Native {
     fn avatar(&mut self, source: &Source) -> Option<Shot> {
         let a = self.avatars.entry(source.id).or_insert_with(|| Avatar {
             renderer: AvatarRenderer::new(&source.settings)
-                .map_err(|e| tracing::error!(%e, "compositor: no avatar renderer; libobs draws the avatar"))
+                .map_err(|e| tracing::error!(%e, "compositor: no avatar renderer; the avatar isn't drawn"))
                 .ok(),
             settings: source.settings.clone(),
         });

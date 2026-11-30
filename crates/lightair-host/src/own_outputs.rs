@@ -1,5 +1,5 @@
-//! macOS and Windows, with `LIGHTAIR_ENGINE=own`: recording, streaming and the replay buffer made
-//! by Lightair itself instead of libobs's encoders and outputs.
+//! macOS and Windows: recording, streaming and the replay buffer, made by Lightair's own
+//! encoders and outputs.
 //!
 //! - **Pictures:** each canvas's compositor hands its finished frames over
 //!   (the compositor calls [`frame`]). A thread per canvas in use stamps each frame,
@@ -19,7 +19,7 @@
 //!   audio tracks, markers as chapters) on a thread of their own; streams go out through
 //!   `lightair-feed`'s RTMP(S) and SRT senders and `lightair-engine`'s WHIP sender; replay buffers
 //!   keep the last N seconds of packets and write a clip on request. Their state goes to
-//!   [`outputs::runtime`] as libobs's outputs report theirs, so the interface reads it unchanged.
+//!   [`outputs::runtime`], where the interface reads it.
 //! - **Pictures out as they are:** the virtual camera and NDI take a canvas's frames unencoded
 //!   through a tap ([`add_tap`]): each frame copied into a picture of the tap's own (read back
 //!   into memory on Windows), then handed to a thread of its own that sends it (the camera
@@ -27,8 +27,8 @@
 //! - **The RTSP server** is fed by a canvas's H.264 encoder (one already running without
 //!   B-frames when there is one) and the Program's AAC encoder.
 //! - **Following the primary canvas:** when another canvas becomes primary (another workspace
-//!   opened), whatever took the primary canvas's frames moves to it ([`canvas_moved`]), as
-//!   libobs's outputs on the primary output canvas carry on.
+//!   opened), whatever took the primary canvas's frames moves to it ([`canvas_moved`]), so the
+//!   outputs on the primary canvas carry on.
 //!
 //! Engine thread for everything that starts, stops or changes an output; the compositor's
 //! threads call [`frame`] and [`uses`].
@@ -73,20 +73,20 @@ use crate::outputs::{
 const STALE: Duration = Duration::from_millis(250);
 /// Frames waiting for a canvas's encoders at most; more are dropped (the encoders are behind).
 const QUEUED_FRAMES: usize = 3;
-/// The sample rate and channels every audio encoder takes (libobs converts its mixes to it).
+/// The sample rate and channels every audio encoder takes.
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u32 = 2;
 /// Sound kept while a recording waits for its first picture.
 const PREROLL_NS: i64 = 5_000_000_000;
 /// How often a stream's connection is looked at.
 const WATCH: Duration = Duration::from_millis(250);
-/// libobs's reconnect tries when a destination says nothing.
+/// Reconnect tries when a destination says nothing.
 const DEFAULT_RETRIES: u32 = 20;
 
 // ---------------------------------------------------------------- the switch and the clock
 
-/// Whether Lightair makes the outputs itself: with its own compositor and mixer on, unless
-/// `LIGHTAIR_OUTPUTS=libobs` keeps libobs's (for comparing the two). Read once.
+/// Whether Lightair makes the outputs: with its own compositor and mixer on, unless
+/// `LIGHTAIR_OUTPUTS=libobs` is set (a leftover switch: with it, nothing makes them). Read once.
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -617,7 +617,7 @@ fn run_canvas(rx: Receiver<(Frame, i64)>, pipes: Consumers, fps: (u32, u32), dro
                 let o = *origin.get_or_insert_with(|| (t as i128 * num).div_euclid(den * 1_000_000_000));
                 let mut slot = slot_of(o, t);
                 if slot <= last {
-                    // two frames from one libobs frame (a faster canvas): the next slot, unless
+                    // two frames in one slot (a faster canvas): the next slot, unless
                     // that runs ahead of the frame's time
                     if grid(o, last + 1) - t > frame_ns * 3 / 2 {
                         continue;
@@ -800,7 +800,7 @@ fn remove_all_taps() {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AudioKey {
-    /// The libobs mix (0: Program).
+    /// The mix (0: Program).
     mix: usize,
     codec: AudioCodec,
     kbps: u32,
@@ -812,7 +812,7 @@ struct AudioSub {
     sink: Arc<dyn Sink>,
 }
 
-/// One libobs mix encoded, and the outputs it feeds.
+/// One mix encoded, and the outputs it feeds.
 struct AudioPipe {
     key: AudioKey,
     encoder: Mutex<AudioEncoder>,
@@ -914,8 +914,8 @@ impl Drop for AudioPipe {
 
 // ---------------------------------------------------------------- settings
 
-/// The codec a libobs encoder id stands for (any H.264 encoder, x264 included, is VideoToolbox's
-/// here).
+/// The codec an encoder id (as workspaces store them) stands for (any H.264 encoder, x264
+/// included, is VideoToolbox's here).
 fn video_codec(id: &str) -> VideoCodec {
     let id = id.to_ascii_lowercase();
     if id.contains("prores") {
@@ -1889,8 +1889,7 @@ struct ClipsOut {
     audio_format: AudioFormat,
 }
 
-/// Writes a replay buffer's packets as a clip (own thread); reports it as libobs's "saved"
-/// signal does.
+/// Writes a replay buffer's packets as a clip (own thread), and reports it saved.
 fn write_clip(
     canvas: Id,
     path: PathBuf,
@@ -2328,8 +2327,8 @@ pub fn add_marker(name: &str) -> bool {
 
 /// Whether Lightair sends to this destination itself: RTMP(S) with H.264, or HEVC over Enhanced
 /// RTMP, with Twitch's VOD track too when it has one; SRT and UDP (MPEG-TS) with H.264 or HEVC;
-/// WHIP with H.264. Others stay libobs's for now: RTMP with AV1 (no encoder of Lightair's makes
-/// it), RIST and MPEG-TS over TCP.
+/// WHIP with H.264. Others aren't sent yet: RTMP with AV1 (no encoder of Lightair's makes it),
+/// RIST and MPEG-TS over TCP.
 pub fn can_stream(cfg: &StreamConfig) -> bool {
     let server = cfg.server.trim().to_ascii_lowercase();
     let codec = video_codec(&cfg.encoders.video_encoder);
@@ -2349,7 +2348,7 @@ pub fn can_stream(cfg: &StreamConfig) -> bool {
 
 /// Starts sending `canvas`'s program to the destination `cfg.id`; over RTMP with a second sound
 /// track on `cfg.vod_mix` when it has one (Twitch's VOD track, in Enhanced RTMP's multitrack
-/// audio, as libobs sends it).
+/// audio).
 pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
     let key = OutputKey::Stream(cfg.id);
     with(|st| {
@@ -2579,7 +2578,7 @@ pub fn stream_video_encoder(id: Id) -> Option<usize> {
     with(|st| st.streams.get(&id).map(|s| Arc::as_ptr(&s.video) as usize))
 }
 
-/// Destination `id`'s sound tracks: the libobs mix each encodes.
+/// Destination `id`'s sound tracks: the mix each encodes.
 pub fn stream_audio_tracks(id: Id) -> Option<Vec<usize>> {
     with(|st| st.streams.get(&id).map(|s| s.audio.iter().map(|a| a.key.mix).collect()))
 }
@@ -2612,9 +2611,9 @@ struct TrackSetup {
 }
 
 /// A multitrack stream's track `t`'s encoder settings as the platform planned them (its
-/// bitrate, rate control, keyframe interval, B-frames, profile and ceiling, read as libobs's
-/// Apple encoders read them, their defaults where the plan says nothing; the rest from the
-/// destination's), and whether it may reorder frames (B-frames).
+/// bitrate, rate control, keyframe interval, B-frames, profile and ceiling, read as OBS's
+/// settings for Apple's encoders name them, with their defaults where the plan says nothing; the
+/// rest from the destination's), and whether it may reorder frames (B-frames).
 fn track_encoder(cfg: &StreamConfig, t: &outputs::MultitrackVideo) -> (EncoderConfig, bool, Tune) {
     let s = &t.settings;
     let number = |k: &str| {
@@ -2657,7 +2656,7 @@ fn track_encoder(cfg: &StreamConfig, t: &outputs::MultitrackVideo) -> (EncoderCo
         }),
         None => flag("spatial_aq").or_else(|| flag("psycho_aq")),
     };
-    // B-frames unless the plan says none, as libobs's Apple encoders make them
+    // B-frames unless the plan says none
     let bframes = match s.get("bframes") {
         Some(_) => flag("bframes").unwrap_or(true),
         None => number("bf").is_none_or(|n| n > 0),
@@ -2879,7 +2878,7 @@ fn plan_audio_kbps(settings: &serde_json::Value, default: u32) -> u32 {
         .map_or(default, |k| k as u32)
 }
 
-/// Sound tracks a stream carries at most (libobs's six mixes).
+/// Sound tracks a stream carries at most (six mixes).
 const MAX_SOUND_TRACKS: usize = 6;
 
 /// Starts destination `cfg.id` as several encodes in one RTMP connection (Enhanced
@@ -3046,7 +3045,7 @@ pub fn start_multitrack_stream(cfg: &StreamConfig, plan: &outputs::Multitrack, c
         }
         sender.set_bitrate(video_kbps + audio_kbps);
         // adaptive bitrate: the plan's table when it has one for every track (else in
-        // proportion); a table that doesn't read leaves the bitrate fixed, as libobs does
+        // proportion); a table that doesn't read leaves the bitrate fixed
         let adapt = if cfg.encoders.adaptive {
             let full: Vec<u32> = videos.iter().map(|v| v.key.kbps).collect();
             match plan.bitrate_table.as_deref() {

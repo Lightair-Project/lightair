@@ -1,7 +1,7 @@
 # A release: push a tag like v0.2.0 (the version in Cargo.toml) and this builds the signed,
 # notarized macOS app, signs the update manifest Lightair's updater reads, and publishes them as
-# a GitHub Release (docs/releasing.md). The Windows app joins once it's moved off libobs (its
-# compositor, captures and outputs): `cargo xtask dist` doesn't build it until then.
+# a GitHub Release (docs/releasing.md). The Windows app isn't released here yet: this workflow
+# has no Windows job.
 name: Release
 
 on:

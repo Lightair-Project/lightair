@@ -2,7 +2,7 @@
 
   python tools/bench/threads.py PID [SECONDS]
 
-Thread names come from SetThreadDescription (Rust's std names its threads so; libobs's and
+Thread names come from SetThreadDescription (Rust's std names its threads so; OBS's and
 Chromium's threads are named too). Prints each thread's share of one core over the interval.
 """
 import ctypes, sys, time

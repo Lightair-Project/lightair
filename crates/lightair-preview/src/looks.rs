@@ -1,7 +1,7 @@
 //! macOS: the Effect Stack's camera looks (beauty, makeup, face
 //! shape, light, the colour grade, background blur, removal and replacement) drawn by the
-//! compositor with `lightair-engine`'s looks, on the bridge's picture of the camera without its
-//! libobs filters.
+//! compositor with `lightair-engine`'s looks, on the camera's bare picture (without its
+//! effects).
 //!
 //! The engine's looks draw a camera from a host's feed: its frames, and the faces and masks the
 //! host's models found in them (`VideoFeed::push_face`, `push_segmentation`, `push_mask`); the
@@ -136,7 +136,7 @@ pub(crate) fn available() -> bool {
         _ => {
             let ok = FaceTracker::available();
             if !ok && seen.0.is_none() {
-                tracing::info!("compositor: the Effect Stack module has no procs for the looks; libobs draws them");
+                tracing::info!("compositor: the Effect Stack module has no procs for the looks; they aren't drawn");
             }
             *seen = (Some(ok), Instant::now());
             ok

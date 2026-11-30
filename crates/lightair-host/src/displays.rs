@@ -2,8 +2,8 @@
 //! windows, apps) and small captures of displays for thumbnails.
 //!
 //! What a screen source's settings hold: on macOS a display's UUID, a window's id and an app's
-//! bundle id; on Windows a monitor's device path, and a window, app or game as libobs's window
-//! capture named it (`title:class:executable`, each part with `#` written `#22` and `:` written
+//! bundle id; on Windows a monitor's device path, and a window, app or game as OBS's window
+//! capture names it (`title:class:executable`, each part with `#` written `#22` and `:` written
 //! `#3A`), which stays the same across restarts.
 
 /// UUID of the main display, as used by `screen_capture`'s `display_uuid` setting.
@@ -160,7 +160,7 @@ pub fn screen_options(_mode: i64, _key: &str) -> Vec<(String, serde_json::Value)
     Vec::new()
 }
 
-/// Windows: a window as libobs's window capture names it, `title:class:executable` (the
+/// Windows: a window as OBS's window capture names it, `title:class:executable` (the
 /// executable's file name; `exe` may be its full path), each part with `#` written `#22` and
 /// `:` written `#3A`.
 #[cfg(windows)]
@@ -344,7 +344,7 @@ impl Capture {
 #[cfg(not(any(target_os = "macos", windows)))]
 pub fn screen_capture(_value: &serde_json::Value, _fit: (u32, u32)) -> Option<Capture> {
     static SAID: std::sync::Once = std::sync::Once::new();
-    SAID.call_once(|| tracing::info!("not yet: display thumbnails on this platform without libobs"));
+    SAID.call_once(|| tracing::info!("not yet: display thumbnails on this platform"));
     None
 }
 

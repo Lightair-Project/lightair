@@ -2,12 +2,11 @@
 //! state ([`crate::show`]), the pictures of sources something else draws, and each avatar's
 //! posing.
 //!
-//! - **Pictures from elsewhere:** while libobs still draws some sources, it draws the ones the
-//!   compositor wants ([`want`]) and hands their pictures over ([`picture`]) through the hooks
-//!   it installs ([`set_elsewhere`]). With no hooks (no libobs) nothing is drawn elsewhere: the
-//!   compositor draws what it can itself.
-//! - **Avatars:** whatever poses an avatar (libobs's avatar source today) publishes its posing by
-//!   document id ([`set_avatar_posing`]), and the compositor poses its own drawing from it.
+//! - **Pictures from elsewhere:** hooks ([`set_elsewhere`]) that would draw the sources the
+//!   compositor wants ([`want`]) and hand their pictures over ([`picture`]). Nothing installs
+//!   them now, so nothing is drawn elsewhere: the compositor draws what it can itself.
+//! - **Avatars:** the avatar's runtime (`crate::avatar_run`) publishes its posing by document id
+//!   ([`set_avatar_posing`]), and the compositor poses its own drawing from it.
 //! - **Faces and people seen:** the compositor's effects say whether they see a face
 //!   ([`set_face_seen`]) or a person ([`set_person_seen`]) in a source's picture, for the
 //!   effects' hints.
@@ -50,7 +49,8 @@ impl Picture {
     }
 }
 
-/// Where pictures of sources the compositor doesn't make come from (libobs, while it's there).
+/// Where pictures of sources the compositor doesn't make would come from (nothing installs one
+/// now).
 pub trait Elsewhere: Send + Sync {
     /// The compositor for `canvas` wants pictures of `sources` from now on (replacing what it
     /// wanted; empty when it stops); `true`: without the source's own filters.
@@ -68,8 +68,8 @@ pub fn set_elsewhere(hooks: Box<dyn Elsewhere>) {
     let _ = ELSEWHERE.set(hooks);
 }
 
-/// Whether something else draws sources for the compositor (libobs). Without it the compositor
-/// draws every source it can make itself, with the effects it can draw.
+/// Whether something else draws sources for the compositor (nothing does now). Without it the
+/// compositor draws every source it can make itself, with the effects it can draw.
 pub fn elsewhere() -> bool {
     ELSEWHERE.get().is_some()
 }
@@ -87,7 +87,7 @@ pub fn picture(source: Id) -> Option<Picture> {
 }
 
 /// Sound a source the compositor receives itself (another computer's link) decoded: into the
-/// mixer when a track takes the source, else to the hooks (libobs's source of it).
+/// mixer when a track takes the source, else to the hooks, if any.
 pub fn sound(source: Id, planes: &[&[f32]], rate: u32) {
     if crate::audio_host::slot_of(source).is_some_and(|s| s.push_planar(planes, rate)) {
         return;
@@ -182,9 +182,8 @@ unsafe impl Sync for Taken {}
 
 static TAKEN: Mutex<Taken> = Mutex::new(Taken(None));
 
-/// The compositor captures document source `source` itself, and `buffer` (BGRA)
-/// is its newest picture (libobs's wrapper of the source lets its own capture go and draws this
-/// instead). Any thread (a capture's own queue: the lock is held only to swap a reference).
+/// The compositor captures document source `source` itself, and `buffer` (BGRA) is its newest
+/// picture. Any thread (a capture's own queue: the lock is held only to swap a reference).
 pub fn publish_capture(source: Id, buffer: &Buffer) {
     TAKEN.lock().0.get_or_insert_with(HashMap::new).insert(source, buffer.clone());
     // a Studio take recording it

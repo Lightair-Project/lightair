@@ -30,7 +30,7 @@ Lightair is one app for app demos, podcasts and streams. Record a **Studio take*
 | **macOS** | [Lightair-x.y.z.dmg](https://github.com/Lightair-Project/lightair/releases/latest) (signed and notarized) | macOS 14 or later, Apple silicon |
 | **Windows** | [Lightair-x.y.z-windows-x64.zip](https://github.com/Lightair-Project/lightair/releases/latest) (portable) | Windows 10 22H2 or 11, x64 |
 
-Lightair updates itself (Settings › About), and never installs an update while you're live. You don't need OBS installed.
+Lightair updates itself (Settings › About), and never installs an update while you're live.
 
 ## What's inside
 

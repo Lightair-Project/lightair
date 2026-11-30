@@ -1,19 +1,17 @@
-//! The phone camera (`lightair_phone_camera`) as a picture provider, with `LIGHTAIR_ENGINE=own`.
+//! The phone camera (`lightair_phone_camera`) as a picture provider.
 //!
-//! - **The phone's own decoder.** A phone's stream is received and decoded as before
-//!   (`lightair_obs::phone_camera`: VideoToolbox, the moment each frame arrives); with the switch
-//!   on the decoder makes BGRA IOSurfaces. While a canvas's compositor shows the source, this
-//!   provider takes the feed's pictures ([`phone_camera::Feed::take`]): each one comes here instead
-//!   of being copied into libobs, and libobs's wrapper draws the same surfaces where libobs still
-//!   shows the source (thumbnails, Studio mode). Once no compositor shows it, the pictures go
-//!   back to libobs a second later.
+//! - **The phone's own decoder.** A phone's stream is received and decoded by the source's
+//!   runtime (`lightair_host::phone_run`: VideoToolbox, the moment each frame arrives), which
+//!   makes BGRA IOSurfaces. While a canvas's compositor shows the source, this provider takes
+//!   the feed's pictures ([`phone_camera::Feed::take`]); once no compositor shows it, it lets
+//!   them go a second later.
 //! - **Upright.** The phone encodes as its sensor sees and says which way is up: a picture that
 //!   needs turning is turned by VideoToolbox into a buffer of a pool (one the compositor isn't
 //!   holding), on the decoder's thread; on Windows the decoder's video processor turns it.
-//! - **Placeholder.** While no pictures come (no phone, or it dropped) this provider has no
-//!   frame, so libobs's wrapper, with its line saying what it waits for, stands in.
-//! - **Sound** is the phone's microphone, as before: the decoder hands it to the wrapper's
-//!   private source, which passes it on to the wrapper and so into the mix.
+//! - **No pictures.** While no pictures come (no phone, or it dropped) this provider has no
+//!   frame, and nothing is drawn for the source.
+//! - **Sound** is the phone's microphone: the runtime feeds it into the mixer by the source's
+//!   id.
 
 use std::collections::{HashMap, HashSet};
 #[cfg(target_os = "macos")]
@@ -63,7 +61,7 @@ struct Slot {
     newest: Mutex<Option<Shown>>,
     serial: AtomicU64,
     /// When a compositor last showed the source (`now_ms`): a decoder still handing pictures
-    /// long after gives them back to libobs itself, in case no compositor runs any more.
+    /// long after stops keeping them itself, in case no compositor runs any more.
     wanted_at: AtomicU64,
     #[cfg(target_os = "macos")]
     turner: Mutex<Turner>,
@@ -248,7 +246,7 @@ impl Provider for Phone {
         let at = now_ms();
         for id in &all {
             let taking = state.taking.entry(*id).or_insert_with(|| {
-                // the feed by the source's id (its libobs name), made here if the wrapper hasn't yet
+                // the feed by the source's id, made here if the runtime hasn't yet
                 let feed = phone_camera::feed(&id.to_string());
                 let slot = Arc::new(Slot {
                     newest: Mutex::new(None),
@@ -264,7 +262,7 @@ impl Provider for Phone {
             taking.unwanted_since = None;
             taking.slot.wanted_at.store(at, Ordering::Release);
         }
-        // a second after no compositor shows it, the pictures go back to libobs
+        // a second after no compositor shows it, the pictures are let go
         state.taking.retain(|id, t| {
             if all.contains(id) {
                 return true;
@@ -282,7 +280,7 @@ impl Provider for Phone {
         let slot = {
             let state = self.state.lock();
             let t = state.taking.get(&source)?;
-            // no pictures coming: libobs's placeholder stands in
+            // no pictures coming: nothing to draw
             if !t.feed.live() {
                 return None;
             }

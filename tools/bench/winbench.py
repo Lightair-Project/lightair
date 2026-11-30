@@ -17,8 +17,8 @@ Measured each second over the app's process tree (Chromium's helpers included): 
 one core, from the processes' own CPU time, and the cycles they ran, QueryProcessCycleTime), the
 GPU's busy time per engine for those processes (Windows's GPU Engine counters, summed over the
 3D, copy, video encode and decode engines; and the 3D engine of the whole GPU), memory (private
-bytes and working set), and the desktop compositor's CPU and GPU (dwm.exe); libobs's own render
-time and skipped frames from GetStats.
+bytes and working set), and the desktop compositor's CPU and GPU (dwm.exe); each app's own
+render time and skipped frames from GetStats.
 """
 import contextlib, ctypes, json, os, shutil, statistics, subprocess, sys, time
 from ctypes import wintypes

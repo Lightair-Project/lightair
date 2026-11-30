@@ -7,11 +7,10 @@
 //! The runtime is called through its documented C functions (NDI SDK, "Processing.NDI.Lib"),
 //! with the structures it documents.
 //!
-//! A source is received once, by its runtime ([`Receiver`]), whatever shows it: with
-//! `LIGHTAIR_ENGINE=own`, Lightair's compositor takes the same pictures through a [`Tap`]
-//! instead of connecting a second receiver, and (with the audio engine, macOS) a track taking
-//! the source's sound gets it straight into the mixer (`audio_host::feeds_itself`), not through
-//! libobs.
+//! A source is received once, by its runtime ([`Receiver`], run by the document host), whatever
+//! shows it: Lightair's compositor takes its pictures through a [`Tap`] instead of connecting a
+//! second receiver, and a track taking the source's sound gets it straight into the mixer
+//! (`audio_host::feeds_itself`).
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -222,8 +221,8 @@ pub struct Picture<'a> {
     pub opaque: bool,
 }
 
-/// Takes a source's pictures as they're received, besides libobs. Called on the source's
-/// receiving thread: keep it short, and never wait on libobs there.
+/// Takes a source's pictures as they're received. Called on the source's receiving thread: keep
+/// it short, and never block there.
 pub type Tap = Arc<dyn Fn(&Picture) + Send + Sync>;
 
 pub fn taps() -> &'static Mutex<HashMap<String, Tap>> {
@@ -231,8 +230,8 @@ pub fn taps() -> &'static Mutex<HashMap<String, Tap>> {
     TAPS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Hands every picture the NDI source named `source` (its libobs name: the document source's
-/// id) receives to `tap` as well, from now on, in place of any tap it had. A source made later
+/// Hands every picture document source `source` (its id as text) receives over NDI to `tap` as
+/// well, from now on, in place of any tap it had. A source made later
 /// picks it up when it starts receiving.
 pub fn tap(source: &str, tap: Tap) {
     if let Ok(mut t) = taps().lock() {
@@ -254,8 +253,8 @@ pub fn tap_of(source: &str) -> Option<Tap> {
 // ---------------------------------------------------------------------------------------------
 // Receiving: a source's runtime
 
-/// Where a receiver's pictures and sound go besides the compositor's tap and the mixer: libobs's
-/// NDI source, while libobs is there.
+/// Where a receiver's pictures and sound go besides the compositor's tap and the mixer, if
+/// anywhere (the document host gives none).
 pub trait Elsewhere: Send + Sync {
     /// A picture (BGRA, or BGRX when `opaque`), as NDI gave it.
     fn video(&self, picture: &Picture);
@@ -564,10 +563,6 @@ pub fn set_output(name: &str) -> Result<(), String> {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        if name.is_empty() {
-            Ok(())
-        } else {
-            Err("NDI out without libobs works on macOS and Windows only for now.".into())
-        }
+        if name.is_empty() { Ok(()) } else { Err("NDI out works on macOS and Windows only for now.".into()) }
     }
 }

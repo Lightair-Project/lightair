@@ -1,11 +1,10 @@
 //! Avatars drawn on the GPU with wgpu, on the shared device (`lightair_render::shared_gpu`), for
-//! the compositor: one [`AvatarRenderer`] per avatar source. It reads the source's settings (the
-//! same keys the libobs avatar source reads), loads the model in the background, poses it each
-//! frame from a face, a body, an expression and the mic ([`lightair_avatar::source`]), and draws
-//! it into a texture of the source's size, see-through around the character, colours multiplied
-//! by alpha. The texture is the compositor's `Picture::Texture`.
+//! the compositor: one [`AvatarRenderer`] per avatar source. It reads the source's settings,
+//! loads the model in the background, poses it each frame from a face, a body, an expression and
+//! the mic ([`lightair_avatar::source`]), and draws it into a texture of the source's size,
+//! see-through around the character, colours multiplied by alpha. The texture is the compositor's `Picture::Texture`.
 //!
-//! The drawings match the libobs source's:
+//! The drawings:
 //!
 //! - **VRM**: a toon shader close to MToon (lit and shade colours, toony and shift, rim light,
 //!   matcap, emission, cutouts, unlit materials) with outlines (the inflated shell's back faces),
@@ -21,8 +20,7 @@
 //!   down after; DynamicComposites into nested layers of their own.
 //! - **PNGtubers**: each visible layer a textured quad, back to front, where its pose puts it.
 //!
-//! All the colour maths is done on the colours as stored (sRGB-encoded, as libobs does with
-//! these textures), so the result is the same picture. With `show_tracking` set, the trackers'
+//! All the colour maths is done on the colours as stored (sRGB-encoded). With `show_tracking` set, the trackers'
 //! picture is drawn in the lower left corner, with the points found marked on it, when the
 //! caller gives it ([`TrackingView`]).
 //!
@@ -361,7 +359,7 @@ fn popped(scope: wgpu::ErrorScopeGuard) -> Option<wgpu::Error> {
     }
 }
 
-/// Development checks (`LIGHTAIR_AVATAR_CHECK`, as the libobs source reads it): `still` holds
+/// Development checks (`LIGHTAIR_AVATAR_CHECK`): `still` holds
 /// the pose (no time passes, for pictures that can be compared), `still-unmerged` also draws a
 /// VRM's primitives each on its own.
 fn check_mode() -> (bool, bool) {
@@ -378,7 +376,7 @@ fn check_mode() -> (bool, bool) {
 /// The format every avatar picture and layer is drawn in: colours as stored, not decoded.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-/// DynamicComposites nested this deep get a layer (deeper ones draw nothing), as in libobs.
+/// DynamicComposites nested this deep get a layer (deeper ones draw nothing).
 const DYNAMIC_LEVELS: usize = 4;
 
 /// The shaders and pipelines every avatar shares (one shared device per process).
@@ -782,8 +780,7 @@ const VRM_STRIDE: u64 = 40;
 const VERTEX_BYTES: u64 = 32;
 
 /// One draw: the primitives of a material merged into one range of indices (a blended
-/// material's primitives each on their own, as they're sorted by depth every frame), as the
-/// libobs source draws them.
+/// material's primitives each on their own, as they're sorted by depth every frame).
 struct Draw3 {
     first: u32,
     count: u32,
@@ -1254,7 +1251,7 @@ impl VrmGpu {
 /// The frame's uniforms: view and projection, view, the light's direction, the eye.
 const FRAME_BYTES: u64 = 160;
 
-/// A material's uniforms, as the libobs source sets its shader's (eight `vec4`s).
+/// A material's uniforms (eight `vec4`s).
 fn material_uniform(mat: &Material) -> [f32; 32] {
     let opaque = mat.alpha == AlphaMode::Opaque;
     let cutoff = match mat.alpha {
@@ -1684,8 +1681,7 @@ impl Fs {
     }
 }
 
-/// How a 2D draw is laid over what's under it (premultiplied colour), as the libobs drawings
-/// set libobs's blending.
+/// How a 2D draw is laid over what's under it (premultiplied colour).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Blend2 {
     /// `src + dst·(1 − src.a)`.
@@ -1785,8 +1781,8 @@ impl U2 {
     }
 }
 
-/// An orthographic projection of `left..right` across and `top..bottom` down (as libobs's
-/// `gs_ortho`: `top` at the picture's top), as [`U2::proj`].
+/// An orthographic projection of `left..right` across and `top..bottom` down (`top` at the
+/// picture's top), as [`U2::proj`].
 fn ortho(left: f32, right: f32, top: f32, bottom: f32) -> [f32; 4] {
     [2.0 / (right - left), -(right + left) / (right - left), 2.0 / (top - bottom), -(top + bottom) / (top - bottom)]
 }
@@ -1884,8 +1880,8 @@ impl Plan {
     }
 }
 
-/// Where drawing goes, as libobs's texture renders keep it: each target, when begun, remembers
-/// the one that was current and gives it back when ended.
+/// Where drawing goes: each target, when begun, remembers the one that was current and gives it
+/// back when ended.
 struct Targeting {
     current: Tgt,
     prev: HashMap<Tgt, Tgt>,

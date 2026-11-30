@@ -1,19 +1,19 @@
-//! Text and timer objects (libobs's `text_ft2_source_v2` settings) drawn by the compositor as
-//! libobs draws them, with lightair-render's text.
+//! Text and timer objects (settings in OBS's `text_ft2_source_v2` format) drawn by the
+//! compositor with lightair-render's text.
 //!
-//! - **Faces**: libobs's text source finds a font by its name among the files in the system's
-//!   font folders (macOS: `~/Library/Fonts`, `/Library/Fonts`, `/Network/Library/Fonts`,
+//! - **Faces**: a font is found by its name among the files in the system's font folders
+//!   (macOS: `~/Library/Fonts`, `/Library/Fonts`, `/Network/Library/Fonts`,
 //!   `/System/Library/Fonts`; Windows: the Windows folder's `Fonts` and the user's own fonts;
-//!   and their subfolders). [`install_fonts`] gives lightair-render the same files, with the
+//!   and their subfolders). [`install_fonts`] gives lightair-render those files, with the
 //!   desktop's own text face as the sans-serif for text that names none.
-//! - **Size**: the font size is the em in pixels in both.
-//! - **Layout**: lines start at the left (libobs's text has no alignment); they wrap at the
+//! - **Size**: the font size is the em in pixels.
+//! - **Layout**: lines start at the left (the format has no alignment); they wrap at the
 //!   custom width when word wrap is on, and the picture is at least that wide when a custom
-//!   width is set (100 or more, as libobs takes it).
+//!   width is set (100 or more).
 //! - **Colour**: `color1` at the top of each line to `color2` at its bottom, with their alpha.
 //! - **Outline**: the letters drawn in black 2 pixels around, in eight directions; **drop
 //!   shadow**: the letters in black 4 pixels right and down; both under the letters, and the
-//!   picture grows right and down by 4 (one of them) or 6 (both), as libobs's does.
+//!   picture grows right and down by 4 (one of them) or 6 (both).
 
 use std::path::PathBuf;
 
@@ -29,7 +29,7 @@ const DEFAULT_FACE: &str = "Helvetica Neue";
 #[cfg(windows)]
 const DEFAULT_FACE: &str = "Segoe UI";
 
-/// The system's font folders, as libobs's text source looks in them.
+/// The system's font folders, where text finds its faces.
 #[cfg(target_os = "macos")]
 fn font_folders() -> Vec<Option<PathBuf>> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -41,7 +41,7 @@ fn font_folders() -> Vec<Option<PathBuf>> {
     ]
 }
 
-/// The system's font folders, as libobs's text source looks in them.
+/// The system's font folders, where text finds its faces.
 #[cfg(windows)]
 fn font_folders() -> Vec<Option<PathBuf>> {
     let windows = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")).map(PathBuf::from);
@@ -49,7 +49,7 @@ fn font_folders() -> Vec<Option<PathBuf>> {
     vec![windows.map(|w| w.join("Fonts")), local.map(|l| l.join("Microsoft/Windows/Fonts"))]
 }
 
-/// Draws text from now on with the fonts libobs's text source finds on this computer. Called
+/// Draws text from now on with the fonts in the system's font folders on this computer. Called
 /// once, before the first compositor draws any text (lightair-render keeps the system's own
 /// fonts otherwise).
 pub(crate) fn install_fonts() {
@@ -75,11 +75,11 @@ pub(crate) fn key(settings: &Value, text: &str) -> String {
     format!("{text}\u{0}{settings}")
 }
 
-/// A text object's picture (`settings` as libobs's text source has them, showing `text`):
+/// A text object's picture (`settings` in the text source's format, showing `text`):
 /// premultiplied RGBA and its size.
 pub(crate) fn draw(settings: &Value, text: &str) -> (Vec<u8>, (u32, u32)) {
     let mut style = text_style(settings, text.to_string());
-    // libobs's text lines start at the left; an alignment the document gives is kept
+    // lines start at the left; an alignment the document gives is kept
     if settings.get("align").is_none() {
         style.align = 0;
     }
@@ -93,7 +93,7 @@ pub(crate) fn draw(settings: &Value, text: &str) -> (Vec<u8>, (u32, u32)) {
         Some(w) if wrap => w,
         _ => 65_536.0,
     };
-    // the outline is drawn here (libobs's: 2 pixels, black), the letters white and coloured below
+    // the outline is drawn here (2 pixels, black), the letters white and coloured below
     style.outline = None;
     style.color = 0xFFFFFF;
     let has_box = style.background.is_some();
@@ -152,7 +152,7 @@ fn flags(settings: &Value) -> i64 {
     settings["font"]["flags"].as_i64().unwrap_or(0)
 }
 
-/// `color1` and `color2` (libobs's 0xAABBGGRR) as straight RGBA, 0–1.
+/// `color1` and `color2` (0xAABBGGRR, as OBS stores them) as straight RGBA, 0–1.
 fn colours(settings: &Value) -> ([f32; 4], [f32; 4]) {
     let colour = |key: &str| {
         let v = settings[key].as_u64().unwrap_or(0xFFFF_FFFF) as u32;

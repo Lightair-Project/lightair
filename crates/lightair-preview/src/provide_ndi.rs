@@ -1,11 +1,10 @@
-//! NDI sources (`lightair_ndi`) for the compositor, with `LIGHTAIR_ENGINE=own`.
+//! NDI sources (`lightair_ndi`) for the compositor.
 //!
-//! - **Received once.** The libobs NDI source already receives its NDI source, picture and sound,
-//!   from creation on, and carries the sound into the mix. This provider connects no receiver of
-//!   its own: while a compositor shows a source it taps that receiver (`lightair_obs::ndi::tap`)
-//!   and copies each picture it gets into a buffer the compositor isn't holding. libobs keeps its
-//!   own picture of the source, so thumbnails, Studio mode's libobs preview and a source with an
-//!   effect only libobs draws stay right.
+//! - **Received once.** The source's runtime (`lightair_host::ndi::Receiver`, run by the
+//!   document host) already receives its NDI source, picture and sound, from creation on, and
+//!   carries the sound into the mixer. This provider connects no receiver of its own: while a
+//!   compositor shows a source it taps that receiver (`lightair_host::ndi::tap`) and copies each
+//!   picture it gets into a buffer the compositor isn't holding.
 //! - **Pictures.** NDI gives BGRA (BGRX for senders without alpha); the copy multiplies the
 //!   colours by alpha, or makes them opaque, in one pass (Accelerate's vImage; on Windows in a
 //!   plain loop, then uploaded into a Lightair buffer).

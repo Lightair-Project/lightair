@@ -2,10 +2,11 @@
 //! (MP4 and QuickTime files, decoded by the hardware decoder straight into IOSurfaces) is drawn
 //! from the frame that source shows now, with no copy.
 //!
-//! The libobs source keeps playing: it reads the file, keeps the clock (pause, seek, looping,
-//! restart on activate, the end and clearing), answers the media controls and the remote API,
-//! and hands its sound to the mix as before. This provider only takes the frame it picked on
-//! libobs's clock, so it never runs a clock of its own. Files that source type can't play
+//! The source's player (`lightair_host::media_player`, run by the document host) plays it: it
+//! reads the file, keeps the clock (pause, seek, looping, restart on activate, the end and
+//! clearing), answers the media controls and the remote API, and hands its sound to the mixer.
+//! This provider only takes the frame it picked on the player's clock, so it never runs a clock
+//! of its own. Files that player can't play
 //! (WebM, MKV, streams, playlists, a changed speed) are played by ffmpeg instead. Either way a
 //! file with a rotation comes turned upright.
 
@@ -24,7 +25,7 @@ impl Provider for Media {
         source.kind == KIND && media_source::plays(source.id)
     }
 
-    /// Nothing to start or stop: the libobs source plays while libobs has it on air.
+    /// Nothing to start or stop: the document host runs the source's player.
     fn want(&self, _canvas: Id, _shown: &[&Source]) {}
 
     fn frame(&self, source: Id) -> Option<Frame> {

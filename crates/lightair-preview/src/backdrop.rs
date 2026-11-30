@@ -1,7 +1,6 @@
 //! Backdrops (`lightair_backdrop`, docs/plans/screen-studio.md, "Look and framing"): a gradient
 //! behind a screen recording, with a soft rounded shadow where the screen sits, at the canvas's
-//! size. Drawn here once per change of its settings (it doesn't move), as libobs's source draws
-//! it.
+//! size. Drawn here once per change of its settings (it doesn't move).
 //!
 //! Settings: `width`, `height`; `preset` (an index into [`PRESETS`], or -1 for `color_a`..`color_c`
 //! as 0xAABBGGRR); `angle` (degrees); `shadow` (bool) with `shadow_x`, `shadow_y`, `shadow_w`,

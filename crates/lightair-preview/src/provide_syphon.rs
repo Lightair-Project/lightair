@@ -1,4 +1,4 @@
-//! Syphon inputs (`syphon-input`) received for the compositor, with `LIGHTAIR_ENGINE=own`.
+//! Syphon inputs (`syphon-input`) received for the compositor.
 //!
 //! - **One client per source while shown**, made and let go on a thread of this module's own
 //!   (connecting to a server talks to another process), a second after no compositor shows the
@@ -7,15 +7,12 @@
 //!   frame into the same surface, and its colours aren't multiplied by alpha, so it isn't handed
 //!   on as it is: each frame is copied (in Syphon's frame callback) into a buffer the compositor
 //!   isn't holding, with colours multiplied by alpha, or alpha set to 1 when the source doesn't
-//!   allow transparency (as the libobs source draws it).
-//! - **What stays libobs's:** a source with its crop on, and every Syphon source when Syphon's
-//!   framework isn't loaded. The libobs source's own client keeps running alongside: a Syphon
-//!   client only reads the server's surface, so two cost no more than one, and libobs's picture
-//!   of the source (thumbnails, Studio mode, effects the compositor doesn't draw) stays right.
+//!   allow transparency.
+//! - **What isn't received:** a source with its crop on, and every Syphon source when Syphon's
+//!   framework isn't loaded. Nothing is drawn for those.
 //!
-//! Syphon's framework comes with the module that gives libobs its Syphon source, so its classes
-//! are found at run time; when that module isn't loaded, the framework is loaded from the app's
-//! Frameworks folder.
+//! Syphon's classes are found at run time: when nothing has loaded them yet, the framework is
+//! loaded from the app's Frameworks folder (`lightair_host::shared_video::framework`).
 
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -37,7 +34,7 @@ use lightair_host::shared_video::{framework, ns_string, string_at};
 use crate::provide_ndi::{Alpha, Latest, Pool, copy_bgra};
 use crate::providers::{Frame, Provider};
 
-/// The libobs source kind.
+/// The source kind (OBS's id for it).
 const KIND: &str = "syphon-input";
 /// How long a client keeps running once no compositor shows its source.
 const LINGER: Duration = Duration::from_secs(1);

@@ -8,7 +8,7 @@
 //! `playback_behavior` (`always_play`, `stop_restart`, `pause_unpause`) and `use_custom_size`
 //! (`WxH`, `W:H`, or anything else for the largest image's size).
 //!
-//! Each slide is fitted into the slideshow's size, centred, as libobs's slideshow fits them.
+//! Each slide is fitted into the slideshow's size, centred.
 //! A fade crossfades the two slides; a slide moves both to the left; a swipe moves the old one
 //! out to the left over the new one. The list and the images' sizes are read on a thread, and
 //! only the slides before, at and after the one now are kept, each decoded on a thread of its
@@ -70,7 +70,7 @@ enum Size {
     Aspect(u32, u32),
 }
 
-/// A slideshow's settings, with libobs's defaults.
+/// A slideshow's settings, with OBS's defaults for the format.
 #[derive(Debug, Clone, PartialEq)]
 struct Params {
     files: Vec<PathBuf>,

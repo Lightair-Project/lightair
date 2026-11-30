@@ -3243,7 +3243,7 @@ impl StudioWindow {
                     .icon(ui::icon(if on || busy { "square" } else { "play" }))
                     .on_click(act(|s, cx| s.toggle_virtual_camera(cx))),
             );
-            // Windows: Lightair's camera isn't installed (OBS's may be): install it
+            // Windows: Lightair's camera isn't installed: install it
             if cfg!(windows) && (!installed || ours_installable) {
                 menu = menu.item(
                     PopupMenuItem::new(if ours_installable { "Install Lightair Virtual Camera…" } else { "Install virtual camera…" })

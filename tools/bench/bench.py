@@ -627,7 +627,8 @@ def compare(variants, rounds=2, scenes=("Gameplay", "Desktop"), seconds=30):
         print("mean", tag, scene, json.dumps({k: round(statistics.mean(r[k] for r in runs), 2) for k in keys}))
 
 
-# `compare-graphics [rounds]`: libobs's OpenGL renderer against its Metal one (LIGHTAIR_GRAPHICS).
+# `compare-graphics [rounds]`: Lightair without and with LIGHTAIR_GRAPHICS=metal (a switch of its
+# old engine's renderer, no longer read: both draw alike).
 if __name__ == "__main__" and sys.argv[1] == "compare-graphics":
     compare([("opengl", {"LIGHTAIR_GRAPHICS": None}), ("metal", {"LIGHTAIR_GRAPHICS": "metal"})],
             rounds=int(sys.argv[2]) if len(sys.argv) > 2 else 2)

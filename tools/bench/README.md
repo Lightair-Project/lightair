@@ -28,9 +28,10 @@ workspace (`target/bench/la-ws`), never yours.
   `BENCH_PASSWORD`), so no Keychain prompt appears. The release bundle is signed with your
   Apple Development identity, so camera and screen permissions granted once stay granted across
   rebuilds.
-- `compare-graphics [ROUNDS]`: libobs's OpenGL renderer against its Metal one
-  (`LIGHTAIR_GRAPHICS=metal`), alternating ROUNDS times (default 2): one launch per renderer and
-  round, Gameplay and Desktop each sampled 30 s in that session. Means are printed at the end.
+- `compare-graphics [ROUNDS]`: Lightair without and with `LIGHTAIR_GRAPHICS=metal` (a renderer
+  switch of its old engine; Lightair no longer reads it, so both draw alike), alternating ROUNDS
+  times (default 2): one launch per variant and round, Gameplay and Desktop each sampled 30 s in
+  that session. Means are printed at the end.
 - `quick APP TAG`: 30 s idle with Gameplay on air (for iterating on a change); `BENCH_SCENE`
   picks another scene. It reports CPU energy (`power_mw`) and instructions (`instr_g`): compare
   those, not CPU %, which counts time on any core at any clock.

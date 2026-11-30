@@ -15,7 +15,8 @@ pub const NOT_INSTALLED: &str = "The virtual camera isn't installed on this PC."
 pub enum Camera {
     /// Lightair Virtual Camera (macOS: the camera extension; Windows 11: lightair_camera.dll).
     Lightair,
-    /// OBS Virtual Camera (Windows, where Lightair's can't be).
+    /// OBS Virtual Camera, when OBS is installed ([`camera`] doesn't pick it; macOS's sink falls
+    /// back to its device by itself, `vcam_mac`).
     Obs,
 }
 
