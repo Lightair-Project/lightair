@@ -1,11 +1,11 @@
 //! The app's licences (docs/15-platform-distribution-licensing.md, "Licensing"): written into
 //! `Contents/Resources/Licences` by `bundle` and `dist`, and listed in Settings › About ›
-//! Licences. One text file per part: Lightair's own licence, where its source is (with the written
-//! offer for the copyleft parts it ships), every third-party Rust crate compiled in, Chromium's
-//! credits, the command-line tools and their libraries, the trackers' models, and the third-party
-//! code inside Lightair's own crates. (PiAir is a plugin, installed separately: its own package
-//! carries its licences.) What's written depends on what
-//! the bundle holds, so a development bundle without the tools lists fewer.
+//! Licences. One text file per part: Lightair's own licence, where its source is (with the exact
+//! sources, patches and build recipes of the copyleft parts it ships), every third-party Rust crate
+//! compiled in, Chromium's credits, the command-line tools and their libraries, the trackers'
+//! models, and the third-party code inside Lightair's own crates. (PiAir is a plugin, installed
+//! separately: its own package carries its licences.) What's written depends on what the bundle
+//! holds, so a development bundle without the tools lists fewer.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ pub(crate) fn write(contents: &Path, dir: &Path) -> anyhow::Result<()> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir)?;
     let root = root();
-    let mut copyleft: Vec<String> = Vec::new();
+    let mut copyleft: Vec<Copyleft> = Vec::new();
 
     // Lightair
     let gpl = std::fs::read_to_string(root.join("LICENSE"))?;
@@ -112,7 +112,7 @@ pub(crate) fn write(contents: &Path, dir: &Path) -> anyhow::Result<()> {
         std::fs::write(dir.join("Platform logos.txt"), std::fs::read_to_string(logos)?)?;
     }
 
-    // where the source is, and the written offer
+    // where the source is: Lightair's, and the copyleft parts' exact sources and recipes
     std::fs::write(dir.join("Source code.txt"), source_text(&copyleft)?)?;
     Ok(())
 }
@@ -284,9 +284,9 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n";
 // ---- the tools and their libraries ----
 
 /// The bundle's command-line tools and the libraries in its Frameworks that came from Homebrew:
-/// each formula's version, licence, home page and licence files. Also the copyleft ones, for the
-/// source offer.
-fn homebrew_parts(contents: &Path) -> anyhow::Result<Option<(String, Vec<String>)>> {
+/// each formula's version, licence, home page and licence files. Also the copyleft ones, with the
+/// recipe Homebrew built each from (kept in the keg), for the source page.
+fn homebrew_parts(contents: &Path) -> anyhow::Result<Option<(String, Vec<Copyleft>)>> {
     let mut files: Vec<String> = ["ffmpeg", "ffprobe", "whisper-cli"]
         .iter()
         .filter(|t| contents.join("MacOS").join(t).exists())
@@ -345,12 +345,14 @@ fn homebrew_parts(contents: &Path) -> anyhow::Result<Option<(String, Vec<String>
             text.push_str(&format!("\n--- {name} ---\n\n{}\n", body.trim_end()));
         }
         if licence.contains("GPL") {
-            let base = version.split('_').next().unwrap_or(version);
-            copyleft.push(format!(
-                "- {formula} {base} ({licence}): source from {home}; built with Homebrew's formula\n  \
-                 (https://github.com/Homebrew/homebrew-core, Formula/{}/{formula}.rb, as of that version).",
-                formula.chars().next().unwrap_or('_')
-            ));
+            let recipe = std::fs::read_to_string(keg.join(".brew").join(format!("{formula}.rb")))
+                .with_context(|| format!("{formula}'s Homebrew recipe"))?;
+            copyleft.push(Copyleft {
+                formula: formula.clone(),
+                version: version.clone(),
+                licence: licence.into(),
+                recipe,
+            });
         }
     }
     Ok(Some((text, copyleft)))
@@ -386,7 +388,7 @@ fn core_rev() -> String {
         .unwrap_or_else(|| "an unknown commit".into())
 }
 
-fn source_text(copyleft: &[String]) -> anyhow::Result<String> {
+fn source_text(copyleft: &[Copyleft]) -> anyhow::Result<String> {
     let app = git_rev(&root()).unwrap_or_else(|| "an unknown commit".into());
     let mut text = format!(
         "Lightair's complete source is public:\n\n\
@@ -395,18 +397,112 @@ fn source_text(copyleft: &[String]) -> anyhow::Result<String> {
          How to build it is in the Lightair repository (README, `cargo xtask dist`).\n",
         core_rev()
     );
-    if !copyleft.is_empty() {
-        text.push_str(
-            "\nThese parts of the app are under copyleft licences; where their source is, and how they were\nbuilt:\n\n",
-        );
-        text.push_str(&copyleft.join("\n"));
-        text.push_str(
-            "\n\nWritten offer: for at least three years from when you received this copy of Lightair, and for as\n\
-             long as the Lightair project offers spare parts or support for this version, we will give\n\
-             anyone who asks, for no more than the cost of providing it, a complete machine-readable copy of\n\
-             the corresponding source of these parts, as included in this build. Ask at\n\
-             https://github.com/Lightair-Project/lightair/issues.\n",
-        );
+    if copyleft.is_empty() {
+        return Ok(text);
     }
+    text.push_str(
+        "\nThese parts of the app are under copyleft licences. They are Homebrew's builds, unmodified:\n\
+         each was built from the source below, with the patches listed, by Homebrew's recipe for it\n\
+         (at the end of this file). The SHA-256 checks a download is the same file.\n",
+    );
+    for c in copyleft {
+        let base = c.version.split('_').next().unwrap_or(&c.version);
+        text.push_str(&format!("\n- {} {base} ({}), Homebrew's build {}\n", c.formula, c.licence, c.version));
+        let (source, patches) = recipe_sources(&c.recipe);
+        match source {
+            Some(s) => text.push_str(&format!("  Source: {s}\n")),
+            None => anyhow::bail!("{}'s Homebrew recipe names no source", c.formula),
+        }
+        for p in patches {
+            text.push_str(&format!("  Patch:  {p}\n"));
+        }
+    }
+    text.push_str(
+        "\nIf one of these links stops working, say so at https://github.com/Lightair-Project/lightair/issues\n\
+         and the file will be put up again.\n",
+    );
+    text.push_str(&format!(
+        "{SEPARATOR}Homebrew's recipes, as each part was built (https://github.com/Homebrew/homebrew-core):\n\n{}",
+        std::fs::read_to_string(
+            Path::new(String::from_utf8(Command::new("brew").arg("--repository").output()?.stdout)?.trim())
+                .join("LICENSE.txt")
+        )
+        .context("Homebrew's licence")?
+        .trim_end()
+    ));
+    for c in copyleft {
+        text.push_str(&format!(
+            "{SEPARATOR}{}.rb ({} {}){SEPARATOR}{}",
+            c.formula,
+            c.formula,
+            c.version,
+            c.recipe.trim_end()
+        ));
+    }
+    text.push('\n');
     Ok(text)
+}
+
+/// A copyleft part from Homebrew: its formula, keg version, licence and the recipe it was built by.
+struct Copyleft {
+    formula: String,
+    version: String,
+    licence: String,
+    recipe: String,
+}
+
+/// A recipe's source (its URL, with the git commit or the SHA-256) and its patches' (URL and
+/// SHA-256; a patch inside the recipe itself is named as such).
+fn recipe_sources(recipe: &str) -> (Option<String>, Vec<String>) {
+    let quoted = |l: &str, key: &str| -> Option<String> {
+        let rest = l.trim_start().strip_prefix(key)?.trim_start();
+        let rest = rest.strip_prefix('"')?;
+        Some(rest[..rest.find('"')?].to_string())
+    };
+    let lines: Vec<&str> = recipe.lines().collect();
+    // what follows a url line: the commit (`revision:`/`tag:` continuing it) or the next sha256
+    let pin = |i: usize| -> String {
+        let mut j = i;
+        while lines[j].trim_end().ends_with(',') && j + 1 < lines.len() {
+            j += 1;
+            for key in ["revision:", "tag:"] {
+                if let Some(v) = quoted(lines[j], key) {
+                    return format!(" at {} {v}", if key == "tag:" { "tag" } else { "commit" });
+                }
+            }
+        }
+        lines[j + 1..]
+            .iter()
+            .take(3)
+            .find_map(|l| quoted(l, "sha256"))
+            .map_or(String::new(), |h| format!("\n          SHA-256 {h}"))
+    };
+    let mut source = None;
+    let mut patches = Vec::new();
+    let mut patch_indent: Option<usize> = None;
+    for (i, l) in lines.iter().enumerate() {
+        if l.trim_start() == "__END__" {
+            break;
+        }
+        let indent = l.len() - l.trim_start().len();
+        let t = l.trim();
+        if let Some(pi) = patch_indent {
+            if t == "end" && indent == pi {
+                patch_indent = None;
+            } else if let Some(u) = quoted(l, "url") {
+                patches.push(format!("{u}{}", pin(i)));
+            }
+            continue;
+        }
+        if t.starts_with("patch") && t.ends_with(" do") {
+            patch_indent = Some(indent);
+        } else if t.starts_with("patch") && t.contains(":DATA") {
+            patches.push("in the recipe itself (after __END__)".into());
+        } else if indent == 2 && source.is_none() {
+            if let Some(u) = quoted(l, "url") {
+                source = Some(format!("{u}{}", pin(i)));
+            }
+        }
+    }
+    (source, patches)
 }
