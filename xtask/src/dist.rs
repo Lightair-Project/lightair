@@ -36,7 +36,7 @@ const APP_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 "#;
 
-/// Chromium's helpers (V8 needs JIT), and PiAir (a Bun binary: JavaScriptCore needs JIT too).
+/// Chromium's helpers (V8 needs JIT).
 const HELPER_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -96,7 +96,6 @@ fn build() -> anyhow::Result<()> {
     crate::speech_helper(&c.join("MacOS/lightair-speech"))?;
     // The launcher that starts package helpers in their sandbox (lightair-helpers).
     std::fs::copy(root.join("target/release/lightair-sandbox"), c.join("MacOS/lightair-sandbox"))?;
-    crate::piair_binary(&c.join("MacOS/piair"))?;
 
     // the trackers, which Lightair's engine calls, and their models
     let modules = root.join("target/modules/lightair-effect-stack");
@@ -394,7 +393,7 @@ fn sign_all(app: &Path, identity: &str, out: &Path) -> anyhow::Result<()> {
     let code: Vec<PathBuf> = files(app).into_iter().filter(|p| is_macho(p)).collect();
     eprintln!("signing {} pieces of code and {} bundles with the hardened runtime", code.len(), bundles.len());
     for f in &code {
-        let helper = f.to_string_lossy().contains("Lightair Helper") || f.ends_with("MacOS/piair");
+        let helper = f.to_string_lossy().contains("Lightair Helper");
         sign(f, helper.then_some(helper_ent.as_path()))?;
     }
     for b in &bundles {

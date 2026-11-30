@@ -2,8 +2,9 @@
 //! `Contents/Resources/Licences` by `bundle` and `dist`, and listed in Settings › About ›
 //! Licences. One text file per part: Lightair's own licence, where its source is (with the written
 //! offer for the copyleft parts it ships), every third-party Rust crate compiled in, Chromium's
-//! credits, the command-line tools and their libraries, PiAir and what it bundles, the trackers'
-//! models, and the third-party code inside Lightair's own crates. What's written depends on what
+//! credits, the command-line tools and their libraries, the trackers' models, and the third-party
+//! code inside Lightair's own crates. (PiAir is a plugin, installed separately: its own package
+//! carries its licences.) What's written depends on what
 //! the bundle holds, so a development bundle without the tools lists fewer.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -79,19 +80,6 @@ pub(crate) fn write(contents: &Path, dir: &Path) -> anyhow::Result<()> {
     if let Some((text, gpl_parts)) = homebrew_parts(contents)? {
         std::fs::write(dir.join("FFmpeg, whisper.cpp and their libraries.txt"), text)?;
         copyleft.extend(gpl_parts);
-    }
-
-    // PiAir
-    if contents.join("MacOS/piair").exists() {
-        let (text, piair_rev, piair_copyleft) = piair()?;
-        std::fs::write(dir.join("PiAir.txt"), text)?;
-        copyleft.extend(piair_copyleft);
-        copyleft.push(format!(
-            "- PiAir (MIT), built from https://github.com/Lightair-Project/piair at {piair_rev}: it bundles Bun,\n  \
-             which statically links JavaScriptCore and WebKit (LGPL-2) and tinycc (LGPL-2.1). Bun's\n  \
-             patched WebKit and how to relink Bun with changes: https://github.com/oven-sh/webkit and Bun's\n  \
-             licence (in \"PiAir\")."
-        ));
     }
 
     // the trackers' models
@@ -366,90 +354,6 @@ fn homebrew_parts(contents: &Path) -> anyhow::Result<Option<(String, Vec<String>
         }
     }
     Ok(Some((text, copyleft)))
-}
-
-// ---- PiAir ----
-
-fn piair() -> anyhow::Result<(String, String, Vec<String>)> {
-    let checkout = root().join("../piair");
-    let rev = git_rev(&checkout).unwrap_or_else(|| "an unknown commit".into());
-    let mut text = format!(
-        "PiAir, Lightair's AI co-host, is a separate program (MacOS/piair) built from\n\
-         https://github.com/Lightair-Project/piair at {rev}, under the MIT licence. It is compiled with Bun,\n\
-         which it carries, and bundles the npm packages listed after Bun's licence.{SEPARATOR}{}",
-        std::fs::read_to_string(checkout.join("LICENSE")).context("../piair/LICENSE")?
-    );
-    let bun = String::from_utf8(Command::new("bun").arg("--version").output()?.stdout)?.trim().to_string();
-    let bun_licence = stock(&format!("bun-{bun}-LICENSE.md")).with_context(|| {
-        format!("Bun is {bun}: fetch its licence into xtask/licences/bun-{bun}-LICENSE.md (oven-sh/bun, tag bun-v{bun}, LICENSE.md)")
-    })?;
-    text.push_str(SEPARATOR);
-    text.push_str(&format!("Bun {bun}:\n\n{bun_licence}"));
-    // the packages it bundles: everything installed but its development tools
-    let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(checkout.join("package.json"))?)?;
-    let dev: BTreeSet<String> =
-        manifest["devDependencies"].as_object().into_iter().flatten().map(|(k, _)| k.clone()).collect();
-    let modules = checkout.join("node_modules");
-    let mut dirs = Vec::new();
-    for e in std::fs::read_dir(&modules).context("../piair/node_modules (bun install there)")?.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') {
-            continue;
-        }
-        if name.starts_with('@') {
-            for s in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
-                dirs.push((format!("{name}/{}", s.file_name().to_string_lossy()), s.path()));
-            }
-        } else {
-            dirs.push((name, e.path()));
-        }
-    }
-    dirs.sort();
-    let mut without: Vec<String> = Vec::new();
-    let mut copyleft: Vec<String> = Vec::new();
-    for (name, dir) in dirs {
-        if dev.contains(&name) || name.starts_with("@types/") || name == "undici-types" || name == "bun-types" {
-            continue;
-        }
-        let Ok(pj) = std::fs::read_to_string(dir.join("package.json")) else { continue };
-        let pj: serde_json::Value = serde_json::from_str(&pj).unwrap_or_default();
-        let version = pj["version"].as_str().unwrap_or("");
-        let licence = pj["license"].as_str().unwrap_or("(none given)");
-        if licence.contains("MPL") {
-            let repo = pj["repository"]["url"]
-                .as_str()
-                .or(pj["repository"].as_str())
-                .or(pj["homepage"].as_str())
-                .unwrap_or("its npm page");
-            copyleft.push(format!("- {name} {version} ({licence}), inside PiAir: source at {repo}"));
-        }
-        let files = licence_files(&dir);
-        if files.is_empty() {
-            without.push(format!("{name} {version} ({licence})"));
-            continue;
-        }
-        text.push_str(SEPARATOR);
-        text.push_str(&format!("{name} {version} ({licence})\n"));
-        for (file, body) in files {
-            text.push_str(&format!("\n--- {file} ---\n\n{}\n", body.trim_end()));
-        }
-    }
-    if !without.is_empty() {
-        text.push_str(SEPARATOR);
-        text.push_str(
-            "These packages ship no licence file of their own; each is under the licence named (the standard\n\
-             texts follow: the Apache License 2.0, the MIT licence, whose copyright line is the package's\n\
-             authors, and the Mozilla Public License 2.0):\n\n",
-        );
-        text.push_str(&without.join("\n"));
-        text.push_str(SEPARATOR);
-        text.push_str(&stock("Apache-2.0.txt")?);
-        text.push_str(SEPARATOR);
-        text.push_str(&MIT.replace("the crate's authors", "the package's authors"));
-        text.push_str(SEPARATOR);
-        text.push_str(&stock("MPL-2.0.txt")?);
-    }
-    Ok((text, rev, copyleft))
 }
 
 // ---- source ----

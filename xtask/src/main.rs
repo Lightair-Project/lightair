@@ -128,42 +128,6 @@ pub(crate) fn speech_helper(dest: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// PiAir, the AI co-host (the private piair repo beside this one): its Bun-compiled binary,
-/// built if needed (`bun scripts/build.ts`), copied to `dest`. Left out without the checkout or
-/// Bun (the PiAir panel then says it isn't in this build).
-pub(crate) fn piair_binary(dest: &Path) -> anyhow::Result<()> {
-    let checkout = root().join("../piair");
-    let (target, exe) = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => ("darwin-arm64", "piair"),
-        ("macos", _) => ("darwin-x64", "piair"),
-        _ => ("windows-x64", "piair.exe"),
-    };
-    let built = checkout.join("dist").join(target).join(exe);
-    let newest_source = std::fs::read_dir(checkout.join("src"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| e.metadata().ok()?.modified().ok())
-        .max();
-    let stale = match (newest_source, std::fs::metadata(&built).and_then(|m| m.modified())) {
-        (Some(s), Ok(b)) => s > b,
-        (None, Ok(_)) => false,
-        _ => true,
-    };
-    if stale && checkout.join("scripts/build.ts").exists() {
-        let ok = Command::new("bun").arg("scripts/build.ts").arg(target).current_dir(&checkout).status().is_ok_and(|s| s.success());
-        if !ok {
-            eprintln!("couldn't build PiAir (bun scripts/build.ts {target} in ../piair)");
-        }
-    }
-    if !built.exists() {
-        eprintln!("left out PiAir (no ../piair/dist/{target}/{exe})");
-        return Ok(());
-    }
-    std::fs::copy(&built, dest)?;
-    Ok(())
-}
-
 fn modules() -> anyhow::Result<()> {
     let root = root();
     for entry in std::fs::read_dir(root.join("modules"))? {
@@ -250,7 +214,6 @@ fn bundle(release: bool) -> anyhow::Result<()> {
     speech_helper(&app.join("MacOS/lightair-speech"))?;
     // The launcher that starts package helpers in their sandbox (lightair-helpers).
     std::fs::copy(root.join(format!("target/{profile}/lightair-sandbox")), app.join("MacOS/lightair-sandbox"))?;
-    piair_binary(&app.join("MacOS/piair"))?;
     bundle_chromium(&root, &app, profile, false, "app.lightair.dev")?;
     licences::write(&app, &app.join("Resources/Licences"))?;
     // Sign the bundle itself so macOS privacy settings identify Lightair. Nested code keeps its
@@ -354,7 +317,8 @@ fn dev(release: bool) -> anyhow::Result<()> {
 /// `lightair.exe`: Chromium for web sources, the MSVC runtime, the Effect Stack's trackers
 /// (`lightair-tracker.dll` with ONNX Runtime and their models; DirectML is the system's), the virtual camera's
 /// `lightair_camera.dll`, the command-line tools some features run (FFmpeg; whisper.cpp when
-/// it's installed) and PiAir. Nothing of libobs or OBS is in it. From it, the installers: the
+/// it's installed). PiAir isn't in it: it's a plugin, installed from the catalog. Nothing of libobs
+/// or OBS is in it. From it, the installers: the
 /// classic one (`packaging/windows/lightair.iss`, when Inno Setup is installed) and the MSIX
 /// (`packaging/windows/AppxManifest.xml`, with the Windows SDK's makeappx).
 ///
@@ -413,9 +377,6 @@ fn dist_windows() -> anyhow::Result<()> {
             None => eprintln!("{tool} isn't installed: transcription won't be in the app"),
         }
     }
-    if let Err(e) = piair_binary(&out.join("piair.exe")) {
-        eprintln!("PiAir isn't in the app: {e}");
-    }
     // signed, when there's a certificate
     let signing = std::env::var("LIGHTAIR_SIGN_CERT").ok();
     if let Some(thumbprint) = &signing {
@@ -423,7 +384,7 @@ fn dist_windows() -> anyhow::Result<()> {
             let path = entry?.path();
             let ours = path.file_name().is_some_and(|n| {
                 let n = n.to_string_lossy();
-                n.starts_with("lightair") || n == "piair.exe"
+                n.starts_with("lightair")
             });
             if ours {
                 sign(thumbprint, &path)?;
