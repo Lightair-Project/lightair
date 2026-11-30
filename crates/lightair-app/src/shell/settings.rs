@@ -2455,19 +2455,42 @@ pub(super) fn keystroke_keys(k: &Keystroke) -> Option<String> {
     Some(parts.join("-"))
 }
 
-/// Settings › About › Licences: third-party work Lightair includes, with the notice and licence
-/// each one asks to travel with the app (the same texts are in the bundle's Resources/Licences).
+/// Settings › About › Licences: Lightair's licence, where its source is, and every third-party
+/// part it ships with that part's notice and licence. The texts are files the bundle carries in
+/// Resources/Licences (written by `cargo xtask bundle` and `dist`); Show opens one.
 fn licences_group() -> Div {
-    group("Licences").child(row(
-        "Voice isolation",
-        Some("The neural voice isolator behind Noise suppression's Voice isolation and the Editor's voice clean-up: the Inworld Voice Isolator (Copyright 2026 Inworld AI), Apache License 2.0."),
-        Button::new("ack-voice-isolation").label("Show").xsmall().outline().on_click(|_, _, cx| {
-            let text = lightair_audio::isolate::notice::text();
-            let path = lightair_platform::paths::data_dir().join("Licences").join("Voice isolation.txt");
-            if std::fs::create_dir_all(path.parent().unwrap_or(&path)).is_ok() && std::fs::write(&path, text).is_ok() {
-                cx.open_url(&format!("file://{}", path.to_string_lossy().replace(' ', "%20")));
-            }
-        }),
-    ))
+    let dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|m| m.join("../Resources/Licences")))
+        .and_then(|d| d.canonicalize().ok());
+    let mut files: Vec<std::path::PathBuf> = dir
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    // Lightair's own licence and its source first, then the rest by name
+    let rank = |p: &std::path::PathBuf| match p.file_stem().and_then(|s| s.to_str()) {
+        Some("Lightair") => 0,
+        Some("Source code") => 1,
+        _ => 2,
+    };
+    files.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+    let mut g = group_tip(
+        "Licences",
+        "Lightair is free software under the GNU GPL, version 3 or later. These are the licences of Lightair and of everything it includes, and where the source is.",
+    );
+    if files.is_empty() {
+        return g.child(row("Licences", Some("They ship inside Lightair.app (cargo xtask bundle builds one)."), div()));
+    }
+    for (i, path) in files.into_iter().enumerate() {
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let url = format!("file://{}", path.to_string_lossy().replace(' ', "%20"));
+        g = g.child(row(
+            &name,
+            None,
+            Button::new(("licence", i)).label("Show").xsmall().outline().on_click(move |_, _, cx| cx.open_url(&url)),
+        ));
+    }
+    g
 }
-

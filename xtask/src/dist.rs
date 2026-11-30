@@ -124,6 +124,8 @@ fn build() -> anyhow::Result<()> {
     // only the app's own Frameworks: no falling back to Homebrew
     drop_outside_rpaths(&app)?;
     check_self_contained(&app)?;
+    // what it all is under, and where its source is (Settings › About › Licences)
+    crate::licences::write(&c, &c.join("Resources/Licences"))?;
 
     let identity = std::env::var("LIGHTAIR_DIST_IDENTITY").ok().filter(|s| !s.is_empty()).or_else(developer_id).ok_or_else(|| {
         anyhow::anyhow!("no \"Developer ID Application\" identity in the keychain (or set LIGHTAIR_DIST_IDENTITY)")
