@@ -269,7 +269,7 @@ pub(crate) struct Captured {
 impl Captured {
     /// As a picture for the keyers and the looks: bare, without the source's effects.
     pub(crate) fn picture(&self) -> bridge::Picture {
-        bridge::Picture { buffer: self.buffer.clone(), unfiltered: true, serial: self.serial }
+        bridge::Picture { buffer: self.buffer.clone(), serial: self.serial }
     }
 }
 
@@ -456,7 +456,7 @@ enum State {
     Starting,
     Running(Arc<Running>),
     /// Not captured: until then (`None`: until its plan changes).
-    Libobs(Option<Instant>),
+    NotCaptured(Option<Instant>),
 }
 
 struct Entry {
@@ -602,7 +602,7 @@ impl Host {
                 State::Running(capture) if entry.latest.ended.load(Ordering::Acquire) => {
                     entry.latest.let_go(id);
                     jobs.push(Job::Stop(capture.clone()));
-                    entry.state = State::Libobs(Some(now + RETRY_ENDED));
+                    entry.state = State::NotCaptured(Some(now + RETRY_ENDED));
                 }
                 State::Running(capture) if entry.plan.is_window() && !entry.latest.changing.load(Ordering::Acquire) => {
                     // the window changed size: the picture follows
@@ -616,7 +616,7 @@ impl Host {
                         jobs.push(Job::Change { capture: capture.clone(), config, latest: entry.latest.clone() });
                     }
                 }
-                State::Libobs(Some(at)) if now >= *at => {
+                State::NotCaptured(Some(at)) if now >= *at => {
                     self.generation += 1;
                     entry.generation = self.generation;
                     entry.latest = Latest::new();
@@ -699,7 +699,7 @@ fn start(source: Id, plan: &Plan, generation: u64, latest: Arc<Latest>) {
             (Some(entry), Err(refused)) => {
                 tracing::info!(source = %source, reason = refused.reason, "capture: not captured");
                 latest.let_go(source);
-                entry.state = State::Libobs(refused.retry.map(|d| Instant::now() + d));
+                entry.state = State::NotCaptured(refused.retry.map(|d| Instant::now() + d));
                 None
             }
             (None, Ok(capture)) => Some(capture),

@@ -40,7 +40,6 @@ pub mod media_player;
 pub mod meters;
 pub mod monitoring;
 pub mod ndi;
-pub mod on_screen;
 pub mod outputs;
 pub mod outputs_host;
 pub mod phone_camera;

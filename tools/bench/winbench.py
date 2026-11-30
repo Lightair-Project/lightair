@@ -210,7 +210,7 @@ def launch(app):
         cmd = [LIGHTAIR_EXE]
         cwd = os.path.dirname(LIGHTAIR_EXE)
         env = dict(os.environ, LIGHTAIR_PROJECT=LA_WS, LIGHTAIR_REMOTE_PORT=str(PORT["lightair"]),
-                   LIGHTAIR_LOG="info,libobs=info", LIGHTAIR_STARTER="plain")
+                   LIGHTAIR_LOG="info", LIGHTAIR_STARTER="plain")
         env["PATH"] = os.path.join(OBS_INSTALL, "bin", "64bit") + os.pathsep + env.get("PATH", "")
     t0 = time.time()
     p = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT,

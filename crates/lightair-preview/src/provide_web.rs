@@ -33,15 +33,8 @@ struct State {
 }
 
 struct Page {
-    /// Its picture has effects (its frames then aren't counted as taken: `web::Feed::frame`).
-    effects: bool,
     /// When no canvas showed it any more (`None`: one does).
     hidden_since: Option<Instant>,
-}
-
-/// Whether `source` has an effect that changes its picture (sound effects don't).
-fn has_picture_effects(source: &Source) -> bool {
-    source.effects.iter().any(|e| e.enabled && !e.kind.starts_with("audio."))
 }
 
 impl Provider for Web {
@@ -55,8 +48,7 @@ impl Provider for Web {
         state.shown.insert(canvas, shown.iter().map(|s| s.id).collect());
         state.shown.retain(|_, ids| !ids.is_empty());
         for source in shown {
-            let page = state.pages.entry(source.id).or_insert(Page { effects: false, hidden_since: None });
-            page.effects = has_picture_effects(source);
+            state.pages.entry(source.id).or_insert(Page { hidden_since: None });
         }
         let now = Instant::now();
         let shown_now: HashSet<Id> = state.shown.values().flatten().copied().collect();
@@ -81,8 +73,7 @@ impl Provider for Web {
     }
 
     fn frame(&self, source: Id) -> Option<Frame> {
-        let take = self.state.lock().pages.get(&source).is_some_and(|p| !p.effects && p.hidden_since.is_none());
-        let (buffer, serial) = web::feed(&source.to_string())?.frame(take)?;
+        let (buffer, serial) = web::feed(&source.to_string())?.frame()?;
         Some(Frame { buffer, serial })
     }
 }

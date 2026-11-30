@@ -40,9 +40,6 @@ pub const KIND: &str = "lightair_phone_camera";
 /// How long a feed may bring nothing before the placeholder shows (the phone dropped).
 pub const GONE_AFTER: Duration = Duration::from_millis(700);
 
-/// The size shown before any picture came (a 1080p landscape camera).
-pub const DEFAULT_SIZE: (u32, u32) = (1920, 1080);
-
 /// The desktop's clock for phone cameras, in microseconds: what the phones' clock sync answers
 /// on, and what every stage of a frame's way is timed on.
 pub fn clock_us() -> u64 {
@@ -166,19 +163,12 @@ pub type Picture = objc2_core_video::CVPixelBuffer;
 #[cfg(windows)]
 pub type Picture = crate::buffers::Buffer;
 
-/// A feed's pictures while the compositor takes them: who takes them, and the newest it took
-/// (as decoded, not yet turned), which the wrapper draws.
+/// A feed's pictures while the compositor takes them: who takes them.
 #[cfg(any(target_os = "macos", windows))]
 #[derive(Default)]
 pub struct Taken {
     taker: Option<Taker>,
-    newest: Option<crate::own_outputs::Buffer>,
 }
-
-// SAFETY: CoreVideo's buffers are reference counted thread-safely, and a decoded picture isn't
-// written again while it's held.
-#[cfg(any(target_os = "macos", windows))]
-unsafe impl Send for Taken {}
 
 /// One Phone camera source's feed, as the app sees it: where its stream goes, and what the
 /// wrapper should know about it.
@@ -199,8 +189,6 @@ pub struct Feed {
     pub timing: Mutex<Timing>,
     /// Where units go to be decoded (macOS, Windows), while a decoder runs.
     pub units: Mutex<Option<crossbeam_channel::Sender<Unit>>>,
-    /// The PTS (+1) of the last frame decoded and not yet drawn; 0 for none.
-    pub undrawn: AtomicU64,
     /// Data came since the decoder was last made.
     pub streamed: AtomicBool,
     /// The compositor taking the pictures, if it does.
@@ -228,7 +216,6 @@ impl Feed {
             streamed: AtomicBool::new(false),
             timing: Mutex::new(Timing::default()),
             units: Mutex::new(None),
-            undrawn: AtomicU64::new(0),
             #[cfg(any(target_os = "macos", windows))]
             taken: Mutex::new(Taken::default()),
         }
@@ -297,57 +284,15 @@ impl Feed {
     /// Pictures are BGRA IOSurfaces (macOS), Lightair buffers (Windows).
     #[cfg(any(target_os = "macos", windows))]
     pub fn take(&self, taker: Option<Taker>) {
-        let mut t = self.taken.lock();
-        if taker.is_none() {
-            t.newest = None;
-        }
-        t.taker = taker;
+        self.taken.lock().taker = taker;
     }
 
     /// A decoded picture, offered to the compositor: whether it took it.
     #[cfg(any(target_os = "macos", windows))]
     pub fn offer(&self, image: &Picture) -> bool {
-        #[cfg(target_os = "macos")]
-        use objc2_core_foundation::Type;
-        let taker = {
-            let mut t = self.taken.lock();
-            match t.taker.clone() {
-                Some(taker) => taker,
-                None => {
-                    t.newest = None;
-                    return false;
-                }
-            }
-        };
+        let Some(taker) = self.taken.lock().taker.clone() else { return false };
         // (called outside the lock: the taker may turn the picture, or give the feed back)
-        let took = taker(image, self.rotation());
-        let mut t = self.taken.lock();
-        // (kept only while still taken)
-        #[cfg(target_os = "macos")]
-        let kept = || image.retain();
-        #[cfg(windows)]
-        let kept = || image.clone();
-        t.newest = (took && t.taker.is_some()).then(kept);
-        took
-    }
-
-    /// The newest picture the compositor took, as decoded (not turned on macOS).
-    #[cfg(any(target_os = "macos", windows))]
-    pub fn newest_taken(&self) -> Option<crate::own_outputs::Buffer> {
-        self.taken.try_lock()?.newest.clone()
-    }
-
-    /// The decoder handed a frame on: it's counted drawn the next time it's drawn (`on_draw`).
-    pub fn shown_next(&self, pts_90k: u64) {
-        self.undrawn.store(pts_90k + 1, Ordering::Release);
-    }
-
-    /// The layer drew: the frame decoded last, if not yet timed, is on screen now.
-    pub fn on_draw(&self) {
-        let p = self.undrawn.swap(0, Ordering::AcqRel);
-        if p != 0 {
-            self.drawn(p - 1);
-        }
+        taker(image, self.rotation())
     }
 
     /// Each stage's recent times, from capture.

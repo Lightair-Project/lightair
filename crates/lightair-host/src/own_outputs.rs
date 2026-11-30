@@ -85,15 +85,10 @@ const DEFAULT_RETRIES: u32 = 20;
 
 // ---------------------------------------------------------------- the switch and the clock
 
-/// Whether Lightair makes the outputs: with its own compositor and mixer on, unless
-/// `LIGHTAIR_OUTPUTS=libobs` is set (a leftover switch: with it, nothing makes them). Read once.
+/// Whether Lightair makes the outputs: with its own compositor and mixer on. Read once.
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        crate::show::own()
-            && crate::audio_host::mixer_on()
-            && !std::env::var("LIGHTAIR_OUTPUTS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("libobs"))
-    })
+    *ON.get_or_init(|| crate::show::own() && crate::audio_host::mixer_on())
 }
 
 /// The program clock (`crate::clock`), which the audio times are on.

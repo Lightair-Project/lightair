@@ -188,7 +188,7 @@ struct Worker {
 
 struct face_tracker {
 	/* Models load on the worker threads (DirectML session creation takes ~1 s), so creating
-	 * the filter never blocks OBS. Each worker stays "busy" until its models are ready, so
+	 * the tracker never blocks the host. Each worker stays "busy" until its models are ready, so
 	 * frames submitted meanwhile are simply dropped. */
 	std::string models_dir;
 	std::unique_ptr<TrackerBackend> backend;

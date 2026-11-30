@@ -150,8 +150,8 @@ def launch(app):
     else:
         # in the background (never in front of what you're doing), the Keychain off
         env = {"LIGHTAIR_PROJECT": LA_WS, "LIGHTAIR_REMOTE_PORT": str(PORT["lightair"]),
-               "LIGHTAIR_LOG": "info,libobs=info", "LIGHTAIR_STARTER": "plain",
-               "LIGHTAIR_BACKGROUND": "1", "LIGHTAIR_NO_KEYCHAIN": "1", "LIGHTAIR_REMOTE_PASSWORD": LA_PASSWORD, **{k: v for k, v in os.environ.items() if k.startswith(("LIGHTAIR_TEMP", "LIGHTAIR_GPUI_PREVIEW", "LIGHTAIR_GRAPHICS", "LIGHTAIR_MEDIA"))}}
+               "LIGHTAIR_LOG": "info", "LIGHTAIR_STARTER": "plain",
+               "LIGHTAIR_BACKGROUND": "1", "LIGHTAIR_NO_KEYCHAIN": "1", "LIGHTAIR_REMOTE_PASSWORD": LA_PASSWORD, **{k: v for k, v in os.environ.items() if k.startswith("LIGHTAIR_GPUI_PREVIEW")}}
         cmd = ["open", "-n", "-g"]
         for k, v in env.items():
             cmd += ["--env", f"{k}={v}"]
@@ -579,56 +579,3 @@ esac
 
 if __name__ == "__main__" and sys.argv[1] == "prepare":
     prepare()
-
-
-def compare(variants, rounds=2, scenes=("Gameplay", "Desktop"), seconds=30):
-    """Lightair under each variant (a tag and its environment), alternating `rounds` times; one
-    launch per variant and round, every scene sampled in that session. Results:
-    compare-<tag>-<scene>-<round>.json and a summary of the means."""
-    results = {}
-    for rnd in range(1, rounds + 1):
-        for tag, env in variants:
-            saved = {k: os.environ.get(k) for k in env}
-            os.environ.update({k: v for k, v in env.items() if v is not None})
-            for k, v in env.items():
-                if v is None:
-                    os.environ.pop(k, None)
-            try:
-                p = main_pid("lightair")
-                if p:
-                    quit_app("lightair", p)
-                launch("lightair")
-                o = connect("lightair")
-                wait_ready("lightair", o)
-                time.sleep(12)
-                pid = main_pid("lightair")
-                for scene in scenes:
-                    o.req("SetCurrentProgramScene", {"sceneName": scene})
-                    time.sleep(5)
-                    rows, s0, s1 = sample(pid, seconds, o)
-                    sm = summarize(rows)
-                    out = {k: round(sm[k]["mean"], 2 if k == "instr_g" else 1)
-                           for k in ("power_mw", "instr_g", "cpu_tree", "cpu_main", "gpu", "rss_mb", "sys_WindowServer") if k in sm}
-                    out["render_ms"] = round(s1["averageFrameRenderTime"], 2)
-                    out["lagged"] = s1["renderSkippedFrames"] - s0["renderSkippedFrames"]
-                    print(tag, scene, rnd, json.dumps(out), flush=True)
-                    json.dump(out, open(os.path.join(B, f"compare-{tag}-{scene}-{rnd}.json"), "w"))
-                    results.setdefault((tag, scene), []).append(out)
-                quit_app("lightair", pid)
-            finally:
-                for k, v in saved.items():
-                    if v is None:
-                        os.environ.pop(k, None)
-                    else:
-                        os.environ[k] = v
-            time.sleep(5)
-    for (tag, scene), runs in sorted(results.items(), key=lambda r: (r[0][1], r[0][0])):
-        keys = runs[0].keys()
-        print("mean", tag, scene, json.dumps({k: round(statistics.mean(r[k] for r in runs), 2) for k in keys}))
-
-
-# `compare-graphics [rounds]`: Lightair without and with LIGHTAIR_GRAPHICS=metal (a switch of its
-# old engine's renderer, no longer read: both draw alike).
-if __name__ == "__main__" and sys.argv[1] == "compare-graphics":
-    compare([("opengl", {"LIGHTAIR_GRAPHICS": None}), ("metal", {"LIGHTAIR_GRAPHICS": "metal"})],
-            rounds=int(sys.argv[2]) if len(sys.argv) > 2 else 2)

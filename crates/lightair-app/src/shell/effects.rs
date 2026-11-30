@@ -942,8 +942,14 @@ impl StudioWindow {
         let workspace = self.studio.read(cx).workspace().clone();
         let Some((_, effects)) = iid.find(&workspace) else { return };
         let Some(effect) = effects.iter().find(|e| e.id == eid) else { return };
-        let filter = if effect.kind.starts_with("studio.") { catalog::STUDIO_ID } else { eid };
-        let restore = catalog::lower(&effects).iter().find(|f| f.id == filter).is_some_and(|f| f.enabled);
+        // the face effects are switched as one (`catalog::STUDIO_ID`), on while any of them is
+        let studio = effect.kind.starts_with("studio.");
+        let filter = if studio { catalog::STUDIO_ID } else { eid };
+        let restore = if studio {
+            effects.iter().any(|e| e.enabled && e.kind.starts_with("studio."))
+        } else {
+            effect.enabled
+        };
         // only a source's effect can be switched off live (a track's colour has no picture)
         let Owner::Source(source) = iid else { return };
         let on_air = runtime().any_stream_running() || runtime().any_recording_running();

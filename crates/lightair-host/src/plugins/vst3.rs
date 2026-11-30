@@ -1117,11 +1117,6 @@ impl Vst3View {
         Some(Self { view, _frame: frame })
     }
 
-    /// Whether the window may be resized (the plugin follows).
-    pub fn can_resize(&self) -> bool {
-        ok(unsafe { self.view.canResize() })
-    }
-
     /// The window was resized to `w`×`h`.
     pub fn resized(&self, w: i32, h: i32) {
         let mut r = ViewRect { left: 0, top: 0, right: w, bottom: h };

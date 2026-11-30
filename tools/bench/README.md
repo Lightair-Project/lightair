@@ -28,10 +28,6 @@ workspace (`target/bench/la-ws`), never yours.
   `BENCH_PASSWORD`), so no Keychain prompt appears. The release bundle is signed with your
   Apple Development identity, so camera and screen permissions granted once stay granted across
   rebuilds.
-- `compare-graphics [ROUNDS]`: Lightair without and with `LIGHTAIR_GRAPHICS=metal` (a renderer
-  switch of its old engine; Lightair no longer reads it, so both draw alike), alternating ROUNDS
-  times (default 2): one launch per variant and round, Gameplay and Desktop each sampled 30 s in
-  that session. Means are printed at the end.
 - `quick APP TAG`: 30 s idle with Gameplay on air (for iterating on a change); `BENCH_SCENE`
   picks another scene. It reports CPU energy (`power_mw`) and instructions (`instr_g`): compare
   those, not CPU %, which counts time on any core at any clock.
@@ -64,5 +60,5 @@ python tools/bench/threads.py PID 10            # where a running app's CPU goes
 Alternate the apps between runs (a laptop warms up and clocks down), and compare CPU cycles
 (`gcycles`, QueryProcessCycleTime) rather than CPU time: Windows counts CPU time in 15.6 ms
 ticks and at whatever clock the core ran. GPU figures are Windows's own GPU Engine counters for
-the app's processes. `LIGHTAIR_MEDIA_DECODE=software` has Lightair decode videos as OBS does by
-default; `BENCH_ENCODER` picks Lightair's recording encoder (x264 by default, as the OBS profile).
+the app's processes. `BENCH_ENCODER` picks Lightair's recording encoder (x264 by default, as
+the OBS profile).

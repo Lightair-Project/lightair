@@ -197,11 +197,6 @@ impl OutputsRuntime {
         best
     }
 
-    /// Whether any replay buffer is running.
-    pub fn any_clips_running(&self) -> bool {
-        self.status.lock().iter().any(|(k, s)| matches!(k, OutputKey::Clips(_)) && s.state.is_running())
-    }
-
     /// Whether any replay buffer is recording (ready for a clip).
     pub fn clips_ready(&self) -> bool {
         self.status

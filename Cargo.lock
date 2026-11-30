@@ -4447,7 +4447,6 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "aes-gcm",
- "anyhow",
  "backtrace",
  "base64 0.22.1",
  "block2 0.6.2",
@@ -4874,7 +4873,6 @@ dependencies = [
  "futures",
  "glam",
  "image",
- "libloading 0.8.9",
  "lightair-avatar",
  "lightair-capture",
  "lightair-engine",

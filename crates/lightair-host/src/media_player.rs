@@ -9,8 +9,7 @@
 //! Lightair's compositor draws the frame each player shows ([`picture`], which picks the frame
 //! due on the player's clock), so pause, seek, looping and the end follow it. A track taking the
 //! source's sound gets it straight into the mixer, each part pushed as it comes due on the media
-//! clock; sound no track takes, the end and a restart go to the player's [`Elsewhere`] (the
-//! Library's player, say).
+//! clock; sound no track takes goes to the player's [`Elsewhere`] (the Library's player).
 //!
 //! A file with a rotation stored in it (a phone's portrait video: a quarter, half or three
 //! quarters turn clockwise in its track's transform) is drawn upright: VideoToolbox turns each
@@ -45,7 +44,7 @@ const FED_AHEAD_NS: i64 = 20_000_000;
 const QUEUE: usize = 4;
 /// Time to decode the first frames before the clock starts.
 const PREROLL_NS: u64 = 60_000_000;
-/// Frames a drawer may still be drawing from: kept (in use) for a few frames after replaced.
+/// Frames just shown: kept (in use) for a few frames after replaced.
 const HELD: usize = 3;
 /// With Lightair's own compositor: more surfaces, for the frames its canvases may still be
 /// drawing from (each holds one until the GPU has finished with it).
@@ -53,15 +52,11 @@ const COMPOSITOR_HELD: usize = 4;
 
 pub use crate::media::{MediaStateCode, state};
 
-/// Where a player tells what happens besides the compositor and the mixer (the Library's player).
+/// Where a player's sound goes when no track of the mixer takes it (the Library's player).
 pub trait Elsewhere: Send + Sync {
     /// Sound no track of the mixer took: stereo, interleaved, at `rate`, shown at
     /// `timestamp_ns` (Lightair's clock), handed over ahead of time.
     fn audio(&self, interleaved: &[f32], rate: u32, timestamp_ns: u64);
-    /// It played to the end.
-    fn ended(&self);
-    /// It started over (a restart, or play after the end).
-    fn started(&self);
 }
 
 // ------------------------------------------------------------------ Apple frameworks
@@ -517,12 +512,6 @@ struct Frame {
     run: u64,
 }
 
-/// What `video_render` takes next.
-pub enum Next {
-    Show(Arc<Slot>),
-    Clear,
-}
-
 /// What the source shows now, for Lightair's own compositor: set on Lightair's clock.
 #[derive(Default)]
 struct Composited {
@@ -578,13 +567,12 @@ impl Control {
 }
 
 pub struct Shared {
-    /// Where the end, a restart and sound no track takes are told.
+    /// Where sound no track takes goes.
     elsewhere: Option<Arc<dyn Elsewhere>>,
     rate: u32,
     control: Mutex<Control>,
     wake: Condvar,
     queue: Mutex<VecDeque<Frame>>,
-    next: Mutex<Option<Next>>,
     /// What the compositor draws.
     composited: Mutex<Composited>,
     /// Off air, it waits to play (0 no, 1 from the start, 2 on from where it paused): a file
@@ -597,7 +585,6 @@ pub struct Shared {
 impl Shared {
     /// Shows nothing from the next frame (the end, or a stop, with `clear_on_media_end`).
     fn clear_picture(&self) {
-        *self.next.lock() = Some(Next::Clear);
         if crate::show::own() {
             let mut c = self.composited.lock();
             c.slot = None;
@@ -655,9 +642,6 @@ impl Shared {
             state::STOPPED | state::ENDED | state::NONE if !pause => {
                 drop(c);
                 self.play_from(0, false);
-                if let Some(e) = &self.elsewhere {
-                    e.started();
-                }
                 return;
             }
             _ => {}
@@ -1003,9 +987,6 @@ fn play(shared: &Shared, asset: &Asset, ring: &mut Ring, run: u64, start: i64) {
                 if clear {
                     shared.clear_picture();
                 }
-                if let Some(e) = &shared.elsewhere {
-                    e.ended();
-                }
                 return;
             }
             if !moved {
@@ -1228,7 +1209,6 @@ impl MediaPlayer {
             }),
             wake: Condvar::new(),
             queue: Mutex::new(VecDeque::new()),
-            next: Mutex::new(None),
             composited: Mutex::new(Composited::default()),
             on_air_play: Default::default(),
             feed,
@@ -1288,16 +1268,6 @@ impl MediaPlayer {
             self.shared.pause(true);
             self.shared.on_air_play.store(2, std::sync::atomic::Ordering::Release);
         }
-    }
-
-    /// Picks the frame due now: for the compositor's picture and a drawer's [`take_next`].
-    pub fn tick(&self) {
-        tick(&self.shared);
-    }
-
-    /// For a drawer other than the compositor: what to show next, once picked.
-    pub fn take_next(&self) -> Option<Next> {
-        self.shared.next.lock().take()
     }
 
     /// The picture's size as stored, and its rotation in degrees (clockwise).
@@ -1385,15 +1355,10 @@ fn tick(shared: &Shared) {
         {
             let mut c = shared.composited.lock();
             c.size = f.slot.size;
-            c.slot = Some(f.slot.clone());
+            c.slot = Some(f.slot);
             c.cleared = false;
             c.serial += 1;
         }
-        let mut next = shared.next.lock();
-        if !matches!(*next, Some(Next::Clear)) {
-            *next = Some(Next::Show(f.slot));
-        }
-        drop(next);
         shared.wake.notify_all();
     }
 }

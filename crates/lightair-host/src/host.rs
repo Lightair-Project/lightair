@@ -767,13 +767,13 @@ impl Host {
                 media: crate::ffmpeg_media::FfmpegMedia::new(id, soundboard_ffmpeg(String::new(), false), self.sample_rate),
             },
             #[cfg(any(target_os = "macos", windows))]
-            Need::Web => Runtime::Web { page: crate::web::WebPage::new(id, page_options(s), None, None), shown: false },
-            Need::Ndi(name) => Runtime::Ndi { _receiver: crate::ndi::Receiver::start(id, name, None) },
+            Need::Web => Runtime::Web { page: crate::web::WebPage::new(id, page_options(s)), shown: false },
+            Need::Ndi(name) => Runtime::Ndi { _receiver: crate::ndi::Receiver::start(id, name) },
             #[cfg(any(target_os = "macos", windows))]
             Need::SystemSound(app) => Runtime::SystemSound {
                 _sound: crate::system_audio::SystemSound::new(id, crate::system_audio::Settings { app: app.clone() }),
             },
-            Need::Voice(channel) => Runtime::Voice { _voice: crate::piair_voice::Voice::start(id, *channel, None) },
+            Need::Voice(channel) => Runtime::Voice { _voice: crate::piair_voice::Voice::start(id, *channel) },
             Need::Link => {
                 crate::audio_host::feed_slot(id);
                 Runtime::Link
@@ -997,17 +997,6 @@ impl Host {
         }
     }
 
-    /// A monitor the caller reads (tests): stereo, interleaved.
-    pub fn audio_test_monitor(&mut self, program: bool) -> Option<rtrb::Consumer<f32>> {
-        let src = if program { lightair_audio::PROGRAM } else { crate::audio::CUE };
-        Some(self.audio.as_mut()?.test_monitor(src))
-    }
-
-    /// A source the caller feeds (tests): `channels` interleaved frames, like an interface.
-    pub fn audio_test_input(&mut self, source: Id, channels: u16) -> Option<rtrb::Producer<f32>> {
-        Some(self.audio.as_mut()?.test_input(source, channels))
-    }
-
     /// A track's sound to listen to (the co-host hears it): see [`AudioHost::listen`]. `None`
     /// when the audio engine isn't running.
     pub fn listen_track(
@@ -1023,16 +1012,6 @@ impl Host {
     pub fn listen_program(&mut self) -> Option<rtrb::Consumer<i16>> {
         let never = Arc::new(AtomicBool::new(false));
         Some(self.audio.as_mut()?.listen(lightair_audio::PROGRAM, lightair_audio::Tap::PostFader, never))
-    }
-
-    /// A track's, bus's or mix's meter from the audio engine.
-    pub fn audio_meter(&mut self, id: Id) -> Option<Arc<lightair_audio::meter::Meter>> {
-        Some(self.audio.as_mut()?.meter(crate::audio::node(id)))
-    }
-
-    /// The program's (master's) meter.
-    pub fn program_meter(&mut self) -> Option<Arc<lightair_audio::meter::Meter>> {
-        Some(self.audio.as_mut()?.meter(lightair_audio::PROGRAM))
     }
 
     // ------------------------------------------------------------ media, web, timers
@@ -1340,23 +1319,24 @@ impl Host {
         }
     }
 
-    /// The choices a source offers for a list setting, by the setting's name as the platform's
-    /// lists know it (`crate::kinds::libobs_key`): a screen's displays, windows or apps, a camera's
+    /// The choices a source offers for a list setting (`key`, its portable name:
+    /// `lightair_model::kinds::device_key`): a screen's displays, windows or apps, a camera's
     /// devices, a microphone's (or a loopback device's) inputs, the apps whose sound can be
     /// taken. (label, value).
-    pub fn source_options(&self, source: Id, property: &str) -> Vec<(String, serde_json::Value)> {
+    pub fn source_options(&self, source: Id, key: &str) -> Vec<(String, serde_json::Value)> {
         use serde_json::Value;
         let kind = self.workspace.as_ref().and_then(|w| w.sources.get(&source)).map(|s| s.kind.clone());
         let screen = |mode: i64, key: &str| crate::displays::screen_options(mode, key);
-        match (kind.as_deref(), property) {
-            (Some(kinds::SCREEN), "display_uuid" | "monitor_id") => screen(kinds::DISPLAY, "display"),
+        match (kind.as_deref(), key) {
+            (Some(kinds::SCREEN), "display") => screen(kinds::DISPLAY, "display"),
             (Some(kinds::SCREEN), "window") => screen(kinds::WINDOW, "window"),
-            (Some(kinds::SCREEN), "application") => screen(kinds::APP, "app"),
-            (Some(kinds::APP_AUDIO), "application" | "window") => screen(kinds::APP, "app"),
-            (Some(kinds::CAMERA), "device" | "video_device_id") => {
+            // (Windows: an app is chosen by one of its windows, from every window)
+            (Some(kinds::SCREEN), "app") if cfg!(windows) => screen(kinds::WINDOW, "window"),
+            (Some(kinds::SCREEN | kinds::APP_AUDIO), "app") => screen(kinds::APP, "app"),
+            (Some(kinds::CAMERA), "device") => {
                 crate::kinds::cameras().into_iter().map(|(name, id)| (name, Value::from(id))).collect()
             }
-            (Some(kinds::MIC | kinds::DESKTOP_AUDIO), "device_id" | "device") => {
+            (Some(kinds::MIC | kinds::DESKTOP_AUDIO), "device") => {
                 std::iter::once(("Default".to_string(), Value::from("default")))
                     .chain(crate::devices::input_devices().into_iter().map(|d| (d.name, Value::from(d.id))))
                     .collect()
@@ -1405,19 +1385,6 @@ impl Host {
     /// doesn't pop).
     pub fn fade_crop_preview(&mut self, _workspace: &Workspace) {
         crate::show::set_crop_view(self.crop_preview, true);
-    }
-
-    /// Whether a source is running: on air (the program, overlays, a switch, a scene drawn for
-    /// an output), or a sound-only source a track takes.
-    pub fn source_active(&self, source: Id) -> bool {
-        if self.active.contains(&source) {
-            return true;
-        }
-        let sound_only = matches!(
-            self.needs.get(&source),
-            Some(Need::Device(_) | Need::SystemSound(_) | Need::Voice(_) | Need::Soundboard)
-        );
-        sound_only && self.workspace.as_ref().is_some_and(|ws| ws.tracks.iter().any(|t| t.source == source))
     }
 
     /// The source, for a preview or an audio tap off the engine thread: its id while the

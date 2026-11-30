@@ -195,8 +195,6 @@ unsafe extern "C" {
     fn AudioConverterDispose(converter: *mut c_void) -> OSStatus;
 }
 
-pub const FOURCC_420V: u32 = u32::from_be_bytes(*b"420v");
-pub const FOURCC_420F: u32 = u32::from_be_bytes(*b"420f");
 pub const FOURCC_BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 const FOURCC_AAC: u32 = u32::from_be_bytes(*b"aac ");
 const FOURCC_LPCM: u32 = u32::from_be_bytes(*b"lpcm");

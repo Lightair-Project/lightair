@@ -8,9 +8,8 @@
 //!   the zoom's view when it's zoomed in (a crop scaled up), then the sprites (clicks, then the
 //!   pointer) are drawn over it: Lightair's shapes (`lightair_render::shapes`, premultiplied, in
 //!   the look's colour) or the system pointer's own picture, blended as premultiplied colour.
-//! - **Alone first.** The look comes last, after the source's effects. The compositor draws a
-//!   pointer on a source with no other effect, and on one with others too while nothing else
-//!   draws sources (`compose`'s `alone`, always now).
+//! - **Last.** The look comes last, after the source's effects. The compositor draws a pointer
+//!   on every source that has one, with other effects or not.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;

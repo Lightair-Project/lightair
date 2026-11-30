@@ -87,12 +87,11 @@ pub fn publish_scene(key: Id, frame: &crate::buffers::Buffer) {
 // ------------------------------------------------------------------ each canvas's program
 
 #[cfg(any(target_os = "macos", windows))]
-pub use frames::{newest, publish, set_libobs_in_use, withdraw};
+pub use frames::{newest, publish, withdraw};
 
 #[cfg(any(target_os = "macos", windows))]
 mod frames {
     use std::collections::HashMap;
-    use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
     use lightair_model::Id;
@@ -149,18 +148,10 @@ mod frames {
         (!fresh || p.at.elapsed() < STALE).then(|| p.buffer.clone())
     }
 
-    static LIBOBS_IN_USE: OnceLock<fn(Id) -> bool> = OnceLock::new();
-
-    /// A hook saying whether other outputs take a canvas (once; nothing installs it now).
-    pub fn set_libobs_in_use(f: fn(Id) -> bool) {
-        let _ = LIBOBS_IN_USE.set(f);
-    }
-
-    /// Whether something records or streams `canvas`'s program: Lightair's own encoders (or the
-    /// hook's outputs, had one been installed). Any thread.
+    /// Whether something records or streams `canvas`'s program: Lightair's own encoders. Any
+    /// thread.
     pub fn in_use(canvas: Id) -> bool {
-        let own = crate::own_outputs::uses(canvas);
-        own || LIBOBS_IN_USE.get().is_some_and(|f| f(canvas))
+        crate::own_outputs::uses(canvas)
     }
 }
 

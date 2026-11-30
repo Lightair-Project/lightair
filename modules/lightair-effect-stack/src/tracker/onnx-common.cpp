@@ -18,10 +18,6 @@
 #include <map>
 #include <mutex>
 
-#ifdef BEAUTY_HAVE_LIBOBS
-#include <util/base.h>
-#endif
-
 static std::string g_ort_library;
 extern "C" void face_tracker_set_runtime_library(const char *path)
 {
@@ -38,9 +34,9 @@ extern "C" void face_tracker_set_render_device(void *device)
 #ifdef _WIN32
 	if (!device || g_dml_adapter.load() >= 0)
 		return;
-	/* OBS's ID3D11Device -> its adapter's LUID -> the same adapter's DXGI index. OBS sorts
-	 * adapters its own way (high-performance GPU first on hybrid laptops), so its adapter
-	 * number can't be handed to DirectML as is: on such laptops index 0 is the iGPU. */
+	/* The host's ID3D11Device -> its adapter's LUID -> the same adapter's DXGI index. The host
+	 * may pick adapters its own way (high-performance GPU first on hybrid laptops), so its
+	 * adapter number can't be handed to DirectML as is: on such laptops index 0 is the iGPU. */
 	IUnknown *unk = static_cast<IUnknown *>(device);
 	IDXGIDevice *dxgi_dev = nullptr;
 	if (FAILED(unk->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void **>(&dxgi_dev))))

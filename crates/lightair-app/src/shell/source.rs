@@ -126,21 +126,12 @@ impl StudioWindow {
         if !refresh && let Some(list) = cached {
             return list;
         }
-        // the setting's name as the platform's lists of displays, windows and cameras know it
-        let obs_key = self
-            .studio
-            .read(cx)
-            .workspace()
-            .sources
-            .get(&source)
-            .and_then(|i| lightair_host::kinds::libobs_key(&i.kind, key))
-            .unwrap_or(key);
         // asked in the background: a camera's devices take DirectShow a while, and the engine
         // may be busy (opening a camera): what's known meanwhile, then a redraw with the list
         if self.source_asked.borrow_mut().insert(cache_key) {
             let (tx, rx) = futures_channel::oneshot::channel();
             self.studio.read(cx).engine().post(move |s| {
-                let _ = tx.send(s.reconciler.source_options(source, obs_key));
+                let _ = tx.send(s.reconciler.source_options(source, key));
             });
             cx.spawn(async move |this, cx| {
                 let list = rx.await.unwrap_or_default();

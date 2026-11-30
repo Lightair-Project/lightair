@@ -24,30 +24,16 @@ use std::collections::HashMap;
 #[cfg(target_os = "macos")]
 use std::ffi::c_void;
 #[cfg(target_os = "macos")]
-use std::sync::atomic::AtomicU64;
-#[cfg(target_os = "macos")]
 use std::sync::{LazyLock, Weak};
 
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
-    /// How long after the compositor last took a frame the page still counts as drawn by it.
-    const TAKEN_FOR: Duration = Duration::from_millis(250);
-
-    /// What [`now`] counts from.
-    static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
-
-    /// Nanoseconds since `EPOCH`, never 0 (0 stands for "never").
-    fn now() -> u64 {
-        EPOCH.elapsed().as_nanos() as u64 + 1
-    }
 
     #[link(name = "IOSurface", kind = "framework")]
     unsafe extern "C" {
         fn IOSurfaceIncrementUseCount(surface: *mut c_void);
         fn IOSurfaceDecrementUseCount(surface: *mut c_void);
-        fn IOSurfaceGetWidth(surface: *mut c_void) -> usize;
-        fn IOSurfaceGetHeight(surface: *mut c_void) -> usize;
     }
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
@@ -67,14 +53,6 @@ mod mac {
                 IOSurfaceIncrementUseCount(surface);
             }
             Surface(surface)
-        }
-        /// The surface (an `IOSurfaceRef`), borrowed.
-        pub fn ptr(&self) -> *mut c_void {
-            self.0
-        }
-
-        pub fn size(&self) -> (u32, u32) {
-            unsafe { (IOSurfaceGetWidth(self.0) as u32, IOSurfaceGetHeight(self.0) as u32) }
         }
     }
 
@@ -121,22 +99,18 @@ mod mac {
     }
 
     /// A page's painted frames (macOS): the newest Chromium painted (retained, and marked in use so
-    /// Chromium doesn't paint into it again meanwhile) until whoever draws the page takes it, and,
-    /// while a compositor wants the page, each one painted as a pixel buffer over Chromium's own
-    /// surface (held in use while anything draws it).
+    /// Chromium doesn't paint into it again meanwhile), and, while a compositor wants the page,
+    /// each one painted as a pixel buffer over Chromium's own surface (held in use while anything
+    /// draws it).
     #[derive(Default)]
     pub struct Frames {
-        /// Painted, not yet drawn.
+        /// The newest painted.
         next: Mutex<Option<Surface>>,
-        /// What a drawer of the frames shows now (kept in use while it does).
-        shown: Mutex<Option<Surface>>,
         /// Frames for Lightair's own compositor, while it wants the page.
         handed: Mutex<Handed>,
         wanted: AtomicBool,
         /// The page should paint again (the compositor has no copy of what it shows).
         repaint: AtomicBool,
-        /// When the compositor last took a frame to draw ([`now`]; 0: never).
-        taken: AtomicU64,
     }
 
     impl Frames {
@@ -163,55 +137,26 @@ mod mac {
             let was = self.wanted.swap(on, Ordering::Relaxed);
             if on && !was {
                 // the newest frame Chromium painted (held in use, so as painted) handed on now
-                // (one lock at a time: a drawer takes `shown`, then `next`)
-                let next = self.next.lock().as_ref().map(|s| unsafe { Surface::hold(s.0) });
-                let newest = next.or_else(|| self.shown.lock().as_ref().map(|s| unsafe { Surface::hold(s.0) }));
+                let newest = self.next.lock().as_ref().map(|s| unsafe { Surface::hold(s.0) });
                 if let Some(s) = newest {
                     self.handed.lock().put(s.0);
                 }
                 self.repaint.store(true, Ordering::Relaxed);
             } else if !on && was {
                 let old = std::mem::take(&mut *self.handed.lock());
-                self.taken.store(0, Ordering::Relaxed);
                 drop(old);
             }
         }
 
         /// The newest frame handed to the compositor, and a count that changes with each new one.
-        /// `take`: the compositor draws it, and counts as drawing the page for as long as frames
-        /// keep being taken.
-        pub fn frame(&self, take: bool) -> Option<(crate::buffers::Buffer, u64)> {
-            let latest = self.handed.lock().latest.clone()?;
-            if take {
-                self.taken.store(now(), Ordering::Relaxed);
-            }
-            Some(latest)
+        /// (`_take` isn't used, as on Windows.)
+        pub fn frame(&self, _take: bool) -> Option<(crate::buffers::Buffer, u64)> {
+            self.handed.lock().latest.clone()
         }
 
         /// Whether the page was asked to paint again since last asked (and forgets it).
         pub fn repaint_asked(&self) -> bool {
             self.repaint.swap(false, Ordering::Relaxed)
-        }
-
-        /// Whether the compositor draws the page now.
-        pub fn taken(&self) -> bool {
-            let at = self.taken.load(Ordering::Relaxed);
-            at != 0 && now().saturating_sub(at) < TAKEN_FOR.as_nanos() as u64
-        }
-
-        /// For a drawer other than the compositor: the newest painted frame not drawn yet.
-        pub fn take_next(&self) -> Option<Surface> {
-            self.next.lock().take()
-        }
-
-        /// For a drawer: it shows `surface` now (the one before goes back to Chromium).
-        pub fn set_shown(&self, surface: Surface) {
-            *self.shown.lock() = Some(surface);
-        }
-
-        /// The size of what's shown (0×0 before anything is).
-        pub fn shown_size(&self) -> (u32, u32) {
-            self.shown.lock().as_ref().map_or((0, 0), Surface::size)
         }
     }
 
@@ -233,15 +178,15 @@ mod mac {
         }
 
         /// See [`Frames::frame`].
-        pub fn frame(&self, take: bool) -> Option<(crate::buffers::Buffer, u64)> {
-            self.0.frame(take)
+        pub fn frame(&self) -> Option<(crate::buffers::Buffer, u64)> {
+            self.0.frame(false)
         }
     }
 }
 #[cfg(target_os = "macos")]
 use mac::FEEDS;
 #[cfg(target_os = "macos")]
-pub use mac::{Feed, Frames, Surface, feed};
+pub use mac::{Feed, Frames, feed};
 
 /// Windows: Chromium shares each frame as a Direct3D 11 texture whose NT handle is valid only
 /// during its paint, so while Lightair's compositor wants the page each frame is copied on the
@@ -332,8 +277,8 @@ mod win {
         }
 
         /// See [`Frames::frame`].
-        pub fn frame(&self, take: bool) -> Option<(Buffer, u64)> {
-            self.0.frame(take)
+        pub fn frame(&self) -> Option<(Buffer, u64)> {
+            self.0.frame(false)
         }
     }
 
@@ -352,14 +297,6 @@ pub use win::{Feed, Frames, feed};
 
 // ---------------------------------------------------------------------------------------------
 // The page
-
-/// Where a page's frames and sound go besides the compositor and the mixer.
-pub trait Elsewhere: Send + Sync {
-    /// A frame painted into memory (where Chromium can't share textures).
-    fn frame(&self, bgra: &[u8], width: u32, height: u32);
-    /// Sound no track of the mixer took.
-    fn audio(&self, planes: &[&[f32]], rate: u32);
-}
 
 /// How long a page stays open once nothing shows it (a scene being rebuilt, a transition's
 /// hand-over).
@@ -382,49 +319,40 @@ pub struct WebPage {
 }
 
 impl WebPage {
-    /// A page for `source` with `options` (opened when first shown). Its shared textures go to
-    /// `texture` (macOS: the page's own [`Frames`] when `None`); frames painted into memory and
-    /// sound no track takes go to `elsewhere`.
-    pub fn new(
-        source: Id,
-        options: lightair_web::PageOptions,
-        texture: Option<lightair_web::TextureSink>,
-        elsewhere: Option<Arc<dyn Elsewhere>>,
-    ) -> WebPage {
+    /// A page for `source` with `options` (opened when first shown). Its frames go to the page's
+    /// own [`Frames`] (macOS, Windows), its sound into the mixer while a track takes it.
+    pub fn new(source: Id, options: lightair_web::PageOptions) -> WebPage {
         let slot = crate::audio_host::mixer_on().then(|| crate::audio_host::feed_slot(source));
         #[cfg(any(target_os = "macos", windows))]
         let frames = Arc::new(Frames::default());
-        let to = elsewhere.clone();
         #[cfg(windows)]
         let painted = frames.clone();
         let frame: lightair_web::FrameSink = Arc::new(move |bgra: &[u8], w: u32, h: u32| {
             // where Chromium can't share textures, the compositor gets the frames from memory
             #[cfg(windows)]
             painted.put_memory(bgra, w, h);
-            if let Some(e) = &to {
-                e.frame(bgra, w, h);
-            }
+            #[cfg(not(windows))]
+            let _ = (bgra, w, h);
         });
         let audio: lightair_web::AudioSink = Arc::new(move |planes: &[&[f32]], rate: u32| {
             // a track takes the sound itself: into its feed
-            if slot.as_ref().is_some_and(|s| s.push_planar(planes, rate)) {
-                return;
-            }
-            if let Some(e) = &elsewhere {
-                e.audio(planes, rate);
+            if let Some(s) = &slot {
+                s.push_planar(planes, rate);
             }
         });
         #[cfg(windows)]
-        let texture = texture.or_else(|| {
+        let texture = {
             let f = frames.clone();
             Some(Arc::new(move |handle, w, h| f.put_texture(handle, w, h)) as lightair_web::TextureSink)
-        });
+        };
         #[cfg(target_os = "macos")]
-        let texture = texture.or_else(|| {
+        let texture = {
             let f = frames.clone();
             // SAFETY: Chromium hands its surface over during its paint
             Some(Arc::new(move |surface, _w, _h| unsafe { f.put(surface) }) as lightair_web::TextureSink)
-        });
+        };
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let texture = None;
         #[cfg(any(target_os = "macos", windows))]
         if crate::show::own() {
             FEEDS.lock().insert(source.to_string(), Arc::downgrade(&frames));

@@ -1,10 +1,6 @@
 //! What Lightair's own compositor (`lightair-preview`) reads besides the document: the show's
-//! state ([`crate::show`]), the pictures of sources something else draws, and each avatar's
-//! posing.
+//! state ([`crate::show`]), each avatar's posing, and the pictures of the captures it runs.
 //!
-//! - **Pictures from elsewhere:** hooks ([`set_elsewhere`]) that would draw the sources the
-//!   compositor wants ([`want`]) and hand their pictures over ([`picture`]). Nothing installs
-//!   them now, so nothing is drawn elsewhere: the compositor draws what it can itself.
 //! - **Avatars:** the avatar's runtime (`crate::avatar_run`) publishes its posing by document id
 //!   ([`set_avatar_posing`]), and the compositor poses its own drawing from it.
 //! - **Faces and people seen:** the compositor's effects say whether they see a face
@@ -12,7 +8,7 @@
 //!   effects' hints.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use lightair_model::Id;
@@ -33,8 +29,6 @@ pub use crate::tracker::{FACE_POINTS, FaceTracker, RawFace, RawMask};
 /// texture (Windows), colours multiplied by alpha.
 pub struct Picture {
     pub buffer: Buffer,
-    /// Drawn without the source's own filters elsewhere: its effects aren't in it.
-    pub unfiltered: bool,
     /// Says which picture it is: a different value is a new picture (buffers are reused).
     pub serial: u64,
 }
@@ -49,51 +43,11 @@ impl Picture {
     }
 }
 
-/// Where pictures of sources the compositor doesn't make would come from (nothing installs one
-/// now).
-pub trait Elsewhere: Send + Sync {
-    /// The compositor for `canvas` wants pictures of `sources` from now on (replacing what it
-    /// wanted; empty when it stops); `true`: without the source's own filters.
-    fn want(&self, canvas: Id, sources: HashMap<Id, bool>);
-    /// The newest finished picture of `source`, if it's wanted and has been drawn.
-    fn picture(&self, source: Id) -> Option<Picture>;
-    /// Sound of `source` the mixer doesn't take (planar, `rate`), for whatever plays it there.
-    fn sound(&self, _source: Id, _planes: &[&[f32]], _rate: u32) {}
-}
-
-static ELSEWHERE: OnceLock<Box<dyn Elsewhere>> = OnceLock::new();
-
-/// Installs the hooks pictures come from (once; later calls are ignored).
-pub fn set_elsewhere(hooks: Box<dyn Elsewhere>) {
-    let _ = ELSEWHERE.set(hooks);
-}
-
-/// Whether something else draws sources for the compositor (nothing does now). Without it the
-/// compositor draws every source it can make itself, with the effects it can draw.
-pub fn elsewhere() -> bool {
-    ELSEWHERE.get().is_some()
-}
-
-/// The compositor for `canvas` wants pictures of `sources` (see [`Elsewhere::want`]).
-pub fn want(canvas: Id, sources: HashMap<Id, bool>) {
-    if let Some(e) = ELSEWHERE.get() {
-        e.want(canvas, sources);
-    }
-}
-
-/// The newest picture of `source` drawn elsewhere; `None` with nothing drawing it. Any thread.
-pub fn picture(source: Id) -> Option<Picture> {
-    ELSEWHERE.get()?.picture(source)
-}
-
-/// Sound a source the compositor receives itself (another computer's link) decoded: into the
-/// mixer when a track takes the source, else to the hooks, if any.
+/// Sound a source the compositor receives itself (another computer's link, the phone camera)
+/// decoded: into the mixer when a track takes the source (else it isn't heard).
 pub fn sound(source: Id, planes: &[&[f32]], rate: u32) {
-    if crate::audio_host::slot_of(source).is_some_and(|s| s.push_planar(planes, rate)) {
-        return;
-    }
-    if let Some(e) = ELSEWHERE.get() {
-        e.sound(source, planes, rate);
+    if let Some(slot) = crate::audio_host::slot_of(source) {
+        slot.push_planar(planes, rate);
     }
 }
 

@@ -88,7 +88,6 @@ pub const FOURCC_BGRA: u32 = u32::from_le_bytes(*b"BGRA");
 #[cfg(any(target_os = "macos", windows))]
 pub const FOURCC_BGRX: u32 = u32::from_le_bytes(*b"BGRX");
 pub const PROGRESSIVE: i32 = 1;
-pub const TIMECODE_SYNTHESIZE: i64 = i64::MAX;
 
 pub type Ptr = *mut c_void;
 
@@ -253,19 +252,9 @@ pub fn tap_of(source: &str) -> Option<Tap> {
 // ---------------------------------------------------------------------------------------------
 // Receiving: a source's runtime
 
-/// Where a receiver's pictures and sound go besides the compositor's tap and the mixer, if
-/// anywhere (the document host gives none).
-pub trait Elsewhere: Send + Sync {
-    /// A picture (BGRA, or BGRX when `opaque`), as NDI gave it.
-    fn video(&self, picture: &Picture);
-    /// A block of sound no track of the mixer took: `channels` planes `stride` floats apart in
-    /// `planar`, `frames` long.
-    fn audio(&self, planar: &[f32], stride: usize, frames: usize, channels: usize, rate: u32);
-}
-
 /// One NDI source received for document source `source`, on a thread of its own, from when
-/// it's made until it's dropped: its pictures go to the compositor's tap (and `elsewhere`), its
-/// sound to a track of the mixer taking it (else `elsewhere`).
+/// it's made until it's dropped: its pictures go to the compositor's tap, its sound to a track
+/// of the mixer taking it.
 pub struct Receiver {
     source: Id,
     name: String,
@@ -275,7 +264,7 @@ pub struct Receiver {
 
 impl Receiver {
     /// Starts receiving the NDI source `name` for `source` ("" receives nothing).
-    pub fn start(source: Id, name: &str, elsewhere: Option<Arc<dyn Elsewhere>>) -> Receiver {
+    pub fn start(source: Id, name: &str) -> Receiver {
         let stop = Arc::new(AtomicBool::new(false));
         let mut r = Receiver { source, name: name.to_string(), stop: stop.clone(), thread: None };
         let Some(l) = lib().filter(|_| !name.is_empty()) else { return r };
@@ -324,9 +313,6 @@ impl Receiver {
                                     height: video.yres as u32,
                                     opaque: video.four_cc != FOURCC_BGRA,
                                 };
-                                if let Some(e) = &elsewhere {
-                                    e.video(&picture);
-                                }
                                 if let Some(tap) = tap_of(&me_name) {
                                     tap(&picture);
                                 }
@@ -345,13 +331,10 @@ impl Receiver {
                                 });
                                 let rate = audio.sample_rate.max(1) as u32;
                                 // a track of the mixer takes the sound itself: into its feed
-                                let fed = sound.as_ref().is_some_and(|slot| {
+                                if let Some(slot) = &sound {
                                     let planes: Vec<&[f32]> =
                                         (0..ch.min(2)).map(|c| &planar[c * stride..c * stride + n]).collect();
-                                    slot.push_planar(&planes, rate)
-                                });
-                                if !fed && let Some(e) = &elsewhere {
-                                    e.audio(&planar, stride, n, ch, rate);
+                                    slot.push_planar(&planes, rate);
                                 }
                             }
                             // SAFETY: the frame came from this receiver and is given back once.

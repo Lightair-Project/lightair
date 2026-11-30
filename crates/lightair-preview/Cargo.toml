@@ -47,8 +47,6 @@ srt-protocol = "0.4.4"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "macros", "sync"] }
 futures = "0.3"
 lightair-phone-camera.workspace = true
-# NDI's runtime and Syphon's framework, loaded at run time (provide_ndi.rs, provide_syphon.rs)
-libloading = "0.8"
 # Syphon's new-frame callback
 block2 = "0.6"
 

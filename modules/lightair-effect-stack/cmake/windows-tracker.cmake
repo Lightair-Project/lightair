@@ -14,8 +14,6 @@ set(CMAKE_C_STANDARD 17)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(ROOT "${CMAKE_SOURCE_DIR}/../..")
-set(SIMDE_DIR "${ROOT}/third_party/simde")
 set(DEPS "${CMAKE_SOURCE_DIR}/.deps")
 
 # Microsoft's NuGet packages: headers, onnxruntime.dll, DirectML.dll.
@@ -86,7 +84,7 @@ add_library(lightair-tracker SHARED
   src/tracker/body-onnx.cpp
 )
 target_compile_definitions(lightair-tracker PRIVATE _USE_MATH_DEFINES NOMINMAX _CRT_SECURE_NO_WARNINGS)
-target_include_directories(lightair-tracker PRIVATE "${SIMDE_DIR}" src src/tracker "${DEPS}/ort/build/native/include")
+target_include_directories(lightair-tracker PRIVATE src src/tracker "${DEPS}/ort/build/native/include")
 target_link_libraries(lightair-tracker PRIVATE dxgi)
 # the C API (face-tracker.h, body-tracker.h) exported as it's declared
 set_target_properties(lightair-tracker PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)

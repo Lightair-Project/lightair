@@ -42,10 +42,6 @@ impl crate::media_player::Elsewhere for Speaker {
             chunk.fill_from_iter(interleaved[..room].iter().copied());
         }
     }
-
-    fn ended(&self) {}
-
-    fn started(&self) {}
 }
 
 impl Player {

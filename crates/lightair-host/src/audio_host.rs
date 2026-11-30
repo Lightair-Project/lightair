@@ -923,14 +923,6 @@ impl AudioHost {
         self.devices.keys().copied()
     }
 
-    /// An input fed by the caller (tests): `channels` interleaved, as a device would.
-    pub fn test_input(&mut self, input: Id, channels: u16) -> rtrb::Producer<f32> {
-        let (producer, consumer) = rtrb::RingBuffer::new(RING_FRAMES * channels as usize);
-        let rt = RtInput::new(crate::audio::node(input), consumer, channels as usize, 512, RING_FRAMES / 2);
-        let _ = self.commands.push(ToRt::AddInput(rt));
-        producer
-    }
-
     /// Starts recording these multitrack files, sample-aligned, until [`Self::stop_multitrack`].
     pub fn start_multitrack(&mut self, specs: Vec<TrackFileSpec>) -> Result<(), String> {
         if self.recorder.is_some() {
@@ -1086,13 +1078,6 @@ impl AudioHost {
         failed
     }
 
-    /// A monitor whose output the caller reads (tests).
-    pub fn test_monitor(&mut self, source: la::NodeId) -> rtrb::Consumer<f32> {
-        let (producer, consumer) = rtrb::RingBuffer::new(monitor_most(self.block) * 4);
-        let _ = self.commands.push(ToRt::Monitor(Some((source, producer))));
-        consumer
-    }
-
     /// A strip's sound to listen to (the co-host hears it): mono at [`LISTEN_RATE`], from `tap`
     /// (silent while `muted`). Stops when the consumer is dropped, or this engine stops (the
     /// consumer is then abandoned).
@@ -1108,11 +1093,6 @@ impl AudioHost {
     pub fn set_meter_cells(&mut self, cells: Vec<(la::NodeId, Arc<crate::meters::MeterCell>)>) {
         let pairs = cells.into_iter().map(|(id, cell)| (self.engine.meter(id), cell)).collect();
         *self.cells.lock() = pairs;
-    }
-
-    /// A strip's, mix's or the program's meter.
-    pub fn meter(&mut self, id: la::NodeId) -> Arc<la::meter::Meter> {
-        self.engine.meter(id)
     }
 }
 

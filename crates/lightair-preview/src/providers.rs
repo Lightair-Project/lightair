@@ -87,7 +87,7 @@ pub(crate) fn frames(shown: &[&Source]) -> HashMap<Id, bridge::Picture> {
     for source in shown {
         let Some(p) = providers().iter().find(|p| p.handles(source)) else { continue };
         if let Some(f) = p.frame(source.id) {
-            out.insert(source.id, bridge::Picture { buffer: f.buffer, unfiltered: true, serial: f.serial });
+            out.insert(source.id, bridge::Picture { buffer: f.buffer, serial: f.serial });
         }
     }
     out

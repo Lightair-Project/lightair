@@ -394,16 +394,10 @@ impl Mouth {
     }
 }
 
-/// Where a voice's blocks go when no track of the mixer takes them.
-pub trait Elsewhere: Send + Sync {
-    /// A 10 ms block of mono speech at 48 kHz, shown at `timestamp_ns` (Lightair's clock).
-    fn block(&self, block: &[f32], timestamp_ns: u64);
-}
-
 /// A voice source's speech, paced out in 10 ms blocks on a thread of its own from when it's
-/// made until it's dropped: into its track in the mixer, else `elsewhere`. Only the active
-/// co-host's voice ([`set_active`]) speaks, and only the first Voice track's source; the others
-/// are silent.
+/// made until it's dropped: into its track in the mixer (unheard while no track takes it). Only
+/// the active co-host's voice ([`set_active`]) speaks, and only the first Voice track's source;
+/// the others are silent.
 pub struct Voice {
     source: Id,
     channel: Channel,
@@ -412,7 +406,7 @@ pub struct Voice {
 }
 
 impl Voice {
-    pub fn start(source: Id, channel: Channel, elsewhere: Option<Arc<dyn Elsewhere>>) -> Voice {
+    pub fn start(source: Id, channel: Channel) -> Voice {
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
         let slot = crate::audio_host::mixer_on().then(|| crate::audio_host::feed_slot(source));
@@ -440,10 +434,8 @@ impl Voice {
                     } else {
                         block.fill(0.0);
                     }
-                    let at = start + sent * 1_000_000_000 / RATE as u64;
-                    let fed = slot.as_ref().is_some_and(|s| s.push_planar(&[&block[..]], RATE));
-                    if !fed && let Some(e) = &elsewhere {
-                        e.block(&block, at);
+                    if let Some(s) = &slot {
+                        s.push_planar(&[&block[..]], RATE);
                     }
                     sent += BLOCK as u64;
                     let due = start + sent * 1_000_000_000 / RATE as u64;

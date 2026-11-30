@@ -61,7 +61,6 @@ fn decode(id: Id, feed: Arc<Feed>, units: crossbeam_channel::Receiver<Unit>) {
         let _ = to.offer(image);
         if let Some(pts) = pts {
             to.decoded(pts);
-            to.shown_next(pts);
         }
     });
     let mut decoder = Decoder::new(true, pictures);

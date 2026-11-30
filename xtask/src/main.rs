@@ -174,8 +174,6 @@ fn modules() -> anyhow::Result<()> {
         let build = root.join("target/modules").join(&name);
         let mut configure = Command::new("cmake");
         configure.arg("-S").arg(&dir).arg("-B").arg(&build);
-        // the trackers alone: nothing of the Effect Stack's old libobs module
-        configure.arg("-DLIGHTAIR_WITH_LIBOBS=OFF");
         if cfg!(windows) {
             // Visual Studio's generator (Ninja needs a developer prompt for MSVC)
             configure.args(["-A", "x64"]);

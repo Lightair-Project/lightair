@@ -13,16 +13,6 @@ pub enum Media {
     Camera,
 }
 
-/// The access a source kind needs, if any.
-pub fn needed_by(kind: &str) -> Option<Media> {
-    match kind {
-        // (Lightair's own device inputs: the mixer opens the device, and holds back there)
-        "coreaudio_input_capture" => Some(Media::Microphone),
-        "macos-avcapture" | "macos-avcapture-fast" | "av_capture_input" | "av_capture_input_v2" => Some(Media::Camera),
-        _ => None,
-    }
-}
-
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static SEEN: AtomicU64 = AtomicU64::new(0);
 

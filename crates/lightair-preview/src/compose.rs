@@ -43,8 +43,7 @@
 //! - **Provided** (`providers`): media files, web pages, NDI, Syphon, SRT from another computer,
 //!   the phone camera, and what lightair-host's runtimes make (`provide_frames`).
 //!
-//! A source nothing here makes, captures or provides is drawn as nothing. (`bridge`'s hooks for
-//! pictures drawn elsewhere are still asked, but nothing installs them.)
+//! A source nothing here makes, captures or provides is drawn as nothing.
 //!
 //! Objects pinned to an avatar's anchors follow them: each frame the anchors' places the
 //! avatar's runtime published move the pinned objects' layouts in the document the renderer is
@@ -331,7 +330,6 @@ fn run(canvas: Id, stop: &AtomicBool) {
         native: None,
         native_failed: false,
         missing: HashSet::new(),
-        wanted: None,
         captures: None,
         captures_of: None,
         fed: Vec::new(),
@@ -388,8 +386,6 @@ struct State {
     /// Sources made here whose picture wasn't there last frame: nothing is drawn for them
     /// meanwhile.
     missing: HashSet<Id>,
-    /// The sources last asked of the bridge, and whether each was asked for without its filters.
-    wanted: Option<HashMap<Id, bool>>,
     /// The screens and cameras the scenes drawn show, as last given to the captures (`None`:
     /// none asked for).
     captures: Option<HashMap<Id, capture::Plan>>,
@@ -604,22 +600,18 @@ impl State {
         let keyers = self.native.is_some();
         // the camera looks: with the engine's pictures, and a module that gives faces and masks
         let looked = keyers && looks::available();
-        // Lightair's own pointer and zoom (a screen look, a drawn pointer effect): drawn here on a
-        // source with no other effect, and on the others too while nothing else draws sources
-        // (`alone`)
+        // Lightair's own pointer and zoom (a screen look, a drawn pointer effect): drawn on every
+        // source that has one, counted as stacked only on a source with no other effect
         let pointed: HashMap<Id, lightair_host::pointer::Style> = crate::pointer::styles(&base, &shown);
         let pointer_here = |source: &Source| {
             !pointed.contains_key(&source.id) || (keyers && !crate::pointer::has_other_effects(source))
         };
-        // with nothing else to draw a source (no `bridge` hooks: none are installed now), every
-        // source is drawn here, with the effects the compositor draws (the others are left out)
-        let alone = !bridge::elsewhere();
-        let drawn_here = |source: &Source| {
-            let all = effects_drawn(source, keyers, looked) && pointer_here(source);
-            if !all && alone {
+        // every source is drawn here, with the effects the compositor draws (the others are left
+        // out, and the log says so once)
+        let note_skipped = |source: &Source| {
+            if !(effects_drawn(source, keyers, looked) && pointer_here(source)) {
                 skipped_effects(source);
             }
-            all || alone
         };
         if let Some(native) = self.native.as_mut() {
             native.pointers.keep(&pointed);
@@ -638,24 +630,6 @@ impl State {
         let shown_sources: Vec<&Source> = shown.iter().filter_map(|id| base.sources.get(id).map(|s| &**s)).collect();
         crate::providers::want(canvas.id, &shown_sources);
         let provided: HashMap<Id, bridge::Picture> = crate::providers::frames(&shown_sources);
-        // what the bridge's hooks are asked for (none are installed now): the sources not made or
-        // captured here (bare when the compositor draws all their effects), and those made here
-        // whose picture isn't ready
-        let want: HashMap<Id, bool> = shown
-            .iter()
-            .filter_map(|id| base.sources.get(id))
-            .filter_map(|source| {
-                let effects = drawn_here(source);
-                let made = keyers && effects && made_here(source) && !self.missing.contains(&source.id);
-                let taken = effects && (captured.contains_key(&source.id) || provided.contains_key(&source.id));
-                (!made && !taken).then_some((source.id, effects))
-            })
-            .collect();
-        if self.wanted.as_ref() != Some(&want) {
-            bridge::want(canvas.id, want.clone());
-            self.wanted = Some(want);
-        }
-
         let time = self.clock.elapsed().as_secs_f32();
         // every picture, before drawing: which sources keep their effects depends on them
         let mut shots: HashMap<Id, Shot> = HashMap::new();
@@ -670,9 +644,8 @@ impl State {
         let masks = mask_pictures(self.native.as_mut(), &base, &shown, &captured, &provided, pts_ns);
         for id in &shown {
             let Some(source) = base.sources.get(id) else { continue };
-            let effects = drawn_here(source);
-            if effects
-                && made_here(source)
+            note_skipped(source);
+            if made_here(source)
                 && let Some(native) = self.native.as_mut()
             {
                 match native.picture(source, pts_ns) {
@@ -688,9 +661,8 @@ impl State {
                     }
                 }
             }
-            // a screen or camera captured here, every effect drawn here: its frame as captured
-            if effects
-                && let Some(c) = captured.get(id)
+            // a screen or camera captured here: its frame as captured
+            if let Some(c) = captured.get(id)
                 && let Some(shot) = shot_of(self.native.as_mut(), source, &c.picture())
             {
                 let shot = with_pointer(self.native.as_mut(), &pointed, source, &c.buffer, shot, program);
@@ -700,9 +672,8 @@ impl State {
                 held.push(c.buffer.clone());
                 continue;
             }
-            // a source a provider makes, every effect drawn here: its picture as provided
-            if effects
-                && let Some(p) = provided.get(id)
+            // a source a provider makes: its picture as provided
+            if let Some(p) = provided.get(id)
                 && let Some(shot) = shot_of(self.native.as_mut(), source, p)
             {
                 let shot = with_pointer(self.native.as_mut(), &pointed, source, &p.buffer, shot, program);
@@ -712,33 +683,17 @@ impl State {
                 held.push(p.buffer.clone());
                 continue;
             }
-            let Some(picture) = bridge::picture(*id) else {
-                // Windows: nothing else draws a kind the compositor doesn't make (screens and
-                // cameras are the captures', which say why they don't run)
-                #[cfg(windows)]
-                // (a source a runtime plays has no picture until its first: not missing)
-                if alone
-                    && !made_here(source)
-                    && !crate::providers::handled(source)
-                    && !lightair_host::host::runs_here(source)
-                    && !matches!(source.kind.as_str(), lightair_model::kinds::SCREEN | lightair_model::kinds::CAMERA)
-                {
-                    buffer_gpu::not_yet(&format!("{} sources in the compositor", source.kind));
-                }
-                continue;
-            };
-            let Some(shot) = shot_of(self.native.as_mut(), source, &picture) else { continue };
-            let shot = if picture.unfiltered && effects {
-                let shot = with_pointer(self.native.as_mut(), &pointed, source, &picture.buffer, shot, program);
-                with_timed(self.native.as_mut(), source, Some(&picture.buffer), shot, &masks)
-            } else {
-                shot
-            };
-            if picture.unfiltered {
-                kept.insert(*id);
+            // Windows: a kind nothing here makes or provides is drawn as nothing, said once in the
+            // log (screens and cameras are the captures', which say why they don't run)
+            #[cfg(windows)]
+            // (a source a runtime plays has no picture until its first: not missing)
+            if !made_here(source)
+                && !crate::providers::handled(source)
+                && !lightair_host::host::runs_here(source)
+                && !matches!(source.kind.as_str(), lightair_model::kinds::SCREEN | lightair_model::kinds::CAMERA)
+            {
+                buffer_gpu::not_yet(&format!("{} sources in the compositor", source.kind));
             }
-            shots.insert(*id, shot);
-            held.push(picture.buffer);
         }
         if let Some(native) = self.native.as_mut() {
             native.end_frame();
@@ -826,8 +781,6 @@ impl State {
         period
     }
 
-    /// Draws nothing: the bridge's hooks are asked for no pictures, and the outputs are given
-    /// none.
     /// `ws` with a faint copy of the object in crop view under it, whole, where it sits
     /// uncropped (its picture's size from `shots`); fading in, and out as crop view closes.
     fn crop_ghost(&mut self, ws: Arc<Workspace>, canvas: Id, shots: &HashMap<Id, Shot>) -> Arc<Workspace> {
@@ -866,10 +819,8 @@ impl State {
         Arc::new(w)
     }
 
+    /// Draws nothing: the camera looks let go, the outputs given no picture, nothing shown.
     fn idle(&mut self) {
-        if self.wanted.take().is_some() {
-            bridge::want(self.canvas, HashMap::new());
-        }
         if let Some(native) = self.native.as_mut() {
             native.forget_looks();
         }
@@ -1644,8 +1595,8 @@ fn mask_pictures(
 }
 
 fn shot_of(native: Option<&mut Native>, source: &Source, picture: &bridge::Picture) -> Option<Shot> {
-    let steps = if picture.unfiltered { keying::steps(source) } else { Vec::new() };
-    if picture.unfiltered && looks::has_looks(source) {
+    let steps = keying::steps(source);
+    if looks::has_looks(source) {
         // its looks (then its keys) drawn by the engine
         native?.looked(source, picture)
     } else if steps.is_empty() {
