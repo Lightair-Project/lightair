@@ -1,8 +1,10 @@
-//! First-run setup (docs/plans/onboarding.md): a sheet that asks what Lightair is for, shows
-//! what this computer has, measures the upload if asked, and applies the settings that suit it.
-//! Shown at the first launch; again from Settings › General, the palette and the Lightair menu.
+//! First-run setup (docs/plans/onboarding.md; design: Claude Design, "Lightair first-run
+//! setup"): a sheet in three steps. Two questions; what this Mac has, its permissions and an
+//! optional upload test; the settings that suit it, applied as one undo step. Shown at the first
+//! launch; again from Settings › General, the palette and the Lightair menu.
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Sizable};
@@ -14,13 +16,20 @@ use super::StudioWindow;
 use crate::setup::{self, Change, Facts, Motion, Purpose};
 use crate::ui::{self, tok};
 
+/// The sheet's size: the same on every step, so it never jumps.
+const WIDTH: f32 = 560.;
+const HEIGHT: f32 = 436.;
+/// About how long the upload test takes (its bar fills over this).
+const TEST_TIME: Duration = Duration::from_secs(8);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
-    Welcome,
-    Computer,
-    Connection,
+    Questions,
+    ThisMac,
     Recommended,
 }
+
+const STEPS: [Step; 3] = [Step::Questions, Step::ThisMac, Step::Recommended];
 
 pub(super) struct Onboarding {
     step: Step,
@@ -29,9 +38,10 @@ pub(super) struct Onboarding {
     /// What was found; `None` while still looking.
     facts: Option<Facts>,
     upload_kbps: Option<u32>,
-    testing: bool,
+    /// When the upload test started, while it runs.
+    testing: Option<Instant>,
     test_error: Option<String>,
-    /// Recommendations unticked (by title).
+    /// Recommendations switched off (by title).
     unticked: HashSet<&'static str>,
 }
 
@@ -51,12 +61,12 @@ impl StudioWindow {
     pub(super) fn open_setup(&mut self, cx: &mut Context<Self>) {
         let remembered = self.prefs.setup;
         self.onboarding = Some(Onboarding {
-            step: Step::Welcome,
+            step: Step::Questions,
             purpose: remembered.purpose,
             motion: remembered.motion,
             facts: None,
             upload_kbps: remembered.upload_kbps,
-            testing: false,
+            testing: None,
             test_error: None,
             unticked: HashSet::new(),
         });
@@ -100,16 +110,32 @@ impl StudioWindow {
 
     fn test_upload(&mut self, cx: &mut Context<Self>) {
         let Some(o) = &mut self.onboarding else { return };
-        if o.testing {
+        if o.testing.is_some() {
             return;
         }
-        o.testing = true;
+        o.testing = Some(Instant::now());
         o.test_error = None;
+        // the bar moves while it runs
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let running = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        this.onboarding.as_ref().is_some_and(|o| o.testing.is_some())
+                    })
+                    .unwrap_or(false);
+                if !running {
+                    break;
+                }
+            }
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             let result = cx.background_executor().spawn(async { setup::upload_kbps() }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(o) = &mut this.onboarding {
-                    o.testing = false;
+                    o.testing = None;
                     match result {
                         Ok(kbps) => o.upload_kbps = Some(kbps),
                         Err(e) => o.test_error = Some(e),
@@ -130,10 +156,9 @@ impl StudioWindow {
                     self.open_setup(cx);
                 }
                 let step = match rest {
-                    "computer" => Step::Computer,
-                    "connection" => Step::Connection,
+                    "computer" | "this-mac" => Step::ThisMac,
                     "recommended" => Step::Recommended,
-                    _ => Step::Welcome,
+                    _ => Step::Questions,
                 };
                 self.setup_step(step, cx);
             }
@@ -168,7 +193,7 @@ impl StudioWindow {
         Some(setup::recommend(facts, o.purpose, o.motion, o.upload_kbps, workspace, &self.prefs))
     }
 
-    /// Applies the ticked recommendations (the workspace's as one undo step), then closes.
+    /// Applies the recommendations that are on (the workspace's as one undo step), then closes.
     fn apply_setup(&mut self, cx: &mut Context<Self>) {
         let Some(advice) = self.advice(cx) else { return };
         let Some(o) = &self.onboarding else { return };
@@ -191,79 +216,61 @@ impl StudioWindow {
 
     pub(super) fn onboarding_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let o = self.onboarding.as_ref()?;
-        let streams = o.purpose.streams();
-        let steps: Vec<Step> = [Step::Welcome, Step::Computer, Step::Connection, Step::Recommended]
-            .into_iter()
-            .filter(|s| streams || *s != Step::Connection)
-            .collect();
-        let at = steps.iter().position(|s| *s == o.step).unwrap_or(0);
-        let next = steps.get(at + 1).copied();
-        let back = at.checked_sub(1).and_then(|i| steps.get(i)).copied();
-
-        let (title, body): (&str, AnyElement) = match o.step {
-            Step::Welcome => ("Let's set Lightair up for this computer", self.setup_welcome(o, cx)),
-            Step::Computer => ("This computer", self.setup_computer(o, cx)),
-            Step::Connection => ("Your connection", self.setup_connection(o, cx)),
-            Step::Recommended => ("Recommended settings", self.setup_recommended(o, cx)),
-        };
+        let at = STEPS.iter().position(|s| *s == o.step).unwrap_or(0);
         let busy = lightair_host::outputs::runtime().any_stream_running()
             || lightair_host::outputs::runtime().any_recording_running();
-        let applying = o.step == Step::Recommended;
-        let nothing_to_apply =
-            applying && self.advice(cx).is_none_or(|a| a.items.iter().all(|i| i.same || o.unticked.contains(i.title)));
+        let advice = self.advice(cx);
 
-        let mut footer = div().flex().items_center().gap_2().child(
-            div().flex_1().text_size(px(11.)).text_color(tok::text_tertiary()).child(format!(
-                "{} of {}",
-                at + 1,
-                steps.len()
-            )),
-        );
-        footer = match back {
-            Some(step) => footer.child(
-                Button::new("setup-back")
-                    .label("Back")
-                    .small()
-                    .ghost()
+        let body = match o.step {
+            Step::Questions => self.setup_questions(o, cx),
+            Step::ThisMac => self.setup_this_mac(o, cx),
+            Step::Recommended => self.setup_recommended(o, advice.as_ref(), busy, cx),
+        };
+
+        // footer: where you are, then Back (or Not now) and the one primary action
+        let mut dots = div().flex().items_center().gap(px(6.)).flex_1();
+        for i in 0..STEPS.len() {
+            dots = dots.child(div().h(px(4.)).w(px(if i == at { 16. } else { 4. })).rounded(px(2.)).bg(if i == at {
+                tok::text()
+            } else {
+                tok::border_strong()
+            }));
+        }
+        let back = at.checked_sub(1).map(|i| STEPS[i]);
+        let secondary = match back {
+            Some(step) => Button::new("setup-back")
+                .label("Back")
+                .ghost()
+                .on_click(cx.listener(move |this, _, _, cx| this.setup_step(step, cx))),
+            None => Button::new("setup-later")
+                .label("Not now")
+                .ghost()
+                .on_click(cx.listener(|this, _, _, cx| this.close_setup(true, cx))),
+        };
+        let primary =
+            match STEPS.get(at + 1).copied() {
+                Some(step) => Button::new("setup-next")
+                    .label("Continue")
+                    .primary()
                     .on_click(cx.listener(move |this, _, _, cx| this.setup_step(step, cx))),
-            ),
-            None => footer.child(
-                Button::new("setup-later")
-                    .label("Not now")
-                    .small()
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| this.close_setup(true, cx))),
-            ),
-        };
-        footer = match next {
-            Some(step) => {
-                let skip = o.step == Step::Connection && o.upload_kbps.is_none();
-                footer.child(
-                    Button::new("setup-next")
-                        .label(if skip { "Skip" } else { "Continue" })
-                        .small()
-                        .when(skip, |b| b.outline())
-                        .when(!skip, |b| b.primary())
-                        .disabled(o.step == Step::Connection && o.testing)
-                        .on_click(cx.listener(move |this, _, _, cx| this.setup_step(step, cx))),
-                )
-            }
-            None if nothing_to_apply => footer.child(
-                Button::new("setup-done")
-                    .label("Done")
-                    .small()
-                    .primary()
-                    .on_click(cx.listener(|this, _, _, cx| this.close_setup(true, cx))),
-            ),
-            None => footer.child(
-                Button::new("setup-apply")
-                    .label("Apply")
-                    .small()
-                    .primary()
-                    .disabled(busy || o.facts.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.apply_setup(cx))),
-            ),
-        };
+                None => {
+                    let changes = advice
+                        .as_ref()
+                        .map_or(0, |a| a.items.iter().filter(|i| !i.same && !o.unticked.contains(i.title)).count());
+                    let label = match changes {
+                        0 => "Done".to_string(),
+                        1 => "Apply 1 change".to_string(),
+                        n => format!("Apply {n} changes"),
+                    };
+                    Button::new("setup-apply")
+                        .label(label)
+                        .primary()
+                        .disabled(advice.is_none() || (busy && changes > 0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if changes == 0 { this.close_setup(true, cx) } else { this.apply_setup(cx) }
+                        }))
+                }
+            };
 
         Some(
             div()
@@ -280,39 +287,28 @@ impl StudioWindow {
                         .id("setup")
                         .flex()
                         .flex_col()
-                        .w(px(620.))
-                        .h(px(600.))
-                        .rounded(px(14.))
+                        .w(px(WIDTH))
+                        .h(px(HEIGHT))
+                        .rounded(px(12.))
                         .overflow_hidden()
-                        .bg(tok::bg_panel())
+                        .bg(tok::bg_raised())
                         .border_1()
-                        .border_color(tok::border_strong())
+                        .border_color(tok::border())
                         .shadow_lg()
+                        .child(div().id("setup-body").flex_1().min_h_0().overflow_y_scroll().px_6().pt_6().child(body))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .px_5()
-                                .pt_5()
-                                .pb_3()
-                                .child(ui::icon("sparkles").size(px(16.)).text_color(tok::text_secondary()))
-                                .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(title)),
-                        )
-                        .child(
-                            div().id("setup-content").flex_1().min_h_0().overflow_y_scroll().px_5().pb_4().child(body),
-                        )
-                        .when(applying && busy, |d| {
-                            d.child(
-                                div()
-                                    .px_5()
-                                    .pb_2()
-                                    .text_size(px(11.))
-                                    .text_color(tok::warn())
-                                    .child("Live or recording: apply these once it has stopped."),
-                            )
-                        })
-                        .child(div().px_5().py_3().border_t_1().border_color(tok::border()).child(footer)),
+                                .px_6()
+                                .py(px(14.))
+                                .border_t_1()
+                                .border_color(tok::border())
+                                .child(dots)
+                                .child(secondary)
+                                .child(primary),
+                        ),
                 )
                 .into_any_element(),
         )
@@ -320,19 +316,17 @@ impl StudioWindow {
 
     // ------------------------------------------------------------ steps
 
-    fn setup_welcome(&self, o: &Onboarding, cx: &mut Context<Self>) -> AnyElement {
-        let purposes = [
-            (Purpose::Stream, "radio", "Stream", "Go live on Twitch, YouTube, Kick and more"),
-            (Purpose::Record, "circle-dot", "Record", "Videos to edit or post later"),
-            (Purpose::Both, "film", "Both", "Stream, and keep a recording"),
-        ];
-        let motions = [
-            (Motion::Fast, "zap", "Games and fast motion", "60 frames a second where it fits"),
-            (Motion::Talking, "camera", "Talking, camera, slides", "30 frames a second, every bit on detail"),
-        ];
-        let mut what = div().flex().gap_2();
-        for (i, (p, icon, title, line)) in purposes.into_iter().enumerate() {
-            what = what.child(choice_card(("setup-purpose", i), icon, title, line, o.purpose == p).on_click(
+    fn setup_questions(&self, o: &Onboarding, cx: &mut Context<Self>) -> AnyElement {
+        let mut purposes = div().flex().gap_2();
+        for (i, (p, icon, label)) in [
+            (Purpose::Stream, "radio", "Stream"),
+            (Purpose::Record, "circle-dot", "Record"),
+            (Purpose::Both, "layers", "Both"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            purposes = purposes.child(tile(("setup-purpose", i), icon, label, None, o.purpose == p).on_click(
                 cx.listener(move |this, _, _, cx| {
                     if let Some(o) = &mut this.onboarding {
                         o.purpose = p;
@@ -341,9 +335,15 @@ impl StudioWindow {
                 }),
             ));
         }
-        let mut screen = div().flex().gap_2();
-        for (i, (m, icon, title, line)) in motions.into_iter().enumerate() {
-            screen = screen.child(choice_card(("setup-motion", i), icon, title, line, o.motion == m).on_click(
+        let mut motions = div().flex().gap_2();
+        for (i, (m, icon, label, rate)) in [
+            (Motion::Fast, "zap", "Games, fast motion", "60 fps"),
+            (Motion::Talking, "message-square", "Talking, slides", "30 fps"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            motions = motions.child(tile(("setup-motion", i), icon, label, Some(rate), o.motion == m).on_click(
                 cx.listener(move |this, _, _, cx| {
                     if let Some(o) = &mut this.onboarding {
                         o.motion = m;
@@ -352,384 +352,481 @@ impl StudioWindow {
                 }),
             ));
         }
+        let mark = crate::starter::brand_icon();
         div()
             .flex()
             .flex_col()
             .gap_5()
-            .child(div().text_color(tok::text_secondary()).child(
-                "Lightair looks at this computer (and your upload, if you like) and recommends the canvas, bitrates and recording settings that suit it. You see everything before it changes.",
-            ))
-            .child(div().flex().flex_col().gap_2().child(section("What will you do?")).child(what))
-            .child(div().flex().flex_col().gap_2().child(section("What's on screen most?")).child(screen))
-            .into_any_element()
-    }
-
-    fn setup_computer(&self, o: &Onboarding, cx: &mut Context<Self>) -> AnyElement {
-        let Some(f) = &o.facts else {
-            return looking("Looking at this computer…");
-        };
-        let m = &f.machine;
-        let processor = m.cpu_name.clone().unwrap_or_else(|| "Processor".into());
-        let cores = if m.physical_cores == m.logical_cores {
-            format!("{} cores", m.physical_cores)
-        } else {
-            format!("{} cores, {} threads", m.physical_cores, m.logical_cores)
-        };
-        let graphics = m.gpus.first().map_or_else(
-            || "Not found".to_string(),
-            |g| {
-                let memory = if g.dedicated_memory > 0 {
-                    format!(" · {:.0} GB", g.dedicated_memory as f64 / (1u64 << 30) as f64)
-                } else {
-                    " · shares the memory".into()
-                };
-                format!("{}{memory}", g.model)
-            },
-        );
-        let mut encoders: Vec<String> = Vec::new();
-        match f.encoders.h264 {
-            Some(maker) => encoders.push(format!("H.264 on the {maker}")),
-            None => encoders.push("No hardware encoder".into()),
-        }
-        if f.encoders.hevc {
-            encoders.push("HEVC".into());
-        }
-        if f.encoders.prores {
-            encoders.push("ProRes".into());
-        }
-        if f.encoders.x264 {
-            encoders.push("x264 (processor)".into());
-        }
-        let tier = setup::tier(f);
-
-        let mut found = div().flex().flex_col().gap_1();
-        found = found
-            .child(fact("zap", "Processor", vec![format!("{processor} · {cores}")]))
-            .child(fact("hard-drive", "Memory", vec![format!("{:.0} GB", f.memory_gb())]))
-            .child(fact("sparkles", "Graphics", vec![graphics]))
-            .child(fact("film", "Video encoders", vec![encoders.join(" · ")]))
-            .child(fact(
-                "monitor",
-                "Displays",
-                if f.displays.is_empty() {
-                    vec!["None found".into()]
-                } else {
-                    f.displays
-                        .iter()
-                        .map(|d| {
-                            let hz = d.hz.map_or(String::new(), |hz| format!(" at {hz:.0} Hz"));
-                            format!(
-                                "{}: {}×{}{hz}{}",
-                                d.name,
-                                d.pixels.0,
-                                d.pixels.1,
-                                if d.main { " (main)" } else { "" }
-                            )
-                        })
-                        .collect()
-                },
-            ))
-            .child(fact(
-                "camera",
-                "Cameras",
-                if f.cameras.is_empty() {
-                    vec!["None connected".into()]
-                } else {
-                    f.cameras
-                        .iter()
-                        .map(|c| match c.best {
-                            Some((w, h, fps)) => format!(
-                                "{}: up to {w}×{h} at {fps:.0} fps{}",
-                                c.name,
-                                if c.virtual_camera { " (virtual)" } else { "" }
-                            ),
-                            None => c.name.clone(),
-                        })
-                        .collect()
-                },
-            ))
-            .child(fact(
-                "mic",
-                "Microphones",
-                if f.microphones.is_empty() { vec!["None found".into()] } else { f.microphones.clone() },
-            ));
-
-        let mut access = div().flex().flex_col().gap_1();
-        for p in crate::permissions::all().into_iter().filter(|p| matches!(p.key, "camera" | "microphone" | "screen")) {
-            let key = p.key;
-            use crate::permissions::State;
-            let (state, colour) = match p.state {
-                State::Allowed => ("Allowed", tok::ok()),
-                State::Denied => ("Not allowed", tok::warn()),
-                _ => ("Not asked yet", tok::text_tertiary()),
-            };
-            let control = match p.state {
-                State::Allowed => None,
-                State::Denied => Some(
-                    Button::new(SharedString::from(format!("setup-perm-{key}")))
-                        .label("Open Settings")
-                        .xsmall()
-                        .outline()
-                        .on_click(move |_, _, _| crate::permissions::open_settings(key))
-                        .into_any_element(),
-                ),
-                _ => Some(
-                    Button::new(SharedString::from(format!("setup-perm-{key}")))
-                        .label("Allow")
-                        .xsmall()
-                        .outline()
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            crate::permissions::ask(key);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            };
-            access = access.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .min_h(px(36.))
-                    .px_3()
-                    .rounded(px(8.))
-                    .bg(tok::bg_raised())
-                    .child(div().flex_1().child(p.name))
-                    .child(div().text_size(px(11.)).text_color(colour).child(state))
-                    .children(control),
-            );
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(tok::border())
-                    .child(ui::icon("circle-check").size(px(15.)).text_color(if tier == setup::Tier::Light {
-                        tok::warn()
-                    } else {
-                        tok::ok()
-                    }))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(tier.label()))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(tok::text_tertiary())
-                            .child(format!("{} {}", m.os_name, m.os_version)),
-                    ),
-            )
-            .child(div().flex().flex_col().gap_2().child(section("Found")).child(found))
-            .child(div().flex().flex_col().gap_2().child(section("Access")).child(access))
-            .into_any_element()
-    }
-
-    fn setup_connection(&self, o: &Onboarding, cx: &mut Context<Self>) -> AnyElement {
-        let workspace = self.studio.read(cx).workspace();
-        let on = workspace.outputs.destinations.iter().filter(|d| d.enabled).count();
-        let result: AnyElement = match (o.testing, o.upload_kbps, &o.test_error) {
-            (true, ..) => looking("Testing… about eight seconds"),
-            (false, _, Some(e)) => div().text_color(tok::warn()).child(e.clone()).into_any_element(),
-            (false, Some(kbps), None) => {
-                let budget = setup::budget_kbps(kbps, workspace);
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(format!("{:.1} Mbps up", kbps as f64 / 1000.0)))
-                    .child(div().text_color(tok::text_secondary()).child(format!(
-                        "Streams may use up to {:.1} Mbps{}: three quarters of it, so the connection never runs full.",
-                        budget as f64 / 1000.0,
-                        if on > 1 { format!(" each ({on} outputs on)") } else { String::new() },
-                    )))
-                    .into_any_element()
-            }
-            _ => div()
-                .text_color(tok::text_tertiary())
-                .child("Not tested: Lightair uses bitrates every platform takes, which a slow connection may still struggle with.")
-                .into_any_element(),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(div().text_color(tok::text_secondary()).child(
-                "How fast your connection sends decides how much detail a stream can carry. The test sends random data for about eight seconds to Cloudflare's speed test: nothing about you or this computer.",
-            ))
-            .child(
-                div().flex().child(
-                    Button::new("setup-test")
-                        .label(if o.upload_kbps.is_some() || o.test_error.is_some() { "Test again" } else { "Test upload speed" })
-                        .small()
-                        .outline()
-                        .disabled(o.testing)
-                        .on_click(cx.listener(|this, _, _, cx| this.test_upload(cx))),
-                ),
+                    .gap(px(14.))
+                    .child(img(mark).size(px(44.)).rounded(px(10.)))
+                    .child(title("Set up Lightair for this Mac", 20.)),
             )
-            .child(div().p_4().rounded(px(10.)).bg(tok::bg_raised()).child(result))
+            .child(question("What will you do?", purposes))
+            .child(question("What's on screen most?", motions))
             .into_any_element()
     }
 
-    fn setup_recommended(&self, o: &Onboarding, cx: &mut Context<Self>) -> AnyElement {
-        let Some(advice) = self.advice(cx) else {
-            return looking("Looking at this computer…");
+    fn setup_this_mac(&self, o: &Onboarding, cx: &mut Context<Self>) -> AnyElement {
+        let Some(f) = &o.facts else {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(title("This Mac", 17.))
+                .child(quiet("Looking…"))
+                .into_any_element();
         };
-        let mut list = div().flex().flex_col().gap_1p5();
-        for (i, item) in advice.items.iter().enumerate() {
-            let title = item.title;
-            let ticked = !item.same && !o.unticked.contains(title);
-            let tick: AnyElement = if item.same {
-                ui::icon("check").size(px(14.)).text_color(tok::ok()).into_any_element()
-            } else {
+        let m = &f.machine;
+        let tier = setup::tier(f);
+        let (tier_colour, tier_bg) = match tier {
+            setup::Tier::Light => (tok::warn(), tok::warn().opacity(0.12)),
+            _ => (tok::ok(), tok::ok().opacity(0.12)),
+        };
+        let processor = m.cpu_name.clone().unwrap_or_else(|| "Processor".into());
+        let spec = format!(
+            "{} cores · {:.0} GB · {} {}",
+            m.physical_cores,
+            f.memory_gb(),
+            m.os_name,
+            short_version(&m.os_version)
+        );
+        let hero = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .p(px(14.))
+            .rounded(px(10.))
+            .bg(tok::bg_panel())
+            .child(
                 div()
-                    .size(px(14.))
-                    .rounded(px(3.))
+                    .size(px(36.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .bg(tok::bg_selected())
+                    .child(ui::icon("cpu").size(px(18.)).text_color(tok::text())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(processor))
+                    .child(caption(spec)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(24.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .bg(tier_bg)
+                    .text_color(tier_colour)
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().size(px(6.)).rounded_full().bg(tier_colour))
+                    .child(tier.label()),
+            );
+
+        // encoders: the hardware ones as chips, whose maker on the right
+        let mut chips = div().flex().gap_1().flex_1();
+        let mut names: Vec<&str> = Vec::new();
+        if f.encoders.h264.is_some() {
+            names.push("H.264");
+        }
+        if f.encoders.hevc {
+            names.push("HEVC");
+        }
+        if f.encoders.prores {
+            names.push("ProRes");
+        }
+        if names.is_empty() && f.encoders.x264 {
+            names.push("x264");
+        }
+        for n in names {
+            chips = chips.child(
+                div()
+                    .h(px(20.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(4.))
+                    .bg(tok::bg_panel())
                     .border_1()
-                    .border_color(if ticked { tok::accent_primary() } else { tok::border_strong() })
-                    .when(ticked, |d| d.bg(tok::accent_primary()))
-                    .into_any_element()
-            };
-            let change: AnyElement = if item.same {
-                div()
-                    .text_size(px(12.))
-                    .text_color(tok::text_tertiary())
-                    .child(format!("{} · already set", item.then))
-                    .into_any_element()
-            } else {
+                    .border_color(tok::border_strong())
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(n),
+            );
+        }
+        let maker = f.encoders.h264.map_or("Processor", |m| m.strip_prefix("Apple ").map_or(m, capitalise));
+
+        let main = f.displays.iter().find(|d| d.main).or(f.displays.first());
+        let display = main.map_or_else(
+            || (quiet("None found").into_any_element(), None),
+            |d| {
+                let hz = d.hz.map_or(String::new(), |hz| format!(" · {hz:.0} Hz"));
+                (value_with_more(&d.name, f.displays.len() - 1), Some(format!("{}×{}{hz}", d.pixels.0, d.pixels.1)))
+            },
+        );
+        let real: Vec<&setup::CameraFact> = f.cameras.iter().filter(|c| !c.virtual_camera && !c.desk_view).collect();
+        let best = real.iter().max_by_key(|c| c.best.map_or(0, |b| b.0 * b.1));
+        let camera = best.map_or_else(
+            || (quiet("None connected").into_any_element(), None),
+            |c| (value_with_more(&c.name, real.len() - 1), c.best.map(|(_, h, fps)| format!("{h}p{fps:.0}"))),
+        );
+        let mic = f.microphones.first().map_or_else(
+            || (quiet("None found").into_any_element(), None),
+            |(name, rate)| (value_with_more(name, f.microphones.len() - 1), Some(format!("{} kHz", rate / 1000))),
+        );
+
+        // access: allowed ones quiet, the rest a warning-coloured pill that asks
+        let mut access = div().flex().items_center().gap(px(6.)).flex_1().min_w_0();
+        for p in crate::permissions::all().into_iter().filter(|p| matches!(p.key, "camera" | "microphone" | "screen")) {
+            use crate::permissions::State;
+            let key = p.key;
+            let pill = div()
+                .id(SharedString::from(format!("setup-access-{key}")))
+                .flex()
+                .items_center()
+                .gap_1()
+                .h(px(24.))
+                .px_2()
+                .rounded(px(6.))
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM);
+            access = access.child(match p.state {
+                State::Allowed => pill
+                    .bg(tok::bg_panel())
+                    .text_color(tok::text_secondary())
+                    .child(ui::icon("check").size(px(12.)).text_color(tok::ok()))
+                    .child(p.name),
+                state => pill
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(tok::warn().opacity(0.45))
+                    .bg(tok::warn().opacity(0.08))
+                    .text_color(tok::warn())
+                    .hover(|d| d.bg(tok::warn().opacity(0.16)))
+                    .child(ui::icon("plus").size(px(12.)))
+                    .child(p.name)
+                    .tooltip(ui::tip(if state == State::Denied {
+                        format!("Opens System Settings, where {} can be allowed for Lightair.", p.name.to_lowercase())
+                    } else {
+                        format!("Asks macOS to allow {}.", p.name.to_lowercase())
+                    }))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if state == State::Denied {
+                            crate::permissions::open_settings(key);
+                        } else {
+                            crate::permissions::ask(key);
+                        }
+                        cx.notify();
+                    })),
+            });
+        }
+
+        // the upload: a button, a bar while it runs, then what it measured
+        let upload: AnyElement = match (o.testing, o.upload_kbps, &o.test_error) {
+            (Some(started), ..) => {
+                let done = (started.elapsed().as_secs_f32() / TEST_TIME.as_secs_f32()).min(0.95);
                 div()
                     .flex()
                     .items_center()
-                    .gap_1p5()
-                    .text_size(px(12.))
-                    .child(div().text_color(tok::text_tertiary()).child(item.now.clone()))
-                    .child(ui::icon("arrow-right").size(px(12.)).text_color(tok::text_tertiary()))
-                    .child(div().text_color(tok::text()).child(item.then.clone()))
+                    .gap(px(10.))
+                    .flex_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(4.))
+                            .rounded(px(2.))
+                            .bg(tok::border_strong())
+                            .child(div().h_full().w(relative(done)).rounded(px(2.)).bg(tok::text())),
+                    )
+                    .child(caption("Testing"))
                     .into_any_element()
-            };
-            list = list.child(
+            }
+            (None, _, Some(e)) => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(tok::warn())
+                .child(e.clone())
+                .into_any_element(),
+            (None, Some(kbps), None) => {
+                div().flex_1().child(mono(format!("{:.1} Mbps", kbps as f64 / 1000.0), tok::text())).into_any_element()
+            }
+            _ => div().flex_1().child(quiet("Not tested")).into_any_element(),
+        };
+        let test_button = o.testing.is_none().then(|| {
+            Button::new("setup-test")
+                .label(if o.upload_kbps.is_some() || o.test_error.is_some() { "Test again" } else { "Test upload" })
+                .xsmall()
+                .outline()
+                .on_click(cx.listener(|this, _, _, cx| this.test_upload(cx)))
+        });
+
+        let table = div()
+            .flex()
+            .flex_col()
+            .child(row(
+                "Encoders",
+                None,
+                chips.into_any_element(),
+                Some(caption(maker.to_string()).into_any_element()),
+                true,
+            ))
+            .child(row("Display", None, display.0, display.1.map(|t| mono(t, tok::text_secondary()).into_any_element()), true))
+            .child(row("Camera", None, camera.0, camera.1.map(|t| mono(t, tok::text_secondary()).into_any_element()), true))
+            .child(row("Microphone", None, mic.0, mic.1.map(|t| mono(t, tok::text_secondary()).into_any_element()), true))
+            .child(row("Access", None, access.into_any_element(), None, true))
+            .child(row(
+                "Upload",
+                Some("Sends random data to Cloudflare's speed test for about eight seconds. Nothing about you or this Mac is sent. Streams use three quarters of what it measures."),
+                upload,
+                test_button.map(|b| b.into_any_element()),
+                false,
+            ));
+
+        div().flex().flex_col().gap_4().child(title("This Mac", 17.)).child(hero).child(table).into_any_element()
+    }
+
+    fn setup_recommended(
+        &self,
+        o: &Onboarding,
+        advice: Option<&setup::Advice>,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let heading = |notes: Option<String>| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(title("Recommended for this Mac", 17.))
+                .children(notes.map(|n| ui::info("setup-notes", n)))
+        };
+        let Some(advice) = advice else {
+            return div().flex().flex_col().gap_4().child(heading(None)).child(quiet("Looking…")).into_any_element();
+        };
+        let notes = (!advice.notes.is_empty()).then(|| advice.notes.join("\n\n"));
+
+        let mut warnings = div().flex().flex_col().gap_1p5();
+        let mut lines: Vec<String> = advice.warnings.clone();
+        if busy {
+            lines.insert(0, "Live or recording: apply these once it stops.".into());
+        }
+        for line in &lines {
+            warnings = warnings.child(
                 div()
-                    .id(("setup-item", i))
                     .flex()
                     .items_start()
+                    .gap_2()
+                    .text_size(px(12.))
+                    .text_color(tok::warn())
+                    .child(div().flex_none().mt(px(2.)).child(ui::icon("triangle-alert").size(px(13.))))
+                    .child(div().flex_1().child(line.clone())),
+            );
+        }
+
+        let mut changes = div().flex().flex_col().gap(px(6.));
+        for (i, item) in advice.items.iter().filter(|i| !i.same).enumerate() {
+            let label = item.title;
+            let on = !o.unticked.contains(label);
+            changes = changes.child(
+                div()
+                    .flex()
+                    .items_center()
                     .gap_3()
-                    .px_3()
-                    .py_2p5()
-                    .rounded(px(8.))
-                    .bg(tok::bg_raised())
-                    .when(!item.same, |d| {
-                        d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(o) = &mut this.onboarding
-                                && !o.unticked.remove(title)
-                            {
-                                o.unticked.insert(title);
-                            }
-                            cx.notify();
-                        }))
-                    })
-                    .child(div().flex_none().mt(px(3.)).child(tick))
+                    .min_h(px(52.))
+                    .px(px(14.))
+                    .rounded(px(10.))
+                    .bg(tok::bg_panel())
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(label)
+                            .child(ui::info(("setup-why", i), item.why.clone())),
+                    )
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap_0p5()
+                            .items_center()
+                            .gap_2()
                             .flex_1()
                             .min_w_0()
-                            .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                            .child(change)
-                            .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(item.why.clone())),
-                    ),
+                            .child(mono(item.now.clone(), tok::text_tertiary()))
+                            .child(ui::icon("arrow-right").size(px(12.)).text_color(tok::text_tertiary()))
+                            .child(mono(item.then.clone(), if on { tok::text() } else { tok::text_tertiary() })),
+                    )
+                    .child(super::settings::switch(("setup-switch", i), on).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(o) = &mut this.onboarding
+                                && !o.unticked.remove(label)
+                            {
+                                o.unticked.insert(label);
+                            }
+                            cx.notify();
+                        },
+                    ))),
             );
         }
-        let lines = |items: &[String], icon: &'static str, colour: Hsla| {
-            let mut d = div().flex().flex_col().gap_1p5();
-            for line in items {
-                d = d.child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap_2()
-                        .text_size(px(12.))
-                        .child(div().flex_none().mt(px(2.)).child(ui::icon(icon).size(px(13.)).text_color(colour)))
-                        .child(div().flex_1().text_color(tok::text_secondary()).child(line.clone())),
-                );
-            }
-            d
-        };
+
+        let right: Vec<String> = advice
+            .items
+            .iter()
+            .filter(|i| i.same)
+            .map(|i| match i.change {
+                Change::Canvas(s) => format!("canvas {}", s.label()),
+                _ => i.title.to_lowercase(),
+            })
+            .collect();
+        let already = (!right.is_empty()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_0p5()
+                .text_size(px(13.))
+                .text_color(tok::text_secondary())
+                .child(ui::icon("check").size(px(14.)).text_color(tok::ok()))
+                .child(div().flex_1().min_w_0().truncate().child(format!("Already right: {}", right.join(", "))))
+        });
+        let nothing = advice.items.iter().all(|i| i.same);
+
         div()
             .flex()
             .flex_col()
             .gap_4()
-            .when(!advice.warnings.is_empty(), |d| d.child(lines(&advice.warnings, "triangle-alert", tok::warn())))
-            .child(list)
-            .when(!advice.notes.is_empty(), |d| d.child(lines(&advice.notes, "info", tok::text_tertiary())))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(tok::text_tertiary())
-                    .child("Applying is one step you can undo. Run this again any time from Settings › General."),
-            )
+            .child(heading(notes))
+            .when(!lines.is_empty(), |d| d.child(warnings))
+            .when(!nothing, |d| d.child(changes))
+            .children(already)
             .into_any_element()
     }
 }
 
-fn section(title: &'static str) -> Div {
+// ------------------------------------------------------------ pieces
+
+fn title(text: &'static str, size: f32) -> Div {
+    div().text_size(px(size)).line_height(px(size + 6.)).font_weight(FontWeight::SEMIBOLD).child(text)
+}
+
+fn caption(text: impl Into<SharedString>) -> Div {
+    div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(tok::text_secondary()).child(text.into())
+}
+
+fn quiet(text: &'static str) -> Div {
+    div().text_size(px(13.)).text_color(tok::text_tertiary()).child(text)
+}
+
+fn mono(text: impl Into<SharedString>, colour: Hsla) -> Div {
+    div().flex_none().font_family(ui::MONO).text_size(px(12.)).text_color(colour).child(text.into())
+}
+
+/// A name, with "+N" for the others like it.
+fn value_with_more(name: &str, others: usize) -> AnyElement {
     div()
-        .text_size(px(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(tok::text_tertiary())
-        .child(title.to_uppercase())
+        .flex()
+        .gap_1()
+        .min_w_0()
+        .text_size(px(13.))
+        .child(div().min_w_0().truncate().child(name.to_string()))
+        .when(others > 0, |d| d.child(div().flex_none().text_color(tok::text_tertiary()).child(format!("+{others}"))))
+        .into_any_element()
 }
 
-fn looking(text: &'static str) -> AnyElement {
-    div().py_6().text_color(tok::text_tertiary()).child(text).into_any_element()
+/// "macOS 27.2": the version without its patch number.
+fn short_version(v: &str) -> String {
+    v.split('.').take(2).collect::<Vec<_>>().join(".")
 }
 
-/// A choice in a row of cards: an icon, a title and a line under it.
-fn choice_card(
+fn capitalise(s: &str) -> &'static str {
+    // the makers' names, as they read on their own
+    match s {
+        "media engine" => "Media engine",
+        _ => "Hardware",
+    }
+}
+
+/// A question and its row of choices.
+fn question(text: &'static str, choices: Div) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(div().text_size(px(11.)).font_weight(FontWeight::MEDIUM).text_color(tok::text_secondary()).child(text))
+        .child(choices)
+}
+
+/// A choice: an icon, its label, and a value on the right (the frame rate).
+fn tile(
     id: impl Into<ElementId>,
     icon: &str,
-    title: &'static str,
-    line: &'static str,
+    label: &'static str,
+    value: Option<&'static str>,
     on: bool,
 ) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
-        .flex_col()
-        .gap_1()
+        .items_center()
+        .gap(px(10.))
         .flex_1()
         .min_w_0()
-        .p_3()
+        .h(px(48.))
+        .px(px(14.))
         .rounded(px(10.))
         .cursor_pointer()
         .border_1()
-        .border_color(if on { tok::accent_primary() } else { tok::border() })
-        .when(on, |d| d.bg(tok::bg_selected()))
-        .when(!on, |d| d.hover(|d| d.bg(tok::bg_raised())))
-        .child(ui::icon(icon).size(px(16.)).text_color(if on { tok::text() } else { tok::text_secondary() }))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(line))
+        .border_color(if on { tok::text() } else { tok::border() })
+        .bg(if on { tok::bg_selected() } else { tok::bg_panel() })
+        .text_color(if on { tok::text() } else { tok::text_secondary() })
+        .when(!on, |d| d.hover(|d| d.bg(tok::bg_header())))
+        .child(ui::icon(icon).size(px(17.)))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(label))
+        .children(value.map(|v| mono(v, tok::text_tertiary())))
 }
 
-/// What was found of one kind: its icon and name, a line for each.
-fn fact(icon: &str, name: &'static str, lines: Vec<String>) -> Div {
+/// A row of the table: its name (with an ⓘ when it needs one), its value, and what's on the
+/// right.
+fn row(name: &'static str, tip: Option<&'static str>, value: AnyElement, right: Option<AnyElement>, rule: bool) -> Div {
     div()
         .flex()
-        .items_start()
+        .items_center()
         .gap_3()
-        .px_3()
-        .py_2()
-        .rounded(px(8.))
-        .bg(tok::bg_raised())
-        .child(div().flex_none().mt(px(2.)).child(ui::icon(icon).size(px(14.)).text_color(tok::text_secondary())))
-        .child(div().w(px(110.)).flex_none().text_color(tok::text_secondary()).child(name))
-        .child(div().flex().flex_col().gap_0p5().flex_1().min_w_0().children(lines.into_iter().map(|l| div().child(l))))
+        .min_h(px(36.))
+        .when(rule, |d| d.border_b_1().border_color(tok::border()))
+        .child(
+            div()
+                .w(px(104.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(13.))
+                .text_color(tok::text_secondary())
+                .child(name)
+                .children(tip.map(|t| ui::info(SharedString::from(format!("setup-tip-{name}")), t))),
+        )
+        .child(div().flex().items_center().flex_1().min_w_0().child(value))
+        .children(right)
 }

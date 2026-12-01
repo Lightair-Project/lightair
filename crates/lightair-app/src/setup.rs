@@ -117,7 +117,8 @@ pub struct Facts {
     pub encoders: Encoders,
     pub displays: Vec<DisplayFact>,
     pub cameras: Vec<CameraFact>,
-    pub microphones: Vec<String>,
+    /// The microphones: name and sample rate (Hz).
+    pub microphones: Vec<(String, u32)>,
 }
 
 impl Facts {
@@ -152,7 +153,7 @@ pub fn detect(caps: &[String]) -> Facts {
         encoders: Encoders::of(caps),
         displays: Vec::new(),
         cameras,
-        microphones: lightair_host::devices::input_devices().into_iter().map(|d| d.name).collect(),
+        microphones: lightair_host::devices::input_devices().into_iter().map(|d| (d.name, d.sample_rate)).collect(),
     }
 }
 
@@ -457,8 +458,8 @@ pub fn recommend(
     if canvas.width >= canvas.height {
         out.items.push(Item {
             title: "Canvas",
-            now: format!("{}×{} at {now_fps} fps", canvas.width, canvas.height),
-            then: format!("{}×{} at {} fps", size.width, size.height, size.fps),
+            now: canvas_label(canvas.width, canvas.height, now_fps),
+            then: canvas_label(size.width, size.height, size.fps),
             why: size_why,
             same: (canvas.width, canvas.height, now_fps, canvas.fps_den) == (size.width, size.height, size.fps, 1),
             change: Change::Canvas(size),
@@ -586,9 +587,11 @@ pub fn recommend(
             now: recording_label(rec),
             then: recording_label(&new),
             why: why.into(),
+            // (a bitrate within 15% isn't worth changing)
             same: rec.encoder == new.encoder
                 && rec.container == new.container
-                && (rec.bitrate_kbps == new.bitrate_kbps || rec.encoder == VideoEncoder::ProRes)
+                && (rec.bitrate_kbps.abs_diff(new.bitrate_kbps) * 100 <= new.bitrate_kbps * 15
+                    || rec.encoder == VideoEncoder::ProRes)
                 && rec.audio_kbps == new.audio_kbps
                 && rec.height == new.height,
             change: Change::Recording(new),
@@ -642,10 +645,16 @@ fn mbps(kbps: u32) -> String {
     if kbps % 1000 == 0 { format!("{} Mbps", kbps / 1000) } else { format!("{:.1} Mbps", kbps as f64 / 1000.0) }
 }
 
+/// "HEVC 22 Mbps", and the container when it isn't MP4 ("ProRes 422 MOV").
 fn recording_label(r: &RecordingSettings) -> String {
-    let quality =
-        if r.encoder == VideoEncoder::ProRes { String::new() } else { format!(" · {}", mbps(r.bitrate_kbps)) };
-    format!("{}{quality} · {}", r.encoder.label(), r.container.to_uppercase())
+    let quality = if r.encoder == VideoEncoder::ProRes { String::new() } else { format!(" {}", mbps(r.bitrate_kbps)) };
+    let container = if r.container == "mp4" { String::new() } else { format!(" {}", r.container.to_uppercase()) };
+    format!("{}{quality}{container}", r.encoder.label())
+}
+
+/// "1080p60" for a 16:9 canvas, "1920×1200 60 fps" for another.
+fn canvas_label(width: u32, height: u32, fps: u32) -> String {
+    if width * 9 == height * 16 { format!("{height}p{fps}") } else { format!("{width}×{height} {fps} fps") }
 }
 
 /// The commands that apply the chosen recommendations to the workspace (the preferences'

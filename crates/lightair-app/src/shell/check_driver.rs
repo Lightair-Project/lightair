@@ -20,7 +20,8 @@
 //! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload`, `setup-apply`, `setup-log`
-//! (first-run setup: `shell/onboarding.rs`).
+//! (first-run setup: `shell/onboarding.rs`), `raise` / `lower` (the window in front without taking
+//! the keyboard, so it draws for a capture; then back behind).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -72,6 +73,12 @@ impl StudioWindow {
         };
         match cmd {
             "setup" | "setup-answer" | "setup-upload" | "setup-apply" | "setup-log" => self.check_setup(cmd, rest, cx),
+            // in front without becoming the active app (the keyboard stays where it is), so it draws
+            // and a capture of it is current; `lower` puts it back behind
+            "raise" | "lower" => {
+                order_window(window, cmd == "raise");
+                window.refresh();
+            }
             "cohost" => {
                 let id = self.avatar_library.for_file(std::path::Path::new(rest));
                 self.avatar_library.save();
@@ -514,3 +521,29 @@ impl StudioWindow {
         cx.notify();
     }
 }
+
+/// Puts `window` in front of the other apps' windows without making Lightair the active app, or
+/// back behind them (macOS; a window that's covered isn't drawn).
+#[cfg(target_os = "macos")]
+fn order_window(window: &Window, front: bool) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    let view = h.ns_view.as_ptr() as *mut AnyObject;
+    unsafe {
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if ns_window.is_null() {
+            return;
+        }
+        if front {
+            let _: () = msg_send![ns_window, orderFrontRegardless];
+        } else {
+            let _: () = msg_send![ns_window, orderBack: std::ptr::null::<AnyObject>()];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn order_window(_: &Window, _: bool) {}
