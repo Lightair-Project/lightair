@@ -3458,7 +3458,8 @@ pub fn start_virtual_camera_scene(scene: Id, canvas: Id) -> Result<(), String> {
 
 /// Stops the virtual camera Lightair sends itself; false when it wasn't running here.
 pub fn stop_virtual_camera() -> bool {
-    drop(with(|st| st.camera_follow.take()));
+    // Dropped here, so the follow thread (macOS) stops before the feed goes.
+    let _ = with(|st| st.camera_follow.take());
     if let Some(feed) = with(|st| st.camera_scene.take()) {
         crate::program::remove_scene_target(feed);
     }
