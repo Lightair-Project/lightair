@@ -4451,6 +4451,7 @@ dependencies = [
  "libc",
  "lightair-audio",
  "lightair-automation",
+ "lightair-capture",
  "lightair-helpers",
  "lightair-host",
  "lightair-live",

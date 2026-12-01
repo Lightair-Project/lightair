@@ -66,6 +66,7 @@ pub(crate) mod mixer_props;
 mod palette;
 mod screen_zoom_pointer;
 mod settings;
+mod onboarding;
 mod voices_page;
 mod source;
 
@@ -552,6 +553,8 @@ pub struct StudioWindow {
     /// The Add canvas row, with its custom width and height fields.
     settings_open: bool,
     settings_page: settings::Page,
+    /// First-run setup, while open (shell/onboarding.rs).
+    onboarding: Option<onboarding::Onboarding>,
     /// A canvas being edited in Settings › Canvases.
     canvas_edit: Option<settings::CanvasEdit>,
     /// Settings › Shortcuts is waiting for the keys of this global shortcut.
@@ -857,6 +860,10 @@ impl StudioWindow {
             cx.new(|cx| crate::automations_panel::AutomationsPanel::new(a, w, cx))
         };
         cx.defer_in(window, |this, _, cx| {
+            // the first launch on this computer (or after a better setup came): set it up
+            if onboarding::due(&this.prefs) {
+                this.open_setup(cx);
+            }
             this.sync_remote(cx);
             // PiAir's Lightair calls: answered like MCP clients' (crate::piair)
             this.piair.set_handler(this.api_handler(cx));
@@ -1031,6 +1038,7 @@ impl StudioWindow {
             canvas_menu: None,
             settings_open: false,
             settings_page: settings::Page::General,
+            onboarding: None,
             canvas_edit: None,
             shortcut_capture: None,
             editor_key_capture: None,
@@ -1316,6 +1324,7 @@ impl StudioWindow {
     /// Whether a sheet is over the window (settings, a dialog, a picker, the palette).
     fn sheet_open(&self, cx: &App) -> bool {
         self.settings_open
+            || self.onboarding.is_some()
             || self.palette.is_some()
             || self.add_object.is_some()
             || self.effect_sheet.is_some()
@@ -2782,6 +2791,7 @@ impl Render for StudioWindow {
             .children(self.start_failure_overlay(cx))
             .children(self.plan_warning_overlay(cx))
             .children(self.settings_overlay(cx))
+            .children(self.onboarding_overlay(cx))
             .children(self.palette_overlay(cx))
             .children(self.studio_take_countdown_overlay())
             .children(self.studio_take_card(cx))

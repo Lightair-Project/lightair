@@ -26,6 +26,7 @@ mod geometry;
 mod shortcuts;
 mod library;
 mod machine;
+mod setup;
 mod mcp_bridge;
 mod mixer;
 mod native_preview;

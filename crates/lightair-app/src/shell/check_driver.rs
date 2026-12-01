@@ -18,7 +18,9 @@
 //! `grants <package id>`, `editor`, `editor-add <paths…>`, `layout <name>`, `reset-layout`,
 //! `window <panel>` (Window › a panel), `float <panel>`, `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
-//! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`.
+//! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `setup [step]`,
+//! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload`, `setup-apply`, `setup-log`
+//! (first-run setup: `shell/onboarding.rs`).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -69,6 +71,7 @@ impl StudioWindow {
             scene.object(studio.selected_object?)?.source
         };
         match cmd {
+            "setup" | "setup-answer" | "setup-upload" | "setup-apply" | "setup-log" => self.check_setup(cmd, rest, cx),
             "cohost" => {
                 let id = self.avatar_library.for_file(std::path::Path::new(rest));
                 self.avatar_library.save();

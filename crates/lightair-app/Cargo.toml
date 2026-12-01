@@ -43,6 +43,8 @@ lightair-script.workspace = true
 semver = "1"
 serde_json.workspace = true
 lightair-platform.workspace = true
+# first-run setup (setup.rs): the displays and cameras, without asking for access
+lightair-capture.workspace = true
 lightair-render.workspace = true
 lightair-remote.workspace = true
 base64 = "0.22"

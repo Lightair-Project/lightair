@@ -60,6 +60,9 @@ pub struct Preferences {
     pub editor_keys: Vec<(String, String)>,
     /// The Editor's defaults (Settings › Editor).
     pub editor: EditorDefaults,
+    /// First-run setup: the version last finished or put off, its answers and the upload
+    /// measured (docs/plans/onboarding.md). An older version shows it again at launch.
+    pub setup: crate::setup::Remembered,
 }
 
 /// What a new Editor project starts with, and where exports go.
@@ -177,6 +180,7 @@ impl Default for Preferences {
             preview_fps: None,
             editor_keys: Vec::new(),
             editor: EditorDefaults::default(),
+            setup: crate::setup::Remembered::default(),
         }
     }
 }

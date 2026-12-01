@@ -35,6 +35,7 @@ pub(super) enum PaletteAction {
     Undo,
     Redo,
     Settings,
+    Setup,
     Mics,
     /// A layout by name: Edit, Live, Minimal, or one saved.
     Layout(String),
@@ -126,6 +127,7 @@ fn entries(workspace: &Workspace, cue_scenes: bool) -> Vec<Entry> {
         ("Undo", "⌘Z", "undo-2", Undo),
         ("Redo", "⇧⌘Z", "redo-2", Redo),
         ("Settings", "⌘,", "settings", Settings),
+        ("Set up for this computer", "", "sparkles", Setup),
         ("Mute or unmute microphones", "⇧⌘M", "mic-off", Mics),
     ];
     out.extend(fixed.iter().map(|(label, hint, icon, action)| Entry {
@@ -339,6 +341,7 @@ impl StudioWindow {
             Undo => self.studio.update(cx, |s, cx| s.undo(cx)),
             Redo => self.studio.update(cx, |s, cx| s.redo(cx)),
             Settings => self.toggle_settings(cx),
+            Setup => self.open_setup(cx),
             Mics => self.studio.update(cx, |s, cx| s.toggle_mics(cx)),
         }
     }

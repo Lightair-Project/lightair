@@ -16,6 +16,7 @@ actions!(
         OpenWorkspace,
         AddExistingRecordings,
         ImportObsScenes,
+        SetUpComputer,
         CloseWindow,
         Minimize,
         ZoomWindow,
@@ -104,6 +105,7 @@ pub(super) fn place_menus(place: super::dock_windows::DockPlace, layout: Option<
             act("About Lightair", About),
             MenuItem::separator(),
             act("Settings…", OpenSettings),
+            act("Set Up for This Computer…", SetUpComputer),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
@@ -246,6 +248,7 @@ impl StudioWindow {
                 this.library.update(cx, |l, cx| l.add_existing(window, cx));
             }))
             .on_action(cx.listener(|this, _: &ImportObsScenes, window, cx| this.import_obs(window, cx)))
+            .on_action(cx.listener(|this, _: &SetUpComputer, _, cx| this.open_setup(cx)))
             .on_action(cx.listener(|this, _: &InstallPackage, window, cx| this.pick_package_files(window, cx)))
             .on_action(cx.listener(|this, _: &ExportAsPackage, window, cx| this.export_selection_as_package(window, cx)))
             .on_action(cx.listener(|this, _: &ExportWorkspaceWithPackages, window, cx| this.export_workspace_with_packages(window, cx)))

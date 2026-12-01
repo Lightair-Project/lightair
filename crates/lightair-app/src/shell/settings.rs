@@ -182,17 +182,7 @@ impl StudioWindow {
             fps_den: 1,
             ..old.clone()
         };
-        let mut commands = vec![Command::UpdateCanvas { canvas: new.clone() }];
-        if (new.width, new.height) != (old.width, old.height) {
-            for scene in &workspace.scenes {
-                for object in scene.objects.iter().filter(|l| l.parent.is_none()) {
-                    if let Some(l) = object.layouts.get(&old.id) {
-                        let layout = crate::reframe::reframe(l, &old, &new);
-                        commands.push(Command::SetLayout { scene: scene.id, object: object.id, canvas: old.id, layout });
-                    }
-                }
-            }
-        }
+        let commands = crate::setup::canvas_commands(&workspace, &old, &new);
         self.canvas_edit = None;
         self.exec(Command::Batch { label: format!("Change {}", new.name.to_lowercase()), commands }, cx);
     }
@@ -293,14 +283,14 @@ impl StudioWindow {
     }
 
     /// The most frames a second the canvases' previews show, now and from now on.
-    fn set_preview_fps(&mut self, fps: Option<u32>, cx: &mut Context<Self>) {
+    pub(super) fn set_preview_fps(&mut self, fps: Option<u32>, cx: &mut Context<Self>) {
         for preview in self.previews.values() {
             preview.set_rate(fps);
         }
         self.set_pref(|p| p.preview_fps = fps, cx);
     }
 
-    fn set_pref(&mut self, f: impl FnOnce(&mut crate::prefs::Preferences), cx: &mut Context<Self>) {
+    pub(super) fn set_pref(&mut self, f: impl FnOnce(&mut crate::prefs::Preferences), cx: &mut Context<Self>) {
         f(&mut self.prefs);
         if let Err(e) = crate::prefs::save_to(&crate::prefs::path(), &self.prefs) {
             self.studio.update(cx, |s, _| s.issue = Some(format!("Couldn't save preferences: {e}").into()));
@@ -477,6 +467,14 @@ impl StudioWindow {
             );
         }
         pages()
+            .child(group(&format!("This {}", ui::MACHINE)).child(row(
+                "Set up for this computer",
+                Some("Looks at the processor, graphics, encoders, displays, cameras and your upload, and recommends the canvas, bitrates and recording settings that suit them."),
+                Button::new("run-setup").label("Run setup").xsmall().outline().on_click(cx.listener(|this, _, _, cx| {
+                    this.settings_open = false;
+                    this.open_setup(cx);
+                })),
+            )))
             .child(group("Preview").child(row(
                 "Preview frame rate",
                 Some("Fewer frames in the window cost less graphics work, on laptops with two graphics chips above all. Recording and streaming keep the canvas's rate."),
