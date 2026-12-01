@@ -290,7 +290,9 @@ impl lightair_script::Host for AppHost {
                 return Err(format!("{host} is on the home network, and it didn't declare network.lan"));
             }
         }
+        // (Lightair's TLS: without a crypto provider, an https address aborts the app)
         let agent = ureq::Agent::config_builder()
+            .tls_config(lightair_live::net::tls_config())
             .timeout_global(Some(Duration::from_secs(20)))
             .http_status_as_error(false)
             .build()
