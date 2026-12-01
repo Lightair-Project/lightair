@@ -17,7 +17,9 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "tim
 serde_json.workspace = true
 # usbmuxd's messages are property lists
 plist = "1.8"
-# Android Open Accessory: pure Rust USB (no libusb, so nothing LGPL)
+
+# Android Open Accessory (macOS and Linux only): pure Rust USB (no libusb, so nothing LGPL)
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 nusb = "0.2"
 
 [dev-dependencies]
