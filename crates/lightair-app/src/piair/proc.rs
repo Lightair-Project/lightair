@@ -23,7 +23,7 @@ pub const PACKAGE: &str = "app.lightair.piair";
 /// A running PiAir.
 pub enum Proc {
     Plain(Child),
-    Sandboxed(lightair_helpers::Helper),
+    Sandboxed(Box<lightair_helpers::Helper>),
 }
 
 impl Proc {
@@ -217,7 +217,7 @@ fn sandboxed(i: &Installed) -> Result<Spawned, String> {
         return Err("PiAir couldn't start: no pipes".into());
     };
     Ok(Spawned {
-        proc: Proc::Sandboxed(helper),
+        proc: Proc::Sandboxed(Box::new(helper)),
         stdin: Box::new(stdin),
         stdout: Box::new(stdout),
         stderr: Box::new(stderr),
