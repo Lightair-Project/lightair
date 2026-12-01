@@ -864,6 +864,38 @@ pub fn warm_twitch_auto() {
     }
 }
 
+/// The chat channel of the account signed in officially on `platform` (Settings ›
+/// Connections), as its chat reader takes it: Twitch's login, YouTube's channel id, Kick's name.
+/// `None` when not signed in that way, or for a platform whose chat isn't read by channel.
+/// Kept after the first look (the sign-in lives in the Keychain, and the chat is synced after
+/// every edit) until [`forget_own_chat_channels`].
+pub fn own_chat_channel(platform: &str) -> Option<String> {
+    let provider = if platform == "youtube-shorts" { "youtube" } else { platform };
+    if !matches!(provider, "twitch" | "youtube" | "kick") {
+        return None;
+    }
+    let mut known = OWN_CHANNELS.lock().unwrap_or_else(|e| e.into_inner());
+    known
+        .get_or_insert_with(Default::default)
+        .entry(provider.to_string())
+        .or_insert_with(|| {
+            if !lightair_live::official::signed_in(provider) {
+                return None;
+            }
+            let (id, name) = lightair_live::oauth::account(provider)?;
+            Some(if provider == "youtube" { id } else { name }).filter(|c| !c.is_empty())
+        })
+        .clone()
+}
+
+static OWN_CHANNELS: std::sync::Mutex<Option<std::collections::HashMap<String, Option<String>>>> =
+    std::sync::Mutex::new(None);
+
+/// Looks again next time (someone signed in or out).
+pub fn forget_own_chat_channels() {
+    *OWN_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

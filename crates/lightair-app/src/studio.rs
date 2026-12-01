@@ -746,15 +746,20 @@ impl Studio {
         self.sync_chat();
     }
 
-    fn sync_chat(&self) {
+    pub(crate) fn sync_chat(&self) {
         let channels: Vec<lightair_live::Channel> = self
             .workspace()
             .outputs
             .destinations
             .iter()
             .filter_map(|d| {
-                let channel = d.chat.as_ref().filter(|c| !c.trim().is_empty())?;
-                Some(lightair_live::Channel { platform: d.platform.clone()?, channel: channel.trim().to_string() })
+                let platform = d.platform.clone()?;
+                // none set: the channel of the account signed in officially there
+                let channel = match d.chat.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                    Some(c) => c.to_string(),
+                    None => crate::platforms::own_chat_channel(&platform)?,
+                };
+                Some(lightair_live::Channel { platform, channel })
             })
             .chain(self.services.iter().cloned())
             .collect();

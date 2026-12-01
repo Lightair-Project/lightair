@@ -276,9 +276,13 @@ fn section_label(text: &'static str) -> Div {
 
 /// A form row: its name on the left (an ⓘ with its meaning, when it has one), the control on
 /// the right (segmented controls hug their choices; inputs and dropdowns fill the row).
-/// The chat channel field: what to type for the platform, filled with `value`.
+/// The chat channel field: what to type for the platform, filled with `value`. Signed in
+/// officially, an empty field reads the account's own channel, which its placeholder names.
 fn chat_input(platform: &Platform, value: Option<&str>, window: &mut Window, cx: &mut Context<OutputsPanel>) -> Entity<InputState> {
-    let hint = lightair_live::channel_hint(platform.id).unwrap_or("Channel");
+    let hint: SharedString = match platforms::own_chat_channel(platform.id) {
+        Some(own) => format!("{own} (your account)").into(),
+        None => lightair_live::channel_hint(platform.id).unwrap_or("Channel").into(),
+    };
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
     if let Some(v) = value {
         let v = v.to_string();
@@ -571,7 +575,8 @@ impl OutputsPanel {
                 .placeholder(if platform.id == "custom" { "Stream key, token or SRT stream ID" } else { "Stream key" })
                 .masked(true)
         });
-        let chat = chat_input(platform, None, window, cx);
+        // signed in officially: the account's own channel, to change if it's another one
+        let chat = chat_input(platform, platforms::own_chat_channel(platform.id).as_deref(), window, cx);
         // The shape it wants: a vertical canvas for vertical platforms, when there is one.
         let workspace = self.studio.read(cx).workspace().clone();
         let canvas = match platform.shape {
@@ -1525,7 +1530,7 @@ impl OutputsPanel {
             .when(lightair_live::channel_hint(e.platform.id).is_some(), |d| {
                 d.child(row(
                     "Chat",
-                    Some("The channel whose chat shows in the Chat panel. Read without logging in."),
+                    Some("The channel whose chat shows in the Chat panel, read without logging in. Empty: the channel of the account signed in under Settings › Connections, if any."),
                     div().flex_1().child(Input::new(&e.chat).small()).into_any_element(),
                 ))
             })
@@ -1990,7 +1995,7 @@ impl OutputsPanel {
                     .when(lightair_live::channel_hint(p.id).is_some(), |d| {
                         d.child(form_row(
                             "Chat",
-                            Some("The channel whose chat shows in the Chat panel. Read without logging in; leave empty for none.".into()),
+                            Some("The channel whose chat shows in the Chat panel, read without logging in. Filled in from the account signed in under Settings › Connections; empty: that account's channel, or none.".into()),
                             div().flex_1().child(Input::new(&c.chat).small()),
                         ))
                     }),

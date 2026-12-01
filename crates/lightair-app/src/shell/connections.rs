@@ -223,6 +223,9 @@ impl StudioWindow {
                         Ok(_) => this.oauth_notes.remove(provider),
                         Err(e) => this.oauth_notes.insert(provider.into(), e),
                     };
+                    // outputs with no chat channel read this account's now
+                    crate::platforms::forget_own_chat_channels();
+                    this.studio.update(cx, |s, _| s.sync_chat());
                     cx.notify();
                 });
                 break;
@@ -234,6 +237,8 @@ impl StudioWindow {
     pub(super) fn official_sign_out(&mut self, provider: &str, cx: &mut Context<Self>) {
         lightair_live::oauth::forget(provider);
         self.oauth_notes.remove(provider);
+        crate::platforms::forget_own_chat_channels();
+        self.studio.update(cx, |s, _| s.sync_chat());
         cx.notify();
     }
 }
