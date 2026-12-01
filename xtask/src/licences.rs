@@ -505,10 +505,11 @@ fn recipe_sources(recipe: &str) -> (Option<String>, Vec<String>) {
             patch_indent = Some(indent);
         } else if t.starts_with("patch") && t.contains(":DATA") {
             patches.push("in the recipe itself (after __END__)".into());
-        } else if indent == 2 && source.is_none() {
-            if let Some(u) = quoted(l, "url") {
-                source = Some(format!("{u}{}", pin(i)));
-            }
+        } else if indent == 2
+            && source.is_none()
+            && let Some(u) = quoted(l, "url")
+        {
+            source = Some(format!("{u}{}", pin(i)));
         }
     }
     (source, patches)
