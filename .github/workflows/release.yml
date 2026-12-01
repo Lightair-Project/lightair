@@ -20,7 +20,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: v
         name: The tag matches Cargo.toml's version
         run: |
@@ -45,12 +45,12 @@ jobs:
       LIGHTAIR_X_CLIENT_SECRET: ${{ secrets.LIGHTAIR_X_CLIENT_SECRET }}
       LIGHTAIR_SPOTIFY_CLIENT_ID: ${{ secrets.LIGHTAIR_SPOTIFY_CLIENT_ID }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
       # Chromium (CEF), outside target/ so the Rust cache can't leave half of it behind
       - name: CEF cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/cef
           key: cef-156.0.28-${{ runner.os }}
@@ -88,7 +88,7 @@ jobs:
           LIGHTAIR_NOTARY_PROFILE: lightair
         run: cargo xtask dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: target/dist/Lightair-${{ needs.version.outputs.version }}.dmg
@@ -98,12 +98,12 @@ jobs:
     needs: [version, macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
