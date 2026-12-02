@@ -15,12 +15,13 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::{SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use lightair_engine::{alerts, widgets};
-use lightair_live::{ChatEvent, Hub, Kind};
+use lightair_live::{ChatEvent, Hub, Images, Kind};
+use lightair_render::generate::Raster;
 use lightair_widgets::session::Session;
 use lightair_widgets::{Extras, Instance, Widgets};
 use parking_lot::{Mutex, RwLock};
@@ -37,9 +38,16 @@ const UNWANTED: Duration = Duration::from_secs(5);
 
 static LIVE: RwLock<Option<Arc<Live>>> = RwLock::new(None);
 
-/// Gives the compositor's widgets the workspace's chat hub and widget server (called when a
-/// workspace opens; the newest replaces the last).
-pub fn feed_widgets(hub: &Hub, server: Option<&Widgets>) {
+/// Gives the compositor's widgets the workspace's chat hub, widget server and emote pictures
+/// (called when a workspace opens; the newest replaces the last).
+pub fn feed_widgets(hub: &Hub, server: Option<&Widgets>, images: Option<Images>) {
+    let emotes = Arc::new(Emotes { images, decoded: Mutex::new(HashMap::new()), serial: Arc::new(AtomicU64::new(0)) });
+    if let Some(images) = &emotes.images {
+        let serial = emotes.serial.clone();
+        images.on_ready(move || {
+            serial.fetch_add(1, Ordering::Relaxed);
+        });
+    }
     let seen = hub.history().last().map_or(0, |e| e.id);
     let live = Arc::new(Live {
         hub: hub.clone(),
@@ -55,6 +63,7 @@ pub fn feed_widgets(hub: &Hub, server: Option<&Widgets>) {
         }),
         storage: Mutex::new(HashMap::new()),
         alerts: Mutex::new(HashMap::new()),
+        emotes,
     });
     let weak: Weak<Live> = Arc::downgrade(&live);
     hub.on_change(move || {
@@ -83,6 +92,65 @@ pub(crate) struct Live {
     storage: Mutex<HashMap<String, Stored>>,
     /// The alert boxes' feeds, by widget id.
     alerts: Mutex<HashMap<String, Arc<Watch>>>,
+    /// The chat box's emote pictures.
+    emotes: Arc<Emotes>,
+}
+
+/// Emote pictures for the chat box: each decoded once at each height, from the emote cache's
+/// files (fetched there the first time) or a `data:` address.
+struct Emotes {
+    images: Option<Images>,
+    decoded: Mutex<HashMap<(String, u32), Option<Arc<Raster>>>>,
+    /// Changes when a picture arrives in the cache.
+    serial: Arc<AtomicU64>,
+}
+
+/// Pictures kept decoded (the oldest are dropped all at once past this).
+const MAX_EMOTES: usize = 2000;
+
+impl Emotes {
+    /// `url`'s picture `height` pixels high, premultiplied; `None` while it's still coming (or
+    /// can't be read).
+    fn picture(&self, url: &str, height: u32) -> Option<Raster> {
+        let key = (url.to_string(), height);
+        if let Some(known) = self.decoded.lock().get(&key) {
+            return known.as_deref().cloned();
+        }
+        let bytes = match url.strip_prefix("data:") {
+            Some(data) => {
+                use base64::Engine;
+                let (kind, body) = data.split_once(',')?;
+                kind.ends_with(";base64").then(|| base64::engine::general_purpose::STANDARD.decode(body).ok()).flatten()
+            }
+            // (not there yet: asked for, and drawn once it arrives)
+            None => std::fs::read(self.images.as_ref()?.get(url)?).ok(),
+        };
+        let picture = bytes.and_then(|b| decode_emote(&b, height)).map(Arc::new);
+        let mut decoded = self.decoded.lock();
+        if decoded.len() >= MAX_EMOTES {
+            decoded.clear();
+        }
+        decoded.insert(key, picture.clone());
+        picture.as_deref().cloned()
+    }
+}
+
+/// A picture file's first frame, `height` pixels high, as premultiplied RGBA.
+fn decode_emote(bytes: &[u8], height: u32) -> Option<Raster> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 || height == 0 {
+        return None;
+    }
+    let width = ((w as f32 * height as f32 / h as f32).round() as u32).clamp(1, height * 4);
+    let mut rgba = image::imageops::resize(&img, width, height, image::imageops::FilterType::Triangle).into_raw();
+    for p in rgba.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        for c in &mut p[..3] {
+            *c = (*c as u32 * a / 255) as u8;
+        }
+    }
+    Some(Raster { rgba, size: (width, height) })
 }
 
 struct Chat {
@@ -312,6 +380,8 @@ pub(crate) struct Prepared {
     alert: Option<alerts::Alert>,
     stored: Option<Map<String, Value>>,
     now_ms: i64,
+    /// A chat box's emote pictures.
+    emotes: Option<Arc<Emotes>>,
 }
 
 /// What decides the picture of widget `i` at `size` now, cheaply (without resolving it): the
@@ -342,7 +412,9 @@ pub(crate) fn probe(live: &Live, i: &Instance, size: (u32, u32)) -> String {
         "chat-box" | "event-list" | "alert-box" | "label" => live.extras_serial(),
         _ => 0,
     };
-    format!("{}|{}|{}x{}|{chat}|{tick}|{stored}|{alert}|{extras}", i.kind, i.fields, size.0, size.1)
+    // a chat box's emote pictures arriving
+    let emotes = if i.kind == "chat-box" { live.emotes.serial.load(Ordering::Relaxed) } else { 0 };
+    format!("{}|{}|{}x{}|{chat}|{tick}|{stored}|{alert}|{extras}|{emotes}", i.kind, i.fields, size.0, size.1)
 }
 
 /// What widget `i` is drawn from now: its settings with what its page would show filled in
@@ -422,7 +494,8 @@ pub(crate) fn prepare(live: &Live, i: &Instance, size: (u32, u32)) -> Prepared {
         }
         _ => {}
     }
-    Prepared { instance, size, chat, alert, stored, now_ms }
+    let emotes = (i.kind == "chat-box").then(|| live.emotes.clone());
+    Prepared { instance, size, chat, alert, stored, now_ms, emotes }
 }
 
 impl Prepared {
@@ -459,7 +532,8 @@ impl Prepared {
             stored: self.stored.as_ref(),
             now_ms: self.now_ms,
         };
-        widgets::draw(&self.instance, self.size, &feed)
+        let picture = |url: &str, height: u32| self.emotes.as_ref().and_then(|e| e.picture(url, height));
+        widgets::draw_with(&self.instance, self.size, &feed, self.emotes.is_some().then_some(&picture as widgets::EmotePicture))
     }
 }
 

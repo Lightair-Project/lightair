@@ -299,7 +299,9 @@ impl Studio {
         // Lightair's own compositor draws the built-in widgets from the same chat and widget server
         #[cfg(any(target_os = "macos", windows))]
         if lightair_host::bridge::own() {
-            lightair_preview::feed_widgets(&chat, widgets.as_ref());
+            // (emote pictures from the Chat panel's cache folder)
+            let emotes = lightair_live::Images::new(lightair_platform::paths::data_dir().join("cache").join("emotes"));
+            lightair_preview::feed_widgets(&chat, widgets.as_ref(), Some(emotes));
         }
         let mut studio = Self {
             chat,

@@ -24,6 +24,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 lightair-live.workspace = true
 lightair-widgets.workspace = true
 tungstenite = "0.30"
+# emote pictures given as data addresses
+base64 = "0.22"
 # the faces text is drawn with (the system's font folders)
 lightair-fonts.workspace = true
 wgpu = "30"
