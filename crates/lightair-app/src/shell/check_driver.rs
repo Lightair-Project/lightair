@@ -9,7 +9,7 @@
 //! object's source settings), `anchor-sheet`, `accessory <anchor key> <file>`, `pin <anchor key>`,
 //! `drop-tree <object name|-> <above|into|below> <paths…>`, `drop-assets <paths…>`, `save-scene`, `undo`,
 //! `scroll <px>`, `settings-shortcuts`, `settings-voices`, `say <text>`, `voice-level`, `test-event <kind>`,
-//! `add-widget <kind>`, `widget-test <kind>` / `widget-placeholder <on|off>` (the selected widget),
+//! `add-widget <kind>`, `add-package-widget <folder>`, `widget-test <kind>` / `widget-placeholder <on|off>` (the selected widget),
 //! `assets-open <folder>`, `cohost-window <page>`, `cohost <avatar file>` (an AI co-host object),
 //! `install <package id>` (from Lightair's catalog, as the co-host's Install button does),
 //! `revoke <package id> <permission>` (Take back), `piair-call <method> <json>` (one of PiAir's calls),
@@ -520,6 +520,16 @@ impl StudioWindow {
                 self.add_widget(rest, None, window, cx);
                 self.collapsed.borrow_mut().extend(["Source", "Transform"]);
             }
+            // a package's widget from its folder (unpacked), added and selected
+            "add-package-widget" => match lightair_widgets::from_package(std::path::Path::new(rest)) {
+                Ok(instance) => {
+                    let (w, h) = crate::packages::widget_size(std::path::Path::new(rest)).unwrap_or((800, 600));
+                    let settings = serde_json::json!({"url": instance.address(), "width": w, "height": h, "fps": 30, "widget": instance});
+                    self.add_placed_object("Package widget", lightair_host::web::KIND, settings, (w as f32, h as f32), (0.5, 0.5), true, cx);
+                    self.collapsed.borrow_mut().extend(["Source", "Transform"]);
+                }
+                Err(e) => tracing::info!(%e, "CHECK add-package-widget"),
+            },
             // the selected widget: a test sent to it alone (as its Inspector's), or its placeholder
             "widget-test" | "widget-placeholder" => {
                 let id = selected_source()

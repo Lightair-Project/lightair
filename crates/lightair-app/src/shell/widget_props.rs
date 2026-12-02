@@ -13,6 +13,7 @@ use lightair_model::{Command, Id, Source};
 use lightair_widgets::fields::{self, Field};
 use lightair_widgets::{Custom, Instance, catalog, test_events};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
@@ -83,6 +84,9 @@ fn font_name(css: &str) -> String {
         |f| f.0.to_string(),
     )
 }
+
+/// A look again at a page's `listens` is on its way.
+static LISTENS_ASKED: AtomicBool = AtomicBool::new(false);
 
 /// How widgets get what they show (the ⓘ beside a widget's description).
 const HOW: &str = "Widgets show what happens on the platforms you've signed in to (Outputs): chat, follows, \
@@ -391,7 +395,20 @@ impl StudioWindow {
         );
         // the tests it reacts to, sent to it alone, from a platform it listens to (none for a
         // widget that never looks at events)
-        let tests = test_events::for_widget(&instance.kind);
+        // a page of its own (a package's, an imported one): by what its page listens to, once it
+        // has said (it may never look at events)
+        let listens = (instance.kind == "custom").then(|| widgets.listens(&instance.id)).flatten();
+        // (its page hasn't said yet: looked at again in a moment)
+        if instance.kind == "custom" && listens.is_none() && !LISTENS_ASKED.swap(true, Ordering::Relaxed) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                LISTENS_ASKED.store(false, Ordering::Relaxed);
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        let hears = |names: &[&str]| listens.as_ref().is_none_or(|l| l.iter().any(|n| names.contains(&n.as_str())));
+        let tests = if hears(&["event", "alert"]) { test_events::for_widget(&instance.kind) } else { &[] };
         let platform = instance.platforms.first().cloned().unwrap_or_else(|| self.test_platform(cx));
         // widgets that leave tests out unless told
         let opt_in = match instance.kind.as_str() {
@@ -421,7 +438,11 @@ impl StudioWindow {
             }
         });
         // its placeholder: samples held on screen while it's set up (not saved; off on going live)
-        let placeholder = catalog::has_placeholder(&instance.kind).then(|| {
+        let offered = match instance.kind.as_str() {
+            "custom" => hears(&["event", "alert", "data", "placeholder"]),
+            kind => catalog::has_placeholder(kind),
+        };
+        let placeholder = offered.then(|| {
             let on = widgets.placeholder(&instance.id);
             let (w, wid) = (widgets.clone(), instance.id.clone());
             div()
