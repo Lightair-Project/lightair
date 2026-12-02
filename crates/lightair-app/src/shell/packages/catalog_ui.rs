@@ -604,7 +604,8 @@ impl StudioWindow {
 impl StudioWindow {
     /// Development only (the check driver): the catalog paths without the native prompts, which a
     /// script can't answer. `pkg-catalog-add <url>`, `pkg-install <id> [version]` (logs the install
-    /// screen's text, then installs), `pkg-widget <id>`, `pkg-revoke <id> <permission>`,
+    /// screen's text, then installs), `pkg-install-file <path>` (a package file or folder, past its
+    /// screen), `pkg-widget <id>`, `pkg-revoke <id> <permission>`,
     /// `pkg-grant <id> <permission>`, `pkg-refresh`, `pkg-panel installed|catalog|updates`,
     /// `pkg-request <id>` (`catalogs::request_install`), `pkg-link <url>` (parsed and logged), `pkg-log`.
     pub(crate) fn package_check(&mut self, cmd: &str, rest: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -638,6 +639,11 @@ impl StudioWindow {
                     Err(e) => tracing::warn!("CHECK prepare failed: {e}"),
                 }
             }
+            // a package file or folder installed as Install from a file… does, past its screen
+            "pkg-install-file" => match pk::prepare(std::path::Path::new(rest.trim())).and_then(pk::install) {
+                Ok(i) => tracing::info!("CHECK installed {} {}", i.installed.id(), i.installed.version()),
+                Err(e) => tracing::warn!("CHECK install failed: {e}"),
+            },
             "pkg-widget" => {
                 let id = rest.trim();
                 match pk::widgets().iter().position(|w| w.id.as_str() == id) {

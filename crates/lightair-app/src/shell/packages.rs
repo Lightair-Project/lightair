@@ -981,6 +981,34 @@ pub(crate) fn pack(sizes: &[(f32, f32)], canvas: (f32, f32)) -> Vec<(f32, f32, f
     }
 }
 
+/// Where widgets sit on a `canvas`-sized canvas by a package's own layout (`layout` its canvas,
+/// `places` each widget's top-left there, `None` for one it doesn't place): the layout's canvas
+/// scaled to fit this one (the same both ways) and centred, each widget at its own size times
+/// that scale, moved back inside the canvas where it would stick out. One without a place goes
+/// in the middle. Returns each one's box (x, y, w, h) in the order given.
+pub(crate) fn place(
+    places: &[Option<(f32, f32)>],
+    sizes: &[(f32, f32)],
+    layout: (f32, f32),
+    canvas: (f32, f32),
+) -> Vec<(f32, f32, f32, f32)> {
+    let (cw, ch) = canvas;
+    let s = (cw / layout.0).min(ch / layout.1);
+    let (ox, oy) = ((cw - layout.0 * s) / 2.0, (ch - layout.1 * s) / 2.0);
+    places
+        .iter()
+        .zip(sizes)
+        .map(|(at, &(w, h))| {
+            let (w, h) = (w * s, h * s);
+            let (x, y) = match at {
+                Some((x, y)) => (ox + x * s, oy + y * s),
+                None => ((cw - w) / 2.0, (ch - h) / 2.0),
+            };
+            (x.min(cw - w).max(0.0), y.min(ch - h).max(0.0), w, h)
+        })
+        .collect()
+}
+
 /// `value`'s strings that name a file beside `base` (a template's media, written relative to
 /// its `scene.json`) made absolute, so the show points at the installed files.
 fn absolutise(value: &mut Value, base: &Path) {
@@ -1180,9 +1208,12 @@ impl StudioWindow {
     }
 
     /// Adds an installed package's widgets (`only`: those, by their place among its widgets;
-    /// `None`: every one). Several go in one group named after the package, each at its own
-    /// size, laid out so none overlaps (scaled down together to fit each canvas); one is added
-    /// as Add does.
+    /// `None`: every one). Several go in one group named after the package. With the package's
+    /// own layout (`layout.json`, a widget pack's overview) they sit where it places them,
+    /// scaled to each canvas and stacked as it draws them (the last in front); Add all puts in
+    /// any it doesn't place hidden, and a choice that has one it doesn't place is laid out as
+    /// without a layout: each at its own size, so none overlaps (scaled down together to fit
+    /// each canvas). One is added as Add does.
     pub(super) fn add_package_widgets(
         &mut self,
         id: &PackageId,
@@ -1232,12 +1263,19 @@ impl StudioWindow {
             let mut settings =
                 json!({"url": instance.address(), "width": w, "height": h, "fps": 30, "widget": instance});
             settings[pk::MARK] = pk::mark(id, &version);
-            sources.push((Source::new(name, lightair_host::web::KIND, settings), (w as f32, h as f32)));
+            let folder = dir.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            sources.push((Source::new(name, lightair_host::web::KIND, settings), (w as f32, h as f32), folder));
         }
         if sources.is_empty() {
             return self.package_note(format!("Couldn't read {}'s widgets", package.manifest.name), cx);
         }
-        let sizes: Vec<(f32, f32)> = sources.iter().map(|(_, s)| *s).collect();
+        let sizes: Vec<(f32, f32)> = sources.iter().map(|(_, s, _)| *s).collect();
+        // the package's own layout, for Add all or a choice it places every one of
+        let layout = pk::widget_layout(&package).and_then(|l| {
+            let places: Vec<Option<(f32, f32)>> = sources.iter().map(|(_, _, f)| l.places.get(f).copied()).collect();
+            let placed = places.iter().filter(|p| p.is_some()).count();
+            (placed > 0 && (only.is_none() || placed == places.len())).then_some((l.canvas, places))
+        });
         // the group's pivot at each canvas's middle; its widgets around it
         let mut pivots = Vec::new();
         let mut layouts: Vec<Vec<(Id, Layout)>> = vec![Vec::new(); sources.len()];
@@ -1245,8 +1283,14 @@ impl StudioWindow {
             let (cw, ch) = (c.width as f32, c.height as f32);
             let (px_, py_) = (cw / 2.0, ch / 2.0);
             pivots.push((c.id, (px_, py_)));
-            for (k, (x, y, w, h)) in pack(&sizes, (cw, ch)).into_iter().enumerate() {
-                layouts[k].push((c.id, Layout::boxed(x - px_, y - py_, w, h)));
+            let boxes = match &layout {
+                Some((canvas, places)) => place(places, &sizes, *canvas, (cw, ch)),
+                None => pack(&sizes, (cw, ch)),
+            };
+            for (k, (x, y, w, h)) in boxes.into_iter().enumerate() {
+                let mut l = Layout::boxed(x - px_, y - py_, w, h);
+                l.visible = layout.as_ref().is_none_or(|(_, places)| places[k].is_some());
+                layouts[k].push((c.id, l));
             }
         }
         let group = Object::empty(&package.manifest.name, pivots);
@@ -1254,7 +1298,7 @@ impl StudioWindow {
         let mut commands = Vec::new();
         let mut objects = Vec::new();
         let mut tracks = Vec::new();
-        for ((source, _), layouts) in sources.into_iter().zip(layouts) {
+        for ((source, _, _), layouts) in sources.into_iter().zip(layouts) {
             objects.push(Object::new(&source.name, source.id, layouts).under(gid));
             // a page plays sound of its own (alerts): a mixer track, as Add gives it
             tracks.push(lightair_model::Track::new(&source.name, source.id));
@@ -1262,8 +1306,12 @@ impl StudioWindow {
         }
         let n = objects.len();
         commands.push(Command::AddObject { scene, object: group, index: None });
-        // the first widget at the top of the Hierarchy (in front), the rest below it in order
-        commands.extend(objects.into_iter().rev().map(|object| Command::AddObject { scene, object, index: None }));
+        // the first widget at the top of the Hierarchy (in front), the rest below it in order;
+        // by a layout, the last in front, as the overview draws them
+        if layout.is_none() {
+            objects.reverse();
+        }
+        commands.extend(objects.into_iter().map(|object| Command::AddObject { scene, object, index: None }));
         commands.extend(tracks.into_iter().map(|track| Command::AddTrack { track, index: None }));
         let name = package.manifest.name.clone();
         self.exec(Command::Batch { label: format!("Add {name}"), commands }, cx);

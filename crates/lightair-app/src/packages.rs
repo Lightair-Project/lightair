@@ -527,6 +527,29 @@ pub fn widget_size(dir: &Path) -> Option<(u32, u32)> {
     Some((s.first()?.as_u64()? as u32, s.get(1)?.as_u64()? as u32))
 }
 
+/// A package's own arrangement of its widgets (`layout.json` at its root; a widget pack's
+/// overview): each widget's top-left, by its folder's name, on a canvas of `canvas`'s size.
+pub struct WidgetLayout {
+    pub canvas: (f32, f32),
+    pub places: BTreeMap<String, (f32, f32)>,
+}
+
+/// `installed`'s `layout.json`, if it has one that reads and names a canvas and a place.
+pub fn widget_layout(installed: &Installed) -> Option<WidgetLayout> {
+    let v = read_json(&installed.path.join("layout.json"))?;
+    let pair = |v: &Value| -> Option<(f32, f32)> {
+        let a = v.as_array()?;
+        Some((a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32))
+    };
+    let canvas = pair(&v["canvas"]).filter(|(w, h)| *w >= 1.0 && *h >= 1.0)?;
+    let places: BTreeMap<String, (f32, f32)> = v["widgets"]
+        .as_object()?
+        .iter()
+        .filter_map(|(k, p)| pair(p).filter(|(x, y)| x.is_finite() && y.is_finite()).map(|p| (k.clone(), p)))
+        .collect();
+    (!places.is_empty()).then_some(WidgetLayout { canvas, places })
+}
+
 // ------------------------------------------------------------ installing
 
 /// Where a package being installed comes from, for the install screen (plugins.md §3.8).
