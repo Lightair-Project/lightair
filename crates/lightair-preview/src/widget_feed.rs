@@ -7,6 +7,10 @@
 //! over its event feed when the page is ready. The compositor listens on that feed too (one more
 //! connection for the same widget, read only), so it draws each alert when the page shows it;
 //! the page still plays its sound and speech, which go into the mixer as the page's sound.
+//!
+//! Besides the hub, a widget shows what the widget server gives it alone
+//! (`Widgets::extras`): its placeholder's samples while it's set up, and the tests its Inspector
+//! sent it.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -18,7 +22,7 @@ use std::time::{Duration, Instant};
 use lightair_engine::{alerts, widgets};
 use lightair_live::{ChatEvent, Hub, Kind};
 use lightair_widgets::session::Session;
-use lightair_widgets::{Instance, Widgets};
+use lightair_widgets::{Extras, Instance, Widgets};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value, json};
 
@@ -171,6 +175,16 @@ impl Live {
         watch.current.lock().clone()
     }
 
+    /// What widget `i` shows besides the hub's events: its placeholder, its own tests.
+    fn extras(&self, i: &Instance) -> Extras {
+        self.server.as_ref().map(|s| s.extras(&i.id)).unwrap_or_default()
+    }
+
+    /// A number that changes with any widget's extras.
+    fn extras_serial(&self) -> u64 {
+        self.server.as_ref().map_or(0, Widgets::extras_serial)
+    }
+
     /// Whether widgets that keep their state in the widget server (counter, subathon timer,
     /// alert box) can be drawn here.
     fn has_server(&self) -> bool {
@@ -320,10 +334,15 @@ pub(crate) fn probe(live: &Live, i: &Instance, size: (u32, u32)) -> String {
         _ => 0,
     };
     let alert = match i.kind.as_str() {
-        "alert-box" => alert_on(live, i, &widgets::values(i)).map_or(0, |(a, _)| a.id),
+        "alert-box" => alert_shown(live, i, &widgets::values(i)).map_or(0, |a| a.id),
         _ => 0,
     };
-    format!("{}|{}|{}x{}|{chat}|{tick}|{stored}|{alert}", i.kind, i.fields, size.0, size.1)
+    // its placeholder and its own tests
+    let extras = match i.kind.as_str() {
+        "chat-box" | "event-list" | "alert-box" | "label" => live.extras_serial(),
+        _ => 0,
+    };
+    format!("{}|{}|{}x{}|{chat}|{tick}|{stored}|{alert}|{extras}", i.kind, i.fields, size.0, size.1)
 }
 
 /// What widget `i` is drawn from now: its settings with what its page would show filled in
@@ -344,7 +363,22 @@ pub(crate) fn prepare(live: &Live, i: &Instance, size: (u32, u32)) -> Prepared {
     let mut alert = None;
     let mut stored = None;
     match i.kind.as_str() {
-        "chat-box" | "event-list" => chat = Some(live.chat().0),
+        "chat-box" | "event-list" => {
+            let hub = live.chat().0;
+            let Extras { placeholder, tested } = live.extras(i);
+            chat = Some(if placeholder.is_none() && tested.is_empty() {
+                hub
+            } else {
+                // the samples first (as if said before), kept on screen; the hub's events and
+                // the tests sent to it alone, in the order they came
+                let mut all: Vec<ChatEvent> =
+                    placeholder.unwrap_or_default().into_iter().map(|e| ChatEvent { ts_ms: now_ms, ..e }).collect();
+                let mut came: Vec<ChatEvent> = hub.iter().cloned().chain(tested).collect();
+                came.sort_by_key(|e| e.ts_ms);
+                all.extend(came);
+                Arc::new(all)
+            });
+        }
         "goal" => {
             // the page's count: this session's totals, from "Already have"
             let session = live.session_for(i);
@@ -361,7 +395,17 @@ pub(crate) fn prepare(live: &Live, i: &Instance, size: (u32, u32)) -> Prepared {
         }
         "label" => {
             // the page's line, drawn as the label's "before there's one" text
-            let line = label_line(&values, &live.session_for(i));
+            let mut line = label_line(&values, &live.session_for(i));
+            // its placeholder: a sample's name while there's none yet
+            if let Some(samples) = live.extras(i).placeholder
+                && line == label_line(&values, &Session::default())
+            {
+                let mut sample = Session::default();
+                for e in samples {
+                    sample.add(&ChatEvent { test: false, ..e });
+                }
+                line = label_line(&values, &sample);
+            }
             set("shows", json!(""));
             set("empty", json!(line));
         }
@@ -371,7 +415,7 @@ pub(crate) fn prepare(live: &Live, i: &Instance, size: (u32, u32)) -> Prepared {
         }
         "subathon" => stored = live.storage(&i.id).map(|(_, s)| s),
         "alert-box" => {
-            alert = alert_on(live, i, &values).map(|(a, _)| a);
+            alert = alert_shown(live, i, &values);
             // the native box draws its title at 1.8 times the text size and the message at the
             // text size; the page draws the title at the text size
             set("fontSize", json!(num_or(&values, "fontSize", 44.0) / 1.8));
@@ -419,6 +463,17 @@ impl Prepared {
     }
 }
 
+/// What the alert box `i` shows now: the alert on, else its placeholder's first sample it
+/// shows (held while the placeholder is on), else nothing.
+fn alert_shown(live: &Live, i: &Instance, values: &Map<String, Value>) -> Option<alerts::Alert> {
+    if let Some((a, _)) = alert_on(live, i, values) {
+        return Some(a);
+    }
+    let samples = live.extras(i).placeholder?;
+    let settings = alert_settings(values);
+    samples.iter().find_map(|e| alerts::from_event(e, &settings))
+}
+
 /// The alert box `i`'s alert on now, as its page shows it (its rules: the kinds it shows, their
 /// lines, the least amounts), while it's on screen; `None` between alerts.
 fn alert_on(live: &Live, i: &Instance, values: &Map<String, Value>) -> Option<(alerts::Alert, Instant)> {
@@ -427,6 +482,12 @@ fn alert_on(live: &Live, i: &Instance, values: &Map<String, Value>) -> Option<(a
     if at.elapsed() >= Duration::from_secs_f64(seconds) {
         return None;
     }
+    alerts::from_event(&event, &alert_settings(values)).map(|a| (a, at))
+}
+
+/// An alert box's rules, from its settings.
+fn alert_settings(values: &Map<String, Value>) -> alerts::Settings {
+    let seconds = num_or(values, "duration", 8.0).max(1.0);
     let rule = |kind: &str| alerts::Rule {
         kind: kind.into(),
         enabled: values.get(&format!("{kind}Enabled")).and_then(Value::as_bool).unwrap_or(false),
@@ -436,9 +497,7 @@ fn alert_on(live: &Live, i: &Instance, values: &Map<String, Value>) -> Option<(a
         speak: false,
         sound: None,
     };
-    let settings =
-        alerts::Settings { rules: ["follow", "sub", "paid", "cheer", "raid"].into_iter().map(rule).collect() };
-    alerts::from_event(&event, &settings).map(|a| (a, at))
+    alerts::Settings { rules: ["follow", "sub", "paid", "cheer", "raid"].into_iter().map(rule).collect() }
 }
 
 /// A label's line as its page writes it.
