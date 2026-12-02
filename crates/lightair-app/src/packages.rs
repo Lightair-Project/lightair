@@ -143,16 +143,6 @@ pub fn problems(i: &Installed) -> Vec<String> {
     problems_of(&i.manifest)
 }
 
-pub fn tier_label(tier: Option<Tier>) -> &'static str {
-    match tier {
-        Some(Tier::Data) => "Data",
-        Some(Tier::Shader) => "Shader",
-        Some(Tier::Script) => "Script",
-        Some(Tier::Native) => "Native",
-        None => "Unknown kind",
-    }
-}
-
 /// Where a package came from, in a few words ("Neon Pack.airpkg", "Exported here").
 pub fn source_label(source: &Source) -> String {
     match source {

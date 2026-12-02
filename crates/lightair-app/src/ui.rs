@@ -77,6 +77,10 @@ pub mod tok {
     pub fn error() -> Hsla {
         pick(0xF87171, 0xDC2626)
     }
+    /// `state.info`: informational badges (an update waiting).
+    pub fn info() -> Hsla {
+        pick(0x60A5FA, 0x2563EB)
+    }
     pub fn canvas_selection() -> Hsla {
         rgb(0xFFFFFF).into()
     }

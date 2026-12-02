@@ -17,11 +17,11 @@
 //! `streamer-policy <json>` (AI streamer mode's policy), `streamer-log` (the action log, logged),
 //! `permission-allow` / `permission-deny` (answer the optional-permission sheet), `api <method> <json>`,
 //! `grants <package id>`, `editor`, `editor-add <paths…>`, `layout <name>`, `reset-layout`,
-//! `window <panel>` (Window › a panel), `float <panel>`, `close-panel <panel>`, `canvas-display`,
+//! `window <panel>` (Window › a panel), `float <panel>`, `dock <panel>` (back in the main window), `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload`, `setup-apply`, `setup-log`
-//! (first-run setup: `shell/onboarding.rs`), `raise` / `lower` (the window in front without taking
+//! (first-run setup: `shell/onboarding.rs`), `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
 //! the keyboard, so it draws for a capture; then back behind), `appearance <system|dark|light>`
 //! (this run only), `settings-general`.
 
@@ -80,6 +80,14 @@ impl StudioWindow {
             "raise" | "lower" => {
                 order_window(window, cmd == "raise");
                 window.refresh();
+                // the panels in windows of their own too
+                let front = cmd == "raise";
+                for (handle, _) in self.dock_windows.clone() {
+                    let _ = handle.update(cx, |_, window, _| {
+                        order_window(window, front);
+                        window.refresh();
+                    });
+                }
             }
             "cohost" => {
                 let id = self.avatar_library.for_file(std::path::Path::new(rest));
@@ -161,6 +169,13 @@ impl StudioWindow {
                     } else {
                         self.close_panel(id, cx);
                     }
+                }
+            }
+            // a floating panel back in the main window's dock (so it draws with the window)
+            "dock" => {
+                if let Some(view) = self.panel_named(rest, cx) {
+                    let id = view.panel_id(cx);
+                    self.dock_home(id, cx);
                 }
             }
             "canvas-display" => self.editor_canvas_elsewhere(cx),

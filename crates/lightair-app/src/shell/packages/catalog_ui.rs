@@ -2,15 +2,15 @@
 //! and removing community catalogs, and installing from a catalog (or a `lightair://` link)
 //! through the one install screen (plugins.md §3.5–3.8, §4.8).
 
-use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input as TextInput;
+use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_packages::{Installed, Permission};
 use std::time::{Duration, Instant};
 
-use super::{PackagesPanel, Tab, empty, file_name, sentence};
+use super::{PackagesPanel, Tab, View, file_name, sentence};
 use crate::catalogs::{self, Offer};
 use crate::links::Link;
 use crate::packages::{self as pk, Prepared};
@@ -142,11 +142,11 @@ impl StudioWindow {
                         }
                         cx.notify();
                     }))
-                    .child(
-                        ui::icon(if on { "square-check" } else { "square" })
-                            .size(px(15.))
-                            .text_color(if on { tok::interactive() } else { tok::text_tertiary() }),
-                    )
+                    .child(ui::icon(if on { "square-check" } else { "square" }).size(px(15.)).text_color(if on {
+                        tok::interactive()
+                    } else {
+                        tok::text_tertiary()
+                    }))
                     .child(div().flex_1().text_size(px(12.5)).child(words)),
             );
         }
@@ -260,7 +260,8 @@ impl StudioWindow {
         let ask = self.packages.full_access.as_ref()?;
         let left = FULL_ACCESS_WAIT.saturating_sub(ask.opened.elapsed());
         let ready = left.is_zero();
-        let label = if ready { "Give full access".to_string() } else { format!("Give full access ({})", left.as_secs() + 1) };
+        let label =
+            if ready { "Give full access".to_string() } else { format!("Give full access ({})", left.as_secs() + 1) };
         Some(
             div()
                 .absolute()
@@ -290,7 +291,9 @@ impl StudioWindow {
                                 .items_center()
                                 .gap_2()
                                 .child(ui::icon("shield-alert").size(px(18.)).text_color(tok::warn()))
-                                .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(ask.title.clone())),
+                                .child(
+                                    div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(ask.title.clone()),
+                                ),
                         )
                         .child(div().text_size(px(12.5)).text_color(tok::text_secondary()).child(ask.detail.clone()))
                         .child(
@@ -326,6 +329,22 @@ impl StudioWindow {
         cx: &mut AsyncWindowContext,
         prepared: Prepared,
     ) -> Option<lightair_packages::PackageId> {
+        StudioWindow::install_prepared(this, cx, prepared, true).await
+    }
+
+    /// [`StudioWindow::confirm_and_install`], or without the install screen (`ask` false: a
+    /// catalog package installed from its page, which shows what the screen would, and only
+    /// when it asks for nothing; the full-access question is never skipped).
+    pub(crate) async fn install_prepared(
+        this: &WeakEntity<StudioWindow>,
+        cx: &mut AsyncWindowContext,
+        prepared: Prepared,
+        ask: bool,
+    ) -> Option<lightair_packages::PackageId> {
+        let ask = ask
+            || prepared.full_access
+            || !prepared.permission_lines().is_empty()
+            || !prepared.optional_lines().is_empty();
         if prepared.already {
             let note = format!("{} {} is already installed", prepared.name, prepared.version);
             let id = lightair_packages::PackageId::new(&prepared.id).ok();
@@ -337,11 +356,15 @@ impl StudioWindow {
         // a check run (LIGHTAIR_OPEN) has nobody to answer: the screen's text goes to the log and
         // it installs, so a script can check both
         let unattended = std::env::var_os("LIGHTAIR_OPEN").is_some();
-        if unattended {
+        if !ask {
+            tracing::info!(target: "packages", "installed from its page: {title}");
+        } else if unattended {
             tracing::info!(target: "packages", "install screen: {title} {}", detail.replace('\n', " · "));
         } else {
             let answer = this
-                .update_in(cx, |_, window, cx| window.prompt(PromptLevel::Info, &title, Some(&detail), &["Install", "Cancel"], cx))
+                .update_in(cx, |_, window, cx| {
+                    window.prompt(PromptLevel::Info, &title, Some(&detail), &["Install", "Cancel"], cx)
+                })
                 .ok()?;
             if answer.await != Ok(0) {
                 prepared.discard();
@@ -369,7 +392,8 @@ impl StudioWindow {
                 let m = &install.installed.manifest;
                 let mut note = format!("Installed {} {}", m.name, m.version);
                 if !install.missing_dependencies.is_empty() {
-                    let needs: Vec<String> = install.missing_dependencies.iter().map(|(id, r)| format!("{id} {r}")).collect();
+                    let needs: Vec<String> =
+                        install.missing_dependencies.iter().map(|(id, r)| format!("{id} {r}")).collect();
                     note.push_str(&format!(". It also needs {}, not installed", needs.join(", ")));
                 }
                 (note, Some(install.installed.id().clone()))
@@ -388,41 +412,55 @@ impl StudioWindow {
         catalog: Option<String>,
         id: String,
         version: Option<String>,
+        direct: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let catalog = catalog.map(|c| if c.ends_with('/') { c } else { format!("{c}/") }).or_else(|| {
-            catalogs::offers().into_iter().find(|o| o.id == id).map(|o| o.catalog_url)
-        });
+        let catalog = catalog
+            .map(|c| if c.ends_with('/') { c } else { format!("{c}/") })
+            .or_else(|| catalogs::offers().into_iter().find(|o| o.id == id).map(|o| o.catalog_url));
         let Some(catalog) = catalog else {
             self.package_note(format!("{id} isn't in any catalog Lightair knows"), cx);
+            self.done_installing(&id, cx);
             return;
         };
-        self.package_note(format!("Downloading {id}…"), cx);
+        self.package_note(format!("Downloading {}…", crate::packages::display_name(&id)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let (c, i, v) = (catalog.clone(), id.clone(), version.clone());
             let read = cx.background_executor().spawn(async move { catalogs::prepare(&c, &i, v.as_deref()) }).await;
             let prepared = match read {
                 Ok(p) => p,
                 Err(e) => {
-                    let title = format!("{id} can't be installed");
+                    let title = format!("{} can't be installed", crate::packages::display_name(&id));
                     let detail = sentence(&e);
-                    if let Ok(answer) = this.update_in(cx, |_, window, cx| window.prompt(PromptLevel::Critical, &title, Some(&detail), &["OK"], cx)) {
+                    let _ = this.update(cx, |this, cx| this.done_installing(&id, cx));
+                    if let Ok(answer) = this.update_in(cx, |_, window, cx| {
+                        window.prompt(PromptLevel::Critical, &title, Some(&detail), &["OK"], cx)
+                    }) {
                         let _ = answer.await;
                     }
                     return;
                 }
             };
-            if let Some(id) = StudioWindow::confirm_and_install(&this, cx, prepared).await {
+            let installed = StudioWindow::install_prepared(&this, cx, prepared, !direct).await;
+            let _ = this.update(cx, |this, cx| this.done_installing(&id, cx));
+            if let Some(installed) = installed {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.show_packages_panel(window, cx);
                     if let Some(panel) = this.packages_panel() {
-                        panel.update(cx, |p, cx| p.reveal(id, cx));
+                        panel.update(cx, |p, cx| p.reveal(installed, cx));
                     }
                 });
             }
         })
         .detach();
+    }
+
+    /// The panel stops showing `id` as installing.
+    fn done_installing(&self, id: &str, cx: &mut Context<Self>) {
+        if let Some(panel) = self.packages_panel() {
+            panel.update(cx, |p, cx| p.installed_one(id, cx));
+        }
     }
 
     /// Asks whether to add a community catalog (its name, address and key fingerprint, and that
@@ -472,7 +510,8 @@ impl StudioWindow {
             match link {
                 Link::Install { id, version, catalog } => {
                     if let Some(c) = &catalog {
-                        let known = catalogs::catalogs().iter().any(|k| k.url.trim_end_matches('/') == c.trim_end_matches('/'));
+                        let known =
+                            catalogs::catalogs().iter().any(|k| k.url.trim_end_matches('/') == c.trim_end_matches('/'));
                         if !known {
                             // a community catalog the user hasn't added: add it first
                             self.add_catalog_from_url(c.clone(), window, cx);
@@ -480,7 +519,7 @@ impl StudioWindow {
                         }
                     }
                     self.show_packages_panel(window, cx);
-                    self.install_from_catalog(catalog, id, version, window, cx);
+                    self.install_from_catalog(catalog, id, version, false, window, cx);
                 }
                 Link::Catalog { url } => self.add_catalog_from_url(url, window, cx),
                 Link::Git { url, rev } => self.install_from_git(url, rev, window, cx),
@@ -499,7 +538,8 @@ impl StudioWindow {
                     let _ = StudioWindow::confirm_and_install(&this, cx, prepared).await;
                 }
                 Err(e) => {
-                    let _ = this.update(cx, |this, cx| this.package_note(format!("Couldn't install from git: {e}"), cx));
+                    let _ =
+                        this.update(cx, |this, cx| this.package_note(format!("Couldn't install from git: {e}"), cx));
                 }
             }
         })
@@ -508,7 +548,7 @@ impl StudioWindow {
 
     /// Updates every package with a newer version: one question for those asking for nothing
     /// new, and each one's own install screen when it asks for more.
-    fn update_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn update_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let all = catalogs::updates();
         if all.is_empty() {
             return;
@@ -518,9 +558,15 @@ impl StudioWindow {
             let mut go_plain = plain.is_empty();
             if !plain.is_empty() {
                 let names: Vec<String> = plain.iter().map(|u| format!("{} {}", u.name, u.newer)).collect();
-                let title = format!("Update {} {}?", plain.len(), if plain.len() == 1 { "package" } else { "packages" });
-                let detail = format!("{}\n\nShows keep the versions they were saved with until you update them.", names.join("\n"));
-                if let Ok(answer) = this.update_in(cx, |_, window, cx| window.prompt(PromptLevel::Info, &title, Some(&detail), &["Update", "Cancel"], cx)) {
+                let title =
+                    format!("Update {} {}?", plain.len(), if plain.len() == 1 { "package" } else { "packages" });
+                let detail = format!(
+                    "{}\n\nShows keep the versions they were saved with until you update them.",
+                    names.join("\n")
+                );
+                if let Ok(answer) = this.update_in(cx, |_, window, cx| {
+                    window.prompt(PromptLevel::Info, &title, Some(&detail), &["Update", "Cancel"], cx)
+                }) {
                     go_plain = answer.await == Ok(0);
                 }
             }
@@ -583,7 +629,9 @@ impl StudioWindow {
                         let (title, detail) = install_screen(&p);
                         tracing::info!("CHECK install screen: {title} / {}", detail.replace('\n', " | "));
                         match pk::install(p) {
-                            Ok(i) => tracing::info!(source = %pk::source_label(&i.installed.record.source), "CHECK installed {}", i.installed.id()),
+                            Ok(i) => {
+                                tracing::info!(source = %pk::source_label(&i.installed.record.source), "CHECK installed {}", i.installed.id())
+                            }
                             Err(e) => tracing::warn!("CHECK install failed: {e}"),
                         }
                     }
@@ -597,6 +645,19 @@ impl StudioWindow {
                     None => tracing::warn!(id, "CHECK no widget from that package"),
                 }
             }
+            // every widget of an installed package, in its group (as Add all does)
+            "pkg-add-all" => match lightair_packages::PackageId::new(rest.trim()) {
+                Ok(id) => self.add_package_widgets(&id, None, window, cx),
+                Err(e) => tracing::warn!("CHECK {e}"),
+            },
+            // install from a catalog as the listing's page does (one click when it asks for nothing)
+            "pkg-get" => {
+                let id = rest.trim().to_string();
+                match catalogs::offers().into_iter().find(|o| o.id == id) {
+                    Some(o) => self.install_from_catalog(Some(o.catalog_url), id, None, true, window, cx),
+                    None => tracing::warn!(id, "CHECK not in any catalog"),
+                }
+            }
             "pkg-revoke" | "pkg-grant" => {
                 let (id, perm) = (args.next().unwrap_or_default(), args.next().unwrap_or_default());
                 if cmd == "pkg-revoke" {
@@ -608,14 +669,44 @@ impl StudioWindow {
             "pkg-refresh" => catalogs::refresh_now(),
             "pkg-panel" => {
                 self.show_packages_panel(window, cx);
-                let tab = match rest.trim() {
-                    "catalog" => Tab::Catalog,
-                    "updates" => Tab::Updates,
-                    _ => Tab::Installed,
-                };
+                // `installed`, `catalog`, `package <id>` (its page), `offer <id>` (its catalog
+                // page), `tick <n…>` (widgets ticked on the open page), `catalogs` (the sheet), `scroll <px>`
+                let mut words = rest.split_whitespace();
+                let what = words.next().unwrap_or("installed").to_string();
+                let arg: Vec<String> = words.map(str::to_string).collect();
+                tracing::info!(panel = self.packages_panel().is_some(), what, "CHECK packages panel");
                 if let Some(panel) = self.packages_panel() {
                     panel.update(cx, |p, cx| {
-                        p.tab = tab;
+                        match what.as_str() {
+                            "catalog" => {
+                                p.tab = Tab::Catalog;
+                                p.back(cx);
+                            }
+                            "package" => {
+                                if let Some(id) = arg.first().and_then(|a| lightair_packages::PackageId::new(a).ok()) {
+                                    p.tab = Tab::Installed;
+                                    p.open_package(id, cx);
+                                }
+                            }
+                            "offer" => {
+                                if let Some(o) =
+                                    arg.first().and_then(|a| catalogs::offers().into_iter().find(|o| &o.id == a))
+                                {
+                                    p.tab = Tab::Catalog;
+                                    p.open_offer(o.catalog_url, o.id, cx);
+                                }
+                            }
+                            "tick" => p.ticked = arg.iter().filter_map(|a| a.parse().ok()).collect(),
+                            "catalogs" => p.catalogs_open = !p.catalogs_open,
+                            "scroll" => {
+                                let y = arg.first().and_then(|a| a.parse::<f32>().ok()).unwrap_or(0.);
+                                p.scroll.set_offset(point(px(0.), px(-y)));
+                            }
+                            _ => {
+                                p.tab = Tab::Installed;
+                                p.back(cx);
+                            }
+                        }
                         cx.notify();
                     });
                 }
@@ -644,7 +735,13 @@ impl StudioWindow {
                 }
                 for (plugin, kinds) in crate::plugin_activity::tallies() {
                     for (k, t) in kinds {
-                        tracing::info!(plugin, kind = k.label(), count = t.count, refused = t.refused, "CHECK activity");
+                        tracing::info!(
+                            plugin,
+                            kind = k.label(),
+                            count = t.count,
+                            refused = t.refused,
+                            "CHECK activity"
+                        );
                     }
                 }
                 for n in crate::plugin_activity::notices() {
@@ -669,12 +766,17 @@ impl StudioWindow {
                 }
             }
             "pkg-command" => {
-                let (id, command) = (args.next().unwrap_or_default().to_string(), args.next().unwrap_or_default().to_string());
-                std::thread::spawn(move || tracing::info!(result = ?crate::helpers_host::run_command(&id, &command), "CHECK command"));
+                let (id, command) =
+                    (args.next().unwrap_or_default().to_string(), args.next().unwrap_or_default().to_string());
+                std::thread::spawn(
+                    move || tracing::info!(result = ?crate::helpers_host::run_command(&id, &command), "CHECK command"),
+                );
             }
             "pkg-step" => {
-                let (id, step) = (args.next().unwrap_or_default().to_string(), args.next().unwrap_or_default().to_string());
-                let params: serde_json::Value = serde_json::from_str(&args.collect::<Vec<_>>().join(" ")).unwrap_or_else(|_| serde_json::json!({}));
+                let (id, step) =
+                    (args.next().unwrap_or_default().to_string(), args.next().unwrap_or_default().to_string());
+                let params: serde_json::Value =
+                    serde_json::from_str(&args.collect::<Vec<_>>().join(" ")).unwrap_or_else(|_| serde_json::json!({}));
                 std::thread::spawn(move || {
                     let mut call = params.clone();
                     call["package"] = serde_json::json!(id);
@@ -691,7 +793,12 @@ impl StudioWindow {
             "pkg-bundled" => {
                 let show = std::path::PathBuf::from(rest.trim());
                 let missing: Vec<(lightair_packages::PackageId, Option<semver::Version>)> = pk::check_show(&show)
-                    .map(|(_, res)| res.missing.iter().map(|m| (m.id.clone(), m.locked.as_ref().map(|l| l.version.clone()))).collect())
+                    .map(|(_, res)| {
+                        res.missing
+                            .iter()
+                            .map(|m| (m.id.clone(), m.locked.as_ref().map(|l| l.version.clone())))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let found = pk::bundled_for(&show, &missing);
                 tracing::info!(missing = ?missing, bundled = ?found, "CHECK bundled");
@@ -706,9 +813,12 @@ impl StudioWindow {
                     }
                 }
             }
-            "pkg-remove" => tracing::info!(result = ?lightair_packages::PackageId::new(rest.trim()).map_err(|e| e.to_string()).and_then(|id| pk::remove(&id, None)), "CHECK removed"),
+            "pkg-remove" => {
+                tracing::info!(result = ?lightair_packages::PackageId::new(rest.trim()).map_err(|e| e.to_string()).and_then(|id| pk::remove(&id, None)), "CHECK removed")
+            }
             "pkg-git" => {
-                let (url, rev) = (args.next().unwrap_or_default().to_string(), args.next().unwrap_or("main").to_string());
+                let (url, rev) =
+                    (args.next().unwrap_or_default().to_string(), args.next().unwrap_or("main").to_string());
                 std::thread::spawn(move || match pk::prepare_git(&url, &rev) {
                     Ok(p) => {
                         let (title, detail) = install_screen(&p);
@@ -720,8 +830,10 @@ impl StudioWindow {
             }
             "pkg-helper-on" | "pkg-helper-off" => crate::helpers_host::set_enabled(rest.trim(), cmd == "pkg-helper-on"),
             "pkg-setting" => {
-                let (id, key) = (args.next().unwrap_or_default().to_string(), args.next().unwrap_or_default().to_string());
-                let v: serde_json::Value = serde_json::from_str(&args.collect::<Vec<_>>().join(" ")).unwrap_or(serde_json::Value::Null);
+                let (id, key) =
+                    (args.next().unwrap_or_default().to_string(), args.next().unwrap_or_default().to_string());
+                let v: serde_json::Value =
+                    serde_json::from_str(&args.collect::<Vec<_>>().join(" ")).unwrap_or(serde_json::Value::Null);
                 crate::helpers_host::set_setting(&id, &key, v);
             }
             _ => tracing::warn!(cmd, "CHECK unknown command"),
@@ -740,178 +852,500 @@ fn ago(at: u64) -> String {
     }
 }
 
+/// The listing's newest version that isn't withdrawn or gone.
+fn newest_of(o: &Offer) -> Option<String> {
+    o.listing
+        .versions
+        .iter()
+        .filter(|(_, v)| !v.yanked && !v.gone)
+        .map(|(k, _)| k.clone())
+        .max_by(|a, b| semver::Version::parse(a).ok().cmp(&semver::Version::parse(b).ok()))
+}
+
+/// Where an offer stands here: what can be done with it.
+#[derive(Clone, PartialEq)]
+enum Standing {
+    Install(String),
+    Update(String),
+    Installed,
+    Installing,
+    Withdrawn,
+}
+
 impl PackagesPanel {
-    pub(super) fn catalog_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let query = self.search.read(cx).value().trim().to_lowercase();
-        let offers: Vec<Offer> = catalogs::offers()
+    fn standing(&self, o: &Offer, have: Option<&Installed>) -> Standing {
+        if self.installing.contains(&o.id) {
+            return Standing::Installing;
+        }
+        match (have, newest_of(o)) {
+            (_, None) => Standing::Withdrawn,
+            (Some(h), Some(n)) if semver::Version::parse(&n).ok().as_ref().is_some_and(|v| v <= h.version()) => {
+                Standing::Installed
+            }
+            (Some(_), Some(n)) => Standing::Update(n),
+            (None, Some(n)) => Standing::Install(n),
+        }
+    }
+
+    fn start_install(&mut self, o: &Offer, version: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.installing.insert(o.id.clone());
+        let (catalog, id) = (o.catalog_url.clone(), o.id.clone());
+        self.with_shell(cx, |w, cx| w.install_from_catalog(Some(catalog), id, Some(version), true, window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn catalog_tab(&mut self, cx: &mut Context<Self>) -> (Option<Div>, AnyElement) {
+        let query = self.search_catalog.read(cx).value().trim().to_lowercase();
+        let all = catalogs::offers();
+        let present: std::collections::BTreeSet<super::Shelf> = all
+            .iter()
+            .flat_map(|o| o.listing.kinds.iter().filter_map(|k| super::Shelf::of(&lightair_packages::Kind::parse(k))))
+            .collect();
+        let shelf = self.shelf[Tab::Catalog as usize].filter(|s| present.contains(s));
+        let offers: Vec<Offer> = all
             .into_iter()
             .filter(|o| {
+                shelf.is_none_or(|s| {
+                    o.listing.kinds.iter().any(|k| super::Shelf::of(&lightair_packages::Kind::parse(k)) == Some(s))
+                })
+            })
+            .filter(|o| {
                 query.is_empty()
-                    || [&o.listing.name, &o.listing.summary, &o.listing.publisher, &o.id, &o.catalog_name]
-                        .iter()
-                        .any(|t| t.to_lowercase().contains(&query))
-                    || o.listing.kinds.iter().any(|k| k.contains(&query))
+                    || [
+                        &o.listing.name,
+                        &o.listing.summary,
+                        &o.listing.publisher,
+                        &o.listing.description,
+                        &o.catalog_name,
+                    ]
+                    .iter()
+                    .any(|t| t.to_lowercase().contains(&query))
             })
             .collect();
         let installed = pk::by_package();
-        let mut list = div().id("pkg-catalog").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
-        list = list.child(
-            div().px_3().pt_2().pb_1().child(TextInput::new(&self.search).small().cleanable(true)),
-        );
-        if !catalogs::has_lightair() {
-            list = list.child(
-                div()
-                    .mx_3()
-                    .my_1()
-                    .text_size(px(11.))
-                    .text_color(tok::text_tertiary())
-                    .child("Lightair's catalog isn't set up in this build. Community catalogs you add are listed here."),
-            );
-        }
-        if offers.is_empty() {
-            let (title, about) = if catalogs::catalogs().is_empty() {
-                ("No catalogs yet", "Add a community catalog below, by its address.")
-            } else if query.is_empty() {
-                ("Nothing listed yet", if catalogs::fetching() { "Checking the catalogs…" } else { "The catalogs list nothing, or haven't been reached." })
-            } else {
-                ("Nothing matches", "")
-            };
-            list = list.child(empty("store", title, about));
-        }
-        for (i, o) in offers.iter().enumerate() {
-            let have = installed.iter().find(|v| v[0].id().as_str() == o.id).map(|v| v[0].clone());
-            list = list.child(self.offer_row(i, o, have.as_ref(), cx));
-        }
-        list = list.child(self.catalogs_section(cx));
-        list.into_any_element()
-    }
-
-    fn offer_row(&self, i: usize, o: &Offer, have: Option<&Installed>, cx: &mut Context<Self>) -> AnyElement {
-        let l = &o.listing;
-        let newest = l.versions.iter().filter(|(_, v)| !v.yanked && !v.gone).map(|(k, _)| k.clone()).max_by(|a, b| {
-            semver::Version::parse(a).ok().cmp(&semver::Version::parse(b).ok())
-        });
-        let mut line = Vec::new();
-        if !l.publisher.is_empty() {
-            line.push(format!("by {}", l.publisher));
-        }
-        line.push(if o.lightair { "Lightair's catalog".to_string() } else { o.catalog_name.clone() });
-        if !l.summary.is_empty() {
-            line.push(l.summary.clone());
-        }
-        let mut about = vec![o.id.clone()];
-        if !l.description.is_empty() {
-            about.push(l.description.clone());
-        }
-        if !l.platforms.is_empty() {
-            about.push(format!("Works on {}", l.platforms.join(", ")));
-        }
-        if let Some(r) = &l.repository {
-            about.push(format!("Source: {r}"));
-        }
-        if !o.lightair {
-            about.push("Not checked by Lightair".into());
-        }
-        let action: AnyElement = match (have, &newest) {
-            (_, None) => div().text_size(px(11.)).text_color(tok::text_tertiary()).child("Withdrawn").into_any_element(),
-            (Some(h), Some(n)) if semver::Version::parse(n).ok().as_ref().is_some_and(|v| v <= h.version()) => {
-                div().text_size(px(11.)).text_color(tok::text_tertiary()).child("Installed").into_any_element()
-            }
-            (have, Some(n)) => {
-                let (catalog, id, version) = (o.catalog_url.clone(), o.id.clone(), n.clone());
-                Button::new(("pkg-offer-install", i))
-                    .label(if have.is_some() { "Update" } else { "Install" })
-                    .xsmall()
-                    .outline()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let (catalog, id, version) = (catalog.clone(), id.clone(), version.clone());
-                        this.with_shell(cx, |w, cx| w.install_from_catalog(Some(catalog), id, Some(version), window, cx));
-                    }))
-                    .into_any_element()
-            }
-        };
-        div()
-            .id(("pkg-offer", i))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py(px(7.))
-            .border_b_1()
-            .border_color(tok::border())
-            .child(ui::icon(if l.tier >= 3 { "puzzle" } else { "package" }).size(px(16.)).text_color(tok::text_secondary()))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .min_w_0()
-                            .child(div().min_w_0().truncate().text_size(px(13.)).text_color(tok::text()).child(l.name.clone()))
-                            .children(newest.clone().map(|n| {
-                                div().flex_none().text_size(px(11.)).font_family(ui::MONO).text_color(tok::text_tertiary()).child(n)
-                            })),
-                    )
-                    .child(div().truncate().text_size(px(11.)).text_color(tok::text_tertiary()).child(line.join(" · "))),
-            )
-            .child(ui::info(("pkg-offer-about", i), about.join("\n")))
-            .child(div().flex_none().child(action))
-            .into_any_element()
-    }
-
-    fn catalogs_section(&self, cx: &mut Context<Self>) -> Div {
-        let mut section = div()
+        let list = div()
+            .id("pkg-catalog")
+            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
-            .gap_1()
-            .mx_3()
-            .my_3()
-            .p_3()
-            .rounded(px(8.))
-            .bg(tok::bg_raised())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .when(!self.wide(), |d| d.children(self.filters(&present, false, cx)));
+        let inline = if self.wide() { self.filters(&present, true, cx) } else { None };
+        if offers.is_empty() {
+            let (title, about) = if !catalogs::has_lightair() && catalogs::catalogs().is_empty() {
+                ("No catalogs in this build", "Add one from + › Catalogs…")
+            } else if catalogs::catalogs().is_empty() {
+                ("No catalogs yet", "Add one from + › Catalogs…")
+            } else if !query.is_empty() || shelf.is_some() {
+                ("Nothing matches", "")
+            } else if catalogs::fetching() {
+                ("Checking the catalogs…", "")
+            } else {
+                ("Nothing listed yet", "The catalogs list nothing, or haven't been reached")
+            };
+            return (
+                inline,
+                list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_1p5()
+                        .p_6()
+                        .child(div().text_size(px(13.)).text_color(tok::text_secondary()).child(title))
+                        .when(!about.is_empty(), |d| {
+                            d.child(div().text_size(px(12.)).text_color(tok::text_tertiary()).child(about))
+                        }),
+                )
+                .into_any_element(),
+            );
+        }
+        let mut grid = div().grid().grid_cols(self.columns(190.)).gap_x_3().gap_y(px(14.)).px_3().pt_1().pb_3();
+        for (i, o) in offers.iter().enumerate() {
+            let have = installed.iter().find(|v| v[0].id().as_str() == o.id).map(|v| v[0].clone());
+            grid = grid.child(self.offer_card(i, o, have.as_ref(), cx));
+        }
+        (inline, list.child(grid).into_any_element())
+    }
+
+    fn offer_card(&self, i: usize, o: &Offer, have: Option<&Installed>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let l = &o.listing;
+        let picture = l.previews.first().and_then(|u| crate::package_pictures::catalog_picture(u));
+        let standing = self.standing(o, have);
+        let installing = standing == Standing::Installing;
+        let action: AnyElement = match standing.clone() {
+            Standing::Install(v) | Standing::Update(v) => {
+                let label = if matches!(standing, Standing::Update(_)) { "Update" } else { "Install" };
+                let offer = o.clone();
+                div()
+                    .id(("pkg-offer-get", i))
+                    .flex_none()
+                    .h(px(22.))
+                    .px(px(9.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(tok::bg_selected())
+                    .hover(|d| d.bg(tok::border_strong()))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tok::text())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.start_install(&offer, v.clone(), window, cx);
+                    }))
+                    .child(label)
+                    .into_any_element()
+            }
+            Standing::Installed => div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .text_size(px(11.))
+                .text_color(tok::text_tertiary())
+                .child(ui::icon("check").size(px(12.)).text_color(tok::ok()))
+                .child("Installed")
+                .into_any_element(),
+            Standing::Installing | Standing::Withdrawn => div().into_any_element(),
+        };
+        let line = match standing {
+            Standing::Installing => "Installing…".to_string(),
+            Standing::Withdrawn => "Withdrawn".to_string(),
+            _ if !l.summary.is_empty() => l.summary.clone(),
+            _ => o.catalog_name.clone(),
+        };
+        let (catalog, id) = (o.catalog_url.clone(), o.id.clone());
+        div()
+            .id(("pkg-offer", i))
+            .group("pkg-offer")
+            .flex()
+            .flex_col()
+            .gap(px(7.))
+            .min_w_0()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.open_offer(catalog.clone(), id.clone(), cx)))
+            .child(
+                super::cover_frame(picture, if l.tier >= 3 { "puzzle" } else { "package" }, installing)
+                    .group_hover("pkg-offer", |s| s.border_color(tok::text()))
+                    .when(installing, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(3.))
+                                .bg(tok::wash_strong())
+                                .child(div().h_full().w(relative(0.5)).bg(tok::text())),
+                        )
+                    }),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child("Catalogs"))
+                    .gap_2()
+                    .min_w_0()
                     .child(
-                        Button::new("pkg-catalogs-refresh")
-                            .icon(ui::icon("refresh-cw"))
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Check the catalogs now")
-                            .on_click(|_, _, _| catalogs::refresh_now()),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(l.name.clone()),
+                            )
+                            .child(div().truncate().text_size(px(11.)).text_color(tok::text_secondary()).child(line)),
+                    )
+                    .child(action),
+            )
+    }
+
+    /// A catalog listing's page: its pictures, what it is and asks for, and Install.
+    pub(super) fn offer_page(&mut self, catalog: &str, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let Some(o) = catalogs::offers().into_iter().find(|o| o.catalog_url == catalog && o.id == id) else {
+            self.view = View::List;
+            return div().into_any_element();
+        };
+        let l = o.listing.clone();
+        let have = pk::by_package().into_iter().find(|v| v[0].id().as_str() == id).map(|v| v[0].clone());
+        let standing = self.standing(&o, have.as_ref());
+        // what its newest version asks for, read once from its attestation
+        let key = (catalog.to_string(), id.to_string());
+        if self.asked.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.asked = Some((key, catalogs::asked(catalog, id, None)));
+        }
+        let asked = self.asked.as_ref().map(|(_, a)| a.clone());
+        let previews: Vec<String> = l.previews.clone();
+        let shown = self.picture.min(previews.len().saturating_sub(1));
+        let hero = previews.get(shown).and_then(|u| crate::package_pictures::catalog_picture(u));
+
+        let mut page = div()
+            .id("pkg-offer-page")
+            .track_scroll(&self.scroll)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .pb_4();
+        page = page.child(self.back_row("Catalog", cx));
+        let mut pictures = div().flex().flex_col().child(super::cover_frame(hero, "package", false).rounded(px(8.)));
+        if previews.len() > 1 {
+            let mut strip = div().grid().grid_cols(previews.len().min(6) as u16).gap_1p5().pt_2();
+            for (k, url) in previews.iter().enumerate().take(6) {
+                let thumb = crate::package_pictures::catalog_picture(url);
+                strip = strip.child(
+                    div()
+                        .id(("pkg-offer-thumb", k))
+                        .w_full()
+                        .aspect_ratio(16. / 10.)
+                        .rounded(px(4.))
+                        .overflow_hidden()
+                        .bg(tok::bg_canvas_well())
+                        .border_1()
+                        .cursor_pointer()
+                        .when(k == shown, |d| d.border_color(tok::text()))
+                        .when(k != shown, |d| d.border_color(tok::wash_faint()).opacity(0.65).hover(|d| d.opacity(1.)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.picture = k;
+                            cx.notify();
+                        }))
+                        .children(thumb.map(|t| img(t).size_full().object_fit(ObjectFit::Cover))),
+                );
+            }
+            pictures = pictures.child(strip);
+        }
+        // the name, who publishes it, what it holds
+        let mut line = div().flex().items_center().gap_1().text_size(px(12.)).text_color(tok::text_secondary());
+        if !l.publisher.is_empty() {
+            line = line.child(l.publisher.clone());
+            if o.lightair {
+                line = line.child(
+                    div()
+                        .id("pkg-offer-tick")
+                        .tooltip(ui::tip("From Lightair's catalog"))
+                        .child(ui::icon("badge-check").size(px(13.)).text_color(tok::info())),
+                );
+            }
+            line = line.child("·");
+        }
+        line = line.child(if l.summary.is_empty() { o.catalog_name.clone() } else { l.summary.clone() });
+        let title = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_3()
+            .pt(px(14.))
+            .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(l.name.clone()))
+            .child(line);
+        // its one action
+        let offer = o.clone();
+        let have_id = have.as_ref().map(|h| h.id().clone());
+        let action: AnyElement = match standing {
+            Standing::Install(v) | Standing::Update(v) => {
+                let update = have.is_some();
+                super::primary(
+                    "pkg-offer-install",
+                    if update { "refresh-cw" } else { "download" },
+                    if update { "Update" } else { "Install" },
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.start_install(&offer, v.clone(), window, cx)))
+                .into_any_element()
+            }
+            Standing::Installing => div()
+                .flex_1()
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .bg(tok::bg_raised())
+                .text_size(px(13.))
+                .text_color(tok::text_secondary())
+                .child("Installing…")
+                .into_any_element(),
+            Standing::Installed => Button::new("pkg-offer-open")
+                .label("Open in Installed")
+                .outline()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(id) = have_id.clone() {
+                        this.tab = Tab::Installed;
+                        this.open_package(id, cx);
+                    }
+                }))
+                .into_any_element(),
+            Standing::Withdrawn => div()
+                .text_size(px(12.))
+                .text_color(tok::warn())
+                .child("Every version of it was withdrawn")
+                .into_any_element(),
+        };
+        page = page.child(self.page_head(Some(pictures), title, div().flex().px_3().pt_3().child(action)));
+        if !l.description.is_empty() {
+            page = page.child(
+                div()
+                    .px_3()
+                    .pt_3()
+                    .max_w(px(680.))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .text_color(tok::text_secondary())
+                    .child(l.description.clone()),
+            );
+        }
+        // what it asks for, in plain words
+        page = page.child(super::section("PERMISSIONS", None));
+        let asks: Vec<String> = match &asked {
+            Some(Ok(a)) => {
+                let mut v: Vec<String> = a
+                    .permissions
+                    .iter()
+                    .map(|p| Permission::parse(p).map_or_else(|_| p.clone(), |q| sentence(&q.describe())))
+                    .collect();
+                if a.full_access {
+                    v.insert(0, "Full access to this computer".into());
+                }
+                v
+            }
+            _ => Vec::new(),
+        };
+        let mut perms = div().flex().flex_col().gap_1p5().px_3().text_size(px(12.));
+        if asks.is_empty() {
+            perms = perms.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(ui::icon("shield").size(px(14.)).text_color(tok::text_secondary()))
+                    .child(if matches!(asked, Some(Ok(_))) { "Asks for none" } else { "Shown once it's installed" }),
+            );
+        }
+        for a in asks {
+            perms = perms.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(ui::icon("shield-alert").size(px(14.)).text_color(tok::warn()))
+                    .child(a),
+            );
+        }
+        if let Some(Ok(a)) = &asked
+            && !a.optional_permissions.is_empty()
+        {
+            perms = perms.child(div().text_color(tok::text_tertiary()).child(format!(
+                "May ask while it runs: {}",
+                a.optional_permissions
+                    .iter()
+                    .map(|p| Permission::parse(p).map_or_else(|_| p.clone(), |q| q.describe()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        page = page.child(perms);
+        // what it is
+        let mut about = div().flex().flex_col().gap_1p5().px_3().max_w(px(680.));
+        if let Some(v) = newest_of(&o) {
+            about = about.child(super::fact("Version", v));
+        }
+        if !l.platforms.is_empty() {
+            let names: Vec<&str> = l
+                .platforms
+                .iter()
+                .map(|p| match p.as_str() {
+                    "macos" => "Mac",
+                    "windows" => "Windows",
+                    "ios" => "iPhone and iPad",
+                    "android" => "Android",
+                    other => other,
+                })
+                .collect();
+            about = about.child(super::fact("Works on", names.join(", ")));
+        }
+        about = about.child(super::fact(
+            "From",
+            if o.lightair { "Lightair's catalog".to_string() } else { o.catalog_name.clone() },
+        ));
+        if let Some(repo) = l.repository.clone() {
+            let label = if repo.contains("github.com") { "GitHub" } else { "Open" };
+            about = about.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .min_h(px(20.))
+                    .text_size(px(12.))
+                    .child(div().flex_none().w(px(84.)).text_color(tok::text_tertiary()).child("Source"))
+                    .child(
+                        div()
+                            .id("pkg-offer-source")
+                            .truncate()
+                            .underline()
+                            .cursor_pointer()
+                            .text_color(tok::text())
+                            .tooltip(ui::tip(repo.clone()))
+                            .on_click({
+                                let repo = repo.clone();
+                                move |_, _, cx| cx.open_url(&repo)
+                            })
+                            .child(label),
                     ),
             );
+        }
+        page = page.child(super::section("ABOUT", None)).child(about);
+        page.into_any_element()
+    }
+
+    /// The Catalogs sheet (+ › Catalogs…): the catalogs, how each is doing, removing one, and
+    /// adding one by its address.
+    pub(super) fn catalogs_sheet(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = div().flex().flex_col().gap_0p5();
         for (i, c) in catalogs::catalogs().into_iter().enumerate() {
             let status = match (&c.error, c.fetched) {
                 (Some(e), _) => sentence(e),
-                (None, Some(t)) if c.current => format!("Checked {} · {} packages", ago(t), c.packages),
+                (None, Some(t)) if c.current => format!("{} packages · checked {}", c.packages, ago(t)),
                 (None, Some(_)) => "Out of date: its list expired".into(),
-                (None, None) => if catalogs::fetching() { "Checking…".into() } else { "Not checked yet".into() },
+                (None, None) => {
+                    if catalogs::fetching() {
+                        "Checking…".into()
+                    } else {
+                        "Not checked yet".into()
+                    }
+                }
             };
             let url = c.url.clone();
-            section = section.child(
+            rows = rows.child(
                 div()
                     .id(("pkg-catalog-row", i))
                     .group("pkg-catalog-row")
                     .flex()
                     .items_center()
                     .gap_2()
+                    .px_1()
                     .py_1()
-                    .child(ui::icon(if c.lightair { "badge-check" } else { "store" }).size(px(14.)).text_color(tok::text_secondary()))
+                    .rounded(px(6.))
+                    .hover(|d| d.bg(tok::bg_selected()))
+                    .child(
+                        ui::icon(if c.lightair { "badge-check" } else { "store" })
+                            .size(px(14.))
+                            .text_color(if c.lightair { tok::info() } else { tok::text_secondary() }),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().text_size(px(12.)).text_color(tok::text()).child(c.name.clone()))
+                            .child(div().truncate().text_size(px(12.5)).child(c.name.clone()))
                             .child(
                                 div()
                                     .truncate()
@@ -920,200 +1354,85 @@ impl PackagesPanel {
                                     .child(status),
                             ),
                     )
-                    .child(ui::info(("pkg-catalog-about", i), format!("{}\nKey: {}{}", c.url, c.fingerprint, if c.lightair { "" } else { "\nNot checked by Lightair" })))
+                    .child(ui::info(("pkg-catalog-about", i), format!("{}\nKey: {}", c.url, c.fingerprint)))
                     .when(!c.lightair, |d| {
                         d.child(
                             ui::icon_button(("pkg-catalog-remove", i), "trash", tok::text_secondary())
-                                .invisible()
-                                .group_hover("pkg-catalog-row", |s| s.visible())
                                 .tooltip(ui::tip("Remove (what you installed from it stays)"))
                                 .on_click(move |_, _, _| catalogs::remove(&url)),
                         )
                     }),
             );
         }
-        section.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .pt_1()
-                .child(div().flex_1().child(TextInput::new(&self.catalog_url).small()))
-                .child(Button::new("pkg-catalog-add").label("Add catalog").xsmall().outline().on_click(cx.listener(
-                    |this, _, window, cx| {
-                        let url = this.catalog_url.read(cx).value().trim().to_string();
-                        if url.is_empty() {
-                            return;
-                        }
-                        this.catalog_url.update(cx, |s, cx| s.set_value("", window, cx));
-                        this.with_shell(cx, |w, cx| w.add_catalog_from_url(url, window, cx));
-                    },
-                ))),
-        )
-    }
-
-    pub(super) fn updates_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let updates = catalogs::updates();
-        if updates.is_empty() {
-            let about = if catalogs::catalogs().is_empty() { "Packages from catalogs show their new versions here." } else { "Everything from the catalogs is up to date." };
-            return empty("refresh-cw", "No updates", about).into_any_element();
-        }
-        let mut list = div().id("pkg-updates").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().child(
-            div().flex().items_center().px_3().py_2().child(div().flex_1().text_size(px(11.)).text_color(tok::text_tertiary()).child(
-                "Shows keep the versions they were saved with until you update them.",
-            )).child(
-                Button::new("pkg-update-all").label("Update all").xsmall().outline().on_click(cx.listener(|this, _, window, cx| {
-                    this.with_shell(cx, |w, cx| w.update_all(window, cx));
-                })),
-            ),
-        );
-        for (i, u) in updates.into_iter().enumerate() {
-            let more = !u.added_permissions.is_empty();
-            let asks: Vec<String> = u
-                .added_permissions
-                .iter()
-                .map(|p| Permission::parse(p).map_or_else(|_| p.clone(), |q| q.describe()))
-                .collect();
-            let (catalog, id, version) = (u.catalog_url.clone(), u.id.clone(), u.newer.clone());
-            list = list.child(
-                div()
-                    .id(("pkg-update", i))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py(px(7.))
-                    .border_b_1()
-                    .border_color(tok::border())
-                    .child(ui::icon("package").size(px(16.)).text_color(tok::text_secondary()))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().text_size(px(13.)).text_color(tok::text()).child(u.name.clone()))
-                            .child(div().truncate().text_size(px(11.)).text_color(tok::text_tertiary()).child(format!(
-                                "{} → {} · {}",
-                                u.installed, u.newer, u.catalog_name
-                            )))
-                            .when(more, |d| {
-                                d.child(div().text_size(px(11.)).text_color(tok::warn()).child(format!("Asks for more: {}", asks.join(", "))))
-                            }),
-                    )
-                    .child(Button::new(("pkg-update-one", i)).label("Update").xsmall().outline().on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            let (catalog, id, version) = (catalog.clone(), id.clone(), version.clone());
-                            this.with_shell(cx, |w, cx| w.install_from_catalog(Some(catalog), id, Some(version), window, cx));
-                        },
-                    ))),
-            );
-        }
-        list.into_any_element()
-    }
-
-    /// An installed package's permissions, each in plain words with Take back / Allow again.
-    pub(super) fn permissions(&self, i: usize, p: &Installed, cx: &mut Context<Self>) -> Option<Div> {
-        let declared = &p.manifest.permissions;
-        let optional = &p.manifest.optional_permissions;
-        if declared.is_empty() && optional.is_empty() {
-            return None;
-        }
-        let id = p.id().as_str().to_string();
-        let taken = crate::grants::revoked(&id);
-        let mut list = div()
+        div()
+            .id("pkg-catalogs-sheet")
+            .absolute()
+            .top(px(44.))
+            .right(px(12.))
+            .w(px(320.))
             .flex()
             .flex_col()
-            .gap_0p5()
-            .pl(px(42.))
-            .pr_3()
-            .py_2()
-            .border_b_1()
-            .border_color(tok::border())
+            .gap_2()
+            .p_2()
+            .rounded(px(10.))
             .bg(tok::bg_raised())
-            .child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text_secondary()).child("Permissions"));
-        for (j, perm) in declared.iter().enumerate() {
-            let words = Permission::parse(perm).map_or_else(|_| perm.clone(), |q| q.describe());
-            let off = taken.contains(perm);
-            let (id, perm) = (id.clone(), perm.clone());
-            list = list.child(
+            .border_1()
+            .border_color(tok::border_strong())
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.catalogs_open = false;
+                cx.notify();
+            }))
+            .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .h(px(24.))
+                    .px_1()
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(if off { tok::text_tertiary() } else { tok::text() })
-                            .when(off, |d| d.line_through())
-                            .child(words),
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(tok::text_secondary())
+                            .child("CATALOGS"),
                     )
                     .child(
-                        Button::new(("pkg-perm", i * 1000 + j))
-                            .label(if off { "Allow again" } else { "Take back" })
+                        Button::new("pkg-catalogs-refresh")
+                            .icon(ui::icon("refresh-cw"))
                             .xsmall()
                             .ghost()
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                if off {
-                                    crate::grants::grant(&id, &perm);
-                                } else {
-                                    crate::grants::revoke(&id, &perm);
-                                }
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-        if !optional.is_empty() {
-            let held = crate::grants::optional_granted(&id);
-            list = list.child(
-                div()
-                    .pt_2()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tok::text_secondary())
-                    .child("Asked for while it runs"),
-            );
-            for (j, perm) in optional.iter().enumerate() {
-                let words = Permission::parse(perm).map_or_else(|_| perm.clone(), |q| q.describe());
-                let on = held.contains(perm);
-                let (id, perm) = (id.clone(), perm.clone());
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .h(px(24.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(if on { tok::text() } else { tok::text_tertiary() })
-                                .child(words),
-                        )
-                        .child(if on {
-                            Button::new(("pkg-opt-perm", i * 1000 + j))
-                                .label("Take back")
-                                .xsmall()
-                                .ghost()
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    crate::grants::release_optional(&id, std::slice::from_ref(&perm));
-                                    cx.notify();
-                                }))
-                                .into_any_element()
-                        } else {
-                            div().text_size(px(11.)).text_color(tok::text_tertiary()).child("not given").into_any_element()
+                            .tooltip("Check the catalogs now")
+                            .on_click(|_, _, _| catalogs::refresh_now()),
+                    )
+                    .child(Button::new("pkg-catalogs-close").icon(ui::icon("x")).xsmall().ghost().on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.catalogs_open = false;
+                            cx.notify();
                         }),
-                );
-            }
-        }
-        Some(list)
+                    )),
+            )
+            .child(rows)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .px_1()
+                    .pb_1()
+                    .child(div().flex_1().child(TextInput::new(&self.catalog_url).small()))
+                    .child(Button::new("pkg-catalog-add").label("Add").small().outline().on_click(cx.listener(
+                        |this, _, window, cx| {
+                            let url = this.catalog_url.read(cx).value().trim().to_string();
+                            if url.is_empty() {
+                                return;
+                            }
+                            this.catalog_url.update(cx, |s, cx| s.set_value("", window, cx));
+                            this.with_shell(cx, |w, cx| w.add_catalog_from_url(url, window, cx));
+                        },
+                    ))),
+            )
+            .into_any_element()
     }
 
     /// The missing packages the show's lock says came from a catalog Lightair knows.

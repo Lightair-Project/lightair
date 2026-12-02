@@ -775,7 +775,8 @@ impl Studio {
                 }
                 Some(i)
             });
-            w.set_instances(instances.collect());
+            // and the pages the Packages panel draws widget previews from
+            w.set_instances(instances.chain(crate::package_pictures::preview_instances()).collect());
         }
     }
 

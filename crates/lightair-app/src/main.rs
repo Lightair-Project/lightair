@@ -40,6 +40,7 @@ mod plugin_editor;
 mod plugin_scan;
 mod pngtuber_editor;
 mod outputs_panel;
+mod package_pictures;
 mod packages;
 mod permissions;
 mod piair;

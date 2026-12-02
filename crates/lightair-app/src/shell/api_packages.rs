@@ -122,7 +122,7 @@ impl StudioWindow {
         let reply = json!({"pending": true, "id": id, "message": PENDING});
         self.on_window(cx, move |w, window, cx| {
             w.show_packages_panel(window, cx);
-            w.install_from_catalog(Some(catalog), id, version, window, cx);
+            w.install_from_catalog(Some(catalog), id, version, false, window, cx);
         })?;
         Ok(reply)
     }

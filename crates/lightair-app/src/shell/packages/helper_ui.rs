@@ -22,7 +22,8 @@ impl PackagesPanel {
     pub(super) fn helper_section(&self, i: usize, p: &Installed, cx: &mut Context<Self>) -> Option<Div> {
         let id = p.id().as_str().to_string();
         let script = p.manifest.contents.iter().any(|c| c.kind == Kind::Extension);
-        if id == crate::piair::proc::PACKAGE || !(script || p.manifest.contents.iter().any(|c| c.kind == Kind::Helper)) {
+        if id == crate::piair::proc::PACKAGE || !(script || p.manifest.contents.iter().any(|c| c.kind == Kind::Helper))
+        {
             return None;
         }
         let on = hh::enabled(&id);
@@ -33,7 +34,9 @@ impl PackagesPanel {
                 (Some(State::Running), true) => (tok::ok(), "Running".to_string(), false),
                 (Some(State::Starting), true) => (tok::warn(), "Starting…".to_string(), false),
                 (Some(State::Suspended(why)), true) => (tok::error(), format!("Suspended: {why}"), true),
-                (Some(State::Failed(why)), true) if why != "held" => (tok::error(), format!("Didn't start: {why}"), true),
+                (Some(State::Failed(why)), true) if why != "held" => {
+                    (tok::error(), format!("Didn't start: {why}"), true)
+                }
                 (Some(_), true) => (tok::text_tertiary(), "Stopped".to_string(), true),
                 (None, true) => (tok::text_tertiary(), "Not running".to_string(), false),
             }
@@ -52,50 +55,40 @@ impl PackagesPanel {
             (colour, line, gave_up)
         };
         let toggle_id = id.clone();
-        let mut section = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .pl(px(42.))
-            .pr_3()
-            .py_2()
-            .border_b_1()
-            .border_color(tok::border())
-            .bg(tok::bg_raised())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tok::text_secondary())
-                            .child(if script { "Script" } else { "Helper" }),
-                    )
-                    .child(div().size(px(7.)).rounded_full().bg(colour))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(tok::text()).child(line))
-                    .when(gave_up, |d| {
-                        let id = id.clone();
-                        d.child(Button::new(("helper-start", i)).label("Start again").xsmall().ghost().on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                if script {
-                                    crate::scripts_host::start_again(&id);
-                                } else {
-                                    hh::start_again(&id);
-                                }
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .child(Switch::new(("helper-on", i)).checked(on).small().on_click(cx.listener(
-                        move |_, checked: &bool, _, cx| {
-                            hh::set_enabled(&toggle_id, *checked);
+        let mut section = div().flex().flex_col().gap_1().px_3().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tok::text_secondary())
+                        .child(if script { "Script" } else { "Helper" }),
+                )
+                .child(div().size(px(7.)).rounded_full().bg(colour))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(tok::text()).child(line))
+                .when(gave_up, |d| {
+                    let id = id.clone();
+                    d.child(Button::new(("helper-start", i)).label("Start again").xsmall().ghost().on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            if script {
+                                crate::scripts_host::start_again(&id);
+                            } else {
+                                hh::start_again(&id);
+                            }
                             cx.notify();
-                        },
-                    ))),
-            );
+                        }),
+                    ))
+                })
+                .child(Switch::new(("helper-on", i)).checked(on).small().on_click(cx.listener(
+                    move |_, checked: &bool, _, cx| {
+                        hh::set_enabled(&toggle_id, *checked);
+                        cx.notify();
+                    },
+                ))),
+        );
         // the settings it declared, once it said (it's asked when it starts)
         let Some(declared) = hh::declared(&id) else { return Some(section) };
         if declared.settings.is_empty() {

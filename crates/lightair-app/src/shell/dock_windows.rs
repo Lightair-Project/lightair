@@ -593,7 +593,7 @@ impl StudioWindow {
     }
 
     /// The panel called `name`, Live's or the Editor's.
-    fn panel_named(&self, name: &str, cx: &App) -> Option<Arc<dyn BasePanelView>> {
+    pub(super) fn panel_named(&self, name: &str, cx: &App) -> Option<Arc<dyn BasePanelView>> {
         match DockPlace::of_panel(name) {
             DockPlace::Live => self.dock_panels.as_ref().and_then(|p| p.by_name(name, cx)),
             DockPlace::Editor => self.editor_dock.as_ref().and_then(|d| d.by_name(name)),
@@ -1090,7 +1090,7 @@ impl StudioWindow {
     }
 
     /// A panel back in the main window's dock, in the region it belongs to.
-    fn dock_home(&mut self, id: PanelId, cx: &mut Context<Self>) {
+    pub(super) fn dock_home(&mut self, id: PanelId, cx: &mut Context<Self>) {
         let (Some((from_window, from)), Some(main), Some(dock)) =
             (self.floating_holder(id, cx), self.main_window, self.main_dock())
         else {
