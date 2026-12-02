@@ -21,7 +21,8 @@
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload`, `setup-apply`, `setup-log`
 //! (first-run setup: `shell/onboarding.rs`), `raise` / `lower` (the window in front without taking
-//! the keyboard, so it draws for a capture; then back behind).
+//! the keyboard, so it draws for a capture; then back behind), `appearance <system|dark|light>`
+//! (this run only), `settings-general`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -268,6 +269,17 @@ impl StudioWindow {
             }
             "export-all" => self.editor.update(cx, |e, cx| e.check_export_all(cx)),
             "settings-editor" => self.open_settings(super::settings::Page::Editor, cx),
+            "settings-general" => self.open_settings(super::settings::Page::General, cx),
+            // for this run only: the preferences keep their choice
+            "appearance" => {
+                use crate::prefs::Appearance;
+                let a = match rest.trim() {
+                    "light" => Appearance::Light,
+                    "dark" => Appearance::Dark,
+                    _ => Appearance::System,
+                };
+                crate::ui::set_appearance(a, cx);
+            }
             "editor-scroll" => {
                 let y = rest.trim().parse::<f32>().unwrap_or(0.0);
                 self.editor.update(cx, |e, cx| e.check_scroll(y, cx));

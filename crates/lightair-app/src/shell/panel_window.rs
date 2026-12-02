@@ -76,6 +76,9 @@ impl Render for PanelWindow {
                     });
                 }
             }
+            if let Some(n) = n.as_mut() {
+                n.restyle(tok::bg_panel(), tok::bg_canvas_well());
+            }
             n.is_some()
         });
         div()

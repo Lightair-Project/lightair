@@ -131,6 +131,7 @@ fn main() {
 
     // This machine's preferences: the sample rate is fixed once the engine starts.
     let prefs = prefs::load_from(&prefs::path());
+    let appearance = prefs.appearance;
     // the remote API's password, read while the engine starts (the API answers with the window)
     if prefs.remote.enabled && (prefs.remote.require_password || prefs.remote.lan) && std::env::var_os("LIGHTAIR_REMOTE_OFF").is_none() {
         secrets::read_remote_password_early();
@@ -186,7 +187,7 @@ fn main() {
         frame_view::init(cx);
         // the preview under the UI shows through where the window leaves room (native_preview)
         gpui_kit::component::set_transparent_roots(native_preview::on());
-        ui::apply_theme(cx);
+        ui::set_appearance(appearance, cx);
         shell::bind_keys(cx);
         shell::app_menu::bind(cx);
 

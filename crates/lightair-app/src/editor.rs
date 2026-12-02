@@ -2623,7 +2623,7 @@ impl EditSession {
                         .rounded(px(5.))
                         .bg(colour)
                         .border_2()
-                        .border_color(if selected { rgb(0xFFFFFF).into() } else { tok::bg_app() })
+                        .border_color(if selected { tok::playhead() } else { tok::bg_app() })
                         .overflow_hidden()
                         .px_1p5()
                         .py_0p5()
@@ -2836,8 +2836,8 @@ impl EditSession {
                     .child(ui::icon("flag").size(px(11.)).text_color(rgb(colour)))
                     .when(len > 1.0, |d| d.child(div().h(px(4.)).w(px(len - 6.0)).rounded_full().bg(rgb(colour).opacity(0.6))))
             }))
-            .when_some(hover.filter(|x| *x >= HEADER_W), |d, x| d.child(div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(rgba(0xFFFFFF60))))
-            .when(head >= HEADER_W, |d| d.child(div().absolute().top_0().bottom_0().left(px(head)).w(px(2.)).bg(rgb(0xFFFFFF))))
+            .when_some(hover.filter(|x| *x >= HEADER_W), |d, x| d.child(div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(tok::playhead_hover())))
+            .when(head >= HEADER_W, |d| d.child(div().absolute().top_0().bottom_0().left(px(head)).w(px(2.)).bg(tok::playhead())))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered {
                     this.hover_at(None, cx);

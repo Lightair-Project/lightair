@@ -627,6 +627,9 @@ impl StudioWindow {
         // drawn again when it comes back to the front (changes made while another window or
         // Space covered it, the canvas full screen, weren't drawn)
         cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach();
+        // the system turned light or dark: followed when Lightair looks as the system does
+        cx.observe_window_appearance(window, |_, window, cx| crate::ui::system_appearance_changed(window.appearance(), cx))
+            .detach();
         cx.observe_in(&studio, window, |this, studio, window, cx| {
             this.sync_studio_preview(cx);
             this.prune_plugin_editors(cx);
@@ -2392,6 +2395,7 @@ impl StudioWindow {
         self.hand_previews();
         let mut native = self.native.borrow_mut();
         let Some(n) = native.as_mut() else { return false };
+        n.restyle(tok::bg_app(), tok::bg_canvas_well());
         n.set_visible(self.place == Place::Live);
         n.show_player(self.place == Place::Editor);
         true

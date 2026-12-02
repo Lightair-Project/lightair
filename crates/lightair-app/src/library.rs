@@ -1158,7 +1158,7 @@ impl Render for Library {
             .relative()
             .flex()
             .size_full()
-            .bg(tok::bg_app())
+            .bg(tok::bg_page())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
                     if this.playing.is_some() {

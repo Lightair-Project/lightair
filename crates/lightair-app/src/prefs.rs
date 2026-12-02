@@ -63,6 +63,8 @@ pub struct Preferences {
     /// First-run setup: the version last finished or put off, its answers and the upload
     /// measured (docs/plans/onboarding.md). An older version shows it again at launch.
     pub setup: crate::setup::Remembered,
+    /// Dark, light, or as the system is (Settings › General).
+    pub appearance: Appearance,
 }
 
 /// What a new Editor project starts with, and where exports go.
@@ -148,6 +150,16 @@ pub enum RecordMode {
     StudioTake,
 }
 
+/// How Lightair looks: as the system does, or always dark or light.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
 /// A shortcut that works in any app: what it does and its keys ("cmd-shift-r").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlobalShortcut {
@@ -181,6 +193,7 @@ impl Default for Preferences {
             editor_keys: Vec::new(),
             editor: EditorDefaults::default(),
             setup: crate::setup::Remembered::default(),
+            appearance: Appearance::System,
         }
     }
 }

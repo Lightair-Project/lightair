@@ -290,6 +290,12 @@ impl StudioWindow {
         self.set_pref(|p| p.preview_fps = fps, cx);
     }
 
+    /// Dark, light or the system's, now and from now on.
+    fn set_appearance(&mut self, appearance: crate::prefs::Appearance, cx: &mut Context<Self>) {
+        crate::ui::set_appearance(appearance, cx);
+        self.set_pref(|p| p.appearance = appearance, cx);
+    }
+
     pub(super) fn set_pref(&mut self, f: impl FnOnce(&mut crate::prefs::Preferences), cx: &mut Context<Self>) {
         f(&mut self.prefs);
         if let Err(e) = crate::prefs::save_to(&crate::prefs::path(), &self.prefs) {
@@ -466,6 +472,16 @@ impl StudioWindow {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_preview_fps(r, cx))),
             );
         }
+        use crate::prefs::Appearance;
+        let now = self.prefs.appearance;
+        let mut themes = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+        let looks = [(Appearance::System, "Match system"), (Appearance::Dark, "Dark"), (Appearance::Light, "Light")];
+        for (i, (a, label)) in looks.into_iter().enumerate() {
+            themes = themes.child(
+                pref_chip(("appearance", i), label.into(), now == a)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_appearance(a, cx))),
+            );
+        }
         pages()
             .child(group(&format!("This {}", ui::MACHINE)).child(row(
                 "Set up for this computer",
@@ -475,11 +491,15 @@ impl StudioWindow {
                     this.open_setup(cx);
                 })),
             )))
-            .child(group("Preview").child(row(
-                "Preview frame rate",
-                Some("Fewer frames in the window cost less graphics work, on laptops with two graphics chips above all. Recording and streaming keep the canvas's rate."),
-                rates,
-            )))
+            .child(
+                group("Window")
+                    .child(row("Appearance", None, themes))
+                    .child(row(
+                        "Preview frame rate",
+                        Some("Fewer frames in the window cost less graphics work, on laptops with two graphics chips above all. Recording and streaming keep the canvas's rate."),
+                        rates,
+                    )),
+            )
             .child(
                 group("Going live")
                     .child(row(

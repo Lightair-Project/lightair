@@ -256,7 +256,7 @@ impl EditSession {
         for (a, b) in self.zoomable_spans() {
             let (l, w) = (self.x_of(a), (b - a) as f32 / 1000.0 * self.pps());
             lane = lane.child(
-                div().absolute().top(px(5.)).bottom(px(5.)).left(px(l)).w(px(w)).rounded(px(5.)).bg(rgba(0xFFFFFF08)),
+                div().absolute().top(px(5.)).bottom(px(5.)).left(px(l)).w(px(w)).rounded(px(5.)).bg(tok::wash_faint()),
             );
         }
         let picked = self.zoom_sel.map(|(_, i)| i);

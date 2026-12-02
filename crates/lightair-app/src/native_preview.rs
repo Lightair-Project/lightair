@@ -15,6 +15,27 @@ mod win;
 #[cfg(windows)]
 pub use win::NativePreview;
 
+/// The meters' box, each bar's track and the readout's text, in the theme's colours (0xRRGGBB).
+#[cfg(any(target_os = "macos", windows))]
+fn box_bg() -> u32 {
+    hex(crate::ui::tok::bg_app())
+}
+#[cfg(any(target_os = "macos", windows))]
+fn bar_bg() -> u32 {
+    hex(crate::ui::tok::bg_panel())
+}
+#[cfg(any(target_os = "macos", windows))]
+fn readout_text() -> u32 {
+    hex(crate::ui::tok::text_secondary())
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn hex(c: gpui_kit::Hsla) -> u32 {
+    let c = c.to_rgb();
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (q(c.r) << 16) | (q(c.g) << 8) | q(c.b)
+}
+
 /// The window's native layer, shared by what draws into it (the canvas, the mixer).
 pub type Shared = std::rc::Rc<std::cell::RefCell<Option<NativePreview>>>;
 
@@ -185,6 +206,8 @@ pub struct NativePreview {
     meters_active: bool,
     meter_thread: bool,
     scale: f64,
+    /// The background's and the well's colours, as painted.
+    colours: (Hsla, Hsla),
 }
 
 impl NativePreview {
@@ -234,8 +257,30 @@ impl NativePreview {
                 meters_active: true,
                 meter_thread: false,
                 scale: window.scale_factor() as f64,
+                colours: (background, well),
             })
         }
+    }
+
+    /// Paints the background and the well in these colours (the theme changed), and the meters
+    /// in the theme's: they're made again as the mixer next places them.
+    pub fn restyle(&mut self, background: Hsla, well: Hsla) {
+        if self.colours == (background, well) {
+            return;
+        }
+        self.colours = (background, well);
+        let mut jobs = self.meter_jobs.lock();
+        jobs.clear();
+        quietly(|| unsafe {
+            set_colour(self.host, background);
+            set_colour(send(self.well, c"layer"), well);
+            for (_, m) in self.meters.drain() {
+                send(m.clip, c"removeFromSuperview");
+                for v in [m.clip, m.boxed, m.readout, m.text] {
+                    send(v, c"release");
+                }
+            }
+        });
     }
 
     /// The layer a canvas's preview shows its frames in (made the first time), for
@@ -380,9 +425,7 @@ fn rgb(c: u32) -> (f64, f64, f64) {
 const OK: u32 = 0x34D399;
 const WARN: u32 = 0xFBBF24;
 const ERROR: u32 = 0xF87171;
-const BAR_BG: u32 = 0x18181B;
-const BOX_BG: u32 = 0x0B0B0C;
-const TEXT: u32 = 0xA9A9B1;
+use super::{bar_bg, box_bg, readout_text};
 
 unsafe fn new_view(frame: NSRect) -> Id_ {
     unsafe { send_rect(send(class(c"NSView"), c"alloc"), c"initWithFrame:", frame) }
@@ -444,14 +487,14 @@ impl NativePreview {
                     send_bool(clip, c"setClipsToBounds:", true);
                     let boxed = new_view(within(place.boxed, place.clip));
                     let layer = new_layer();
-                    set_cg(layer, c"setBackgroundColor:", BOX_BG);
+                    set_cg(layer, c"setBackgroundColor:", box_bg());
                     send_f64(layer, c"setCornerRadius:", 3.0);
                     send_f64(layer, c"setContentsScale:", scale);
                     send_p(boxed, c"setLayer:", layer);
                     send_bool(boxed, c"setWantsLayer:", true);
                     let readout = new_view(within(place.readout, place.clip));
                     let rl = new_layer();
-                    set_cg(rl, c"setBackgroundColor:", BOX_BG);
+                    set_cg(rl, c"setBackgroundColor:", box_bg());
                     send_f64(rl, c"setCornerRadius:", 3.0);
                     send_p(readout, c"setLayer:", rl);
                     send_bool(readout, c"setWantsLayer:", true);
@@ -463,7 +506,7 @@ impl NativePreview {
                     send_f64(tl, c"setFontSize:", 10.0);
                     send_p(tl, c"setAlignmentMode:", ns_string("center"));
                     send_f64(tl, c"setContentsScale:", scale);
-                    set_cg(tl, c"setForegroundColor:", TEXT);
+                    set_cg(tl, c"setForegroundColor:", readout_text());
                     send_p(tl, c"setString:", ns_string("-inf"));
                     send_p(text, c"setLayer:", tl);
                     send_bool(text, c"setWantsLayer:", true);
@@ -515,7 +558,7 @@ impl NativePreview {
                     for (c, slot) in layers.iter_mut().enumerate() {
                         let (x, y, w, h) = bar(c);
                         let track = new_layer();
-                        set_cg(track, c"setBackgroundColor:", BAR_BG);
+                        set_cg(track, c"setBackgroundColor:", bar_bg());
                         send_rect(track, c"setFrame:", NSRect { x, y, w, h });
                         send_p(boxed, c"addSublayer:", track);
                         send(track, c"release");
@@ -663,13 +706,15 @@ unsafe fn draw_meter(job: &mut MeterJob, colours: &[*mut c_void; 3]) {
             job.shown.text = Some(peak);
             let text = if peak > -90.0 { format!("{peak:.1}") } else { "-inf".into() };
             send_p(job.text as Id_, c"setString:", ns_string(&text));
-            set_cg(job.text as Id_, c"setForegroundColor:", if peak > -1.0 { ERROR } else { TEXT });
+            set_cg(job.text as Id_, c"setForegroundColor:", if peak > -1.0 { ERROR } else { readout_text() });
         }
     }
 }
 
 impl Drop for NativePreview {
     fn drop(&mut self) {
+        // the meter thread draws into nothing that's going
+        self.meter_jobs.lock().clear();
         for (_, m) in self.meters.drain() {
             unsafe {
                 send(m.clip, c"removeFromSuperview");
@@ -709,6 +754,7 @@ impl NativePreview {
     }
     pub fn place(&mut self, _: Option<gpui_kit::Bounds<gpui_kit::Pixels>>, _: &[(lightair_model::Id, gpui_kit::Bounds<gpui_kit::Pixels>)]) {}
     pub fn set_visible(&mut self, _: bool) {}
+    pub fn restyle(&mut self, _: gpui_kit::Hsla, _: gpui_kit::Hsla) {}
     pub fn refit(&mut self) {}
     pub fn player_visual(&mut self) -> *mut std::ffi::c_void {
         std::ptr::null_mut()

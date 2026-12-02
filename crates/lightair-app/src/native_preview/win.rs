@@ -31,7 +31,7 @@ type Placed = (Option<Bounds<Pixels>>, Vec<(Id, Bounds<Pixels>)>);
 /// A colour filling its visual: a 1×1 surface stretched by the visual's transform.
 struct Solid {
     visual: IDCompositionVisual,
-    _surface: IDCompositionSurface,
+    surface: IDCompositionSurface,
 }
 
 impl Solid {
@@ -49,8 +49,18 @@ impl Solid {
             visual.SetContent(&surface)?;
             visual.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR)?;
             visual.SetBorderMode(DCOMPOSITION_BORDER_MODE_HARD)?;
-            Ok(Self { visual, _surface: surface })
+            Ok(Self { visual, surface })
         }
+    }
+
+    /// Fills it with another colour.
+    fn paint(&mut self, device: &IDCompositionDevice, colour: Hsla) -> windows::core::Result<()> {
+        let rgb = super::hex(colour);
+        let bgra = [(rgb & 0xFF) as u8, ((rgb >> 8) & 0xFF) as u8, (rgb >> 16) as u8, 255];
+        let surface = surface(device, 1, 1, &bgra, false)?;
+        unsafe { self.visual.SetContent(&surface)? };
+        self.surface = surface;
+        Ok(())
     }
 }
 
@@ -101,9 +111,11 @@ pub struct NativePreview {
     generation: u64,
     device: IDCompositionDevice,
     underlay: IDCompositionVisual,
-    _background: Solid,
+    background: Solid,
     well: IDCompositionVisual,
     well_fill: Solid,
+    /// The background's and the well's colours, as painted.
+    colours: (Hsla, Hsla),
     pictures: HashMap<Id, Picture>,
     last: Placed,
     visible: bool,
@@ -171,7 +183,8 @@ impl NativePreview {
             generation,
             device,
             underlay,
-            _background: bg,
+            background: bg,
+            colours: (background, well),
             well: well_visual,
             well_fill: fill,
             pictures: HashMap::new(),
@@ -382,6 +395,29 @@ impl NativePreview {
         }
     }
 
+    /// Paints the background and the well in these colours (the theme changed), and the meters
+    /// in the theme's: they're made again as the mixer next places them.
+    pub fn restyle(&mut self, background: Hsla, well: Hsla) {
+        if self.colours == (background, well) {
+            return;
+        }
+        self.colours = (background, well);
+        let mut m = self.meters.lock();
+        for (_, v) in m.strips.drain() {
+            unsafe {
+                let _ = self.meters_root.RemoveVisual(&v.clip);
+            }
+        }
+        m.glyphs = None;
+        let painted = self.background.paint(&self.device, background);
+        if let Err(e) = painted.and_then(|_| self.well_fill.paint(&self.device, well)) {
+            tracing::warn!("the preview's background couldn't be painted again: {e}");
+        }
+        unsafe {
+            let _ = self.device.Commit();
+        }
+    }
+
     /// Puts each strip's meter where the mixer laid it out (holes GPUI leaves in the mixer), or
     /// takes away those no longer there. UI thread.
     pub fn place_meters(&mut self, strips: &[(Id, super::MeterPlace)]) {
@@ -478,9 +514,7 @@ const READOUT_S: f32 = 0.25;
 const OK: u32 = 0x34D399;
 const WARN: u32 = 0xFBBF24;
 const ERROR: u32 = 0xF87171;
-const BAR_BG: u32 = 0x18181B;
-const BOX_BG: u32 = 0x0B0B0C;
-const TEXT: u32 = 0xA9A9B1;
+use super::{bar_bg, box_bg, readout_text};
 /// What the readout writes: digits, the point, the minus and "inf".
 const GLYPHS: &str = "-.0123456789inf";
 /// The readout's longest text ("-60.0").
@@ -499,7 +533,7 @@ unsafe impl Send for Comp {}
 /// The readout's characters as small surfaces, in the readout's colour and in red (made once,
 /// UI thread): the meter thread spells a number by swapping them, drawing nothing itself.
 struct Glyphs {
-    /// Per character: its surface in TEXT and in ERROR.
+    /// Per character: its surface in the readout's colour and in ERROR.
     surfaces: HashMap<char, [IDCompositionSurface; 2]>,
     /// Every glyph's box (pixels): one advance for all, like a fixed-width face.
     size: (f32, f32),
@@ -514,7 +548,7 @@ impl Glyphs {
         let mut rasters = Vec::new();
         for c in GLYPHS.chars() {
             let mut both = Vec::new();
-            for colour in [TEXT, ERROR] {
+            for colour in [readout_text(), ERROR] {
                 let style = lightair_render::sequence::TextStyle {
                     text: c.to_string(),
                     size: 10.0 * scale,
@@ -611,14 +645,14 @@ impl StripVisuals {
             solids.push(solid);
             Ok(v)
         };
-        add(BOX_BG, within(place.boxed))?;
+        add(box_bg(), within(place.boxed))?;
         let readout = within(place.readout);
-        add(BOX_BG, readout)?;
+        add(box_bg(), readout)?;
         let mut bars: Vec<[IDCompositionVisual; 6]> = Vec::new();
         let mut bar_place = [(0.0, 0.0, 0.0, 0.0); 2];
         for (c, b) in place.bars.iter().enumerate() {
             let (x, y, w, h) = within(*b);
-            add(BAR_BG, (x, y, w, h))?;
+            add(bar_bg(), (x, y, w, h))?;
             bar_place[c] = (x, y + h, w, h);
             let mut six = Vec::new();
             for colour in [OK, WARN, ERROR, OK, WARN, ERROR] {

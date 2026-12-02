@@ -4,71 +4,78 @@
 use gpui_kit::component::{Icon, Theme, ThemeMode};
 use gpui_kit::*;
 
-/// Dark theme tokens. Some are not used by any panel yet.
+/// The theme's tokens: the dark theme's values, or the light theme's while it's in use
+/// ([`set_appearance`]). Some are not used by any panel yet.
 #[allow(dead_code)]
 pub mod tok {
     use gpui_kit::{Hsla, rgb, rgba};
 
-    // Surfaces, darkest to lightest: the window behind the panels, the canvas well, a panel's
-    // body, its header band, raised controls, selection.
+    // Surfaces, in the dark theme darkest to lightest (the light theme mirrors it): the window
+    // behind the panels, the canvas well, a panel's body, its header band, raised controls,
+    // selection.
     pub fn bg_app() -> Hsla {
-        rgb(0x0B0B0C).into()
+        pick(0x0B0B0C, 0xE3E3E7)
+    }
+    /// A whole page of content beside a sidebar (the Library): the window's tone on dark, white
+    /// on light.
+    pub fn bg_page() -> Hsla {
+        pick(0x0B0B0C, 0xFFFFFF)
     }
     pub fn bg_canvas_well() -> Hsla {
-        rgb(0x101012).into()
+        pick(0x101012, 0xD8D8DD)
     }
     pub fn bg_panel() -> Hsla {
-        rgb(0x18181B).into()
+        pick(0x18181B, 0xF7F7F8)
     }
     /// Panel headers and tab bars: a band above the panel's body.
     pub fn bg_header() -> Hsla {
-        rgb(0x222226).into()
+        pick(0x222226, 0xEDEDF0)
     }
     pub fn bg_raised() -> Hsla {
-        rgb(0x26262B).into()
+        pick(0x26262B, 0xE9E9ED)
     }
     pub fn bg_selected() -> Hsla {
-        rgb(0x33333A).into()
+        pick(0x33333A, 0xDCDCE2)
     }
     pub fn border() -> Hsla {
-        rgb(0x2B2B30).into()
+        pick(0x2B2B30, 0xDADADF)
     }
     /// Between a header band and its panel's body.
     pub fn border_header() -> Hsla {
-        rgb(0x34343B).into()
+        pick(0x34343B, 0xD2D2D8)
     }
     pub fn border_strong() -> Hsla {
-        rgb(0x41414A).into()
+        pick(0x41414A, 0xC2C2CA)
     }
     pub fn text() -> Hsla {
-        rgb(0xF0F0F2).into()
+        pick(0xF0F0F2, 0x17171A)
     }
     pub fn text_secondary() -> Hsla {
-        rgb(0xA9A9B1).into()
+        pick(0xA9A9B1, 0x54545D)
     }
     pub fn text_tertiary() -> Hsla {
-        rgb(0x76767F).into()
+        pick(0x76767F, 0x83838D)
     }
     pub fn text_inverse() -> Hsla {
-        rgb(0x0E0E0F).into()
+        pick(0x0E0E0F, 0xFFFFFF)
     }
     pub fn accent_primary() -> Hsla {
-        rgb(0xFFFFFF).into()
+        pick(0xFFFFFF, 0x141414)
     }
     pub fn interactive() -> Hsla {
-        rgb(0xEDEDED).into()
+        pick(0xEDEDED, 0x141414)
     }
     pub fn live() -> Hsla {
         rgb(0xFF3B4A).into()
     }
     pub fn ok() -> Hsla {
-        rgb(0x34D399).into()
+        pick(0x34D399, 0x12A150)
     }
     pub fn warn() -> Hsla {
-        rgb(0xFBBF24).into()
+        pick(0xFBBF24, 0xC27803)
     }
     pub fn error() -> Hsla {
-        rgb(0xF87171).into()
+        pick(0xF87171, 0xDC2626)
     }
     pub fn canvas_selection() -> Hsla {
         rgb(0xFFFFFF).into()
@@ -98,19 +105,122 @@ pub mod tok {
     }
     /// Prefab instances and assets.
     pub fn prefab() -> Hsla {
-        rgb(0x5AA9FF).into()
+        pick(0x5AA9FF, 0x2F7FE0)
     }
     pub fn gizmo_active() -> Hsla {
         rgb(0xF5D547).into()
     }
     pub fn scrim() -> Hsla {
-        rgba(0x00000066).into()
+        if light() { rgba(0x00000040).into() } else { rgba(0x00000066).into() }
+    }
+    /// Washes over a panel, faint to strong: a lane's band, grid lines, guide lines (white on
+    /// dark, ink on light).
+    pub fn wash_faint() -> Hsla {
+        if light() { rgba(0x00000009).into() } else { rgba(0xFFFFFF08).into() }
+    }
+    pub fn wash() -> Hsla {
+        if light() { rgba(0x00000014).into() } else { rgba(0xFFFFFF14).into() }
+    }
+    pub fn wash_strong() -> Hsla {
+        if light() { rgba(0x00000026).into() } else { rgba(0xFFFFFF22).into() }
+    }
+    /// The timeline's playhead, and the line where the pointer is.
+    pub fn playhead() -> Hsla {
+        pick(0xFFFFFF, 0x141414)
+    }
+    pub fn playhead_hover() -> Hsla {
+        if light() { rgba(0x00000055).into() } else { rgba(0xFFFFFF60).into() }
+    }
+    /// The primary button's fill while hovered and pressed.
+    pub fn accent_primary_hover() -> Hsla {
+        pick(0xE6E6E6, 0x2C2C30)
+    }
+    pub fn accent_primary_active() -> Hsla {
+        pick(0xD0D0D0, 0x3C3C42)
+    }
+
+    fn light() -> bool {
+        super::is_light()
+    }
+
+    /// The dark theme's value, or the light theme's while it's in use.
+    fn pick(dark: u32, light: u32) -> Hsla {
+        rgb(if super::is_light() { light } else { dark }).into()
     }
 }
 
-/// Applies Lightair's tokens to gpui-component's theme so standard controls match.
-pub fn apply_theme(cx: &mut App) {
-    Theme::change(ThemeMode::Dark, None, cx);
+static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The light theme is in use.
+pub fn is_light() -> bool {
+    LIGHT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Uses `appearance` from now on (Settings › General): the system's, dark or light. Every window
+/// draws again in it.
+pub fn set_appearance(appearance: crate::prefs::Appearance, cx: &mut App) {
+    use crate::prefs::Appearance;
+    CHOICE.store(appearance as u8, std::sync::atomic::Ordering::Relaxed);
+    native_appearance(appearance);
+    let light = match appearance {
+        Appearance::System => is_light_appearance(cx.window_appearance()),
+        Appearance::Dark => false,
+        Appearance::Light => true,
+    };
+    apply_theme(light, cx);
+}
+
+/// The system's appearance changed (seen by a window): followed when the choice is the system's.
+pub fn system_appearance_changed(appearance: WindowAppearance, cx: &mut App) {
+    if CHOICE.load(std::sync::atomic::Ordering::Relaxed) == crate::prefs::Appearance::System as u8 {
+        let light = is_light_appearance(appearance);
+        if light != is_light() {
+            apply_theme(light, cx);
+        }
+    }
+}
+
+fn is_light_appearance(a: WindowAppearance) -> bool {
+    matches!(a, WindowAppearance::Light | WindowAppearance::VibrantLight)
+}
+
+/// macOS draws its own parts (menus, the title bar's buttons, pickers, web pages' controls) in
+/// the appearance chosen; the system's when it's the system's.
+fn native_appearance(appearance: crate::prefs::Appearance) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject};
+        use objc2_foundation::NSString;
+        let name = match appearance {
+            crate::prefs::Appearance::System => None,
+            crate::prefs::Appearance::Dark => Some("NSAppearanceNameDarkAqua"),
+            crate::prefs::Appearance::Light => Some("NSAppearanceNameAqua"),
+        };
+        let (Some(app_class), Some(appearance_class)) =
+            (AnyClass::get(c"NSApplication"), AnyClass::get(c"NSAppearance"))
+        else {
+            return;
+        };
+        unsafe {
+            let app: *mut AnyObject = msg_send![app_class, sharedApplication];
+            let named: *mut AnyObject = match name {
+                Some(n) => msg_send![appearance_class, appearanceNamed: &*NSString::from_str(n)],
+                None => std::ptr::null_mut(),
+            };
+            let _: () = msg_send![app, setAppearance: named];
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = appearance;
+}
+
+/// Applies Lightair's tokens, dark or light, to gpui-component's theme so standard controls
+/// match, and draws every window again.
+fn apply_theme(light: bool, cx: &mut App) {
+    LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
+    Theme::change(if light { ThemeMode::Light } else { ThemeMode::Dark }, None, cx);
     let theme = Theme::global_mut(cx);
     let c = &mut theme.colors;
     // Panels: a body, a header band above it, tabs in the band.
@@ -124,7 +234,7 @@ pub fn apply_theme(cx: &mut App) {
     c.title_bar_border = tok::border();
     c.sidebar = tok::bg_panel();
     c.sidebar_border = tok::border();
-    c.popover = tok::bg_raised();
+    c.popover = if light { rgb(0xFFFFFF).into() } else { tok::bg_raised() };
     c.popover_foreground = tok::text();
     c.list = tok::bg_panel();
     c.list_hover = tok::bg_raised();
@@ -141,8 +251,8 @@ pub fn apply_theme(cx: &mut App) {
     c.border = tok::border();
     c.muted_foreground = tok::text_secondary();
     c.button_primary = tok::accent_primary();
-    c.button_primary_hover = rgb(0xE6E6E6).into();
-    c.button_primary_active = rgb(0xD0D0D0).into();
+    c.button_primary_hover = tok::accent_primary_hover();
+    c.button_primary_active = tok::accent_primary_active();
     c.button_primary_foreground = tok::text_inverse();
     c.button_danger = tok::live();
     c.button_danger_foreground = rgb(0xFFFFFF).into();
@@ -150,6 +260,8 @@ pub fn apply_theme(cx: &mut App) {
     theme.radius_lg = px(10.);
     // The dock and other components draw from tokens built from these colours.
     theme.tokens = gpui_kit::component::ThemeTokens::from(&theme.colors);
+    Theme::sync_base(cx);
+    cx.refresh_windows();
 }
 
 /// A dock panel's header: its icon and name.

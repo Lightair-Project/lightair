@@ -224,16 +224,17 @@ impl EditSession {
                 let mut p = gpui_kit::PathBuilder::fill();
                 p.add_polygon(&disc, true);
                 if let Ok(p) = p.build() {
-                    window.paint_path(p, hsla(0.0, 0.0, 0.14, 0.72));
+                    let grey = if crate::ui::is_light() { 0.95 } else { 0.14 };
+                    window.paint_path(p, hsla(0.0, 0.0, grey, 0.72));
                 }
                 // the crosshair
                 window.paint_quad(fill(
                     Bounds::new(point(px(cx_ - r * 0.62), px(cy_)), size(px(r * 1.24), px(1.))),
-                    rgba(0xFFFFFF22),
+                    tok::wash_strong(),
                 ));
                 window.paint_quad(fill(
                     Bounds::new(point(px(cx_), px(cy_ - r * 0.62)), size(px(1.), px(r * 1.24))),
-                    rgba(0xFFFFFF22),
+                    tok::wash_strong(),
                 ));
                 // the puck
                 let (x, y) = (cx_ + px_ * r * 0.92, cy_ - py_ * r * 0.92);
@@ -319,18 +320,18 @@ impl EditSession {
                 for q in [0.25, 0.5, 0.75] {
                     window.paint_quad(fill(
                         Bounds::new(point(px(x0 + q * w), px(y0)), size(px(1.), px(h))),
-                        rgba(0xFFFFFF14),
+                        tok::wash(),
                     ));
                     window.paint_quad(fill(
                         Bounds::new(point(px(x0), px(y0 + q * h)), size(px(w), px(1.))),
-                        rgba(0xFFFFFF14),
+                        tok::wash(),
                     ));
                 }
                 let mut diag = gpui_kit::PathBuilder::stroke(px(1.));
                 diag.move_to(at(0.0, 0.0));
                 diag.line_to(at(1.0, 1.0));
                 if let Ok(p) = diag.build() {
-                    window.paint_path(p, rgba(0xFFFFFF22));
+                    window.paint_path(p, tok::wash_strong());
                 }
                 for (steps, col, bright) in &lines {
                     let mut p = gpui_kit::PathBuilder::stroke(px(if *bright { 2. } else { 1. }));
