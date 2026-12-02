@@ -940,6 +940,10 @@ impl Studio {
             self.finish_multitrack(cx);
             return;
         }
+        // widgets' placeholders (samples shown while setting them up) aren't recorded
+        if let Some(w) = &self.widgets {
+            w.clear_placeholders();
+        }
         let workspace = self.workspace().clone();
         let settings = workspace.outputs.recording.clone();
         let container = match settings.container.as_str() {
@@ -1399,6 +1403,10 @@ impl Studio {
             return;
         }
         self.flush();
+        // widgets' placeholders (samples shown while setting them up) don't go on air
+        if let Some(w) = &self.widgets {
+            w.clear_placeholders();
+        }
         // Integrated loudness covers this show (a destination added to a show on air doesn't
         // start it over).
         if !runtime().any_stream_running() {

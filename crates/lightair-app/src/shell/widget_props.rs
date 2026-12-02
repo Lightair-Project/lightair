@@ -6,7 +6,7 @@
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Editor, EditorState, Input as TextInput, InputEvent, InputState, TabSize};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::Sizable;
+use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::{Command, Id, Source};
@@ -86,8 +86,9 @@ fn font_name(css: &str) -> String {
 
 /// How widgets get what they show (the ⓘ beside a widget's description).
 const HOW: &str = "Widgets show what happens on the platforms you've signed in to (Outputs): chat, follows, \
-subs, donations and more, as it happens. Send a test to see one now: it plays on the canvas, and on \
-stream if you're live. The link copies its address, to use it in OBS or a browser on this computer.";
+subs, donations and more, as it happens. Send a test to see one now: only this widget gets it, on the \
+canvas, and on stream if you're live. Placeholder keeps samples of what it shows on screen while you set \
+it up. The link copies its address, to use it in OBS or a browser on this computer.";
 
 fn shown(v: &Value) -> String {
     match v {
@@ -388,23 +389,65 @@ impl StudioWindow {
                 // what it is, and how widgets work: the ⓘ (docs/ui-sweep.md)
                 .child(div().pt(px(2.)).child(ui::info("widget-how", format!("{about}\n\n{HOW}")))),
         );
-        // (tests come from a platform it listens to)
+        // the tests it reacts to, sent to it alone, from a platform it listens to (none for a
+        // widget that never looks at events)
+        let tests = test_events::for_widget(&instance.kind);
         let platform = instance.platforms.first().cloned().unwrap_or_else(|| self.test_platform(cx));
-        let w = widgets.clone();
-        let test = Button::new("widget-test")
-            .label("Send a test")
-            .icon(ui::icon("zap"))
-            .small()
-            .outline()
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for &(kind, name) in test_events::KINDS {
-                    let (w, platform) = (w.clone(), platform.clone());
-                    menu = menu.item(PopupMenuItem::new(name).on_click(move |_, _, _| w.test(kind, &platform)));
-                }
-                menu
-            });
-        let actions = div().flex().items_center().gap_1().child(test);
+        // widgets that leave tests out unless told
+        let opt_in = match instance.kind.as_str() {
+            "subathon" => Some(("countTests", "Test events add time")),
+            "credits" => Some(("tests", "Include test events")),
+            _ => None,
+        };
+        let blocked = opt_in.filter(|(key, _)| !values.get(*key).and_then(Value::as_bool).unwrap_or(false));
+        let (w, wid) = (widgets.clone(), instance.id.clone());
+        let test = (!tests.is_empty()).then(|| {
+            let button = Button::new("widget-test").label("Send a test").icon(ui::icon("zap")).small().outline();
+            match blocked {
+                Some((_, label)) => button
+                    .disabled(true)
+                    .tooltip(format!("Turn on “{label}” below to try it with tests"))
+                    .into_any_element(),
+                None => button
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for &(kind, name) in tests {
+                            let (w, wid, platform) = (w.clone(), wid.clone(), platform.clone());
+                            menu = menu.item(PopupMenuItem::new(name).on_click(move |_, _, _| w.test_widget(&wid, kind, &platform)));
+                        }
+                        menu
+                    })
+                    .into_any_element(),
+            }
+        });
+        // its placeholder: samples held on screen while it's set up (not saved; off on going live)
+        let placeholder = catalog::has_placeholder(&instance.kind).then(|| {
+            let on = widgets.placeholder(&instance.id);
+            let (w, wid) = (widgets.clone(), instance.id.clone());
+            div()
+                .id("widget-placeholder")
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .cursor_pointer()
+                .tooltip(ui::tip(
+                    "Keeps samples of what it shows on screen while you set it up. They show on stream too, \
+                     until you turn this off; going live or recording turns it off.",
+                ))
+                .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child("Placeholder"))
+                .child(super::settings::switch("widget-placeholder-switch", on))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    w.set_placeholder(&wid, !on);
+                    cx.notify();
+                }))
+        });
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(test)
+            .child(div().flex_1())
+            .children(placeholder);
         body = body.child(self.widget_platforms(source, &instance, cx)).child(actions);
 
         // the fields, in their groups (a group named like the widget needs no heading)

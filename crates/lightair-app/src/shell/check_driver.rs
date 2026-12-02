@@ -9,6 +9,7 @@
 //! object's source settings), `anchor-sheet`, `accessory <anchor key> <file>`, `pin <anchor key>`,
 //! `drop-tree <object name|-> <above|into|below> <paths…>`, `drop-assets <paths…>`, `save-scene`, `undo`,
 //! `scroll <px>`, `settings-shortcuts`, `settings-voices`, `say <text>`, `voice-level`, `test-event <kind>`,
+//! `add-widget <kind>`, `widget-test <kind>` / `widget-placeholder <on|off>` (the selected widget),
 //! `assets-open <folder>`, `cohost-window <page>`, `cohost <avatar file>` (an AI co-host object),
 //! `install <package id>` (from Lightair's catalog, as the co-host's Install button does),
 //! `revoke <package id> <permission>` (Take back), `piair-call <method> <json>` (one of PiAir's calls),
@@ -512,6 +513,25 @@ impl StudioWindow {
             "test-event" => {
                 if let Some(w) = &self.studio.read(cx).widgets {
                     w.test(rest, "twitch");
+                }
+            }
+            // a widget added and selected, Source and Transform folded so its settings show
+            "add-widget" => {
+                self.add_widget(rest, None, window, cx);
+                self.collapsed.borrow_mut().extend(["Source", "Transform"]);
+            }
+            // the selected widget: a test sent to it alone (as its Inspector's), or its placeholder
+            "widget-test" | "widget-placeholder" => {
+                let id = selected_source()
+                    .and_then(|s| workspace.sources.get(&s))
+                    .and_then(|s| lightair_widgets::Instance::from_settings(&s.settings))
+                    .map(|i| i.id);
+                if let (Some(w), Some(id)) = (self.studio.read(cx).widgets.clone(), id) {
+                    match cmd {
+                        "widget-test" => w.test_widget(&id, rest, "twitch"),
+                        _ => w.set_placeholder(&id, rest != "off"),
+                    }
+                    cx.notify();
                 }
             }
             // logs the Voice track's loudest level now ("CHECK voice-level <dBFS>")
