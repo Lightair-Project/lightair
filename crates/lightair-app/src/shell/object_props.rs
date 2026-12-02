@@ -348,6 +348,8 @@ impl StudioWindow {
             Some(self.web_section(source, cx).into_any_element())
         } else if source.kind == super::phone_camera::KIND {
             Some(self.phone_camera_section(source, cx))
+        } else if source.kind == lightair_host::ndi::KIND {
+            Some(self.ndi_section(source, cx).into_any_element())
         } else {
             None
         }
@@ -911,6 +913,45 @@ impl StudioWindow {
             Some(layout) => Command::Batch { label: "Resize browser".into(), commands: vec![page, layout] },
             None => page,
         }
+    }
+
+    /// An NDI layer: the source it receives and whether it's on the network now, or where to get
+    /// NDI when it's missing. Its ⓘ carries NDI's trademark notice.
+    fn ndi_section(&self, source: &Source, cx: &mut Context<Self>) -> impl IntoElement {
+        use lightair_host::ndi;
+        let name = source.settings["ndi_name"].as_str().unwrap_or("").to_string();
+        let installed = ndi::available();
+        let (dot, line) = if !installed {
+            (tok::warn(), "NDI isn't on this computer".to_string())
+        } else if name.is_empty() {
+            (tok::text_tertiary(), "No source chosen".to_string())
+        } else if ndi::sources().contains(&name) {
+            (tok::ok(), name)
+        } else {
+            (tok::warn(), format!("{name} isn't on the network now"))
+        };
+        let tip = format!("A camera, computer or app sending NDI on your network. {}", ndi::TRADEMARK);
+        self.section("NDI", Some(crate::ui::info("ndi-info", tip).into_any_element()), cx)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
+                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(tok::text_secondary()).child(line)),
+            )
+            .when(!installed, |d| {
+                d.child(
+                    div().child(
+                        Button::new("ndi-get-tools")
+                            .label("Get NDI Tools")
+                            .icon(crate::ui::icon("external-link"))
+                            .xsmall()
+                            .outline()
+                            .on_click(|_, _, cx| cx.open_url(ndi::TOOLS_URL)),
+                    ),
+                )
+            })
     }
 
     fn colour_section(&self, _source: &Source, cx: &mut Context<Self>) -> impl IntoElement {

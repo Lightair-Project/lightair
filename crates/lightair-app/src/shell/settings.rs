@@ -1420,7 +1420,7 @@ impl StudioWindow {
             )
             .child({
                 let on = !self.prefs.ndi_output.is_empty();
-                group_tip("NDI", "Other apps and computers on your network see the program as an NDI source, with its sound (NDI Tools from ndi.video brings NDI).")
+                group_tip("NDI", format!("Other apps and computers on your network see the program as an NDI source, with its sound (NDI Tools from ndi.video brings NDI). {}", lightair_host::ndi::TRADEMARK))
                     .child(row(
                         "Send the program over NDI",
                         Some(if on { "As “Lightair”" } else { "Off" }),

@@ -63,11 +63,20 @@ pub(super) struct AddObject {
     scroll: ScrollHandle,
     /// iPhones and iPads connected by cable (name, unique id), looked for again every second.
     phones: Vec<(String, String)>,
-    phones_at: Option<std::time::Instant>,
+    /// When the phones or NDI sources listed were last looked for.
+    looked_at: Option<std::time::Instant>,
     /// Pictures other apps share (name, id), for the Shared step; NDI sources there instead.
     shared: Vec<(String, String)>,
     ndi: bool,
     _events: Subscription,
+}
+
+impl AddObject {
+    /// The step lists what's connected or on the network, which comes and goes: iPhones and
+    /// iPads, or NDI sources.
+    fn looks_again(&self) -> bool {
+        self.step == Step::Phones || (self.step == Step::Shared && self.ndi)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,7 +122,13 @@ const KINDS: &[(Kind, Group, &str, &str, &str)] = &[
     ),
     (Kind::CoHost, Group::Capture, "bot", "AI co-host", "An avatar that talks with chat, hears you and can use the computer"),
     (Kind::Shared, Group::Capture, "share-2", SHARED_NAME, "Another app's picture: VTube Studio, Resolume, TouchDesigner, a game"),
-    (Kind::Ndi, Group::Capture, "network", "NDI", "A camera, computer or app sending NDI on your network"),
+    (
+        Kind::Ndi,
+        Group::Capture,
+        "network",
+        "NDI",
+        "A camera, computer or app sending NDI on your network. NDI® is a registered trademark of Vizrt NDI AB.",
+    ),
     (Kind::Link, Group::Capture, "monitor-smartphone", "Another computer", "Another computer's Lightair or OBS, sent here over the network (SRT)"),
     (Kind::Dslr, Group::Capture, "aperture", "Camera over USB", "A mirrorless or DSLR camera's live view, without a capture card (libgphoto2)"),
     (Kind::Image, Group::Media, "image", "Image", "A picture or logo"),
@@ -292,7 +307,7 @@ impl StudioWindow {
             screens: None,
             scroll: ScrollHandle::new(),
             phones: Vec::new(),
-            phones_at: None,
+            looked_at: None,
             shared: Vec::new(),
             ndi: false,
             _events: events,
@@ -458,7 +473,7 @@ impl StudioWindow {
             Kind::Phone => {
                 if let Some(a) = &mut self.add_object {
                     a.phones = lightair_platform::devices::ios_screens();
-                    a.phones_at = Some(std::time::Instant::now());
+                    a.looked_at = Some(std::time::Instant::now());
                 }
                 self.add_object_step(Step::Phones, window, cx);
                 return;
@@ -588,23 +603,28 @@ impl StudioWindow {
         self.close_add_object(window, cx);
     }
 
-    /// Moves the screen picker on (new captures, stills), and looks for iPhones and iPads again
-    /// each second while they're listed. Called each frame from render.
+    /// Moves the screen picker on (new captures, stills), and looks for iPhones and iPads, or NDI
+    /// sources (and NDI itself, once it's installed), again each second while they're listed.
+    /// Called each frame from render.
     pub(super) fn tick_add_object(&mut self) {
         if let Some(pick) = self.add_object.as_mut().and_then(|a| a.screens.as_mut()) {
             pick.tick();
         }
-        if let Some(a) = self.add_object.as_mut().filter(|a| a.step == Step::Phones)
-            && a.phones_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+        if let Some(a) = self.add_object.as_mut().filter(|a| a.looks_again())
+            && a.looked_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
         {
-            a.phones = lightair_platform::devices::ios_screens();
-            a.phones_at = Some(std::time::Instant::now());
+            if a.step == Step::Phones {
+                a.phones = lightair_platform::devices::ios_screens();
+            } else {
+                a.shared = lightair_host::ndi::sources().into_iter().map(|n| (n.clone(), n)).collect();
+            }
+            a.looked_at = Some(std::time::Instant::now());
         }
     }
 
     /// Whether the sheet shows something that changes by itself (redrawn meanwhile).
     pub(super) fn add_object_moving(&self) -> bool {
-        self.add_object.as_ref().is_some_and(|a| a.screens.is_some() || a.step == Step::Phones)
+        self.add_object.as_ref().is_some_and(|a| a.screens.is_some() || a.looks_again())
     }
 
     /// Adds an iPhone's or iPad's screen (and its sound): a capture of it, upright.
@@ -889,7 +909,7 @@ impl StudioWindow {
                     .collect();
                 let mut body = list();
                 if !pick.listed {
-                    body = body.child(empty_state(icon, "Looking…".into(), ""));
+                    body = body.child(empty_state(icon, "Looking…", ""));
                 } else if shown.is_empty() {
                     body = body.child(if query.trim().is_empty() {
                         empty_state(icon, format!("No {what}"), "")
@@ -1058,14 +1078,32 @@ impl StudioWindow {
                     .map(|a| a.shared.iter().filter(|(n, _)| matches(&query, &[n])).cloned().collect())
                     .unwrap_or_default();
                 let mut body = list();
-                if shared.is_empty() {
+                if shared.is_empty() && ndi && !query.trim().is_empty() && lightair_host::ndi::available() {
+                    body = body.child(empty_state("search", format!("Nothing matches “{}”", query.trim()), ""));
+                } else if shared.is_empty() {
                     body = body.child(match ndi {
-                        true if !self.studio.read(cx).engine().call(|_| lightair_host::ndi::available()) => empty_state(
+                        true if !lightair_host::ndi::available() => {
+                            empty_state("network", "NDI isn't on this computer", "Install NDI Tools, and sources show up here")
+                                .child(
+                                    div().pt_2().child(
+                                        Button::new("get-ndi-tools")
+                                            .label("Get NDI Tools")
+                                            .icon(ui::icon("external-link"))
+                                            .outline()
+                                            .on_click(|_, _, cx| cx.open_url(lightair_host::ndi::TOOLS_URL)),
+                                    ),
+                                )
+                        }
+                        true => empty_state_tip(
                             "network",
-                            "NDI isn't installed".into(),
-                            "Install NDI Tools (free, from ndi.video), then open this again",
+                            "Looking for NDI sources…",
+                            "They show up here as they start",
+                            if cfg!(target_os = "macos") {
+                                "Not showing? It must be on the same network, and Lightair needs Local Network access (System Settings › Privacy & Security › Local Network)."
+                            } else {
+                                "Not showing? It must be on the same network, and the firewall must let Lightair through."
+                            },
                         ),
-                        true => empty_state("network", "No NDI sources found yet".into(), "They show a few seconds after they start; open this again"),
                         false => empty_state(
                             "share-2",
                             format!("No app is sharing with {SHARED_NAME}"),
@@ -1101,7 +1139,7 @@ impl StudioWindow {
                 let mut body = list();
                 if cams.is_empty() {
                     body = body.child(if query.trim().is_empty() {
-                        empty_state("camera-off", "No cameras found".into(), "Connect a webcam, capture card or phone")
+                        empty_state("camera-off", "No cameras found", "Connect a webcam, capture card or phone")
                     } else {
                         empty_state("search", format!("Nothing matches “{}”", query.trim()), "")
                     });
@@ -1312,7 +1350,7 @@ fn tile(
 }
 
 /// Nothing to show: an icon, what's missing, and what to try.
-fn empty_state(icon: &str, title: String, hint: &'static str) -> Div {
+fn empty_state(icon: &str, title: impl IntoElement, hint: &'static str) -> Div {
     div()
         .flex()
         .flex_col()
@@ -1332,6 +1370,11 @@ fn empty_state(icon: &str, title: String, hint: &'static str) -> Div {
         )
         .child(div().text_size(px(13.)).text_color(tok::text_secondary()).child(title))
         .when(!hint.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(tok::text_tertiary()).child(hint)))
+}
+
+/// `empty_state` with an ⓘ beside its title, for what to check when it stays empty.
+fn empty_state_tip(icon: &str, title: &'static str, hint: &'static str, tip: &'static str) -> Div {
+    empty_state(icon, div().flex().items_center().gap_1().child(title).child(ui::info("empty-state-tip", tip)), hint)
 }
 
 /// A key, drawn as a key cap.

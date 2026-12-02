@@ -21,6 +21,12 @@ use lightair_model::Id;
 
 pub const KIND: &str = "lightair_ndi";
 
+/// The notice NDI's terms ask for wherever Lightair names NDI (in its tooltips).
+pub const TRADEMARK: &str = "NDI® is a registered trademark of Vizrt NDI AB.";
+
+/// Where to get NDI Tools, which brings NDI's runtime.
+pub const TOOLS_URL: &str = "https://ndi.video/tools/";
+
 #[repr(C)]
 pub struct FindCreate {
     pub show_local_sources: bool,
@@ -109,7 +115,9 @@ pub struct Lib {
 unsafe impl Send for Lib {}
 unsafe impl Sync for Lib {}
 
-/// Where NDI's runtime may be.
+/// Where NDI's runtime may be: where its runtime, NDI Tools and the SDK install it. Never a copy
+/// inside another app's bundle (NDI Video Monitor's `libndi_advanced` is the Advanced SDK,
+/// licensed to that app).
 pub fn candidates() -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     let file = if cfg!(windows) { "Processing.NDI.Lib.x64.dll" } else { "libndi.dylib" };
@@ -123,7 +131,6 @@ pub fn candidates() -> Vec<std::path::PathBuf> {
             "/usr/local/lib/libndi.dylib",
             "/Library/NDI SDK for Apple/lib/macOS/libndi.dylib",
             "/Library/Application Support/NDI/lib/libndi.dylib",
-            "/Applications/NDI Video Monitor.app/Contents/Frameworks/libndi_advanced.dylib",
         ] {
             out.push(p.into());
         }
@@ -134,46 +141,62 @@ pub fn candidates() -> Vec<std::path::PathBuf> {
     out
 }
 
+/// NDI's runtime, loaded the first time it's found. Until then it's looked for again at most every
+/// two seconds, so NDI Tools installed while Lightair runs is found without a restart.
 pub fn lib() -> Option<&'static Lib> {
-    static LIB: OnceLock<Option<Lib>> = OnceLock::new();
-    LIB.get_or_init(|| {
-        for path in candidates().into_iter().filter(|p| p.exists()) {
-            let Ok(l) = (unsafe { libloading::Library::new(&path) }) else { continue };
-            let lib = unsafe {
-                macro_rules! sym {
-                    ($name:literal) => {
-                        match l.get($name) {
-                            Ok(s) => *s,
-                            Err(_) => continue,
-                        }
-                    };
-                }
-                let initialize: unsafe extern "C" fn() -> bool = sym!(b"NDIlib_initialize\0");
-                if !initialize() {
-                    tracing::warn!(path = %path.display(), "NDI's runtime didn't start (this processor isn't supported)");
-                    continue;
-                }
-                Lib {
-                    find_create_v2: sym!(b"NDIlib_find_create_v2\0"),
-                    find_get_current_sources: sym!(b"NDIlib_find_get_current_sources\0"),
-                    recv_create_v3: sym!(b"NDIlib_recv_create_v3\0"),
-                    recv_destroy: sym!(b"NDIlib_recv_destroy\0"),
-                    recv_capture_v2: sym!(b"NDIlib_recv_capture_v2\0"),
-                    recv_free_video_v2: sym!(b"NDIlib_recv_free_video_v2\0"),
-                    recv_free_audio_v2: sym!(b"NDIlib_recv_free_audio_v2\0"),
-                    send_create: sym!(b"NDIlib_send_create\0"),
-                    send_destroy: sym!(b"NDIlib_send_destroy\0"),
-                    send_send_video_v2: sym!(b"NDIlib_send_send_video_v2\0"),
-                    send_send_audio_v2: sym!(b"NDIlib_send_send_audio_v2\0"),
-                    _lib: l,
-                }
-            };
-            tracing::info!(path = %path.display(), "NDI runtime loaded");
-            return Some(lib);
-        }
-        None
-    })
-    .as_ref()
+    static LIB: OnceLock<Lib> = OnceLock::new();
+    static LOOKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if let Some(l) = LIB.get() {
+        return Some(l);
+    }
+    let mut looked = LOOKED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(l) = LIB.get() {
+        return Some(l);
+    }
+    if looked.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2)) {
+        return None;
+    }
+    *looked = Some(std::time::Instant::now());
+    let lib = load()?;
+    Some(LIB.get_or_init(|| lib))
+}
+
+fn load() -> Option<Lib> {
+    for path in candidates().into_iter().filter(|p| p.exists()) {
+        let Ok(l) = (unsafe { libloading::Library::new(&path) }) else { continue };
+        let lib = unsafe {
+            macro_rules! sym {
+                ($name:literal) => {
+                    match l.get($name) {
+                        Ok(s) => *s,
+                        Err(_) => continue,
+                    }
+                };
+            }
+            let initialize: unsafe extern "C" fn() -> bool = sym!(b"NDIlib_initialize\0");
+            if !initialize() {
+                tracing::warn!(path = %path.display(), "NDI's runtime didn't start (this processor isn't supported)");
+                continue;
+            }
+            Lib {
+                find_create_v2: sym!(b"NDIlib_find_create_v2\0"),
+                find_get_current_sources: sym!(b"NDIlib_find_get_current_sources\0"),
+                recv_create_v3: sym!(b"NDIlib_recv_create_v3\0"),
+                recv_destroy: sym!(b"NDIlib_recv_destroy\0"),
+                recv_capture_v2: sym!(b"NDIlib_recv_capture_v2\0"),
+                recv_free_video_v2: sym!(b"NDIlib_recv_free_video_v2\0"),
+                recv_free_audio_v2: sym!(b"NDIlib_recv_free_audio_v2\0"),
+                send_create: sym!(b"NDIlib_send_create\0"),
+                send_destroy: sym!(b"NDIlib_send_destroy\0"),
+                send_send_video_v2: sym!(b"NDIlib_send_send_video_v2\0"),
+                send_send_audio_v2: sym!(b"NDIlib_send_send_audio_v2\0"),
+                _lib: l,
+            }
+        };
+        tracing::info!(path = %path.display(), "NDI runtime loaded");
+        return Some(lib);
+    }
+    None
 }
 
 /// NDI's runtime is installed.
