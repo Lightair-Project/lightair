@@ -390,6 +390,8 @@ struct MeterJob {
     bars: [(f64, f64, f64, f64); 2],
     /// Each bar's layers: its level in green, yellow and red, and its peak hold.
     layers: [[usize; 4]; 2],
+    /// Each bar's track (the layer under its level).
+    tracks: [usize; 2],
     shown: Shown,
     /// What the layers show now (each bar's level and hold, in points): unchanged, untouched.
     drawn: Option<[(f64, f64); 2]>,
@@ -528,6 +530,26 @@ impl NativePreview {
                         let r = rect(place.bars[c]);
                         (r.x - b.x, (b.y + b.h) - (r.y + r.h), r.w, r.h)
                     };
+                    // moved (the panel resized, a strip grew): the same layers, moved, and the
+                    // levels drawn again at once, in this transaction (made anew, they'd be
+                    // blank until the meter thread's next frame: a flicker on every resize step)
+                    if let Some(job) = jobs.get_mut(id) {
+                        job.bars = [bar(0), bar(1)];
+                        for c in 0..2 {
+                            let (x, y, w, h) = job.bars[c];
+                            send_rect(job.tracks[c] as Id_, c"setFrame:", NSRect { x, y, w, h });
+                        }
+                        job.drawn = None;
+                        let colours = [OK, WARN, ERROR].map(|c| {
+                            let (r, g, b) = rgb(c);
+                            CGColorCreateSRGB(r, g, b, 1.0)
+                        });
+                        draw_meter(job, &colours);
+                        for c in colours {
+                            CGColorRelease(c);
+                        }
+                        continue;
+                    }
                     let now = std::time::Instant::now();
                     let quiet = f32::NEG_INFINITY;
                     let shown = jobs.get(id).map(|j| j.shown).unwrap_or(Shown {
@@ -555,6 +577,7 @@ impl NativePreview {
                         send(copy, c"release");
                     }
                     let mut layers = [[0usize; 4]; 2];
+                    let mut tracks = [0usize; 2];
                     for (c, slot) in layers.iter_mut().enumerate() {
                         let (x, y, w, h) = bar(c);
                         let track = new_layer();
@@ -562,6 +585,7 @@ impl NativePreview {
                         send_rect(track, c"setFrame:", NSRect { x, y, w, h });
                         send_p(boxed, c"addSublayer:", track);
                         send(track, c"release");
+                        tracks[c] = track as usize;
                         for (k, colour) in [OK, WARN, ERROR, OK].into_iter().enumerate() {
                             let l = new_layer();
                             set_cg(l, c"setBackgroundColor:", colour);
@@ -575,6 +599,7 @@ impl NativePreview {
                         text: send(m.text, c"layer") as usize,
                         bars: [bar(0), bar(1)],
                         layers,
+                        tracks,
                         shown,
                         drawn: None,
                     });

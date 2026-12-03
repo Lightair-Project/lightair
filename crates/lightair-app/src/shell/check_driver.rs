@@ -22,7 +22,8 @@
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload`, `setup-apply`, `setup-log`
 //! (first-run setup: `shell/onboarding.rs`), `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
-//! the keyboard, so it draws for a capture; then back behind), `appearance <system|dark|light>`
+//! the keyboard, so it draws for a capture; then back behind), `resize [main] <w>x<h>` (the panels in
+//! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
 //! (this run only), `settings-general`.
 
 use std::path::PathBuf;
@@ -87,6 +88,22 @@ impl StudioWindow {
                         order_window(window, front);
                         window.refresh();
                     });
+                }
+            }
+            // the panels in windows of their own (or with `main`, the main window) this size
+            // (points), as dragging their edge does
+            "resize" => {
+                let (main, rest) = match rest.strip_prefix("main ") {
+                    Some(r) => (true, r),
+                    None => (false, rest),
+                };
+                if let Some((w, h)) = rest.split_once('x').and_then(|(w, h)| Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))) {
+                    if main {
+                        window.resize(size(px(w), px(h)));
+                    }
+                    for (handle, _) in self.dock_windows.clone().into_iter().filter(|_| !main) {
+                        let _ = handle.update(cx, |_, window, _| window.resize(size(px(w), px(h))));
+                    }
                 }
             }
             "cohost" => {

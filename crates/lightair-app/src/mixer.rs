@@ -27,7 +27,7 @@ const STRIP_W: f32 = 166.0;
 const FX_H: f32 = 76.0;
 const FX_MIN: f32 = 50.0;
 /// The meter area's height with the knobs, and without.
-const LEVELS_H: f32 = 196.0;
+const LEVELS_H: f32 = 206.0;
 const LEVELS_MIN: f32 = 110.0;
 /// The source row at the foot.
 const FOOT_H: f32 = 40.0;
@@ -86,6 +86,12 @@ pub struct MixerPanel {
     sections: Rc<RefCell<HashMap<Id, f32>>>,
     /// The panel's height (measured as it's drawn): short panels get compact strips.
     panel_h: Rc<std::cell::Cell<f32>>,
+    /// How far each part a short panel hides is shown (the effects, the routing, the knobs):
+    /// they grow and fade in, or shrink and fade out, rather than pop.
+    reveal: [crate::ui::motion::Eased; 3],
+    /// A knob's height (its name, dial and value; measured as it's drawn): where the column of
+    /// knobs stacks them.
+    rotary_h: Rc<std::cell::Cell<f32>>,
     /// A strip's name being edited.
     renaming: Option<crate::rows::Renaming>,
     /// Where each strip's meter is drawn (the meter overlay paints the levels there).
@@ -109,6 +115,13 @@ impl MixerPanel {
             knob_drag: None,
             sections: Rc::default(),
             panel_h: Rc::default(),
+            // the knobs travel across the strip; the sections grow in place
+            reveal: [
+                crate::ui::motion::Eased::new(1.0),
+                crate::ui::motion::Eased::new(1.0),
+                crate::ui::motion::Eased::new(1.0).with(crate::ui::motion::SLOW, crate::ui::motion::Curve::InOut),
+            ],
+            rotary_h: Rc::new(std::cell::Cell::new(56.0)),
             renaming: None,
             spots: Rc::default(),
             native,
@@ -165,7 +178,7 @@ impl MixerPanel {
 }
 
 impl Render for MixerPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace = self.studio.read(cx).workspace().clone();
         let mut strips = Vec::new();
         // Program, pinned to the right edge (the others scroll beside it)
@@ -173,8 +186,26 @@ impl Render for MixerPanel {
         let views = strip_views(&workspace);
         self.sections.borrow_mut().retain(|id, _| views.iter().any(|v| v.id == *id));
         let layout = Layout::fit(self.panel_h.get(), self.sections.borrow().values().copied().fold(0.0, f32::max));
+        // what the layout shows or hides moves there (not before the panel's been measured)
+        let now = Instant::now();
+        let animate = self.panel_h.get() >= 1.0;
+        let on = |b: bool| if b { 1.0 } else { 0.0 };
+        let targets = [on(layout.fx_h > 0.0), on(layout.routing), on(layout.knobs)];
+        let [fx, routing, knobs] = std::array::from_fn(|k| {
+            let r = &mut self.reveal[k];
+            if animate {
+                r.toward(targets[k], now)
+            } else {
+                r.jump(targets[k]);
+                targets[k]
+            }
+        });
+        let reveal = Reveal { fx, routing, knobs };
+        if self.reveal.iter().any(|f| f.moving(now)) {
+            window.request_animation_frame();
+        }
         for (i, view) in views.iter().enumerate() {
-            let strip = self.strip(i, view, layout, cx);
+            let strip = self.strip(i, view, layout, reveal, cx);
             let menu = StripMenu::of(&workspace, view);
             let is_master = view.kind == MixerStrip::Master;
             if i > 0 && !is_master && views[i - 1].kind_order() != view.kind_order() {
@@ -211,6 +242,7 @@ impl Render for MixerPanel {
         self.spots.borrow_mut().retain(|id, _| views.iter().any(|v| v.id == *id));
 
         let panel_h = self.panel_h.clone();
+        let me = cx.entity().downgrade();
         let native = crate::native_preview::on();
         let (spots, holes_spots) = (self.spots.clone(), self.spots.clone());
         let native_ref = self.native.clone();
@@ -220,13 +252,23 @@ impl Render for MixerPanel {
             .flex_col()
             .size_full()
             .child(
-                canvas(move |b, _, _| panel_h.set(f32::from(b.size.height)), move |b, _, window, _| {
+                canvas(
+                    move |b, _, cx| {
+                        // the strips are laid out for this height: a new one lays them out again
+                        let h = f32::from(b.size.height);
+                        if (panel_h.get() - h).abs() > 0.5 {
+                            panel_h.set(h);
+                            redraw(me.clone(), cx);
+                        }
+                    },
+                    move |b, _, window, _| {
                     // the panel's own background, around the natively drawn meters
                     if native {
                         let holes: Vec<Bounds<Pixels>> = holes_spots.borrow().values().flat_map(|s| s.holes()).collect();
                         paint_except(window, b, &holes, tok::bg_panel(), px(0.));
                     }
-                })
+                    },
+                )
                 .absolute()
                 .size_full(),
             )
@@ -558,15 +600,16 @@ impl MixerPanel {
     }
 
     /// A strip's routing section, its height noted for lining the strips up.
-    fn measured(&self, id: Id, section: Div) -> Div {
+    fn measured(&self, id: Id, section: Div, me: WeakEntity<Self>) -> Div {
         let sections = self.sections.clone();
         section.relative().flex_none().child(
             canvas(
-                move |b, _, _| {
+                move |b, _, cx| {
                     let h = f32::from(b.size.height);
                     let mut s = sections.borrow_mut();
                     if s.get(&id).is_none_or(|old| (old - h).abs() > 0.5) {
                         s.insert(id, h);
+                        redraw(me.clone(), cx);
                     }
                 },
                 |_, _, _, _| {},
@@ -609,24 +652,26 @@ impl MixerPanel {
 
     /// A rotary knob: its name, the knob (an arc from its centre or left end to the value, and
     /// a pointer), and the value. Drag up or down to turn; double-click resets.
-    fn rotary(&self, id: usize, knob: Knob, value: f32, name: &'static str, text: String, cx: &mut Context<Self>) -> Div {
+    fn rotary(&self, id: usize, knob: Knob, value: f32, name: &'static str, text: String, dial_w: f32, cx: &mut Context<Self>) -> Div {
         let (lo, hi) = knob.range();
         let frac = ((value - lo) / (hi - lo)).clamp(0.0, 1.0);
         let origin = if knob.centred() { ((0.0 - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 0.0 };
         let (track, fill, pointer) = (tok::bg_app(), tok::accent_primary(), tok::text());
         let sweep = 135f32.to_radians();
         let angle = move |f: f32| -sweep + f * 2.0 * sweep;
+        // the arc just inside the dial's edge, the pointer from the middle to inside the face
+        let radius = dial_w / 2.0 - 1.5;
         let dial = div()
             .id(("knob", id))
             .relative()
-            .size(px(32.))
+            .size(px(dial_w))
             .cursor(CursorStyle::ResizeUpDown)
             .child(
                 div()
                     .absolute()
                     .top(px(5.))
                     .left(px(5.))
-                    .size(px(22.))
+                    .size(px(dial_w - 10.0))
                     .rounded_full()
                     .bg(tok::bg_panel())
                     .border_1()
@@ -645,9 +690,9 @@ impl MixerPanel {
                             let (a, z) = (angle(from.min(to)), angle(from.max(to)));
                             let steps = (((z - a) / 0.08).ceil() as usize).max(1);
                             let mut path = PathBuilder::stroke(px(2.5));
-                            path.move_to(at(a, 14.5));
+                            path.move_to(at(a, radius));
                             for k in 1..=steps {
-                                path.line_to(at(a + (z - a) * k as f32 / steps as f32, 14.5));
+                                path.line_to(at(a + (z - a) * k as f32 / steps as f32, radius));
                             }
                             if let Ok(path) = path.build() {
                                 window.paint_path(path, colour);
@@ -659,7 +704,7 @@ impl MixerPanel {
                         }
                         let mut path = PathBuilder::stroke(px(2.));
                         path.move_to(at(angle(frac), 3.0));
-                        path.line_to(at(angle(frac), 10.0));
+                        path.line_to(at(angle(frac), radius - 4.5));
                         if let Ok(path) = path.build() {
                             window.paint_path(path, pointer);
                         }
@@ -894,11 +939,19 @@ impl MixerPanel {
         i: usize,
         view: &StripView,
         layout: Layout,
+        reveal: Reveal,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let Layout { fx_h, routing, section, foot, knobs } = layout;
-        let compact = fx_h <= 0.0;
-        let top_h = fx_h + if routing { section } else { 0.0 };
+        let Layout { fx_h, section, levels_h, .. } = layout;
+        // as shown now: a part on its way in or out is part of its height, and faded as much
+        let fx_h = reveal.fx * fx_h.max(FX_MIN);
+        let routing_h = reveal.routing * section;
+        let knobs = reveal.knobs;
+        // the room the strip keeps is where it's going, not where it is: a part on its way out
+        // gives way (it squeezes, the controls slide down within what's left), so a strip never
+        // grows past the panel and pushes its source off the bottom while something settles
+        let levels_min = if layout.knobs { LEVELS_H } else { LEVELS_MIN };
+        let settled_h = if layout.fx_h > 0.0 { layout.fx_h } else { 0.0 } + if layout.routing { section } else { 0.0 };
         let id = view.id;
         let kind = view.kind;
         let (muted, cue, volume) = (view.muted, view.cue, view.volume_db);
@@ -920,7 +973,8 @@ impl MixerPanel {
         let menu = strip_menu(self.studio.downgrade(), cx.entity().downgrade(), StripMenu::of(&workspace, view));
         // the name is centred on the strip; the tag, effect count (left) and menu (right) sit
         // over equal margins either side of it
-        let fx_chip = compact && !view.effects.is_empty();
+        // (the effects' count in the header while they're hidden, fading as they come in)
+        let fx_chip = reveal.fx < 1.0 && !view.effects.is_empty();
         let left_w: f32 = if view.badge.is_some() { 26.0 } else { 0.0 } + if fx_chip { 34.0 } else { 0.0 };
         let side = left_w.max(24.0) + 6.0;
         let (head_bg, head_fg) = match view.color {
@@ -989,6 +1043,7 @@ impl MixerPanel {
                     .cursor_pointer()
                     .bg(if on > 0 { tok::bg_selected() } else { tok::bg_app() })
                     .text_color(if on > 0 { tok::text_secondary() } else { tok::text_tertiary() })
+                    .opacity(1.0 - reveal.fx)
                     .child(format!("FX {on}"))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
@@ -1154,17 +1209,25 @@ impl MixerPanel {
                 },
                 |_, _, _, _| {},
             )
+            // from the element's corner (placed by itself, it would start inside the padding)
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
         };
         // natively drawn meters (native_preview): the strip leaves holes for them
         let native = crate::native_preview::on();
         let bar = |c: usize| div().relative().w(px(6.)).h_full().when(!native, |d| d.bg(tok::bg_panel())).child(spot(Spot::Bar(c)));
         let mut scale = div().relative().flex_1().h_full();
-        // a label every 6 dB when the meter is tall enough to read them, every 12 when it's short
-        // (its height: the fader's, beside it, from the last frame)
-        let tall = self.faders.borrow().get(&id).is_none_or(|b| f32::from(b.size.height) >= 190.0);
-        for db in (0..10).map(|k| -6 * k).filter(|db| tall || db % 12 == 0) {
+        // a label every 6 dB when the meter is tall enough to read them, every 12 when it's short,
+        // every 24 when it's shorter still (its height: the fader's, the levels' less their
+        // padding and the readout above it)
+        let step = match levels_h - 38.0 {
+            h if h >= 190.0 => 6,
+            h if h >= 120.0 => 12,
+            _ => 24,
+        };
+        for db in (0..10).map(|k| -6 * k).filter(|db| db % step == 0) {
             // each label centred on its level; the top one (0) sits inside the meter's edge
             let label = div().absolute().right(px(2.));
             let label = if db == 0 { label.top(px(-1.)) } else { label.bottom(relative(meter_frac(db as f32))).mb(px(-6.)) };
@@ -1193,7 +1256,7 @@ impl MixerPanel {
             .flex()
             .flex_col()
             .gap_1()
-            .w(px(50.))
+            .w(px(44.))
             .h_full()
             .child(peak_readout)
             .child(
@@ -1219,7 +1282,7 @@ impl MixerPanel {
             .relative()
             .flex_1()
             .min_h_0()
-            .w(px(32.))
+            .w(px(24.))
             .cursor_pointer()
             .child(
                 canvas(
@@ -1231,17 +1294,17 @@ impl MixerPanel {
                 .absolute()
                 .size_full(),
             )
-            .child(div().absolute().left(px(14.)).top(px(4.)).bottom(px(4.)).w(px(4.)).rounded_full().bg(tok::bg_app()))
+            .child(div().absolute().left(px(10.)).top(px(4.)).bottom(px(4.)).w(px(4.)).rounded_full().bg(tok::bg_app()))
             // unity
-            .child(div().absolute().left(px(6.)).w(px(20.)).h(px(1.)).top(relative(1.0 - db_to_pos(0.0))).bg(tok::text_tertiary()))
+            .child(div().absolute().left(px(4.)).w(px(16.)).h(px(1.)).top(relative(1.0 - db_to_pos(0.0))).bg(tok::text_tertiary()))
             .child(
                 div()
                     .absolute()
                     .left_0()
                     .top(relative(1.0 - db_to_pos(volume)))
-                    .mt(px(-9.))
-                    .w(px(32.))
-                    .h(px(18.))
+                    .mt(px(-8.))
+                    .w(px(24.))
+                    .h(px(16.))
                     .rounded(px(3.))
                     .bg(tok::text_secondary())
                     .border_1()
@@ -1250,7 +1313,7 @@ impl MixerPanel {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(div().w(px(18.)).h(px(2.)).rounded_full().bg(tok::bg_app())),
+                    .child(div().w(px(12.)).h(px(2.)).rounded_full().bg(tok::bg_app())),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -1273,28 +1336,35 @@ impl MixerPanel {
             .items_center()
             .gap_1()
             .h_full()
-            .child(readout(if volume.is_finite() { format!("{volume:.1}") } else { "-inf".into() }).w(px(36.)).text_color(tok::text()))
+            .child(readout(if volume.is_finite() { format!("{volume:.1}") } else { "-inf".into() }).w(px(34.)).text_color(tok::text()))
             .child(fader);
 
         // ---- the buttons
-        let button = |key: &'static str, label: &'static str, on: bool, on_bg: Hsla| {
+        // a symbol: an icon's name, or a letter
+        let button = |key: &'static str, symbol: &'static str, tip: &'static str, on: bool, on_bg: Hsla, w: f32| {
+            let fg = if on { tok::text_inverse() } else { tok::text_secondary() };
             div()
                 .id((key, i))
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(44.))
+                .flex_none()
+                .w(px(w))
                 .h(px(26.))
                 .rounded(px(5.))
                 .border_1()
                 .border_color(if on { on_bg } else { tok::border_strong() })
                 .bg(if on { on_bg } else { tok::bg_app() })
-                .text_size(px(10.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(if on { tok::text_inverse() } else { tok::text_secondary() })
                 .cursor_pointer()
                 .hover(|d| d.opacity(0.85))
-                .child(label)
+                .text_size(px(12.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(fg)
+                .map(|d| match symbol.len() {
+                    1 => d.child(symbol),
+                    _ => d.child(ui::icon(symbol).size(px(14.)).text_color(fg)),
+                })
+                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx))
         };
         let pan_text = |pan: f32| {
             if pan.abs() < 0.005 {
@@ -1305,45 +1375,88 @@ impl MixerPanel {
                 format!("R{:.0}", pan * 100.0)
             }
         };
-        let buttons = div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_1p5()
-            .h_full()
-            .when_some(view.pan.filter(|_| knobs), |d, pan| {
-                d.child(self.rotary(i * 4, Knob::Pan(id), pan, "PAN", pan_text(pan), cx))
-            })
-            .when_some(view.trim.filter(|_| knobs), |d, t| {
-                d.child(self.rotary(i * 4 + 1, Knob::Trim(id), t, "TRIM", format!("{t:+.1}"), cx))
-            })
-            .child(div().flex_1())
-            .when_some(cue, |d, cue| {
-                d.child(button("cue", "CUE", cue, tok::text()).on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    let p = this.studio.read(cx).workspace().clone();
-                    if let Some(cmd) = cue_cmd(&p, kind, !cue) {
-                        this.exec(cmd, cx);
-                    }
-                })))
-            })
-            .child(button("mute", "MUTE", muted, tok::live()).on_click(cx.listener(move |this, _, _, cx| {
+        // pan, trim, Cue and Mute, at the foot beside the fader: in a column, or (a short panel)
+        // two by two, the knobs above Cue and Mute. Each is placed from the corner, so on the way
+        // from one to the other they slide to their new places.
+        let t = knobs;
+        const CELL: f32 = 28.0;
+        const BUTTON_H: f32 = 26.0;
+        const GAP: f32 = 6.0;
+        let knob_h = self.rotary_h.get();
+        let pan_knob = view.pan.map(|pan| self.rotary(i * 4, Knob::Pan(id), pan, "PAN", pan_text(pan), CELL, cx));
+        let trim_knob = view.trim.map(|t| self.rotary(i * 4 + 1, Knob::Trim(id), t, "TRIM", format!("{t:+.1}"), CELL, cx));
+        let cue_button = cue.map(|cue| {
+            let tip = if cue { "Stop listening in headphones" } else { "Listen in headphones" };
+            button("cue", "headphones", tip, cue, tok::text(), CELL).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let p = this.studio.read(cx).workspace().clone();
+                if let Some(cmd) = cue_cmd(&p, kind, !cue) {
+                    this.exec(cmd, cx);
+                }
+            }))
+        });
+        let mute_button = button("mute", "M", if muted { "Unmute" } else { "Mute" }, muted, tok::live(), CELL).on_click(
+            cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 if let Some(cmd) = mute.clone() {
                     this.exec(cmd, cx);
                 }
-            })));
+            }),
+        );
+        // (right, bottom) of each: in the column (t = 1) and two by two (t = 0)
+        let lerp = |a: (f32, f32), b: (f32, f32)| (b.0 + (a.0 - b.0) * t, b.1 + (a.1 - b.1) * t);
+        let buttons_h = if cue_button.is_some() { 2.0 * (BUTTON_H + GAP) } else { BUTTON_H + GAP };
+        let mute_at = (0.0, 0.0);
+        let cue_at = lerp((0.0, BUTTON_H + GAP), (CELL + 4.0, 0.0));
+        let (trim_col, trim_grid) = ((0.0, buttons_h), (if pan_knob.is_some() { 0.0 } else { CELL + 4.0 }, BUTTON_H + GAP));
+        let trim_at = lerp(trim_col, trim_grid);
+        let pan_col = (0.0, buttons_h + if trim_knob.is_some() { knob_h + GAP } else { 0.0 });
+        let pan_at = lerp(pan_col, (CELL + 4.0, BUTTON_H + GAP));
+        let place = |el: AnyElement, (right, bottom): (f32, f32)| {
+            div().absolute().right(px(right)).bottom(px(bottom)).w(px(CELL)).flex().justify_center().child(el)
+        };
+        // a knob's height (label, dial, value), measured as it's drawn: where the column stacks them
+        let measure = {
+            let (rotary_h, me) = (self.rotary_h.clone(), cx.entity().downgrade());
+            canvas(
+                move |b, _, cx| {
+                    let h = f32::from(b.size.height);
+                    if (h - rotary_h.get()).abs() > 0.5 {
+                        rotary_h.set(h);
+                        redraw(me.clone(), cx);
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        };
+        // (measured on the first knob)
+        let mut measure = Some(measure);
+        let mut measured = |k: Div| div().relative().child(k).children(measure.take()).into_any_element();
+        let pan_el = pan_knob.map(|k| place(measured(k), pan_at));
+        let trim_el = trim_knob.map(|k| place(measured(k), trim_at));
+        let buttons = div()
+            .relative()
+            .flex_none()
+            .w(px(2.0 * CELL + 4.0))
+            .h_full()
+            .overflow_hidden()
+            .children(pan_el)
+            .children(trim_el)
+            .children(cue_button.map(|b| place(b.into_any_element(), cue_at)))
+            .child(place(mute_button.into_any_element(), mute_at));
 
         let levels = div()
             .flex()
             .flex_1()
-            .min_h(px(if knobs { LEVELS_H } else { LEVELS_MIN }))
-            .gap_2()
+            .justify_between()
+            .min_h(px(levels_min))
             .px_2()
             .py_2()
-            .child(meter)
-            .child(fader_col)
-            .child(div().flex_1())
+            .child(div().flex().gap_1().h_full().child(meter).child(fader_col))
             .child(buttons);
 
         div()
@@ -1354,7 +1467,7 @@ impl MixerPanel {
             .w(px(STRIP_W))
             .h_full()
             .min_h(px(
-                30. + top_h + if knobs { LEVELS_H } else { LEVELS_MIN } + if foot { FOOT_H } else { 0. },
+                30. + settled_h + levels_min + FOOT_H,
             ))
             .rounded(px(8.))
             .overflow_hidden()
@@ -1384,27 +1497,35 @@ impl MixerPanel {
             }))
             .child(header)
             // effects and routing: the same height on every strip
-            .when(top_h > 0.0, |d| d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .h(px(top_h))
-                    .when(!compact, |d| d.child(fx))
-                    .when_some(view.channel.as_ref().filter(|_| routing), |d, ch| {
-                        d.child(self.measured(id, self.channel(i, view, ch, &workspace, cx)))
-                    })
-                    .when_some(view.mix_to_program.filter(|_| routing), |d, on| {
-                        d.child(self.measured(id, self.mix_output(i, id, on, cx)))
-                    }),
-            ))
-            .child(levels)
-                        // full width, centred in its row
-            .when(foot, |d| {
+            // (each clipped to the height it has so far, and faded as much)
+            .when(reveal.fx > 0.0, |d| {
+                d.child(div().flex().flex_col().flex_shrink(1.0).min_h_0().h(px(fx_h)).overflow_hidden().opacity(reveal.fx).child(fx))
+            })
+            .when(reveal.routing > 0.0, |d| {
+                // drawn whenever it's on its way in, so its height is known (none hidden till then)
+                let me = cx.entity().downgrade();
+                let section = match (view.channel.as_ref(), view.mix_to_program) {
+                    (Some(ch), _) => Some(self.measured(id, self.channel(i, view, ch, &workspace, cx), me)),
+                    (None, Some(on)) => Some(self.measured(id, self.mix_output(i, id, on, cx), me)),
+                    (None, None) => None,
+                };
                 d.child(
-                    div().flex().flex_col().flex_none().justify_center().h(px(FOOT_H)).px_2().pb_1().child(self.strip_source(i, view, cx)),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink(1.0)
+                        .min_h_0()
+                        .h(px(routing_h))
+                        .overflow_hidden()
+                        .opacity(reveal.routing)
+                        .children(section),
                 )
             })
+            .child(levels)
+            // the source, full width, centred in its row: always shown
+            .child(
+                div().flex().flex_col().flex_none().justify_center().h(px(FOOT_H)).px_2().pb_1().child(self.strip_source(i, view, cx)),
+            )
     }
 
     /// The strip's foot: a track's device (pick another here), or what the strip is.
@@ -1497,6 +1618,13 @@ impl MixerPanel {
             .into_any_element(),
         }
     }
+}
+
+/// Lays the mixer out again once this frame is drawn (a measurement it's laid out by changed).
+fn redraw(me: WeakEntity<MixerPanel>, cx: &mut App) {
+    cx.defer(move |cx| {
+        me.update(cx, |_, cx| cx.notify()).ok();
+    });
 }
 
 /// Stream loudness (EBU R128): short-term and integrated, against the common −14 LUFS target.
@@ -1714,10 +1842,10 @@ impl Render for MeterOverlay {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
-        let spots: Vec<(Id, MeterSpot)> = self.spots.borrow().iter().map(|(id, s)| (*id, *s)).collect();
-        self.display.retain(|id, _| spots.iter().any(|(s, _)| s == id));
-        let mut paint = Vec::with_capacity(spots.len());
-        for (id, spot) in spots {
+        let ids: Vec<Id> = self.spots.borrow().keys().copied().collect();
+        self.display.retain(|id, _| ids.contains(id));
+        let mut paint = Vec::with_capacity(ids.len());
+        for id in ids {
             let levels = meters().get(id).map(|c| c.levels());
             let quiet = f32::NEG_INFINITY;
             let shown = self.display.entry(id).or_insert(Shown { bars: [quiet; 2], hold: [(quiet, now); 2], readout: (quiet, now) });
@@ -1743,14 +1871,19 @@ impl Render for MeterOverlay {
             if now.duration_since(shown.readout.1).as_secs_f32() >= READOUT_S || held > shown.readout.0 {
                 shown.readout = (held, now);
             }
-            paint.push((spot, *shown));
+            paint.push((id, *shown));
         }
+        // where each meter is, read as this frame paints: the strips were laid out just before
+        // (read at render, a strip laid out again would leave the levels where it was a frame ago)
+        let at = self.spots.clone();
         canvas(
             |_, _, _| {},
             move |_, _, window, cx| {
                 // green below −20, yellow −20…−9, red above −9 dBFS
                 let (g_end, y_end) = (meter_frac(-20.0), meter_frac(-9.0));
-                for (spot, shown) in &paint {
+                let at = at.borrow();
+                for (id, shown) in &paint {
+                    let Some(spot) = at.get(id) else { continue };
                     let clip = spot.clip.map(|bounds| ContentMask { bounds });
                     window.with_content_mask(clip, |window| {
                         let colour_at = |frac: f32| if frac > y_end { tok::error() } else if frac > g_end { tok::warn() } else { tok::ok() };
@@ -2079,10 +2212,13 @@ struct Channel {
     sends: Vec<Send>,
 }
 
-/// How the strips are laid out: the same for all of them, so meters line up. A short panel
-/// keeps what matters most (name, meter, fader, Cue and Mute), then the effects (a row and the
-/// +), then fits in turn the knobs, the source and the routing; what's left grows the effects
-/// list to its full height, then lengthens the meters.
+/// How the strips are laid out: the same for all of them, so meters line up. Every strip always
+/// shows its name, meter, fader, Cue and Mute, and its source at the foot. A short panel then
+/// fits the effects (a row and the +), then the routing, then room for the pan and trim knobs in
+/// a column (without it they sit two by two with Cue and Mute), each only when the one before it
+/// fits (so a panel growing shorter folds the knobs first, then takes away the routing, then the
+/// effects, and never brings one back); what's left grows the effects list to its full height,
+/// then lengthens the meters.
 #[derive(Clone, Copy)]
 struct Layout {
     /// The effects list's height (0: hidden; the header shows how many are on).
@@ -2090,44 +2226,52 @@ struct Layout {
     /// The routing section (output, switches, sends) is shown, this tall.
     routing: bool,
     section: f32,
-    /// The source at the foot.
-    foot: bool,
-    /// The pan and trim knobs.
+    /// The pan and trim knobs in a column beside the fader (otherwise, two by two with Cue and
+    /// Mute, in less height).
     knobs: bool,
+    /// The meter and fader area's height.
+    levels_h: f32,
 }
 
 impl Layout {
     /// For a panel `height` tall (0: not measured yet) whose tallest routing section is `section`.
     fn fit(height: f32, section: f32) -> Self {
-        let full = Self { fx_h: FX_H, routing: true, section, foot: true, knobs: true };
         if height < 1.0 {
-            return full;
+            return Self { fx_h: FX_H, routing: true, section, knobs: true, levels_h: LEVELS_H };
         }
-        // the panel's padding and the strip's border, and the header; the meter's least
-        let mut room = height - 18.0 - 30.0 - LEVELS_MIN;
+        // the panel's padding and the strip's border, the header and the foot; the meter's least
+        let mut room = height - 18.0 - 30.0 - FOOT_H - LEVELS_MIN;
         // the effects first (what's on a voice matters more than where it's sent)
         // (and nothing else shows before them: a strip too short for them is meter and fader)
         if room < FX_MIN {
-            return Self { fx_h: 0.0, routing: false, section, foot: false, knobs: false };
+            return Self { fx_h: 0.0, routing: false, section, knobs: false, levels_h: LEVELS_MIN + room.max(0.0) };
         }
         let mut fx_h = FX_MIN;
         room -= FX_MIN;
-        let knobs = room >= LEVELS_H - LEVELS_MIN;
-        if knobs {
-            room -= LEVELS_H - LEVELS_MIN;
-        }
-        let foot = room >= FOOT_H;
-        if foot {
-            room -= FOOT_H;
-        }
         let routing = room >= section;
         if routing {
             room -= section;
         }
-        // what's left: the effects list at its full height
-        fx_h += room.clamp(0.0, FX_H - FX_MIN);
-        Self { fx_h, routing, section, foot, knobs }
+        let knobs = routing && room >= LEVELS_H - LEVELS_MIN;
+        if knobs {
+            room -= LEVELS_H - LEVELS_MIN;
+        }
+        // what's left: the effects list at its full height, then the meters
+        let grow = room.clamp(0.0, FX_H - FX_MIN);
+        fx_h += grow;
+        room -= grow;
+        let levels_h = if knobs { LEVELS_H } else { LEVELS_MIN } + room;
+        Self { fx_h, routing, section, knobs, levels_h }
     }
+}
+
+/// How far each part a short panel hides is shown now, for the strips (0 hidden, 1 in full; the
+/// knobs: 1 in a column, 0 two by two).
+#[derive(Clone, Copy)]
+struct Reveal {
+    fx: f32,
+    routing: f32,
+    knobs: f32,
 }
 
 /// What's being dragged: a slider along, or a knob up and down from where it started.
@@ -2540,20 +2684,32 @@ mod layout_tests {
         let section = 120.0;
         // tall: everything
         let tall = Layout::fit(900.0, section);
-        assert!(tall.knobs && tall.foot && tall.routing && tall.fx_h == FX_H);
-        // middling: the effects stay, routing gives way first
+        assert!(tall.knobs && tall.routing && tall.fx_h == FX_H);
+        // middling: the effects and routing stay, the knobs give way first
         let mid = Layout::fit(420.0, section);
         assert!(mid.fx_h >= FX_MIN, "effects shown at mid height");
-        assert!(!mid.routing, "routing gives way before the effects");
-        // too short for anything but the meter and fader
-        let short = Layout::fit(170.0, section);
+        assert!(mid.routing, "routing shown at mid height");
+        assert!(!mid.knobs, "the knobs give way before the routing");
+        // too short for anything but the meter, fader and source
+        let short = Layout::fit(210.0, section);
         assert_eq!(short.fx_h, 0.0);
-        assert!(!short.knobs && !short.routing && !short.foot);
-        // wherever the effects show, nothing else shows without them
-        for h in (150..1000).step_by(10) {
-            let l = Layout::fit(h as f32, section);
-            if l.knobs || l.foot || l.routing {
-                assert!(l.fx_h >= FX_MIN, "at {h}: something shown while the effects aren't");
+        assert!(!short.knobs && !short.routing);
+        // wherever the effects show, nothing else shows without them; and a part shown at one
+        // height is shown at every taller one (shrinking the panel never brings one back)
+        // (routing shorter than the knobs, as a track's usually is, and taller)
+        for section in [80.0, section] {
+            let mut below = Layout::fit(140.0, section);
+            for h in (150..1000).step_by(10) {
+                let l = Layout::fit(h as f32, section);
+                if l.knobs || l.routing {
+                    assert!(l.fx_h >= FX_MIN, "at {h}: something shown while the effects aren't");
+                }
+                assert!(
+                    (l.fx_h > 0.0 || below.fx_h == 0.0) && (l.routing || !below.routing) && (l.knobs || !below.knobs),
+                    "at {h}: a part shown at {} is hidden",
+                    h - 10
+                );
+                below = l;
             }
         }
     }
