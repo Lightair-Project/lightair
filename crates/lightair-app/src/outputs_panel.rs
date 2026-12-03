@@ -2120,7 +2120,38 @@ impl Render for OutputsPanel {
         let container = settings.container.to_uppercase();
         let folder_name = folder.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let mut recordings = div().flex().flex_col().gap_0p5();
-        for (i, f) in workspace.canvases.iter().enumerate() {
+        // a Studio take records each screen and camera on its own, not the canvases: it stands for
+        // them while it runs
+        let take = studio.studio_take_status();
+        if let Some((time, paused, videos, bytes)) = take {
+            let s = time.as_secs();
+            let (state, colour) = if paused {
+                ("Paused".to_string(), tok::warn())
+            } else {
+                (format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60), tok::live())
+            };
+            let what = if videos == 1 { "1 video".to_string() } else { format!("{videos} videos") };
+            recordings = recordings.child(
+                card("out-rec-take".into())
+                    .child(
+                        div()
+                            .size(px(28.))
+                            .flex_none()
+                            .rounded(px(7.))
+                            .bg(tok::bg_selected())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(10.)).rounded_full().bg(colour)),
+                    )
+                    .child(two_lines(
+                        "Studio take".into(),
+                        if bytes > 0 { format!("{what} · {}", crate::storage::bytes(bytes, true)) } else { format!("{what} · {folder_name}") },
+                    ))
+                    .child(status((state, colour))),
+            );
+        }
+        for (i, f) in workspace.canvases.iter().enumerate().filter(|_| take.is_none()) {
             let fid = f.id;
             let on = targets.contains(&fid);
             let st = runtime().get(OutputKey::Recording(fid));
@@ -2181,7 +2212,7 @@ impl Render for OutputsPanel {
             );
         }
         // The recording drive: free space, moving live while recording.
-        let recording = workspace.canvases.iter().any(|f| runtime().get(OutputKey::Recording(f.id)).state.is_running());
+        let recording = take.is_some() || workspace.canvases.iter().any(|f| runtime().get(OutputKey::Recording(f.id)).state.is_running());
         self.disk.poll(&folder, recording, Instant::now(), lightair_platform::files::space);
         let storage = self.disk.space.map(|(free, total)| {
             let low = |bytes: u64| recording && free < bytes;

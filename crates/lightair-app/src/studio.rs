@@ -1054,6 +1054,14 @@ impl Studio {
         self.studio_take.as_ref().is_some_and(|t| !t.stopping)
     }
 
+    /// The Studio take being recorded, for the Outputs panel: how long it has recorded, whether
+    /// it's paused, how many videos it records and their size so far.
+    pub fn studio_take_status(&self) -> Option<(std::time::Duration, bool, usize, u64)> {
+        let t = self.studio_take.as_ref().filter(|t| !t.stopping)?;
+        let bytes = t.tracks.iter().filter_map(|k| std::fs::metadata(&k.file).ok()).map(|m| m.len()).sum();
+        Some((t.elapsed(), t.paused(), t.tracks.len(), bytes))
+    }
+
     /// How long the studio_take has run.
     pub fn studio_take_elapsed(&self) -> Option<std::time::Duration> {
         self.studio_take.as_ref().filter(|t| !t.stopping).map(StudioTakeRun::elapsed)
