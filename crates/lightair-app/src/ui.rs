@@ -89,6 +89,14 @@ pub mod tok {
     pub fn canvas_selection_edge() -> Hsla {
         rgb(0x141414).into()
     }
+    /// The part of a selected object that's outside its canvas (not in the picture): a faint
+    /// fill and hatching within its outline.
+    pub fn canvas_outside_fill() -> Hsla {
+        rgba(0xFFFFFF0F).into()
+    }
+    pub fn canvas_outside_hatch() -> Hsla {
+        rgba(0xFFFFFF38).into()
+    }
     pub fn canvas_guide() -> Hsla {
         rgb(0xFF4FD8).into()
     }

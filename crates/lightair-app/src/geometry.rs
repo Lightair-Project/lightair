@@ -499,6 +499,41 @@ pub fn place(cell: (f32, f32, f32, f32), canvas: (f32, f32), zoom: f32, pan: (f3
     (centre.0 + (fx - centre.0) * zoom + pan.0, centre.1 + (fy - centre.1) * zoom + pan.1, fit * zoom)
 }
 
+/// Diagonal hatching (lines going up to the right, `gap` apart, on a grid that stays put) across
+/// a convex polygon: each line's segment inside it, for the lines that cross the view (`view`:
+/// its width and height, from 0, 0).
+pub fn hatch(poly: &[(f32, f32)], gap: f32, view: (f32, f32)) -> Vec<((f32, f32), (f32, f32))> {
+    if poly.len() < 3 || gap <= 0.0 || poly.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+        return Vec::new();
+    }
+    // the lines are x + y = k; only those that cross the view
+    let sums: Vec<f32> = poly.iter().map(|p| p.0 + p.1).collect();
+    let (lo, hi) = sums.iter().fold((f32::MAX, f32::MIN), |(a, b), s| (a.min(*s), b.max(*s)));
+    let (lo, hi) = (lo.max(0.0), hi.min(view.0 + view.1));
+    if lo > hi {
+        return Vec::new();
+    }
+    let first = (lo / gap).ceil();
+    let count = ((hi / gap).floor() - first + 1.0).max(0.0) as usize;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let k = (first + i as f32) * gap;
+        let mut hits: Vec<(f32, f32)> = Vec::with_capacity(2);
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            let (fa, fb) = (sums[i] - k, sums[(i + 1) % poly.len()] - k);
+            if (fa <= 0.0) != (fb <= 0.0) {
+                let t = fa / (fa - fb);
+                hits.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            }
+        }
+        if let [p, q, ..] = hits[..] {
+            out.push((p, q));
+        }
+    }
+    out
+}
+
 /// How far the canvas may be panned on one axis: `stage` is the view's length, `canvas` the
 /// canvas's length on screen. Zoomed out, the canvas's centre stays in the view; zoomed in, a
 /// canvas edge can come at most to the middle of the view - never out into empty space.

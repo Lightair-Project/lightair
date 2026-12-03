@@ -5014,6 +5014,14 @@ impl StudioWindow {
                 let tilted =
                     (l.tilt_x.abs() > 0.01 || l.tilt_y.abs() > 0.01).then(|| geo::projected_outline(&l).map(to_stage));
                 let edge = tok::canvas_selection_edge();
+                // The part outside the canvas (not in the picture): shaded and hatched within the
+                // outline, around the canvas. Not while cropping, which shows its own.
+                let canvas_rect = (lx, ly, lx + cw, ly + ch);
+                let beyond = outline.iter().any(|&(x, y)| {
+                    x < canvas_rect.0 - 0.5 || y < canvas_rect.1 - 0.5 || x > canvas_rect.2 + 0.5 || y > canvas_rect.3 + 0.5
+                });
+                let view = (f32::from(b.size.width), f32::from(b.size.height));
+                let outside = (beyond && crop_paths.is_none()).then(|| (canvas_rect, geo::hatch(&outline, 7.0, view)));
                 // The outline turns with the object, so it's painted as a path.
                 stage = stage.child(
                     canvas(
@@ -5021,6 +5029,38 @@ impl StudioWindow {
                         move |bounds, _, window, _| {
                             let o = bounds.origin;
                             let at = |(x, y): (f32, f32)| point(o.x + px(x), o.y + px(y));
+                            if let Some(((x0, y0, x1, y1), lines)) = &outside {
+                                // the four bands round the canvas, each clipped to on its own
+                                let far = 100_000.0;
+                                let bands = [
+                                    (-far, -far, far, *y0),
+                                    (-far, *y1, far, far),
+                                    (-far, *y0, *x0, *y1),
+                                    (*x1, *y0, far, *y1),
+                                ];
+                                for (bx0, by0, bx1, by1) in bands {
+                                    let mask = ContentMask { bounds: Bounds::from_corners(at((bx0, by0)), at((bx1, by1))) };
+                                    window.with_content_mask(Some(mask), |window| {
+                                        let mut fill = PathBuilder::fill();
+                                        fill.move_to(at(outline[0]));
+                                        for p in &outline[1..] {
+                                            fill.line_to(at(*p));
+                                        }
+                                        fill.close();
+                                        if let Ok(path) = fill.build() {
+                                            window.paint_path(path, tok::canvas_outside_fill());
+                                        }
+                                        let mut hatch = PathBuilder::stroke(px(1.));
+                                        for (a, b) in lines {
+                                            hatch.move_to(at(*a));
+                                            hatch.line_to(at(*b));
+                                        }
+                                        if let Ok(path) = hatch.build() {
+                                            window.paint_path(path, tok::canvas_outside_hatch());
+                                        }
+                                    });
+                                }
+                            }
                             // While cropping, the shape's outline replaces the box.
                             for (width, c) in [(3.0, edge), (1.0, colour)].into_iter().filter(|_| crop_paths.is_none())
                             {
