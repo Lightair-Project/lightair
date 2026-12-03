@@ -488,6 +488,17 @@ pub fn snap_resize(
     (Layout { x: left, y: top, width: right - left, height: bottom - top, ..*l }, guides)
 }
 
+/// Where a canvas's picture is on screen: (left, top, scale). It's fitted in its `cell` (x, y,
+/// width, height), then zoomed about `centre` and moved by `pan`. Canvases side by side are
+/// zoomed about the middle of them all, so they keep apart however far in they're zoomed; one
+/// canvas alone, about its own cell's middle.
+pub fn place(cell: (f32, f32, f32, f32), canvas: (f32, f32), zoom: f32, pan: (f32, f32), centre: (f32, f32)) -> (f32, f32, f32) {
+    let (x, y, w, h) = cell;
+    let fit = (w / canvas.0).min(h / canvas.1);
+    let (fx, fy) = (x + (w - canvas.0 * fit) / 2.0, y + (h - canvas.1 * fit) / 2.0);
+    (centre.0 + (fx - centre.0) * zoom + pan.0, centre.1 + (fy - centre.1) * zoom + pan.1, fit * zoom)
+}
+
 /// How far the canvas may be panned on one axis: `stage` is the view's length, `canvas` the
 /// canvas's length on screen. Zoomed out, the canvas's centre stays in the view; zoomed in, a
 /// canvas edge can come at most to the middle of the view - never out into empty space.

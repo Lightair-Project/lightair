@@ -375,6 +375,9 @@ pub struct StudioWindow {
     thumbnail_shot: Option<(Preview, Vec<crate::studio::ThumbnailRequest>)>,
     /// Screen bounds of each visible canvas's stage, from the last frame.
     stage_bounds: Rc<RefCell<HashMap<Id, Bounds<Pixels>>>>,
+    /// The middle of the canvas area (measured as it's drawn, before the stages): canvases side
+    /// by side zoom about it together.
+    stage_centre: Rc<std::cell::Cell<Option<(f32, f32)>>>,
     /// The canvas being edited (tabs), or all canvases side by side.
     active_canvas: Option<Id>,
     side_by_side: bool,
@@ -930,6 +933,7 @@ impl StudioWindow {
             thumbnail_shot: None,
             studio_take_countdown: None,
             stage_bounds: Rc::default(),
+            stage_centre: Rc::default(),
             active_canvas: Some(primary),
             side_by_side: false,
             mixer,
@@ -1271,16 +1275,16 @@ impl StudioWindow {
 
     /// Canvas-space mapping for a canvas's stage: (origin x, origin y, scale) in window pixels.
     fn mapping(&self, workspace: &Workspace, canvas: Id) -> Option<(f32, f32, f32)> {
+        self.placed(workspace, canvas, self.zoom, self.pan)
+    }
+
+    /// Where `canvas`'s picture is at `zoom` and `pan` (geometry::place): zoomed about the middle
+    /// of every canvas when they're side by side, so they never overlap.
+    fn placed(&self, workspace: &Workspace, canvas: Id, zoom: f32, pan: (f32, f32)) -> Option<(f32, f32, f32)> {
         let b = *self.stage_bounds.borrow().get(&canvas)?;
         let f = workspace.canvas(canvas)?;
-        let (cw, ch) = (f.width as f32, f.height as f32);
-        let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
-        let s = (bw / cw).min(bh / ch) * self.zoom;
-        Some((
-            f32::from(b.origin.x) + (bw - cw * s) / 2.0 + self.pan.0,
-            f32::from(b.origin.y) + (bh - ch * s) / 2.0 + self.pan.1,
-            s,
-        ))
+        let several = self.visible_canvases(workspace).len() > 1;
+        Some(place_in(b, (f.width as f32, f.height as f32), zoom, pan, several.then(|| self.stage_centre.get()).flatten()))
     }
 
     /// Zooms by `factor`, keeping the canvas point under `anchor` (a window point; `None`: the
@@ -1289,33 +1293,41 @@ impl StudioWindow {
         let workspace = self.studio.read(cx).workspace().clone();
         let canvas = anchor.and_then(|a| self.stage_at(&workspace, a)).unwrap_or_else(|| self.canvas_id(&workspace));
         let Some(b) = self.stage_bounds.borrow().get(&canvas).copied() else { return };
-        let Some(f) = workspace.canvas(canvas) else { return };
-        let (cw, ch) = (f.width as f32, f.height as f32);
-        let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
-        let fit = (bw / cw).min(bh / ch);
         let anchor = anchor.unwrap_or(b.center());
         let Some((ox, oy, s)) = self.mapping(&workspace, canvas) else { return };
         let (ax, ay) = (f32::from(anchor.x), f32::from(anchor.y));
         let (px_, py_) = ((ax - ox) / s, (ay - oy) / s);
         let zoom = (self.zoom * factor).clamp(0.1, 16.0);
-        let s2 = fit * zoom;
-        // Where the canvas origin lands centred at the new zoom, then shift so the point stays.
-        let (bx, by) = (f32::from(b.origin.x) + (bw - cw * s2) / 2.0, f32::from(b.origin.y) + (bh - ch * s2) / 2.0);
+        // Where the canvas origin lands at the new zoom unpanned, then shift so the point stays.
+        let Some((bx, by, s2)) = self.placed(&workspace, canvas, zoom, (0.0, 0.0)) else { return };
         self.zoom = zoom;
         self.pan = (ax - bx - px_ * s2, ay - by - py_ * s2);
         self.clamp_pan(&workspace);
         cx.notify();
     }
 
-    /// Keeps the pan inside its bounds (geometry::clamp_pan): the canvas never leaves the view.
+    /// Keeps the pan inside its bounds (geometry::clamp_pan): the canvases never leave the view.
+    /// Side by side, they're kept in as one: the span of their stages and of their pictures.
     fn clamp_pan(&mut self, workspace: &Workspace) {
-        let canvas = self.canvas_id(workspace);
-        let Some(b) = self.stage_bounds.borrow().get(&canvas).copied() else { return };
-        let Some(f) = workspace.canvas(canvas) else { return };
-        let (cw, ch) = (f.width as f32, f.height as f32);
-        let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
-        let s = (bw / cw).min(bh / ch) * self.zoom;
-        self.pan = (geo::clamp_pan(self.pan.0, bw, cw * s), geo::clamp_pan(self.pan.1, bh, ch * s));
+        let mut view: Option<(f32, f32, f32, f32)> = None;
+        let mut shown: Option<(f32, f32, f32, f32)> = None;
+        let grow = |a: Option<(f32, f32, f32, f32)>, b: (f32, f32, f32, f32)| {
+            Some(a.map_or(b, |a| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))))
+        };
+        for f in self.visible_canvases(workspace) {
+            let Some(b) = self.stage_bounds.borrow().get(&f.id).copied() else { continue };
+            let Some((x, y, s)) = self.placed(workspace, f.id, self.zoom, (0.0, 0.0)) else { continue };
+            let (bx, by) = (f32::from(b.origin.x), f32::from(b.origin.y));
+            view = grow(view, (bx, by, bx + f32::from(b.size.width), by + f32::from(b.size.height)));
+            shown = grow(shown, (x, y, x + f.width as f32 * s, y + f.height as f32 * s));
+        }
+        let (Some(v), Some(c)) = (view, shown) else { return };
+        // geometry::clamp_pan takes the pictures centred in the view: allow for where they are
+        let axis = |pan: f32, (v0, v1): (f32, f32), (c0, c1): (f32, f32)| {
+            let off = (c0 - v0) - ((v1 - v0) - (c1 - c0)) / 2.0;
+            geo::clamp_pan(pan + off, v1 - v0, c1 - c0) - off
+        };
+        self.pan = (axis(self.pan.0, (v.0, v.2), (c.0, c.2)), axis(self.pan.1, (v.1, v.3), (c.1, c.3)));
     }
 
     fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
@@ -1388,13 +1400,17 @@ impl StudioWindow {
         Some(((f32::from(p.x) - ox) / s, (f32::from(p.y) - oy) / s))
     }
 
-    /// The visible canvas whose stage contains the pointer.
+    /// The visible canvas under the pointer: the one whose picture it's on (zoomed in side by
+    /// side, a picture reaches past its own stage), else the one whose stage it's in.
     fn stage_at(&self, workspace: &Workspace, p: Point<Pixels>) -> Option<Id> {
+        let shown = self.visible_canvases(workspace);
+        let (x, y) = (f32::from(p.x), f32::from(p.y));
+        let on_picture = shown.iter().find(|f| {
+            self.mapping(workspace, f.id)
+                .is_some_and(|(ox, oy, s)| x >= ox && y >= oy && x < ox + f.width as f32 * s && y < oy + f.height as f32 * s)
+        });
         let bounds = self.stage_bounds.borrow();
-        self.visible_canvases(workspace)
-            .into_iter()
-            .map(|f| f.id)
-            .find(|id| bounds.get(id).is_some_and(|b| b.contains(&p)))
+        on_picture.or_else(|| shown.iter().find(|f| bounds.get(&f.id).is_some_and(|b| b.contains(&p)))).map(|f| f.id)
     }
 
     fn set_cue_scenes(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -4740,6 +4756,7 @@ impl StudioWindow {
         let editing = fid == self.canvas_id(workspace);
 
         let (rects, zoom, pan, (cw, ch)) = (self.native_rects.clone(), self.zoom, self.pan, (shown.width as f32, shown.height as f32));
+        let centre = (self.visible_canvases(workspace).len() > 1).then(|| self.stage_centre.clone());
         let mut stage = div()
             .absolute()
             .top(px(16.))
@@ -4751,10 +4768,7 @@ impl StudioWindow {
                     move |b, _, _| {
                         bounds_map.borrow_mut().insert(fid, b);
                         // where the picture is this frame (as `mapping` works it out)
-                        let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
-                        let s = (bw / cw).min(bh / ch) * zoom;
-                        let x = f32::from(b.origin.x) + (bw - cw * s) / 2.0 + pan.0;
-                        let y = f32::from(b.origin.y) + (bh - ch * s) / 2.0 + pan.1;
+                        let (x, y, s) = place_in(b, (cw, ch), zoom, pan, centre.as_ref().and_then(|c| c.get()));
                         rects.borrow_mut().insert(fid, Bounds::new(point(px(x), px(y)), size(px(cw * s), px(ch * s))));
                     },
                     |_, _, _, _| {},
@@ -5260,6 +5274,19 @@ impl StudioWindow {
                     .on_mouse_move(cx.listener(Self::canvas_move))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::canvas_up))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::canvas_up))
+                    // first: the area's middle, which the stages zoom about side by side
+                    .child({
+                        let centre = self.stage_centre.clone();
+                        canvas(
+                            move |b, _, _| {
+                                let c = b.center();
+                                centre.set(Some((f32::from(c.x), f32::from(c.y))));
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full()
+                    })
                     .children(stages)
                     .children(self.canvas_text_overlay(cx))
                     // last: the stages have said where their pictures are this frame
@@ -5892,4 +5919,11 @@ mod keys {
             }
         }
     }
+}
+
+/// geometry::place for a stage's bounds: zoomed about `centre`, or about the stage's own middle.
+fn place_in(cell: Bounds<Pixels>, canvas: (f32, f32), zoom: f32, pan: (f32, f32), centre: Option<(f32, f32)>) -> (f32, f32, f32) {
+    let (x, y) = (f32::from(cell.origin.x), f32::from(cell.origin.y));
+    let (w, h) = (f32::from(cell.size.width), f32::from(cell.size.height));
+    geo::place((x, y, w, h), canvas, zoom, pan, centre.unwrap_or((x + w / 2.0, y + h / 2.0)))
 }

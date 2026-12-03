@@ -22,7 +22,7 @@
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload`, `setup-apply`, `setup-log`
 //! (first-run setup: `shell/onboarding.rs`), `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
-//! the keyboard, so it draws for a capture; then back behind), `resize [main] <w>x<h>` (the panels in
+//! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `resize [main] <w>x<h>` (the panels in
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
 //! (this run only), `settings-general`.
 
@@ -196,6 +196,8 @@ impl StudioWindow {
                 }
             }
             "canvas-display" => self.editor_canvas_elsewhere(cx),
+            // a vertical canvas added beside the landscape one, side by side
+            "add-vertical" => self.add_vertical(cx),
             // a panel's tab picked in the main window's dock (the window isn't brought forward)
             "select-panel" => {
                 if let Some(area) = self.main_dock() {
