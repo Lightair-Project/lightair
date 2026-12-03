@@ -11,6 +11,7 @@ window's UI), and a transparent window's root leaves its background unpainted
 `src/slider.rs`), and `DockSkin::set_tab_menu`, a right-click menu on every tab built for its
 panel (Lightair's "Open in New Window"), and the drop placeholder for a drop beside a whole
 column or row drawn over the dock rather than clipped to the hovered group (`src/dock/mod.rs`,
-`src/dock/tab_panel.rs`; the drop itself is gpui-base's, `third_party/gpui-base`). The
-workspace uses it through
+`src/dock/tab_panel.rs`; the drop itself is gpui-base's, `third_party/gpui-base`), and every
+popover, dropdown menu and context menu fading in over 120 ms as it opens (`src/popover.rs`,
+`src/menu/context_menu.rs`, marked "Lightair patch"). The workspace uses it through
 `[patch.crates-io]` in the root `Cargo.toml`. Drop it once upstream offers the switch.

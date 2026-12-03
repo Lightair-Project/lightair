@@ -379,7 +379,15 @@ impl Render for ShellPanel {
         let region = self.region;
         shell.update(cx, |w, cx| {
             let workspace = w.studio.read(cx).workspace().clone();
-            match region {
+            w.motion_frame.set(false);
+            crate::ui::motion::drawn(match region {
+                Region::Hierarchy => 1,
+                Region::Scenes => 2,
+                Region::Canvas => 3,
+                Region::Inspector => 4,
+                Region::Assets => 5,
+            });
+            let body = match region {
                 Region::Hierarchy => w.hierarchy_panel(&workspace, cx).into_any_element(),
                 Region::Scenes => w.scenes_panel(&workspace, cx).into_any_element(),
                 // (in the main window while it's in a window of its own, or full screen: where it is)
@@ -390,7 +398,12 @@ impl Render for ShellPanel {
                     w.inspector(&workspace, cx).into_any_element()
                 }
                 Region::Assets => w.assets_panel(&workspace, cx).into_any_element(),
+            };
+            // something in it is still moving: draw it again next frame (only then)
+            if w.motion_frame.take() {
+                window.request_animation_frame();
             }
+            body
         })
     }
 }

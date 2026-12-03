@@ -2369,16 +2369,9 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+/// The house switch (`ui::switch`).
 pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .w(px(34.))
-        .h(px(20.))
-        .rounded_full()
-        .cursor_pointer()
-        .bg(if on { tok::ok() } else { tok::border_strong() })
-        .child(div().size(px(16.)).m(px(2.)).rounded_full().bg(rgb(0xFFFFFF)).when(on, |d| d.ml(px(16.))))
+    crate::ui::switch(id, on)
 }
 
 /// A row of choices: (label, chosen, available, what choosing runs).

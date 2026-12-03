@@ -24,6 +24,8 @@ pub(crate) fn init(_: &mut App) {}
 /// This is shadcn/ui's figure: its popup surfaces carry `animate-in`, whose
 /// duration is 150ms.
 const DROPDOWN_ENTER_DURATION: Duration = Duration::from_millis(150);
+/// Lightair patch: how long a popover or dropdown menu takes to fade in (`motion::FAST`).
+const POPOVER_ENTER_DURATION: Duration = Duration::from_millis(120);
 
 /// Where a dropdown starts out, relative to where it comes to rest.
 ///
@@ -348,6 +350,7 @@ impl RenderOnce for Popover {
             .default_open(self.default_open)
             .overlay_closable(self.overlay_closable)
             .content(move |state, window, cx| {
+                // Lightair patch: every popover and dropdown menu fades in as it opens.
                 v_flex()
                     .id("content")
                     .occlude()
@@ -401,6 +404,11 @@ impl RenderOnce for Popover {
                             .size_full(),
                         )
                     })
+                    .with_animation(
+                        "popover-enter",
+                        Animation::new(POPOVER_ENTER_DURATION).with_easing(ease_out_cubic),
+                        |content, delta| content.opacity(delta),
+                    )
             })
             .when_some(self.trigger, |this, trigger| this.trigger_with(trigger))
             .when_some(trigger_style, |this, style| this.refine_style(&style))

@@ -188,6 +188,7 @@ fn main() {
         frame_view::init(cx);
         // the preview under the UI shows through where the window leaves room (native_preview)
         gpui_kit::component::set_transparent_roots(native_preview::on());
+        ui::motion::init(cx);
         ui::set_appearance(appearance, cx);
         shell::bind_keys(cx);
         shell::app_menu::bind(cx);

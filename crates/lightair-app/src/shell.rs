@@ -390,6 +390,13 @@ pub struct StudioWindow {
     /// Inspector sections the user collapsed, slider states, and the source/effect whose looks
     /// dialog is open.
     collapsed: RefCell<std::collections::HashSet<&'static str>>,
+    /// Each Inspector section's height on its way (`inspector::section`), and what the
+    /// Inspector shows (sections start at rest when it changes).
+    section_folds: Rc<RefCell<HashMap<&'static str, inspector::SectionFold>>>,
+    inspector_subject: RefCell<(u64, usize)>,
+    /// Something drawn this frame is still moving (ui::motion): the panel drawing it asks for
+    /// the next frame (`ShellPanel::render`). Never set at rest.
+    motion_frame: std::cell::Cell<bool>,
     sliders: RefCell<HashMap<String, inspector::BoundSlider>>,
     /// An Inspector number being dragged, or typed into.
     /// The inspector's number being dragged or typed (crate::number_field).
@@ -446,6 +453,8 @@ pub struct StudioWindow {
     transition_from: Option<(Id, Id)>,
     /// Scene folders closed in the Scenes panel (by name).
     collapsed_folders: HashSet<String>,
+    /// The scene list on its way: folders folding, scenes added or removed.
+    scene_motion: RefCell<SceneMotion>,
     /// Audio output devices (name, id) for a mix's own output, read now and then.
     output_devices: RefCell<Option<OutputDevices>>,
     /// MIDI mappings' devices, the next control being learned, what each mapping last sent
@@ -472,6 +481,8 @@ pub struct StudioWindow {
     grabs: usize,
     /// Hierarchy rows folded shut.
     collapsed_objects: HashSet<Id>,
+    /// The Hierarchy's rows on their way: groups folding, rows added or removed.
+    tree_motion: RefCell<hierarchy::TreeMotion>,
     /// Where a row being dragged in the Hierarchy would land.
     tree_drop: Option<(Id, hierarchy::TreeDrop)>,
     /// The assets folder's files, and when they were read.
@@ -486,6 +497,10 @@ pub struct StudioWindow {
     pan: (f32, f32),
     /// The performance panel under the FPS readout is open.
     perf_open: bool,
+    /// Library · Live · Editor: each tab's place and width as last drawn, and where the chosen
+    /// one's background is on its way.
+    place_tabs: Rc<RefCell<[Option<(f32, f32)>; 3]>>,
+    place_pill: RefCell<Option<(ui::motion::Eased, ui::motion::Eased)>>,
     /// The devices connected now (looked at every few seconds) and whether the console is open.
     connected: Option<crate::console::Connected>,
     console_open: bool,
@@ -675,7 +690,8 @@ impl StudioWindow {
                 cx.background_executor().timer(std::time::Duration::from_millis(33)).await;
                 n = n.wrapping_add(1);
                 let alive = this.update(cx, |this, cx| {
-                    if this.moving() || n.is_multiple_of(15) {
+                    // (at rest nothing redraws: only while something on screen changes with time)
+                    if this.moving() || (n.is_multiple_of(15) && this.paced(cx)) {
                         cx.notify();
                     }
                     // the preview under the UI follows its pictures' new sizes (Windows)
@@ -952,6 +968,9 @@ impl StudioWindow {
             add_menu: false,
             add_object: None,
             collapsed: RefCell::new(["Canvases"].into_iter().collect()),
+            section_folds: Default::default(),
+            inspector_subject: RefCell::new((0, 0)),
+            motion_frame: Default::default(),
             sliders: RefCell::default(),
             number_fields: Default::default(),
             effect_sheet: None,
@@ -983,6 +1002,7 @@ impl StudioWindow {
             transition_hover: None,
             transition_from: None,
             collapsed_folders: HashSet::new(),
+            scene_motion: Default::default(),
             output_devices: RefCell::new(None),
             midi: crate::midi_map::MidiHub::start(),
             midi_learn: false,
@@ -997,6 +1017,7 @@ impl StudioWindow {
             crop_leaving: false,
             grabs: 0,
             collapsed_objects: HashSet::new(),
+            tree_motion: Default::default(),
             tree_drop: None,
             asset_cache: RefCell::new((None, Vec::new())),
             selected_asset: None,
@@ -1006,6 +1027,8 @@ impl StudioWindow {
             pan: (0.0, 0.0),
             macos_fx: None,
             perf_open: false,
+            place_tabs: Default::default(),
+            place_pill: Default::default(),
             connected: None,
             console_open: false,
             plugin_activity_open: false,
@@ -2458,6 +2481,26 @@ impl StudioWindow {
             || self.add_object_moving()
     }
 
+    /// Something on screen changes with time by itself, so it's redrawn at a pace (twice a
+    /// second): the clocks while recording or live, a studio take, End live's armed prompt, a
+    /// badge that goes, a MIDI gesture settling, a timer's or a video's state in the Inspector.
+    fn paced(&self, cx: &App) -> bool {
+        let studio = self.studio.read(cx);
+        let inspected = studio.selected_scene.zip(studio.selected_object).and_then(|(s, o)| {
+            let workspace = studio.workspace();
+            let source = workspace.scene(s)?.object(o)?.source?;
+            workspace.sources.get(&source).map(|i| i.kind.clone())
+        });
+        runtime().any_recording_running()
+            || runtime().any_stream_running()
+            || studio.studio_take_elapsed().is_some()
+            // (each only for as long as it shows: the prompt disarms after 3 s, the badge after 0.4 s)
+            || self.confirm_end.is_some_and(|t| t.elapsed().as_secs_f32() < 3.5)
+            || self.file_drag.is_some_and(|(_, t)| t.elapsed().as_secs_f32() < 1.0)
+            || self.midi_gesture.is_some()
+            || inspected.is_some_and(|k| object_props::changes_by_itself(&k))
+    }
+
     /// Frames drawn so far by the live pictures a region shows (it redraws when this changes).
     fn live_frames(&self, region: docking::Region) -> u64 {
         match region {
@@ -2482,9 +2525,25 @@ impl StudioWindow {
 }
 
 // ================================================================= render
+/// What the scene list showed last frame, so scenes added or removed since ease in or out.
+#[derive(Default)]
+struct SceneMotion {
+    /// Every scene the show had (empty before the first frame: nothing animates in at launch).
+    known: HashSet<Id>,
+    /// The scenes listed, in order.
+    last: Vec<(Id, SharedString)>,
+    /// Folders folding (0) or unfolding (1), by name.
+    folds: ui::motion::EasedMap<String>,
+    added: ui::motion::EasedMap<Id>,
+    /// Removed scenes shrinking away: (scene, the scene listed above it, name, how far shown).
+    ghosts: Vec<(Id, Option<Id>, SharedString, ui::motion::Eased)>,
+}
+
 impl Render for StudioWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.main_window = Some(window.window_handle());
+        ui::motion::drawn(0);
+        // (sheets fade in as they open: ui::motion::sheet)
         // lightair:// links the system opened (install screens, adding a catalog)
         if crate::links::waiting() {
             self.handle_links(window, cx);
@@ -2505,7 +2564,7 @@ impl Render for StudioWindow {
         let workspace = studio.workspace().clone();
 
         // (a panel's tab dragged out of this window goes to the floating window under it)
-        dock_windows::route_drags(self.menu_actions(div(), cx), cx.entity().downgrade())
+        let root = dock_windows::route_drags(self.menu_actions(div(), cx), cx.entity().downgrade())
             .relative()
             .key_context("Studio")
             .track_focus(&self.focus)
@@ -2775,30 +2834,40 @@ impl Render for StudioWindow {
             .child(self.title_bar(&workspace, f32::from(window.viewport_size().width), window.is_maximized(), cx))
             .child(match self.place {
                 Place::Live => div().flex().flex_1().min_h_0().children(self.dock.clone()),
-                Place::Library => div().flex().flex_1().min_h_0().child(self.library.clone()),
+                // (the Library fades in; Live and the Editor don't: their canvas is drawn under
+                // the window's UI, which would show through while it faded)
+                Place::Library => div().flex().flex_1().min_h_0().child(ui::motion::fade_in(
+                    "library-page",
+                    div().flex().flex_1().min_w_0().child(self.library.clone()),
+                )),
                 Place::Editor => div().flex().flex_1().min_h_0().child(self.editor_view.clone()),
             })
             .child(self.status_bar(cx))
-            .children(self.widget_code_overlay(cx))
-            .children(self.add_object_overlay(cx))
+            .children(self.widget_code_overlay(cx).map(|o| ui::motion::sheet("widget_code_overlay", o)))
+            .children(self.add_object_overlay(cx).map(|o| ui::motion::sheet("add_object_overlay", o)))
             .child(self.cohost_window.clone())
             .child(self.cohost_window.read(cx).sheet())
-            .children(self.effect_catalog_overlay(cx))
-            .children(self.source_picker_overlay(cx))
-            .children(self.library_sheet_overlay(cx))
-            .children(self.anchor_sheet_overlay(cx))
-            .children(self.outputs.update(cx, |o, cx| o.dialog(cx)))
-            .children(self.go_live_overlay(cx))
-            .children(self.package_export_overlay(cx))
-            .children(self.full_access_overlay(cx))
-            .children(self.permission_ask_overlay(cx))
-            .children(self.start_failure_overlay(cx))
-            .children(self.plan_warning_overlay(cx))
-            .children(self.settings_overlay(cx))
-            .children(self.onboarding_overlay(cx))
-            .children(self.palette_overlay(cx))
+            .children(self.effect_catalog_overlay(cx).map(|o| ui::motion::sheet("effect_catalog_overlay", o)))
+            .children(self.source_picker_overlay(cx).map(|o| ui::motion::sheet("source_picker_overlay", o)))
+            .children(self.library_sheet_overlay(cx).map(|o| ui::motion::sheet("library_sheet_overlay", o)))
+            .children(self.anchor_sheet_overlay(cx).map(|o| ui::motion::sheet("anchor_sheet_overlay", o)))
+            .children(self.outputs.update(cx, |o, cx| o.dialog(cx)).map(|o| ui::motion::sheet("outputs_dialog", o)))
+            .children(self.go_live_overlay(cx).map(|o| ui::motion::sheet("go_live_overlay", o)))
+            .children(self.package_export_overlay(cx).map(|o| ui::motion::sheet("package_export_overlay", o)))
+            .children(self.full_access_overlay(cx).map(|o| ui::motion::sheet("full_access_overlay", o)))
+            .children(self.permission_ask_overlay(cx).map(|o| ui::motion::sheet("permission_ask_overlay", o)))
+            .children(self.start_failure_overlay(cx).map(|o| ui::motion::sheet("start_failure_overlay", o)))
+            .children(self.plan_warning_overlay(cx).map(|o| ui::motion::sheet("plan_warning_overlay", o)))
+            .children(self.settings_overlay(cx).map(|o| ui::motion::sheet("settings_overlay", o)))
+            .children(self.onboarding_overlay(cx).map(|o| ui::motion::sheet("onboarding_overlay", o)))
+            .children(self.palette_overlay(cx).map(|o| ui::motion::sheet("palette_overlay", o)))
             .children(self.studio_take_countdown_overlay())
-            .children(self.studio_take_card(cx))
+            .children(self.studio_take_card(cx));
+        // a sheet or overlay drawn here is still moving: draw again next frame (only then)
+        if self.motion_frame.take() {
+            window.request_animation_frame();
+        }
+        root
     }
 }
 
@@ -3353,6 +3422,29 @@ impl StudioWindow {
 
     /// Library · Live · Editor.
     fn place_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        // the chosen place's background slides to it (once the tabs have been measured)
+        let chosen = match self.place {
+            Place::Library => 0,
+            Place::Live => 1,
+            Place::Editor => 2,
+        };
+        let now = std::time::Instant::now();
+        let measured = *self.place_tabs.borrow();
+        let pill = measured[chosen].map(|(x, w)| {
+            let mut p = self.place_pill.borrow_mut();
+            let (px_, pw) = match &mut *p {
+                Some((ex, ew)) => (ex.toward(x, now), ew.toward(w, now)),
+                none => {
+                    *none = Some((ui::motion::Eased::new(x), ui::motion::Eased::new(w)));
+                    (x, w)
+                }
+            };
+            if p.is_some_and(|(ex, ew)| ex.moving(now) || ew.moving(now)) {
+                self.motion_frame.set(true);
+            }
+            (px_, pw)
+        });
+        let tabs = self.place_tabs.clone();
         let tab = |id: &'static str, label: &'static str, place: Place, key: &'static str| {
             let on = self.place == place;
             div()
@@ -3362,7 +3454,8 @@ impl StudioWindow {
                 .rounded(px(6.))
                 .text_size(px(12.))
                 .cursor_pointer()
-                .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()).font_weight(FontWeight::MEDIUM))
+                .when(on && pill.is_none(), |d| d.bg(tok::bg_selected()))
+                .when(on, |d| d.text_color(tok::text()).font_weight(FontWeight::MEDIUM))
                 .when(!on, |d| d.text_color(tok::text_secondary()))
                 .hover(|d| d.text_color(tok::text()))
                 .tooltip(move |w, cx| Tooltip::new(format!("{label} ({})", key_label(key))).build(w, cx))
@@ -3370,6 +3463,7 @@ impl StudioWindow {
                 .child(label)
         };
         div()
+            .relative()
             .flex()
             .items_center()
             .gap_0p5()
@@ -3378,6 +3472,26 @@ impl StudioWindow {
             .bg(tok::bg_panel())
             .border_1()
             .border_color(tok::border())
+            .on_children_prepainted(move |bounds, _, _| {
+                // each tab's place and width (the pill, the first child, left out)
+                let tabs_b = bounds.get(1..).unwrap_or_default();
+                let (Some(first), 3) = (tabs_b.first(), tabs_b.len()) else { return };
+                let mut t = tabs.borrow_mut();
+                for (k, b) in tabs_b.iter().enumerate() {
+                    t[k] = Some((f32::from(b.origin.x - first.origin.x) + 2.0, f32::from(b.size.width)));
+                }
+            })
+            .child(match pill {
+                Some((x, w)) => div()
+                    .absolute()
+                    .top(px(2.))
+                    .bottom(px(2.))
+                    .left(px(x))
+                    .w(px(w))
+                    .rounded(px(6.))
+                    .bg(tok::bg_selected()),
+                None => div().absolute(),
+            })
             .child(tab("place-library", "Library", Place::Library, PLACE_KEYS[0]))
             .child(tab("place-live", "Live", Place::Live, PLACE_KEYS[1]))
             .child(tab("place-editor", "Editor", Place::Editor, PLACE_KEYS[2]))
@@ -3946,6 +4060,9 @@ impl StudioWindow {
             Folder(String, Id, usize, bool),
             Scene(usize),
         }
+        let now = std::time::Instant::now();
+        let mut sm = self.scene_motion.borrow_mut();
+        let sm = &mut *sm;
         let mut entries = Vec::new();
         let mut seen: Vec<&str> = Vec::new();
         for (i, scene) in workspace.scenes.iter().enumerate() {
@@ -3958,7 +4075,8 @@ impl StudioWindow {
                 let open = !self.collapsed_folders.contains(&scene.folder);
                 let live = members.iter().any(|n| program == Some(workspace.scenes[*n].id));
                 entries.push(Entry::Folder(scene.folder.clone(), scene.id, members.len(), live));
-                if open {
+                // a folder still folding keeps its scenes, shown as far as it's open
+                if sm.folds.toward(scene.folder.clone(), if open { 1.0 } else { 0.0 }, now) > 0.0 {
                     entries.extend(members.into_iter().map(Entry::Scene));
                 }
             }
@@ -3968,8 +4086,33 @@ impl StudioWindow {
             RowTarget::RenameFolder(s) => Some(s),
             _ => None,
         });
+        // scenes new to the show grow in; scenes removed shrink away where they were
+        let known: std::collections::HashSet<Id> = workspace.scenes.iter().map(|s| s.id).collect();
+        if !sm.known.is_empty() {
+            for id in known.difference(&sm.known) {
+                sm.added.jump(*id, 0.0);
+                sm.added.toward(*id, 1.0, now);
+            }
+            let mut after = None;
+            for (id, name) in &sm.last {
+                if !known.contains(id) && !sm.ghosts.iter().any(|g| g.0 == *id) {
+                    let mut shown = ui::motion::Eased::new(1.0).with(ui::motion::FAST, ui::motion::Curve::Out);
+                    shown.toward(0.0, now);
+                    sm.ghosts.push((*id, after, name.clone(), shown));
+                }
+                after = Some(*id);
+            }
+        }
+        sm.known = known;
+        sm.ghosts.retain(|g| g.3.moving(now));
+        sm.added.retain(|_, e| e.moving(now));
+        if sm.folds.moving(now) || sm.added.moving(now) || !sm.ghosts.is_empty() {
+            self.motion_frame.set(true);
+        }
+        let folds = &sm.folds;
         let folder_header = |name: String, first: Id, count: usize, live: bool, n: usize, cx: &mut Context<Self>| {
             let open = !self.collapsed_folders.contains(&name);
+            let turn = folds.get(&name).map_or(if open { 1.0 } else { 0.0 }, |e| e.value(now));
             let key = name.clone();
             let shell = shell.clone();
             div()
@@ -3983,7 +4126,7 @@ impl StudioWindow {
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|d| d.bg(tok::bg_raised()))
-                .child(ui::icon(if open { "chevron-down" } else { "chevron-right" }).size(px(12.)).text_color(tok::text_tertiary()))
+                .child(ui::disclosure(turn).size(px(12.)).text_color(tok::text_tertiary()))
                 .child(ui::icon(if open { "folder-open" } else { "folder" }).size(px(13.)).text_color(tok::text_secondary()))
                 .child(if renaming_folder == Some(first) {
                     self.row_label(RowTarget::RenameFolder(first), &name, tok::text()).into_any_element()
@@ -4025,9 +4168,13 @@ impl StudioWindow {
             .enumerate()
             .map(|(n, e)| (n, if let Entry::Scene(i) = e { Some(*i) } else { None }))
             .collect();
+        let added = &sm.added;
         let row_of = |i: usize, scene: &std::sync::Arc<Scene>, cx: &mut Context<Self>| {
             let id = scene.id;
             let indented = !scene.folder.is_empty();
+            // how far it's shown: its folder folding, or the scene just added
+            let reveal = if indented { folds.get(&scene.folder).map_or(1.0, |e| e.value(now)) } else { 1.0 }
+                * added.get(&id).map_or(1.0, |e| e.value(now));
             let overlay = overlays.contains(&id);
             let on_air = program == Some(id);
             let target = RowTarget::Scene(id);
@@ -4039,7 +4186,9 @@ impl StudioWindow {
                 .flex()
                 .items_center()
                 .gap_2()
-                .h(px(36.))
+                .h(px(36. * reveal))
+                // (shrinking, it takes the gap above it with it)
+                .when(reveal < 1.0, |d| d.opacity(reveal).overflow_hidden().mt(px(-2. * (1.0 - reveal))))
                 .mx_2()
                 .px_3()
                 .rounded(px(6.))
@@ -4073,8 +4222,10 @@ impl StudioWindow {
                         })
                     }),
                 )
+                // the on-air mark fades in on the scene that just went on air
                 .when(on_air, |d| {
-                    d.child(
+                    d.child(ui::motion::fade_in(
+                        "on-air-mark",
                         div()
                             .absolute()
                             .left(px(0.))
@@ -4083,7 +4234,7 @@ impl StudioWindow {
                             .w(px(3.))
                             .rounded_full()
                             .bg(tok::live()),
-                    )
+                    ))
                 })
                 .child(if self.renaming.as_ref().is_some_and(|r| r.target == RowTarget::MoveToFolder(id)) {
                     // naming the new folder this scene goes into
@@ -4129,10 +4280,33 @@ impl StudioWindow {
                 })
                 .into_any_element()
         };
+        let ghost = |name: &SharedString, shown: &ui::motion::Eased| {
+            let f = shown.value(now);
+            div()
+                .flex()
+                .items_center()
+                .h(px(36. * f))
+                .mt(px(-2. * (1.0 - f)))
+                .opacity(f)
+                .overflow_hidden()
+                .mx_2()
+                .px_3()
+                .text_size(px(13.))
+                .text_color(tok::text())
+                .child(name.clone())
+                .into_any_element()
+        };
         let mut rows: Vec<AnyElement> = Vec::new();
+        rows.extend(sm.ghosts.iter().filter(|g| g.1.is_none()).map(|g| ghost(&g.2, &g.3)));
+        let mut last = Vec::new();
         for (n, scene_index) in shown {
             match scene_index {
-                Some(i) => rows.push(row_of(i, &workspace.scenes[i], cx)),
+                Some(i) => {
+                    let scene = &workspace.scenes[i];
+                    rows.push(row_of(i, scene, cx));
+                    last.push((scene.id, SharedString::from(scene.name.clone())));
+                    rows.extend(sm.ghosts.iter().filter(|g| g.1 == Some(scene.id)).map(|g| ghost(&g.2, &g.3)));
+                }
                 None => {
                     if let Some((_, h)) = headers.next_if(|(k, _)| *k == n) {
                         rows.push(h);
@@ -4140,6 +4314,7 @@ impl StudioWindow {
                 }
             }
         }
+        sm.last = last;
         div().flex().flex_col().size_full().pt_1().child(
             div()
                 .id("scenes-scroll")
@@ -5190,6 +5365,7 @@ impl StudioWindow {
         let selection = studio.selection();
         let track = studio.selected_track.and_then(|t| workspace.track(t)).cloned();
         let strip = studio.selected_track.and_then(|t| lightair_model::MixerStrip::find(workspace, t));
+        let (subject_scene, subject_track) = (studio.selected_scene, studio.selected_track);
         let mut body = div().flex().flex_col().gap_3().px_3();
         if let (Some(sc), Some(l)) = (&scene, &object)
             && selection.len() == 1
@@ -5265,12 +5441,30 @@ impl StudioWindow {
             }
             _ => body.child(div().text_color(tok::text_tertiary()).child("Nothing selected")).into_any_element(),
         };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .pt_2()
-            .child(div().id("inspector-scroll").track_scroll(&self.inspector_scroll).flex_1().min_h_0().w_full().pb_3().overflow_y_scroll().child(content))
+        // a new subject: its sections start at rest, and the page fades in
+        let page = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (subject_scene, &selection, subject_track).hash(&mut h);
+            let key = h.finish();
+            let mut subject = self.inspector_subject.borrow_mut();
+            if subject.0 != key {
+                *subject = (key, subject.1.wrapping_add(1));
+                self.section_folds.borrow_mut().clear();
+            }
+            subject.1
+        };
+        div().flex().flex_col().size_full().pt_2().child(
+            div()
+                .id("inspector-scroll")
+                .track_scroll(&self.inspector_scroll)
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .pb_3()
+                .overflow_y_scroll()
+                .child(ui::motion::fade_in(("inspector-page", page), div().w_full().child(content))),
+        )
     }
 
     /// The FPS readout in the top bar; a click shows the frame counts.
@@ -5320,7 +5514,8 @@ impl StudioWindow {
         let network_dropped: i64 =
             lightair_host::outputs::runtime().streams().iter().map(|(_, st)| st.dropped_frames.max(0) as i64).sum();
         let panel = open.then(|| {
-            deferred(
+            deferred(ui::motion::fade_in(
+                "performance-panel-in",
                 div()
                     .id("performance-panel")
                     .absolute()
@@ -5354,7 +5549,7 @@ impl StudioWindow {
                     .child(div().pt_1().text_size(px(11.)).text_color(tok::text_tertiary()).child(
                         "Three causes, kept apart: late (the renderer couldn't finish a frame in time), skipped (an encoder couldn't keep up) and dropped (the connection couldn't take them). A few late frames at start-up are normal.",
                     )),
-            )
+            ))
             .with_priority(1)
         });
         div().relative().child(readout).children(panel)
@@ -5376,7 +5571,13 @@ impl StudioWindow {
             .text_color(tok::text_secondary())
             .children(self.console_chip(cx))
             .children(self.plugin_activity_chip(cx))
-            .children(issue.map(|i| div().child(i)))
+            // a new message rises in where the last one was
+            .children(issue.map(|i| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                i.hash(&mut h);
+                ui::motion::appear(("status-issue", h.finish() as usize), div().child(i))
+            }))
             .child(div().flex_1())
             // the frame rate and frame time (their details open upward)
             .child(self.performance(fps_color, false, cx))

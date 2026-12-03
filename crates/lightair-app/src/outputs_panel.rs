@@ -347,15 +347,7 @@ fn segment(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool, en
 }
 
 fn toggle(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .w(px(30.))
-        .h(px(18.))
-        .rounded_full()
-        .cursor_pointer()
-        .bg(if on { tok::ok() } else { tok::border_strong() })
-        .child(div().size(px(14.)).m(px(2.)).rounded_full().bg(rgb(0xFFFFFF)).when(on, |d| d.ml(px(14.))))
+    crate::ui::switch_small(id, on)
 }
 
 impl OutputsPanel {

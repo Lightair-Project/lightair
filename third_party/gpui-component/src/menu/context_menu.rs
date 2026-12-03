@@ -8,7 +8,7 @@ use gpui::{
     FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
     InteractiveElement, IntoElement, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Point, Position, Style, StyleRefinement, Styled, Subscription,
-    TouchPhase, Window, anchored, deferred, div, px,
+    TouchPhase, Window, anchored, deferred, div, px, Animation, AnimationExt as _,
 };
 
 use crate::{input::AnyInputState, menu::PopupMenu, root::WindowState};
@@ -191,7 +191,13 @@ impl DeferredMenu {
                             .position(self.position)
                             .snap_to_window_with_margin(px(8.))
                             .anchor(self.anchor)
-                            .child(self.menu_view.clone()),
+                            // Lightair patch: a context menu fades in as it opens.
+                            .child(div().child(self.menu_view.clone()).with_animation(
+                                "context-menu-enter",
+                                Animation::new(std::time::Duration::from_millis(120))
+                                    .with_easing(crate::animation::ease_out_cubic),
+                                |menu, delta| menu.opacity(delta),
+                            )),
                     ),
             ),
         )

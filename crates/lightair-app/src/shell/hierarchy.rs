@@ -3,6 +3,7 @@
 //! another. The list shows the front first, a parent above the objects it holds.
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -14,6 +15,7 @@ use lightair_model::{Clip, Command, Id, Object, Layout, Workspace, Scene};
 use super::StudioWindow;
 use super::assets::DraggedAsset;
 use crate::rows::{DraggedRow, RowTarget};
+use crate::ui::motion::{self, Curve, Eased, EasedMap};
 use crate::ui::{self, tok};
 
 /// Where a dragged row lands relative to the row under the pointer.
@@ -31,26 +33,66 @@ const ROW: f32 = 30.0;
 const INDENT: f32 = 14.0;
 
 /// The rows to show, front first: (object, depth, holds objects).
+#[cfg_attr(not(test), allow(dead_code))]
 fn rows<'a>(scene: &'a Scene, collapsed: &HashSet<Id>) -> Vec<(&'a Object, usize, bool)> {
+    let mut fold = |id| if collapsed.contains(&id) { 0.0 } else { 1.0 };
+    folding_rows(scene, &mut fold).into_iter().map(|(o, d, h, _)| (o, d, h)).collect()
+}
+
+/// [`rows`] with how far each is shown: a group still folding or unfolding keeps its rows, shown
+/// as far as `fold` says (0 folded, 1 open).
+fn folding_rows<'a>(scene: &'a Scene, fold: &mut dyn FnMut(Id) -> f32) -> Vec<(&'a Object, usize, bool, f32)> {
     fn visit<'a>(
         scene: &'a Scene,
         parent: Option<Id>,
         depth: usize,
-        collapsed: &HashSet<Id>,
-        out: &mut Vec<(&'a Object, usize, bool)>,
+        shown: f32,
+        fold: &mut dyn FnMut(Id) -> f32,
+        out: &mut Vec<(&'a Object, usize, bool, f32)>,
     ) {
         let kids: Vec<&Object> = scene.children(parent).collect();
         for k in kids.into_iter().rev() {
             let holds = scene.children(Some(k.id)).next().is_some();
-            out.push((k, depth, holds));
-            if holds && !collapsed.contains(&k.id) {
-                visit(scene, Some(k.id), depth + 1, collapsed, out);
+            out.push((k, depth, holds, shown));
+            if holds {
+                let open = fold(k.id);
+                if open > 0.0 {
+                    visit(scene, Some(k.id), depth + 1, shown * open, fold, out);
+                }
             }
         }
     }
     let mut out = Vec::new();
-    visit(scene, None, 0, collapsed, &mut out);
+    visit(scene, None, 0, 1.0, fold, &mut out);
     out
+}
+
+/// A row whose object was just removed, shrinking away where it was.
+pub(super) struct TreeGhost {
+    id: Id,
+    /// The row it was below (`None`: the first).
+    after: Option<Id>,
+    depth: usize,
+    name: SharedString,
+    icon: &'static str,
+    shown: Eased,
+}
+
+/// What the Hierarchy showed last frame, so rows added or removed since ease in or out.
+#[derive(Default)]
+pub(super) struct TreeMotion {
+    scene: Option<Id>,
+    /// Every object the scene had.
+    known: HashSet<Id>,
+    /// The rows shown, in order: (object, depth, name, icon).
+    last: Vec<(Id, usize, SharedString, &'static str)>,
+    /// Groups folding (0) or unfolding (1).
+    folds: EasedMap<Id>,
+    /// Rows coming in.
+    added: EasedMap<Id>,
+    ghosts: Vec<TreeGhost>,
+    /// Bumped on each new scene: the list fades in.
+    page: usize,
 }
 
 /// The command for dropping `object` at `zone` of `target` (`None`: below everything, at the
@@ -97,12 +139,72 @@ impl StudioWindow {
         let scene_id = scene.id;
         let dragging = cx.has_active_drag();
         let hint = self.tree_drop.filter(|_| dragging);
-        let list = rows(&scene, &self.collapsed_objects);
+        let now = Instant::now();
+        let mut tm = self.tree_motion.borrow_mut();
+        let tm = &mut *tm;
+        let same_scene = tm.scene == Some(scene_id);
+        if !same_scene {
+            // another scene: its rows as they are, and the list fades in
+            tm.scene = Some(scene_id);
+            tm.known = scene.objects.iter().map(|o| o.id).collect();
+            tm.last.clear();
+            tm.folds.clear();
+            tm.added.clear();
+            tm.ghosts.clear();
+            tm.page = tm.page.wrapping_add(1);
+        }
+        let list = {
+            let (collapsed, folds) = (&self.collapsed_objects, &mut tm.folds);
+            folding_rows(&scene, &mut |id| folds.toward(id, if collapsed.contains(&id) { 0.0 } else { 1.0 }, now))
+        };
+        if same_scene {
+            // objects new to the scene grow in; rows whose object is gone shrink away
+            for (object, ..) in &list {
+                if !tm.known.contains(&object.id) {
+                    tm.added.jump(object.id, 0.0);
+                    tm.added.toward(object.id, 1.0, now);
+                }
+            }
+            let mut after = None;
+            for (id, depth, name, icon) in &tm.last {
+                if scene.object(*id).is_none() && !tm.ghosts.iter().any(|g| g.id == *id) {
+                    let mut shown = Eased::new(1.0).with(motion::FAST, Curve::Out);
+                    shown.toward(0.0, now);
+                    tm.ghosts.push(TreeGhost { id: *id, after, depth: *depth, name: name.clone(), icon, shown });
+                }
+                after = Some(*id);
+            }
+            tm.known = scene.objects.iter().map(|o| o.id).collect();
+        }
+        tm.ghosts.retain(|g| g.shown.moving(now));
+        tm.added.retain(|_, e| e.moving(now));
+        if tm.folds.moving(now) || tm.added.moving(now) || !tm.ghosts.is_empty() {
+            self.motion_frame.set(true);
+        }
         // the rows' order, for ⇧-click runs
-        let order: std::sync::Arc<Vec<Id>> = std::sync::Arc::new(list.iter().map(|(l, _, _)| l.id).collect());
+        let order: std::sync::Arc<Vec<Id>> = std::sync::Arc::new(list.iter().map(|(l, ..)| l.id).collect());
         let shell = cx.entity().downgrade();
         let mut items = Vec::new();
-        for (i, (object, depth, holds)) in list.into_iter().enumerate() {
+        let ghost = |g: &TreeGhost| {
+            let f = g.shown.value(now);
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .h(px(ROW * f))
+                .opacity(f)
+                .overflow_hidden()
+                .mx_1()
+                .pl(px(6.0 + g.depth as f32 * INDENT + 14.0 + 6.0))
+                .child(ui::icon(g.icon).size(px(14.)).text_color(tok::text_secondary()))
+                .child(div().text_size(px(13.)).text_color(tok::text()).child(g.name.clone()))
+                .into_any_element()
+        };
+        items.extend(tm.ghosts.iter().filter(|g| g.after.is_none()).map(ghost));
+        let mut last = Vec::with_capacity(list.len());
+        for (i, (object, depth, holds, reveal)) in list.into_iter().enumerate() {
+            // how far the row is shown: its group folding, or the object just added
+            let reveal = reveal * tm.added.get(&object.id).map_or(1.0, |e| e.value(now));
             let id = object.id;
             let kind = object.source.and_then(|i| workspace.sources.get(&i)).map(|i| i.kind.clone()).unwrap_or_default();
             let prefab = object.prefab.is_some();
@@ -122,6 +224,8 @@ impl StudioWindow {
             let dragged = DraggedRow { target, name: object.name.clone().into(), icon };
             let name = object.name.clone();
             let collapsed = self.collapsed_objects.contains(&id);
+            let open =
+                if holds { tm.folds.get(&id).map_or(if collapsed { 0.0 } else { 1.0 }, |e| e.value(now)) } else { 0.0 };
             let zone = hint.filter(|(t, _)| *t == id).map(|(_, z)| z);
             // Prefab instances' names in the accent colour, as in Unity.
             let text = match (shown, prefab) {
@@ -135,7 +239,8 @@ impl StudioWindow {
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .h(px(ROW))
+                .h(px(ROW * reveal))
+                .when(reveal < 1.0, |d| d.opacity(reveal).overflow_hidden())
                 .mx_1()
                 .pr_1()
                 .pl(px(6.0 + depth as f32 * INDENT))
@@ -250,18 +355,15 @@ impl StudioWindow {
                 }))
                 // Fold arrow, or room for one.
                 .child(div().id(("fold", i)).size(px(14.)).flex().items_center().justify_center().when(holds, |d| {
-                    d.child(
-                        ui::icon(if collapsed { "chevron-right" } else { "chevron-down" })
-                            .size(px(12.))
-                            .text_color(tok::text_tertiary()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        if !this.collapsed_objects.remove(&id) {
-                            this.collapsed_objects.insert(id);
-                        }
-                        cx.notify();
-                    }))
+                    d.child(ui::disclosure(open).size(px(12.)).text_color(tok::text_tertiary())).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if !this.collapsed_objects.remove(&id) {
+                                this.collapsed_objects.insert(id);
+                            }
+                            cx.notify();
+                        },
+                    ))
                 }))
                 .child(ui::icon(icon).size(px(14.)).text_color(match (shown, prefab) {
                     (false, _) => tok::text_tertiary(),
@@ -329,10 +431,19 @@ impl StudioWindow {
                     let shell = shell.clone();
                     move |m, window, cx| super::menus::object_menu(m, &shell, window, cx)
                 });
-            items.push(row);
+            items.push(row.into_any_element());
+            last.push((id, depth, SharedString::from(object.name.clone()), icon));
+            items.extend(tm.ghosts.iter().filter(|g| g.after == Some(id)).map(ghost));
         }
+        // ghosts whose row above went too
+        items.extend(
+            tm.ghosts.iter().filter(|g| g.after.is_some_and(|a| !last.iter().any(|(id, ..)| *id == a))).map(ghost),
+        );
+        tm.last = last;
+        let page = tm.page;
         let empty_scene = scene.objects.is_empty();
-        col.child(
+        col.child(motion::fade_in(
+            ("tree-page", page),
             div()
                 .id("hierarchy-scroll")
                 .flex()
@@ -379,7 +490,7 @@ impl StudioWindow {
                             move |m, _, cx| super::menus::blank_menu(m, &shell, cx)
                         }),
                 ),
-        )
+        ))
     }
 
     fn drop_on_tree(&mut self, row: &DraggedRow, target: Option<(Id, TreeDrop)>, cx: &mut Context<Self>) {

@@ -3,6 +3,7 @@
 //! Lightair Effect Stack, Canvases).
 
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -13,9 +14,25 @@ use gpui_kit::*;
 use lightair_model::{Command, Fit, Canvas, Object, Layout, Workspace, Scene, Shape, ShapeKind};
 
 use super::StudioWindow;
+use crate::ui::motion::Eased;
 use crate::ui::{self, tok};
 
 const HEADER_H: f32 = 34.0;
+/// Below a section's last row (`pb_3`) and its bottom line.
+const SECTION_PAD: f32 = 13.0;
+
+/// How tall a section is, easing between collapsed and what it holds.
+#[derive(Default)]
+pub(super) struct SectionFold {
+    height: Option<Eased>,
+    /// Its chevron: 0 pointing right (collapsed), 1 down.
+    turn: Option<Eased>,
+    /// What it holds, measured last frame (`None` before its first).
+    natural: Option<f32>,
+    width: f32,
+    /// Next frame goes straight to its height (first sight, a new width).
+    jump: bool,
+}
 
 /// A slider bound to a document value: recreated when the value changes elsewhere.
 pub(super) struct BoundSlider {
@@ -34,9 +51,38 @@ fn whole(v: f32) -> String {
 
 impl StudioWindow {
     /// A section with a header that collapses it (remembered per title). `action` sits at the
-    /// header's right.
+    /// header's right. Its height eases to what it holds (docs/06-design-system.md, Motion):
+    /// collapsing and expanding, and rows coming or going inside it, never jump.
     pub(super) fn section(&self, title: &'static str, action: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
         let open = !self.collapsed.borrow().contains(title);
+        let now = Instant::now();
+        let (height, turn) = {
+            let mut folds = self.section_folds.borrow_mut();
+            let fold = folds.entry(title).or_default();
+            let target = if open { fold.natural } else { Some(HEADER_H) };
+            let height = target.map(|t| match &mut fold.height {
+                Some(h) if !fold.jump => h.toward(t, now),
+                h => {
+                    *h = Some(Eased::new(t));
+                    t
+                }
+            });
+            // the chevron turns as it opens or closes (not as what it holds changes)
+            let open_to = if open { 1.0 } else { 0.0 };
+            let turn = match &mut fold.turn {
+                Some(t) if !fold.jump => t.toward(open_to, now),
+                t => {
+                    *t = Some(Eased::new(open_to));
+                    open_to
+                }
+            };
+            fold.jump = false;
+            if fold.height.is_some_and(|h| h.moving(now)) || fold.turn.is_some_and(|t| t.moving(now)) {
+                self.motion_frame.set(true);
+            }
+            (height, turn)
+        };
+        let folds = self.section_folds.clone();
         div()
             .flex()
             .flex_col()
@@ -44,7 +90,23 @@ impl StudioWindow {
             .pb_3()
             .border_b_1()
             .border_color(tok::border())
-            .when(!open, |d| d.h(px(HEADER_H)).pb_0().overflow_hidden())
+            .when_some(height, |d, h| d.h(px(h)).flex_none().overflow_hidden())
+            // what it holds measures it each frame: its rows lie at their own heights even while
+            // it's shorter, so the measure is right open, closed or on the way
+            .on_children_prepainted(move |bounds, window, _| {
+                let (Some(first), Some(last)) = (bounds.first(), bounds.last()) else { return };
+                let natural = f32::from(last.bottom() - first.top()) + SECTION_PAD;
+                let width = f32::from(first.size.width);
+                let mut folds = folds.borrow_mut();
+                let fold = folds.entry(title).or_default();
+                if fold.natural.is_none_or(|n| (n - natural).abs() > 0.5) {
+                    // a new width (the panel resized) follows at once; new content eases
+                    fold.jump = fold.jump || (fold.width - width).abs() > 0.5 || fold.natural.is_none();
+                    fold.natural = Some(natural);
+                    window.request_animation_frame();
+                }
+                fold.width = width;
+            })
             .child(
                 div()
                     .flex()
@@ -64,7 +126,7 @@ impl StudioWindow {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(tok::text_secondary())
                             .hover(|d| d.text_color(tok::text()))
-                            .child(ui::icon(if open { "chevron-down" } else { "chevron-right" }).size(px(12.)))
+                            .child(ui::disclosure(turn).size(px(12.)))
                             .child(title.to_uppercase())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let mut c = this.collapsed.borrow_mut();

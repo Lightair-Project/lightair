@@ -78,6 +78,12 @@ pub(super) fn web_address(typed: &str) -> String {
         format!("https://{typed}")
     }
 }
+/// An object whose Inspector shows state that changes by itself (a timer counting, a video
+/// playing): the shell redraws it at a pace while it's shown.
+pub(super) fn changes_by_itself(kind: &str) -> bool {
+    kind == TIMER_KIND || is_media(kind)
+}
+
 pub(super) fn is_media(kind: &str) -> bool {
     kind == "ffmpeg_source" || kind == "vlc_source"
 }

@@ -4,6 +4,8 @@
 use gpui_kit::component::{Icon, Theme, ThemeMode};
 use gpui_kit::*;
 
+pub mod motion;
+
 /// The theme's tokens: the dark theme's values, or the light theme's while it's in use
 /// ([`set_appearance`]). Some are not used by any panel yet.
 #[allow(dead_code)]
@@ -284,6 +286,12 @@ pub fn panel_header_style() -> gpui_kit::component::dock::TitleStyle {
     gpui_kit::component::dock::TitleStyle { background: tok::bg_header(), foreground: tok::text() }
 }
 
+/// The chevron of something that folds: pointing right when `open` is 0, down at 1, and turned
+/// between while it moves ([`motion::Eased`]).
+pub fn disclosure(open: f32) -> Icon {
+    icon("chevron-down").rotate(radians(-std::f32::consts::FRAC_PI_2 * (1.0 - open.clamp(0.0, 1.0))))
+}
+
 /// Lucide icons bundled by gpui-kit, referenced by file name.
 pub fn icon(name: &str) -> Icon {
     Icon::empty().path(SharedString::from(format!("icons/{name}.svg")))
@@ -368,6 +376,35 @@ pub fn source_icon(kind: &str) -> &'static str {
         lightair_host::piair_voice::VOICE_KIND => "megaphone",
         _ => "layers",
     }
+}
+
+/// The house switch, green when on (34×20): its knob slides and its track's colour follows
+/// ([`motion::FAST`]).
+pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+    switch_sized(id, on, 34., 20.)
+}
+
+/// [`switch`], smaller (30×18), for dense rows.
+pub fn switch_small(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+    switch_sized(id, on, 30., 18.)
+}
+
+fn switch_sized(id: impl Into<ElementId>, on: bool, w: f32, h: f32) -> Stateful<Div> {
+    let id = id.into();
+    let now = std::time::Instant::now();
+    let knob = motion::remembered(&id, if on { 1.0 } else { 0.0 }, now);
+    let t = knob.value(now);
+    let size = h - 4.;
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(w))
+        .h(px(h))
+        .rounded_full()
+        .cursor_pointer()
+        .bg(motion::mix_color(tok::border_strong(), tok::ok(), t))
+        .child(div().size(px(size)).mt(px(2.)).ml(px(2. + (w - h) * t)).rounded_full().bg(rgb(0xFFFFFF)))
+        .child(motion::ticking(knob.moving(now)))
 }
 
 /// Small square icon button (24×24 hit target).
