@@ -150,7 +150,38 @@ impl StudioWindow {
                 body = body.child(slider_row("Stays in", s, format!("{:.1} s", look.zoom_hold_s)));
                 let typing = super::settings::switch("screen-zoom-typing", look.zoom_typing)
                     .on_click(cx.listener(move |this, _, _, cx| this.exec(set(ScreenZoomPointer { zoom_typing: !look.zoom_typing, ..look }), cx)));
-                body = body.child(tip_row("Typing", "Typing zooms in too, at the text field (where you clicked last), and stays in while the keys keep coming.", div().flex().child(typing)));
+                body = body.child(tip_row("Typing", "Typing into a text field zooms in too, at its caret, and stays in while the keys keep coming. Keys pressed anywhere else don't.", div().flex().child(typing)));
+                // telling a text field from other keys needs Accessibility
+                if look.zoom_typing && !lightair_host::text_focus::allowed() {
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .p_2()
+                            .rounded(px(6.))
+                            .bg(tok::bg_raised())
+                            .child(div().flex_none().pt(px(1.)).child(ui::icon("info").size(px(14.)).text_color(tok::text_secondary())))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .items_start()
+                                    .gap_2()
+                                    .child(note("To zoom only when you type into a text field, Lightair needs Accessibility. Until it's on, any key zooms in."))
+                                    .child(
+                                        Button::new("screen-accessibility")
+                                            .label("Allow in Settings…")
+                                            .icon(ui::icon("external-link"))
+                                            .xsmall()
+                                            .outline()
+                                            .on_click(|_, _, _| lightair_host::text_focus::ask()),
+                                    ),
+                            ),
+                    );
+                }
             }
             body = body.child(row(
                 "Motion",
@@ -171,13 +202,18 @@ impl StudioWindow {
         }
         // ---- toggle: its key, and whether it's in now
         if look.zoom == ScreenZoomPointer::ZOOM_TOGGLE {
-            let keys = self.prefs.global_shortcuts.iter().find(|h| h.action == crate::shortcuts::GlobalAction::FollowZoom).map(|h| crate::shortcuts::display(&h.keys));
+            use crate::shortcuts::GlobalAction::FollowZoom;
+            let keys = self.prefs.global_shortcuts.iter().find(|h| h.action == FollowZoom).map(|h| crate::shortcuts::display(&h.keys));
             let following = lightair_host::pointer::following();
+            // the keys are chosen here: the next keys pressed (Esc cancels), as in Settings › Shortcuts
+            let capturing = self.shortcut_capture == Some(FollowZoom);
             let control = div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(
+                .gap_1()
+                .child(if capturing {
+                    div().min_w_0().text_size(px(11.)).text_color(tok::warn()).child("Press keys… (Esc cancels)")
+                } else {
                     div()
                         .min_w_0()
                         .px_1p5()
@@ -187,15 +223,44 @@ impl StudioWindow {
                         .text_size(px(11.))
                         .font_family(crate::ui::MONO)
                         .text_color(if keys.is_some() { tok::text() } else { tok::text_tertiary() })
-                        .child(keys.clone().unwrap_or_else(|| "No key".into())),
-                )
-                .child(
-                    Button::new("screen-follow-key")
-                        .label(if keys.is_some() { "Change…" } else { "Set a key…" })
-                        .xsmall()
-                        .ghost()
-                        .on_click(cx.listener(|this, _, _, cx| this.open_settings(super::settings::Page::Shortcuts, cx))),
-                )
+                        .child(keys.clone().unwrap_or_else(|| "No key".into()))
+                })
+                .when(!capturing, |d| {
+                    d.child(
+                        Button::new("screen-follow-key")
+                            .label(if keys.is_some() { "Change" } else { "Set" })
+                            .xsmall()
+                            .outline()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.shortcut_capture = Some(FollowZoom);
+                                this.shortcut_note = None;
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(capturing, |d| {
+                    d.child(
+                        Button::new("screen-follow-key-cancel")
+                            .label("Cancel")
+                            .xsmall()
+                            .ghost()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.shortcut_capture = None;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .when(keys.is_some() && !capturing, |d| {
+                    d.child(
+                        Button::new("screen-follow-key-clear")
+                            .icon(ui::icon("x"))
+                            .xsmall()
+                            .ghost()
+                            .tooltip("No key")
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_shortcut(FollowZoom, cx))),
+                    )
+                })
                 .child(div().flex_1())
                 .when(following, |d| {
                     d.child(
@@ -210,6 +275,9 @@ impl StudioWindow {
                     )
                 });
             body = body.child(row("Key", control));
+            if let Some(n) = self.shortcut_note.clone().filter(|_| capturing || keys.is_none()) {
+                body = body.child(div().min_w_0().text_size(px(11.)).text_color(tok::warn()).child(n));
+            }
         }
         // ---- pointer
         body = body

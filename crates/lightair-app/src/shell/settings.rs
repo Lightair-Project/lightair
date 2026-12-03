@@ -243,7 +243,7 @@ impl StudioWindow {
         self.set_pref(|p| p.editor_keys = list, cx);
     }
 
-    fn clear_shortcut(&mut self, action: crate::shortcuts::GlobalAction, cx: &mut Context<Self>) {
+    pub(super) fn clear_shortcut(&mut self, action: crate::shortcuts::GlobalAction, cx: &mut Context<Self>) {
         let mut list = self.prefs.global_shortcuts.clone();
         list.retain(|h| h.action != action);
         crate::shortcuts::register_all(&list.iter().map(|h| (h.action, h.keys.clone())).collect::<Vec<_>>());

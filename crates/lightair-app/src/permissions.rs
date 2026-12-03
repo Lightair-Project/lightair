@@ -137,6 +137,12 @@ pub fn all() -> Vec<Permission> {
             why: "Screen zoom and pointer: following clicks and typing in screen captures",
             state: if lightair_platform::input::can_listen() { State::Allowed } else { State::Denied },
         },
+        Permission {
+            key: "accessibility",
+            name: "Accessibility",
+            why: "Screen zoom: telling typing into a text field from other keys, and its caret. PiAir: using the computer",
+            state: if lightair_host::text_focus::allowed() { State::Allowed } else { State::Denied },
+        },
         Permission { key: "music", name: "Control Spotify and Music", why: "The Now playing widget (checked while one of them is open)", state: music },
         Permission { key: "bluetooth", name: "Bluetooth", why: "Signing in with a passkey on your phone. macOS asks the first time", state: bluetooth },
         Permission { key: "network", name: "Local network", why: "Elgato Key Lights, devices on your network and remote control from them. macOS asks on first use", state: State::AskedOnUse },
@@ -156,6 +162,10 @@ pub fn ask(key: &str) {
         }
         #[cfg(target_os = "macos")]
         "screen" => mac::ask_screen(),
+        "accessibility" => {
+            lightair_host::text_focus::ask();
+            return;
+        }
         "input" => {
             if !lightair_platform::input::request_listen() {
                 lightair_platform::input::open_input_monitoring_settings();
@@ -185,6 +195,7 @@ pub fn open_settings(key: &str) {
         "microphone" => "Privacy_Microphone",
         "audio" => "Privacy_AudioCapture",
         "input" => "Privacy_ListenEvent",
+        "accessibility" => "Privacy_Accessibility",
         "music" => "Privacy_Automation",
         "network" => "Privacy_LocalNetwork",
         "bluetooth" => "Privacy_Bluetooth",

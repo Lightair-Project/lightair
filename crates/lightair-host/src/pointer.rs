@@ -47,10 +47,10 @@ struct Clicks {
     recorder: Option<Recorder>,
     started: Instant,
     recent: VecDeque<(Instant, f32, f32)>,
-    /// The last key typed (not a shortcut: ⌘ or Ctrl held), and the last click (where typing
-    /// most likely goes).
-    typed: Option<Instant>,
+    /// The last click (where typing most likely goes when the field's caret can't be told), and
+    /// when a typing follow-zoom last asked (keys are looked into only while one does).
     last_click: Option<(f32, f32)>,
+    typing_wanted: Option<Instant>,
     users: usize,
 }
 
@@ -62,8 +62,8 @@ fn clicks_join() {
         recorder: None,
         started: Instant::now(),
         recent: VecDeque::new(),
-        typed: None,
         last_click: None,
+        typing_wanted: None,
         users: 0,
     });
     c.users += 1;
@@ -94,10 +94,13 @@ fn recent_clicks() -> Vec<(Instant, f32, f32)> {
                     c.recent.push_back((c.started + s.at, x, y));
                     c.last_click = Some((x, y));
                 }
+                // a key that isn't a shortcut (⌘ or Ctrl held): whether it went into a text field
+                // is told in the background (`text_focus`)
                 Event::KeyDown { modifiers, .. }
-                    if modifiers & (input::modifiers::COMMAND | input::modifiers::CONTROL) == 0 =>
+                    if modifiers & (input::modifiers::COMMAND | input::modifiers::CONTROL) == 0
+                        && c.typing_wanted.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) =>
                 {
-                    c.typed = Some(c.started + s.at);
+                    crate::text_focus::key_typed(c.started + s.at);
                 }
                 _ => {}
             }
@@ -110,11 +113,20 @@ fn recent_clicks() -> Vec<(Instant, f32, f32)> {
     c.recent.iter().copied().collect()
 }
 
-/// When a key was last typed, and where the last click was (display points).
+/// When a key was last typed into a text field, and where to look: its caret, else the last
+/// click (display points).
 fn typing() -> (Option<Instant>, Option<(f32, f32)>) {
     recent_clicks();
-    let guard = CLICKS.lock().unwrap();
-    guard.as_ref().map_or((None, None), |c| (c.typed, c.last_click))
+    let last_click = {
+        let mut guard = CLICKS.lock().unwrap();
+        let Some(c) = guard.as_mut() else { return (None, None) };
+        c.typing_wanted = Some(Instant::now());
+        c.last_click
+    };
+    match crate::text_focus::last_in_field() {
+        Some((at, caret)) => (Some(at), caret.or(last_click)),
+        None => (None, None),
+    }
 }
 
 // ------------------------------------------------------------------ following, on a key
@@ -495,8 +507,8 @@ impl Pointer {
         if clicked {
             self.zoom_until = Some(now + Duration::from_secs_f32(self.look.zoom_hold));
         }
-        // typing (on clicks): in as well, looking where the last click went (the text field), and
-        // staying there while the keys keep coming
+        // typing into a text field (on clicks): in as well, looking at its caret (or where the last
+        // click went), and staying there while the keys keep coming
         let (typed, click_at) = if mode == 1 && self.look.zoom_typing { typing() } else { (None, None) };
         let new_key = typed.is_some_and(|t| self.last_typed.is_none_or(|l| t > l));
         if new_key {

@@ -69,6 +69,7 @@ pub mod pointer;
 pub mod rtsp;
 pub mod shared_video;
 pub mod show;
+pub mod text_focus;
 pub mod timers;
 #[cfg(any(target_os = "macos", windows))]
 pub mod tracker;
