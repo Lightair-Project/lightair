@@ -698,7 +698,7 @@ impl StudioWindow {
                     .on_click(cx.listener(move |this, _, _, cx| this.expand_code(id, true, cx))),
             );
         } else if let Some(editor) = code.and_then(|c| c.editors.get(tab)) {
-            col = col.child(ui::motion::fade_in(SharedString::from(format!("widget-code-swap-{id:?}-{tab}")), editor_box(Editor::new(editor), 260.)));
+            col = col.child(editor_box(Editor::new(editor), 260.));
         }
         col.child(hint(code_hint(tab, custom).into())).into_any_element()
     }
@@ -818,9 +818,7 @@ impl StudioWindow {
         let editor = code.editors.get(code.tab)?.clone();
         let id = source.id;
         Some(
-            ui::motion::fade_in(
-                "widget-code-large-in",
-                div()
+            div()
                 .id("widget-code-large")
                 .absolute()
                 .left(px(10.))
@@ -862,10 +860,7 @@ impl StudioWindow {
                         )
                         .child(self.code_bar(&source, &custom, builtin, true, cx)),
                 )
-                .child(ui::motion::fade_in(
-                    SharedString::from(format!("widget-code-large-swap-{}", code.tab)),
-                    div().flex_1().min_h_0().p_1().child(Editor::new(&editor).h(relative(1.)).bordered(false).text_size(px(12.5))),
-                ))
+                .child(div().flex_1().min_h_0().p_1().child(Editor::new(&editor).h(relative(1.)).bordered(false).text_size(px(12.5))))
                 .child(
                     div()
                         .px_3()
@@ -874,8 +869,7 @@ impl StudioWindow {
                         .border_color(tok::border())
                         .flex()
                         .child(ui::info("code-footer-tip", code_hint(code.tab, &custom))),
-                ),
-            )
+                )
             .into_any_element(),
         )
     }

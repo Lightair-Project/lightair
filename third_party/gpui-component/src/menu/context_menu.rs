@@ -4,7 +4,7 @@ use std::{
 };
 
 use gpui::{
-    Anchor, Animation, AnimationExt as _, AnyElement, App, Bounds, Context, DismissEvent, Element,
+    Anchor, AnyElement, App, Bounds, Context, DismissEvent, Element,
     ElementId, Entity, FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, LongPressEvent, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Position, Style, StyleRefinement, Styled,
@@ -201,21 +201,15 @@ impl DeferredMenu {
                             .position(self.position)
                             .snap_to_window_with_margin(px(8.))
                             .anchor(self.anchor)
-                            // Lightair patch: a context menu fades in as it opens.
+                            // Lightair patch: a context menu fades out as it closes.
                             .child(match self.fading {
                                 Some(t) => div()
                                     .opacity(1.0 - crate::animation::ease_out_cubic(t))
                                     .child(self.menu_view.clone())
                                     .into_any_element(),
-                                None => div().child(self.menu_view.clone()).with_animation(
-                                "context-menu-enter",
-                                Animation::new(
-                                    std::time::Duration::from_millis(120)
-                                        .mul_f32(gpui_base::animation::motion_scale()),
-                                )
-                                    .with_easing(crate::animation::ease_out_cubic),
-                                |menu, delta| menu.opacity(delta),
-                            ).into_any_element()}),
+                                // Lightair patch: it opens at once (it fades out as it closes)
+                                None => div().child(self.menu_view.clone()).into_any_element(),
+                            }),
                     ),
             ),
         )

@@ -474,7 +474,7 @@ impl StudioWindow {
                                         .track_scroll(&self.settings_scroll)
                                         .px_5()
                                         .pb_5()
-                                        .child(ui::motion::appear(SharedString::from(format!("settings-page-{page:?}")), content)),
+                                        .child(content),
                                 ),
                         ),
                 )

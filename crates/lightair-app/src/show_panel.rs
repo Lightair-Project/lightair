@@ -524,11 +524,7 @@ impl Render for NotesPanel {
                 div().flex_1().min_h_0().p_2().child(Editor::new(state).h_full()).into_any_element()
             }
         };
-        // notes and the teleprompter cross-fade as one gives way to the other
-        let body = ui::motion::fade_in(
-            ("notes-body", self.prompter as usize),
-            div().flex().flex_col().flex_1().min_h_0().child(body),
-        );
+        let body = div().flex().flex_col().flex_1().min_h_0().child(body);
         div().flex().flex_col().size_full().bg(tok::bg_panel()).child(bar).child(body)
     }
 }

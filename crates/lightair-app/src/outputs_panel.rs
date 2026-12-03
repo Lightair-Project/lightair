@@ -1795,7 +1795,7 @@ impl OutputsPanel {
             SHEET_STEP.with(|s| s.set(None));
         }
         let wide = matches!(self.setup, Some(Setup::Pick(_)));
-        // each step's own blocks start at rest; the step itself fades in
+        // each step's own blocks start at rest
         let step = match self.setup.as_ref()? {
             Setup::Pick(_) => (0, 0),
             Setup::Configure(_) => (1, 0),
@@ -1814,7 +1814,7 @@ impl OutputsPanel {
             Setup::Configure(c) => self.configure(c, &workspace, cx),
             Setup::Edit(e) => self.edit_view(e, &workspace, cx),
         };
-        let body = ui::motion::fade_in(SharedString::from(format!("out-step-{}-{}", step.0, step.1)), body);
+        let body = body;
         let close = cx.listener(|this, _, _, cx| {
             this.setup = None;
             cx.notify();

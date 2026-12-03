@@ -12,12 +12,11 @@ window's UI), and a transparent window's root leaves its background unpainted
 panel (Lightair's "Open in New Window"), and the drop placeholder for a drop beside a whole
 column or row drawn over the dock rather than clipped to the hovered group (`src/dock/mod.rs`,
 `src/dock/tab_panel.rs`; the drop itself is gpui-base's, `third_party/gpui-base`), and every
-popover, dropdown menu and context menu fading in over 120 ms as it opens (`src/popover.rs`,
-`src/menu/context_menu.rs`, marked "Lightair patch"). The workspace uses it through
+popover, dropdown and select opening at once, without the upstream fade and slide
+(`src/popover.rs`, marked "Lightair patch"). The workspace uses it through
 `[patch.crates-io]` in the root `Cargo.toml`. Drop it once upstream offers the switch.
 
-Motion (all marked "Lightair patch", durations times `LIGHTAIR_MOTION_SCALE` in checks via
-`gpui_base::animation::motion_scale`): a tab switch fades the new panel in over 120 ms, except a
-`Panel::transparent` one (`src/dock/tab_panel.rs`, `render_active_panel`); a dismissed context
-menu stays 100 ms, fading out and blocking the pointer (`src/menu/context_menu.rs`); the popover
-and dropdown enter durations are slowed the same way (`src/popover.rs`).
+Motion (marked "Lightair patch", its duration times `LIGHTAIR_MOTION_SCALE` in checks via
+`gpui_base::animation::motion_scale`): a context menu opens at once, and once dismissed stays
+100 ms, fading out and blocking the pointer (`src/menu/context_menu.rs`). Tab switches show the
+new panel at once (content fading in read as lag, owner, 3 December 2026).

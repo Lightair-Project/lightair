@@ -146,9 +146,7 @@ impl StudioWindow {
                     .children(fix),
             );
         }
-        deferred(ui::motion::fade_in(
-            "console-panel-in",
-            div()
+        deferred(div()
                 .id("console-panel")
                 .absolute()
                 .bottom(px(26.))
@@ -181,8 +179,7 @@ impl StudioWindow {
                             cx.notify();
                         }))),
                 )
-                .child(list),
-        ))
+                .child(list))
         .with_priority(1)
         .into_any_element()
     }

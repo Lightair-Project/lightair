@@ -550,11 +550,9 @@ impl StudioWindow {
         if let Some((offer, link)) = &p.offer
             && (offer.expires_at == 0 || p.pairing.open())
         {
-            group = group.child(crate::ui::motion::appear("phones-code", pairing_code(link, offer, false)));
+            group = group.child(pairing_code(link, offer, false));
             if let Some((_, words, fp)) = &p.words {
-                group = group.child(crate::ui::motion::appear(
-                    "phones-words",
-                    div()
+                group = group.child(div()
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -571,8 +569,7 @@ impl StudioWindow {
                                 .text_size(px(11.))
                                 .text_color(tok::text_tertiary())
                                 .child(format!("The phone should show this computer as: {fp}")),
-                        ),
-                ));
+                        ));
             }
         }
         for d in devices {

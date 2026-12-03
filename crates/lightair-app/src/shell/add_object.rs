@@ -1322,22 +1322,14 @@ impl StudioWindow {
                             cx.listener(|this, ev: &KeyDownEvent, window, cx| this.add_object_key(ev, window, cx)),
                         )
                         .child(header)
-                        .child(div().flex().flex_1().min_h_0().child(rail).child(
-                            // a group or a step swaps the content: it fades in (a step also rises)
-                            if step == Step::Types {
-                                ui::motion::fade_in(
-                                    ("add-object-group-content", state.group as usize),
-                                    div().flex().flex_1().min_h_0().min_w_0().child(content),
-                                )
-                                .into_any_element()
-                            } else {
-                                ui::motion::appear(
-                                    ("add-object-step-content", step as usize),
-                                    div().flex().flex_1().min_h_0().min_w_0().child(content),
-                                )
-                                .into_any_element()
-                            },
-                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_h_0()
+                                .child(rail)
+                                .child(div().flex().flex_1().min_h_0().min_w_0().child(content)),
+                        )
                         .child(footer),
                 )
                 .into_any_element(),

@@ -966,7 +966,6 @@ impl Render for AutomationsPanel {
         if self.error_shown.moving(now) {
             window.request_animation_frame();
         }
-        let key = SharedString::from(format!("automation-{}", self.selected.as_deref().unwrap_or("none")));
         let right = match self.current() {
             Some(a) => self.editor(&a, cx),
             None => div()
@@ -989,8 +988,7 @@ impl Render for AutomationsPanel {
                 )
                 .into_any_element(),
         };
-        // picking another automation swaps the editor: it fades in
-        let right = ui::motion::fade_in(key, div().flex().flex_1().min_w_0().h_full().child(right));
+        let right = div().flex().flex_1().min_w_0().h_full().child(right);
         div().flex().size_full().bg(tok::bg_panel()).child(self.list(cx)).child(right)
     }
 }

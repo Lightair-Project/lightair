@@ -299,11 +299,6 @@ impl StudioWindow {
         // in a folder: back up to the one holding it
         let root = self.studio.read(cx).assets_dir();
         let here = self.asset_dir(cx);
-        // opening another folder swaps the grid: it fades in
-        let folder_key = SharedString::from(format!(
-            "assets-grid-{}",
-            here.as_deref().map_or(String::new(), |h| h.display().to_string())
-        ));
         if moving {
             self.motion_frame.set(true);
         }
@@ -348,9 +343,7 @@ impl StudioWindow {
                 cx.notify();
             }))
             .children(crumb)
-            .child(ui::motion::fade_in(
-                folder_key,
-                div().child(grid).when(empty, |d| {
+            .child(div().child(grid).when(empty, |d| {
                     d.child(
                         div()
                             .px_4()
@@ -361,8 +354,7 @@ impl StudioWindow {
                                 "Drop images, video, sound or avatars here. Drag an object from the Hierarchy to make a prefab, or a scene to keep it.",
                             ),
                     )
-                }),
-            ))
+                }))
     }
 
     /// Copies files into the assets folder (new names when taken) and returns where they went.

@@ -153,38 +153,35 @@ impl StudioWindow {
         }
         let full_access: Vec<String> =
             tallies.iter().filter(|(_, k)| k.contains_key(&Kind::FullAccess)).map(|(p, _)| p.clone()).collect();
-        crate::ui::motion::fade_in(
-            "plugin-activity-in",
-            div()
-                .id("plugin-activity-overlay")
-                .absolute()
-                .bottom(px(26.))
-                .left_0()
-                .w(px(380.))
-                .max_h(px(480.))
-                .overflow_y_scroll()
-                .p_3()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(tok::border())
-                .bg(tok::bg_panel())
-                .shadow_lg()
-                .text_size(px(11.5))
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.plugin_activity_open = false;
-                    cx.notify();
-                }))
-                .child(div().pb_2().text_color(tok::text()).font_weight(FontWeight::SEMIBOLD).child("Plugin activity"))
-                .children((!full_access.is_empty()).then(|| {
-                    div().mb_2().p_2().rounded(px(6.)).bg(tok::bg_raised()).text_color(tok::text_secondary()).child(
+        div()
+            .id("plugin-activity-overlay")
+            .absolute()
+            .bottom(px(26.))
+            .left_0()
+            .w(px(380.))
+            .max_h(px(480.))
+            .overflow_y_scroll()
+            .p_3()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(tok::border())
+            .bg(tok::bg_panel())
+            .shadow_lg()
+            .text_size(px(11.5))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.plugin_activity_open = false;
+                cx.notify();
+            }))
+            .child(div().pb_2().text_color(tok::text()).font_weight(FontWeight::SEMIBOLD).child("Plugin activity"))
+            .children((!full_access.is_empty()).then(|| {
+                div().mb_2().p_2().rounded(px(6.)).bg(tok::bg_raised()).text_color(tok::text_secondary()).child(
                     format!(
                         "{} running with full access: Lightair can't see what it does beyond its calls into Lightair.",
                         full_access.join(", ")
                     ),
                 )
-                }))
-                .child(list),
-        )
-        .into_any_element()
+            }))
+            .child(list)
+            .into_any_element()
     }
 }

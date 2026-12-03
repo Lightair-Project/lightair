@@ -1258,7 +1258,7 @@ impl CohostView {
                                     .track_scroll(&self.scroll)
                                     .px_5()
                                     .pb_5()
-                                    .child(ui::motion::appear(SharedString::from(format!("cohost-page-{page:?}")), div().child(content))),
+                                    .child(div().child(content)),
                             ),
                     ),
             )

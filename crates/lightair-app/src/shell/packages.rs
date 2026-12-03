@@ -873,13 +873,9 @@ impl Render for PackagesPanel {
         if self.pill.moving(now) {
             window.request_animation_frame();
         }
-        // a tab's grid, or a page, fades in when it's swapped for another
-        let swap = |key: String, content: AnyElement| {
-            crate::ui::motion::fade_in(
-                SharedString::from(key),
-                div().flex().flex_col().flex_1().min_h_0().child(content),
-            )
-            .into_any_element()
+        // a tab's grid, or a page
+        let swap = |_: String, content: AnyElement| {
+            div().flex().flex_col().flex_1().min_h_0().child(content).into_any_element()
         };
         let body = match self.view.clone() {
             View::List => {
@@ -920,7 +916,7 @@ impl Render for PackagesPanel {
             }))
             .child(self.measure(cx))
             .child(body)
-            .children(self.catalogs_open.then(|| crate::ui::motion::sheet("pkg-catalogs", self.catalogs_sheet(cx))))
+            .children(self.catalogs_open.then(|| self.catalogs_sheet(cx)))
             // a file dragged over the panel: where it goes
             .child(
                 div()

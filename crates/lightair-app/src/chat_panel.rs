@@ -598,7 +598,7 @@ impl Render for ChatPanel {
             .filter(|e| filter.is_empty() || e.platform == filter)
             .filter_map(|e| {
                 self.row(e, cx).map(|row| {
-                    ui::motion::fade_in(SharedString::from(format!("chat-row-{}", e.id)), div().child(row))
+                    div().child(row)
                         .into_any_element()
                 })
             })

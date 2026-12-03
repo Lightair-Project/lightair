@@ -1,5 +1,5 @@
 use gpui::{
-    Anchor, Animation, AnimationExt as _, AnyElement, App, Bounds, Context, Div, ElementId,
+    Anchor, AnyElement, App, Bounds, Context, Div, ElementId,
     FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ParentElement, PathBuilder,
     Pixels, Point, RenderOnce, Stateful, StyleRefinement, Styled, Window, canvas, point,
     prelude::FluentBuilder as _, px,
@@ -9,7 +9,6 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use crate::{ActiveTheme as _, ThemeStyled as _};
 use crate::{
     Selectable, StyledExt as _,
-    animation::ease_out_cubic,
     styled::{popover_ring, popover_shadow},
     v_flex,
 };
@@ -23,15 +22,15 @@ pub(crate) fn init(_: &mut App) {}
 ///
 /// This is shadcn/ui's figure: its popup surfaces carry `animate-in`, whose
 /// duration is 150ms.
+#[cfg_attr(not(test), allow(dead_code))] // Lightair patch: dropdowns open at once
 const DROPDOWN_ENTER_DURATION: Duration = Duration::from_millis(150);
-/// Lightair patch: how long a popover or dropdown menu takes to fade in (`motion::FAST`).
-const POPOVER_ENTER_DURATION: Duration = Duration::from_millis(120);
 
 /// Where a dropdown starts out, relative to where it comes to rest.
 ///
 /// Negative is above, so the surface slides *down* out of the trigger's edge —
 /// what shadcn/ui expresses as `data-[side=bottom]:slide-in-from-top-2`. Its
 /// `2` is `0.5rem`, which is 8px at the default root size.
+#[allow(dead_code)] // Lightair patch: dropdowns open at once
 const DROPDOWN_ENTER_OFFSET: Pixels = px(-8.);
 
 fn dropdown_positioner(bounds: Bounds<Pixels>) -> gpui_base::Positioner {
@@ -89,21 +88,9 @@ pub(crate) fn dropdown_popup(
     surface: impl IntoElement + Styled + 'static,
     cx: &App,
 ) -> gpui_base::Positioner {
-    let travel: f32 = DROPDOWN_ENTER_OFFSET.into();
-    // Read out here: the animation runs long after `cx` is gone.
-    let ring = popover_ring(cx);
-
-    dropdown_positioner(bounds).child(surface.with_animation(
-        id,
-        // Lightair patch: slowed by LIGHTAIR_MOTION_SCALE in checks.
-        Animation::new(DROPDOWN_ENTER_DURATION.mul_f32(gpui_base::animation::motion_scale())).with_easing(ease_out_cubic),
-        move |surface, delta| {
-            surface
-                .top(px(travel * (1. - delta)))
-                .opacity(delta)
-                .shadow(popover_shadow(ring, delta * delta * delta))
-        },
-    ))
+    // Lightair patch: a dropdown opens at once, in place (no fade or slide in).
+    let _ = id.into();
+    dropdown_positioner(bounds).child(surface.shadow(popover_shadow(popover_ring(cx), 1.0)))
 }
 
 /// A popover element that can be triggered by a button or any other element.
@@ -351,7 +338,7 @@ impl RenderOnce for Popover {
             .default_open(self.default_open)
             .overlay_closable(self.overlay_closable)
             .content(move |state, window, cx| {
-                // Lightair patch: every popover and dropdown menu fades in as it opens.
+                // Lightair patch: a popover opens at once (it fades out as it closes).
                 v_flex()
                     .id("content")
                     .occlude()
@@ -405,11 +392,6 @@ impl RenderOnce for Popover {
                             .size_full(),
                         )
                     })
-                    .with_animation(
-                        "popover-enter",
-                        Animation::new(POPOVER_ENTER_DURATION.mul_f32(gpui_base::animation::motion_scale())).with_easing(ease_out_cubic),
-                        |content, delta| content.opacity(delta),
-                    )
             })
             .when_some(self.trigger, |this, trigger| this.trigger_with(trigger))
             .when_some(trigger_style, |this, style| this.refine_style(&style))

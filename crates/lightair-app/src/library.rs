@@ -1279,18 +1279,12 @@ impl Render for Library {
                             .overflow_y_scroll()
                             .child(canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {}).absolute().size_full())
                             .map(|d| {
-                                // another workspace or kind swaps the grid: it fades in
-                                let key = format!(
-                                    "lib-grid-{}-{}",
-                                    self.selected.as_ref().map_or(String::new(), |p| p.display().to_string()),
-                                    self.kind.map_or(9, |k| k as usize)
-                                );
                                 let grid = if shown.is_empty() {
                                     div().child(self.empty(searching, cx))
                                 } else {
                                     div().child(body)
                                 };
-                                d.child(ui::motion::fade_in(SharedString::from(key), grid))
+                                d.child(grid)
                             })
                             .children(self.marquee_overlay())
                             // the space between cards: a box to pick with
@@ -1308,8 +1302,8 @@ impl Render for Library {
                     })
                     .children(note_bar),
             )
-            .children(self.trash_dialog(cx).map(|d| ui::motion::sheet("lib-trash", d)))
-            .children(self.player(cx).map(|d| ui::motion::sheet("lib-player", d)))
+            .children(self.trash_dialog(cx))
+            .children(self.player(cx))
             .child(ui::motion::ticking(self.moving.take()))
     }
 }

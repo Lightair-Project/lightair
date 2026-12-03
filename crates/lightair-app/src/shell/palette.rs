@@ -433,18 +433,14 @@ impl StudioWindow {
                             cx.notify();
                         }))
                         .child(TextInput::new(&p.input))
-                        // results and "No matches" cross-fade as one gives way to the other
-                        .child(ui::motion::fade_in(
-                            ("palette-body", (count == 0) as usize),
-                            div()
+                        .child(div()
                                 .flex()
                                 .flex_col()
                                 .gap_1()
                                 .when(count == 0, |d| {
                                     d.child(div().px_3().py_2().text_color(tok::text_tertiary()).child("No matches"))
                                 })
-                                .children(rows),
-                        ))
+                                .children(rows))
                         .tooltip(|w, cx| Tooltip::new("↑↓ to choose, ↩ to run, Esc to close").build(w, cx)),
                 )
                 .into_any_element(),

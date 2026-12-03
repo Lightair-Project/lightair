@@ -393,7 +393,7 @@ pub struct StudioWindow {
     /// Each Inspector section's height on its way (`inspector::section`), and what the
     /// Inspector shows (sections start at rest when it changes).
     section_folds: Rc<RefCell<HashMap<&'static str, inspector::SectionFold>>>,
-    inspector_subject: RefCell<(u64, usize)>,
+    inspector_subject: RefCell<u64>,
     /// Something drawn this frame is still moving (ui::motion): the panel drawing it asks for
     /// the next frame (`ShellPanel::render`). Never set at rest.
     motion_frame: std::cell::Cell<bool>,
@@ -984,7 +984,7 @@ impl StudioWindow {
             add_object: None,
             collapsed: RefCell::new(["Canvases"].into_iter().collect()),
             section_folds: Default::default(),
-            inspector_subject: RefCell::new((0, 0)),
+            inspector_subject: RefCell::new(0),
             motion_frame: Default::default(),
             sliders: RefCell::default(),
             number_fields: Default::default(),
@@ -2560,7 +2560,6 @@ impl Render for StudioWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.main_window = Some(window.window_handle());
         ui::motion::drawn(0);
-        // (sheets fade in as they open: ui::motion::sheet)
         // lightair:// links the system opened (install screens, adding a catalog)
         if crate::links::waiting() {
             self.handle_links(window, cx);
@@ -2851,33 +2850,28 @@ impl Render for StudioWindow {
             .child(self.title_bar(&workspace, f32::from(window.viewport_size().width), window.is_maximized(), cx))
             .child(match self.place {
                 Place::Live => div().flex().flex_1().min_h_0().children(self.dock.clone()),
-                // (the Library fades in; Live and the Editor don't: their canvas is drawn under
-                // the window's UI, which would show through while it faded)
-                Place::Library => div().flex().flex_1().min_h_0().child(ui::motion::fade_in(
-                    "library-page",
-                    div().flex().flex_1().min_w_0().child(self.library.clone()),
-                )),
+                Place::Library => div().flex().flex_1().min_h_0().child(div().flex().flex_1().min_w_0().child(self.library.clone())),
                 Place::Editor => div().flex().flex_1().min_h_0().child(self.editor_view.clone()),
             })
             .child(self.status_bar(cx))
-            .children(self.widget_code_overlay(cx).map(|o| ui::motion::sheet("widget_code_overlay", o)))
-            .children(self.add_object_overlay(cx).map(|o| ui::motion::sheet("add_object_overlay", o)))
+            .children(self.widget_code_overlay(cx))
+            .children(self.add_object_overlay(cx))
             .child(self.cohost_window.clone())
             .child(self.cohost_window.read(cx).sheet())
-            .children(self.effect_catalog_overlay(cx).map(|o| ui::motion::sheet("effect_catalog_overlay", o)))
-            .children(self.source_picker_overlay(cx).map(|o| ui::motion::sheet("source_picker_overlay", o)))
-            .children(self.library_sheet_overlay(cx).map(|o| ui::motion::sheet("library_sheet_overlay", o)))
-            .children(self.anchor_sheet_overlay(cx).map(|o| ui::motion::sheet("anchor_sheet_overlay", o)))
-            .children(self.outputs.update(cx, |o, cx| o.dialog(cx)).map(|o| ui::motion::sheet("outputs_dialog", o)))
-            .children(self.go_live_overlay(cx).map(|o| ui::motion::sheet("go_live_overlay", o)))
-            .children(self.package_export_overlay(cx).map(|o| ui::motion::sheet("package_export_overlay", o)))
-            .children(self.full_access_overlay(cx).map(|o| ui::motion::sheet("full_access_overlay", o)))
-            .children(self.permission_ask_overlay(cx).map(|o| ui::motion::sheet("permission_ask_overlay", o)))
-            .children(self.start_failure_overlay(cx).map(|o| ui::motion::sheet("start_failure_overlay", o)))
-            .children(self.plan_warning_overlay(cx).map(|o| ui::motion::sheet("plan_warning_overlay", o)))
-            .children(self.settings_overlay(cx).map(|o| ui::motion::sheet("settings_overlay", o)))
-            .children(self.onboarding_overlay(cx).map(|o| ui::motion::sheet("onboarding_overlay", o)))
-            .children(self.palette_overlay(cx).map(|o| ui::motion::sheet("palette_overlay", o)))
+            .children(self.effect_catalog_overlay(cx))
+            .children(self.source_picker_overlay(cx))
+            .children(self.library_sheet_overlay(cx))
+            .children(self.anchor_sheet_overlay(cx))
+            .children(self.outputs.update(cx, |o, cx| o.dialog(cx)))
+            .children(self.go_live_overlay(cx))
+            .children(self.package_export_overlay(cx))
+            .children(self.full_access_overlay(cx))
+            .children(self.permission_ask_overlay(cx))
+            .children(self.start_failure_overlay(cx))
+            .children(self.plan_warning_overlay(cx))
+            .children(self.settings_overlay(cx))
+            .children(self.onboarding_overlay(cx))
+            .children(self.palette_overlay(cx))
             .children(self.studio_take_countdown_overlay())
             .children(self.studio_take_card(cx));
         // a sheet or overlay drawn here is still moving: draw again next frame (only then)
@@ -3062,9 +3056,7 @@ impl StudioWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(ui::motion::fade_in(
-                    "studio-take-countdown-in",
-                    div()
+                .child(div()
                         .flex()
                         .flex_col()
                         .items_center()
@@ -3074,8 +3066,7 @@ impl StudioWindow {
                         .rounded_full()
                         .bg(rgba(0x0000_00b0))
                         .child(div().text_size(px(64.)).font_weight(FontWeight::BOLD).text_color(rgb(0xFFFFFF)).child(left.to_string()))
-                        .child(div().text_size(px(11.)).text_color(rgb(0xDDDDDD)).child("Studio take")),
-                ))
+                        .child(div().text_size(px(11.)).text_color(rgb(0xDDDDDD)).child("Studio take")))
                 .into_any_element(),
         )
     }
@@ -3085,9 +3076,7 @@ impl StudioWindow {
         let (_, id) = self.studio.read(cx).last_studio_take.clone()?;
         let _ = id;
         Some(
-            ui::motion::fade_in(
-                "studio-take-card-in",
-                div()
+            div()
                 .absolute()
                 .right(px(16.))
                 .bottom(px(40.))
@@ -3115,8 +3104,7 @@ impl StudioWindow {
                 .child(ui::icon_button("take-card-close", "x", tok::text_tertiary()).on_click(cx.listener(|this, _, _, cx| {
                     this.studio.update(cx, |s, _| s.last_studio_take = None);
                     cx.notify();
-                }))),
-            )
+                })))
             .into_any_element(),
         )
     }
@@ -3264,10 +3252,7 @@ impl StudioWindow {
             .when(t <= 0.0, |d| d.hover(|d| d.bg(tok::bg_selected())))
             .child(symbol)
             .when(shown, |d| {
-                d.child(ui::motion::fade_in(
-                    ("record-label", stop as usize),
-                    div().flex_none().whitespace_nowrap().text_size(px(13.)).when(active, |d| d.font_family(crate::ui::MONO)).child(label),
-                ))
+                d.child(div().flex_none().whitespace_nowrap().text_size(px(13.)).when(active, |d| d.font_family(crate::ui::MONO)).child(label))
             })
             .when(!tip.is_empty(), |d| d.tooltip(move |w, cx| Tooltip::new(tip).build(w, cx)))
             .on_click(cx.listener(|this, _, _, cx| this.record_click(cx)));
@@ -4010,11 +3995,9 @@ impl StudioWindow {
         for (i, k) in TransitionKind::ALL.iter().enumerate() {
             grid = grid.child(tile(i, *k));
         }
-        // (a row coming in with the kind fades in as the section grows to hold it)
+        // (a row coming in with the kind shows as the section grows to hold it)
         let row = |name: &'static str, control: AnyElement| {
-            ui::motion::appear(
-                SharedString::from(format!("tr-row-{name}")),
-                div()
+            div()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -4022,8 +4005,7 @@ impl StudioWindow {
                     .child(
                         div().w(px(72.)).flex_none().text_size(px(12.)).text_color(tok::text_secondary()).child(name),
                     )
-                    .child(div().flex_1().min_w_0().flex().items_center().child(control)),
-            )
+                    .child(div().flex_1().min_w_0().flex().items_center().child(control))
         };
         let others = workspace.scenes.iter().filter(|s| s.id != sid && s.transition.is_some()).count();
         // (worth saying only when other scenes go their own way)
@@ -4360,19 +4342,15 @@ impl StudioWindow {
                         })
                     }),
                 )
-                // the on-air mark fades in on the scene that just went on air
                 .when(on_air, |d| {
-                    d.child(ui::motion::fade_in(
-                        "on-air-mark",
-                        div()
+                    d.child(div()
                             .absolute()
                             .left(px(0.))
                             .top(px(8.))
                             .bottom(px(8.))
                             .w(px(3.))
                             .rounded_full()
-                            .bg(tok::live()),
-                    ))
+                            .bg(tok::live()))
                 })
                 .child(if self.renaming.as_ref().is_some_and(|r| r.target == RowTarget::MoveToFolder(id)) {
                     // naming the new folder this scene goes into
@@ -4381,10 +4359,7 @@ impl StudioWindow {
                     self.row_label(target, &scene.name, tok::text())
                 })
                 .when(on_air, |d| {
-                    d.child(ui::motion::fade_in(
-                        "on-air-label",
-                        div().text_size(px(10.)).text_color(tok::live()).font_weight(FontWeight::SEMIBOLD).child("ON AIR"),
-                    ))
+                    d.child(div().text_size(px(10.)).text_color(tok::live()).font_weight(FontWeight::SEMIBOLD).child("ON AIR"))
                 })
                 .when(i < 9, |d| {
                     d.child(
@@ -4746,7 +4721,7 @@ impl StudioWindow {
                     }
                 },
             )));
-        div().w_full().child(bar).child(ui::motion::appear("canvas-add-row", row))
+        div().w_full().child(bar).child(row)
     }
 
     /// One canvas's stage: live preview plus selection overlay and guides.
@@ -4962,14 +4937,8 @@ impl StudioWindow {
                     l.shape.is_some_and(|sh| sh.kind != lightair_model::ShapeKind::Rounded || sh.radius > 0.3);
                 // The rotate gizmo (rings per axis) replaces the other handles while it's on.
                 let gizmo_on = self.rotate_tool && !locked && editing && !cropping;
-                // the rings and crop lines fade in as their mode starts
-                let now = Instant::now();
-                let ring_in = ui::motion::remembered(&"gizmo-in".into(), if gizmo_on { 1.0 } else { 0.0 }, now);
-                let crop_in = ui::motion::remembered(&"crop-in".into(), if cropping { 1.0 } else { 0.0 }, now);
-                if ring_in.moving(now) || crop_in.moving(now) {
-                    self.motion_frame.set(true);
-                }
-                let (ring_t, crop_t) = (ring_in.value(now), crop_in.value(now));
+                // (the rings and crop lines appear at once as their mode starts)
+                let (ring_t, crop_t) = (if gizmo_on { 1.0 } else { 0.0 }, if cropping { 1.0 } else { 0.0 });
                 let knob = (!locked && editing && !cropping && !gizmo_on).then(|| {
                     (to_stage(geo::rotate_handle(&l, 0.0)), to_stage(geo::rotate_handle(&l, ROTATE_OFFSET / s)))
                 });
@@ -5127,20 +5096,14 @@ impl StudioWindow {
                     .size_full(),
                 );
                 if let Some((_, _, handles)) = &crop_view {
-                    // (the handles fade in together as crop mode starts)
-                    stage = stage.child(ui::motion::fade_in(
-                        "crop-handles-in",
-                        div().absolute().inset_0().children(handles.iter().map(|(p, h)| dot(*p, 10., round_handles, Some(*h)))),
-                    ));
+                    stage = stage.child(div().absolute().inset_0().children(handles.iter().map(|(p, h)| dot(*p, 10., round_handles, Some(*h)))));
                 }
                 if gizmo_on {
                     // The angles under the gizmo, in the rings' colours.
                     // Above the frame, clear of the 3D knob below it.
                     let (gx, _) = to_stage(geo::centre(&l));
                     let top = outline.iter().map(|p| p.1).fold(f32::MAX, f32::min);
-                    stage = stage.child(ui::motion::fade_in(
-                        "gizmo-readout-in",
-                        div()
+                    stage = stage.child(div()
                             .absolute()
                             .left(px(gx - 75.))
                             .top(px(top - 30.))
@@ -5156,8 +5119,7 @@ impl StudioWindow {
                             .font_family(crate::ui::MONO)
                             .child(div().text_color(tok::gizmo_x()).child(format!("X {:.0}°", l.tilt_x)))
                             .child(div().text_color(tok::gizmo_y()).child(format!("Y {:.0}°", l.tilt_y)))
-                            .child(div().text_color(tok::gizmo_z()).child(format!("Z {:.0}°", l.rotation))),
-                    ));
+                            .child(div().text_color(tok::gizmo_z()).child(format!("Z {:.0}°", l.rotation))));
                 }
                 if let Some((_, (tx, ty))) = tilt_knob {
                     // A ring with a dot: "turn in space".
@@ -5605,19 +5567,18 @@ impl StudioWindow {
             }
             _ => body.child(div().text_color(tok::text_tertiary()).child("Nothing selected")).into_any_element(),
         };
-        // a new subject: its sections start at rest, and the page fades in
-        let page = {
+        // a new subject: its sections start at rest
+        {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             (subject_scene, &selection, subject_track).hash(&mut h);
             let key = h.finish();
             let mut subject = self.inspector_subject.borrow_mut();
-            if subject.0 != key {
-                *subject = (key, subject.1.wrapping_add(1));
+            if *subject != key {
+                *subject = key;
                 self.section_folds.borrow_mut().clear();
             }
-            subject.1
-        };
+        }
         div().flex().flex_col().size_full().pt_2().child(
             div()
                 .id("inspector-scroll")
@@ -5627,7 +5588,7 @@ impl StudioWindow {
                 .w_full()
                 .pb_3()
                 .overflow_y_scroll()
-                .child(ui::motion::fade_in(("inspector-page", page), div().w_full().child(content))),
+                .child(div().w_full().child(content)),
         )
     }
 
@@ -5646,13 +5607,7 @@ impl StudioWindow {
             .text_color(tok::text_secondary())
             .children(self.console_chip(cx))
             .children(self.plugin_activity_chip(cx))
-            // a new message rises in where the last one was
-            .children(issue.map(|i| {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                i.hash(&mut h);
-                ui::motion::appear(("status-issue", h.finish() as usize), div().child(i))
-            }))
+            .children(issue.map(|i| div().child(i)))
             .child(div().flex_1())
             // the frame rate and frame time (their details open upward)
             .child(self.perf.clone())
@@ -5728,9 +5683,7 @@ impl Render for PerformanceView {
         let network_dropped: i64 =
             lightair_host::outputs::runtime().streams().iter().map(|(_, st)| st.dropped_frames.max(0) as i64).sum();
         let panel = open.then(|| {
-            deferred(ui::motion::fade_in(
-                "performance-panel-in",
-                div()
+            deferred(div()
                     .id("performance-panel")
                     .absolute()
                     .bottom(px(30.))
@@ -5766,8 +5719,7 @@ impl Render for PerformanceView {
                     .child(row("Preview frames", preview.to_string()))
                     .child(div().pt_1().text_size(px(11.)).text_color(tok::text_tertiary()).child(
                         "Three causes, kept apart: late (the renderer couldn't finish a frame in time), skipped (an encoder couldn't keep up) and dropped (the connection couldn't take them). A few late frames at start-up are normal.",
-                    )),
-            ))
+                    )))
             .with_priority(1)
         });
         div().relative().child(readout).children(panel)

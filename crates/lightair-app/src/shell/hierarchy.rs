@@ -91,8 +91,6 @@ pub(super) struct TreeMotion {
     /// Rows coming in.
     added: EasedMap<Id>,
     ghosts: Vec<TreeGhost>,
-    /// Bumped on each new scene: the list fades in.
-    page: usize,
 }
 
 /// The command for dropping `object` at `zone` of `target` (`None`: below everything, at the
@@ -144,14 +142,13 @@ impl StudioWindow {
         let tm = &mut *tm;
         let same_scene = tm.scene == Some(scene_id);
         if !same_scene {
-            // another scene: its rows as they are, and the list fades in
+            // another scene: its rows as they are
             tm.scene = Some(scene_id);
             tm.known = scene.objects.iter().map(|o| o.id).collect();
             tm.last.clear();
             tm.folds.clear();
             tm.added.clear();
             tm.ghosts.clear();
-            tm.page = tm.page.wrapping_add(1);
         }
         let list = {
             let (collapsed, folds) = (&self.collapsed_objects, &mut tm.folds);
@@ -440,11 +437,8 @@ impl StudioWindow {
             tm.ghosts.iter().filter(|g| g.after.is_some_and(|a| !last.iter().any(|(id, ..)| *id == a))).map(ghost),
         );
         tm.last = last;
-        let page = tm.page;
         let empty_scene = scene.objects.is_empty();
-        col.child(motion::fade_in(
-            ("tree-page", page),
-            div()
+        col.child(div()
                 .id("hierarchy-scroll")
                 .flex()
                 .flex_col()
@@ -489,8 +483,7 @@ impl StudioWindow {
                             let shell = shell.clone();
                             move |m, _, cx| super::menus::blank_menu(m, &shell, cx)
                         }),
-                ),
-        ))
+                ))
     }
 
     fn drop_on_tree(&mut self, row: &DraggedRow, target: Option<(Id, TreeDrop)>, cx: &mut Context<Self>) {

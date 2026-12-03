@@ -61,10 +61,6 @@ pub fn slowed() -> f32 {
     })
 }
 
-/// `d` as it plays ([`slowed`] in a check).
-fn played(d: Duration) -> Duration {
-    d.mul_f32(slowed())
-}
 
 /// The system asks for less motion: values go straight to where they're going.
 pub fn reduced() -> bool {
@@ -288,20 +284,7 @@ impl<K: Eq + Hash> EasedMap<K> {
     }
 }
 
-/// `element` fades in (and rises 4 px, drawn offset so nothing around it moves) over [`FAST`] when it first appears, and each time `id`
-/// changes: a page's content after a tab or subject switch, a row just added, a popover's body.
-/// GPUI asks for frames only during those 120 ms, and none when the system reduces motion.
-/// For an element in the flow only (it's drawn `relative`); an absolute one takes [`fade_in`].
-pub fn appear<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, element: E) -> AnimationElement<E> {
-    element.with_animation(id, Animation::new(played(FAST)).with_easing(|t| Curve::Out.at(t)), |el, t| {
-        el.opacity(t).relative().top(px(4.0 * (1.0 - t)))
-    })
-}
 
-/// [`appear`] without the rise: for content that must not move (a panel's whole body).
-pub fn fade_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, element: E) -> AnimationElement<E> {
-    element.with_animation(id, Animation::new(played(FAST)).with_easing(|t| Curve::Out.at(t)), |el, t| el.opacity(t))
-}
 
 thread_local! {
     static REMEMBERED: std::cell::RefCell<HashMap<ElementId, Eased>> = std::cell::RefCell::new(HashMap::new());
@@ -388,16 +371,6 @@ pub fn mix_color(a: Hsla, b: Hsla, t: f32) -> Hsla {
     Rgba { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }.into()
 }
 
-/// A sheet over the window (its scrim and its panel) fading in over [`SLOW`] as it opens. It
-/// closes at once: what closes is out of the way of what comes next.
-pub fn sheet(id: &'static str, overlay: AnyElement) -> AnyElement {
-    div()
-        .absolute()
-        .inset_0()
-        .child(overlay)
-        .with_animation(id, Animation::new(played(SLOW)).with_easing(|t| Curve::Out.at(t)), |d, t| d.opacity(t))
-        .into_any_element()
-}
 
 #[cfg(test)]
 mod tests {

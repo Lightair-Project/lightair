@@ -57,9 +57,7 @@ impl StudioWindow {
         let state = t.state.clone();
         Some(
             deferred(
-                anchored().position(point(px(x), px(y))).child(crate::ui::motion::fade_in(
-                    "canvas-text-in",
-                    div()
+                anchored().position(point(px(x), px(y))).child(div()
                         .id("canvas-text")
                         .w(px(w))
                         .min_h(px(h))
@@ -82,8 +80,7 @@ impl StudioWindow {
                             }
                             _ => {}
                         }))
-                        .child(Editor::new(&state).h(px(h - 8.0)).appearance(false)),
-                )),
+                        .child(Editor::new(&state).h(px(h - 8.0)).appearance(false))),
             )
             .with_priority(2)
             .into_any_element(),
