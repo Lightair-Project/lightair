@@ -149,6 +149,8 @@ pub(crate) struct PackagesPanel {
     width: Rc<Cell<f32>>,
     /// Where the grid or page is scrolled (a page opens at its top).
     scroll: ScrollHandle,
+    /// Which tab the toolbar's pill is under (0 or 1), sliding as the tab changes.
+    pill: crate::ui::motion::Eased,
 }
 
 /// A copy started by a check or screenshot hook: no prompts.
@@ -198,20 +200,36 @@ fn missing_detail(m: &Missing) -> String {
 
 /// Choices side by side in one well (a segmented control)...
 fn segments() -> Div {
-    div().flex().flex_none().gap(px(2.)).p(px(2.)).rounded(px(7.)).bg(tok::bg_app())
+    div().relative().flex().flex_none().gap(px(2.)).p(px(2.)).rounded(px(7.)).bg(tok::bg_app())
+}
+
+/// A segment's width: equal, so the pill under the chosen one can slide between them.
+const SEGMENT_W: f32 = 76.;
+
+/// The pill under the chosen segment, `at` segments along (it slides as `at` eases).
+fn segment_pill(at: f32) -> Div {
+    div()
+        .absolute()
+        .top(px(2.))
+        .left(px(2. + at * (SEGMENT_W + 2.)))
+        .w(px(SEGMENT_W))
+        .h(px(24.))
+        .rounded(px(5.))
+        .bg(tok::bg_selected())
 }
 
 /// ...and one of them.
 fn segment(id: &'static str, text: &'static str, on: bool) -> Stateful<Div> {
     div()
         .id(id)
-        .px_2p5()
+        .w(px(SEGMENT_W))
         .h(px(24.))
         .flex()
         .items_center()
+        .justify_center()
         .rounded(px(5.))
         .text_size(px(12.))
-        .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()).font_weight(FontWeight::MEDIUM))
+        .when(on, |d| d.text_color(tok::text()).font_weight(FontWeight::MEDIUM))
         .when(!on, |d| d.cursor_pointer().text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
         .child(text)
 }
@@ -421,6 +439,7 @@ impl PackagesPanel {
             installing: HashSet::new(),
             width: Rc::new(Cell::new(440.)),
             scroll: ScrollHandle::new(),
+            pill: crate::ui::motion::Eased::new(0.0),
         }
     }
 
@@ -582,12 +601,12 @@ impl PackagesPanel {
             .px_3()
             .pt(px(10.))
             .pb_2()
-            .child(segments().child(tab("pkg-tab-installed", "Installed", Tab::Installed, cx)).child(tab(
-                "pkg-tab-catalog",
-                "Catalog",
-                Tab::Catalog,
-                cx,
-            )))
+            .child(
+                segments()
+                    .child(segment_pill(self.pill.value(std::time::Instant::now())))
+                    .child(tab("pkg-tab-installed", "Installed", Tab::Installed, cx))
+                    .child(tab("pkg-tab-catalog", "Catalog", Tab::Catalog, cx)),
+            )
             .child(
                 div().flex_1().min_w_0().when(inline.is_some(), |d| d.max_w(px(420.))).child(
                     gpui_kit::component::input::Input::new(search)
@@ -848,7 +867,20 @@ impl PackagesPanel {
 }
 
 impl Render for PackagesPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        self.pill.toward(if self.tab == Tab::Installed { 0.0 } else { 1.0 }, now);
+        if self.pill.moving(now) {
+            window.request_animation_frame();
+        }
+        // a tab's grid, or a page, fades in when it's swapped for another
+        let swap = |key: String, content: AnyElement| {
+            crate::ui::motion::fade_in(
+                SharedString::from(key),
+                div().flex().flex_col().flex_1().min_h_0().child(content),
+            )
+            .into_any_element()
+        };
         let body = match self.view.clone() {
             View::List => {
                 let (inline, grid) = match self.tab {
@@ -861,11 +893,17 @@ impl Render for PackagesPanel {
                     .flex_1()
                     .min_h_0()
                     .child(self.toolbar(inline, cx))
-                    .child(grid)
+                    .child(swap(format!("pkg-grid-{}", self.tab as usize), grid.into_any_element()))
                     .into_any_element()
             }
-            View::Package(id) => self.package_page(&id, cx),
-            View::Offer { catalog, id } => self.offer_page(&catalog, &id, cx),
+            View::Package(id) => {
+                let page = self.package_page(&id, cx);
+                swap(format!("pkg-page-{}", id.as_str()), page)
+            }
+            View::Offer { catalog, id } => {
+                let page = self.offer_page(&catalog, &id, cx);
+                swap(format!("pkg-offer-{catalog}-{id}"), page)
+            }
         };
         div()
             .id("packages-panel")
@@ -882,7 +920,7 @@ impl Render for PackagesPanel {
             }))
             .child(self.measure(cx))
             .child(body)
-            .children(self.catalogs_open.then(|| self.catalogs_sheet(cx)))
+            .children(self.catalogs_open.then(|| crate::ui::motion::sheet("pkg-catalogs", self.catalogs_sheet(cx))))
             // a file dragged over the panel: where it goes
             .child(
                 div()

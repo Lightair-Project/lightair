@@ -114,17 +114,27 @@ impl EditSession {
     }
 
     /// Tabs: their names in a row, the one shown underlined.
-    pub(super) fn tab_bar(&self, options: &[(&'static str, InspectorTab)], current: InspectorTab, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn tab_bar(
+        &self,
+        options: &[(&'static str, InspectorTab)],
+        current: InspectorTab,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut moving = false;
         let mut row = div().id("ed-tabs").flex().items_end().gap_2().px_3().h(px(34.)).overflow_x_scroll();
         for (n, (text, t)) in options.iter().enumerate() {
             let (t, sel) = (*t, *t == current);
+            // the underline fades in under the tab chosen and out under the one let go
+            let now = std::time::Instant::now();
+            let lit = ui::motion::remembered(&ElementId::from(("ed-tab-lit", n)), if sel { 1.0 } else { 0.0 }, now);
+            moving |= lit.moving(now);
             row = row.child(
                 div()
                     .id(("ed-tab", n))
                     .flex_none()
                     .pb(px(7.))
                     .border_b_2()
-                    .border_color(if sel { tok::accent_primary() } else { rgba(0x00000000).into() })
+                    .border_color(tok::accent_primary().opacity(lit.value(now)))
                     .text_size(px(12.))
                     .cursor_pointer()
                     .when(sel, |d| d.text_color(tok::text()).font_weight(FontWeight::SEMIBOLD))
@@ -140,6 +150,7 @@ impl EditSession {
         div()
             .relative()
             .child(row.pr_6())
+            .child(div().absolute().child(ui::motion::ticking(moving)))
             .child(
                 div().absolute().top_0().right_0().w(px(28.)).h(px(34.)).bg(linear_gradient(
                     90.,

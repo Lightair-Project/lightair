@@ -497,6 +497,10 @@ pub struct StudioWindow {
     pan: (f32, f32),
     /// The performance panel under the FPS readout is open.
     perf_open: bool,
+    /// Each `revealed` element's own width, as last drawn.
+    widths: Rc<RefCell<HashMap<&'static str, f32>>>,
+    /// The FPS · ms readout (its own view: it redraws every second, the window doesn't).
+    perf: Entity<PerformanceView>,
     /// Library · Live · Editor: each tab's place and width as last drawn, and where the chosen
     /// one's background is on its way.
     place_tabs: Rc<RefCell<[Option<(f32, f32)>; 3]>>,
@@ -906,6 +910,17 @@ impl StudioWindow {
         // the Editor's changes and exports, told to Remote API clients (editor.changed,
         // editor.export)
         cx.observe(&editor, |this, _, cx| this.tell_remote(cx)).detach();
+        let perf = {
+            let (studio, window) = (studio.clone(), cx.entity().downgrade());
+            cx.new(|cx| PerformanceView::new(studio, window, cx))
+        };
+        // the details, if open, show the new reading too
+        cx.subscribe(&studio, |this, _, _: &crate::studio::StatsRead, cx| {
+            if this.perf_open {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             previews: HashMap::from([(primary, preview)]),
             place: Place::Live,
@@ -1027,6 +1042,8 @@ impl StudioWindow {
             pan: (0.0, 0.0),
             macos_fx: None,
             perf_open: false,
+            widths: Default::default(),
+            perf,
             place_tabs: Default::default(),
             place_pill: Default::default(),
             connected: None,
@@ -3045,7 +3062,8 @@ impl StudioWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
+                .child(ui::motion::fade_in(
+                    "studio-take-countdown-in",
                     div()
                         .flex()
                         .flex_col()
@@ -3057,7 +3075,7 @@ impl StudioWindow {
                         .bg(rgba(0x0000_00b0))
                         .child(div().text_size(px(64.)).font_weight(FontWeight::BOLD).text_color(rgb(0xFFFFFF)).child(left.to_string()))
                         .child(div().text_size(px(11.)).text_color(rgb(0xDDDDDD)).child("Studio take")),
-                )
+                ))
                 .into_any_element(),
         )
     }
@@ -3067,7 +3085,9 @@ impl StudioWindow {
         let (_, id) = self.studio.read(cx).last_studio_take.clone()?;
         let _ = id;
         Some(
-            div()
+            ui::motion::fade_in(
+                "studio-take-card-in",
+                div()
                 .absolute()
                 .right(px(16.))
                 .bottom(px(40.))
@@ -3095,8 +3115,9 @@ impl StudioWindow {
                 .child(ui::icon_button("take-card-close", "x", tok::text_tertiary()).on_click(cx.listener(|this, _, _, cx| {
                     this.studio.update(cx, |s, _| s.last_studio_take = None);
                     cx.notify();
-                })))
-                .into_any_element(),
+                }))),
+            )
+            .into_any_element(),
         )
     }
 
@@ -3118,9 +3139,76 @@ impl StudioWindow {
         }
     }
 
+    /// `el` shown or hidden by width: it grows from nothing to its own width and fades in, or
+    /// shrinks and fades away (`None` once gone), and a change in its own width (a label
+    /// changing) eases too. `gap`: the gap the row puts before it, which grows and shrinks with
+    /// it. `grow_first`: its first appearance grows too (else it starts at its width). `tall`:
+    /// as high as the row. Its width is measured as drawn (it's drawn at its own width inside).
+    /// Whether `revealed` has drawn `id` before (it may still be on its way out).
+    pub(super) fn chip_seen(&self, id: &'static str) -> bool {
+        self.widths.borrow().contains_key(id)
+    }
+
+    pub(super) fn revealed(
+        &self,
+        id: &'static str,
+        show: bool,
+        gap: f32,
+        grow_first: bool,
+        tall: bool,
+        el: impl IntoElement,
+    ) -> Option<AnyElement> {
+        let now = Instant::now();
+        let known = self.widths.borrow().get(id).copied();
+        let eased = match known {
+            Some(n) => Some(ui::motion::remembered(&id.into(), if show { n } else { 0.0 }, now)),
+            None if show && grow_first => Some(ui::motion::remembered(&id.into(), 0.0, now)),
+            None if show => None,
+            None => return None,
+        };
+        if eased.is_some_and(|e| e.moving(now)) {
+            self.motion_frame.set(true);
+        }
+        let width = eased.map(|e| e.value(now));
+        if !show && width.is_some_and(|w| w < 0.5) {
+            return None;
+        }
+        let t = match (width, known) {
+            (Some(w), Some(n)) if n > 0.0 => (w / n).clamp(0.0, 1.0),
+            (Some(_), _) => 0.0,
+            _ => 1.0,
+        };
+        let widths = self.widths.clone();
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                // (clipped only while it changes: at rest what it holds may reach out of it)
+                .when(!show || eased.is_some_and(|e| e.moving(now)), |d| d.overflow_hidden())
+                .when(tall, |d| d.h_full())
+                .when_some(width, |d, w| d.w(px(w)).mr(px(-gap * (1.0 - t))).opacity(t))
+                .on_children_prepainted(move |bounds, window, _| {
+                    let Some(first) = bounds.first() else { return };
+                    let natural = f32::from(first.size.width);
+                    let mut widths = widths.borrow_mut();
+                    if widths.get(id).is_none_or(|w| (w - natural).abs() > 0.5) {
+                        widths.insert(id, natural);
+                        window.request_animation_frame();
+                    }
+                })
+                .child(div().flex().flex_none().when(tall, |d| d.h_full()).child(el))
+                .into_any_element(),
+        )
+    }
+
     /// [● Record | ⌄]: the record button, and the mode beside it.
     /// (`compact`: idle, just its symbol, the label in the tooltip.)
-    fn record_control(&self, rec: &lightair_host::outputs::OutputStatus, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn record_control(
+        &self,
+        rec: &lightair_host::outputs::OutputStatus,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         use crate::prefs::RecordMode;
         use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
         let studio = self.studio.read(cx);
@@ -3147,11 +3235,20 @@ impl StudioWindow {
             }
         };
         let active = stop;
-        let symbol = if stop {
-            div().size(px(9.)).rounded(px(2.)).bg(if active { rgb(0xFFFFFF).into() } else { tok::live() })
-        } else {
-            div().size(px(10.)).rounded_full().bg(tok::live())
-        };
+        // red and the stop square ease in as it records, out as it stops; the button's width
+        // follows its label (`revealed`)
+        let now = Instant::now();
+        let on = ui::motion::remembered(&"record-on".into(), if active { 1.0 } else { 0.0 }, now);
+        let t = on.value(now);
+        let shown = !(compact && !stop);
+        if on.moving(now) {
+            self.motion_frame.set(true);
+        }
+        let symbol = div().flex_none().size(px(10.0 - t)).rounded(px(5.0 - 3.0 * t)).bg(ui::motion::mix_color(
+            tok::live(),
+            rgb(0xFFFFFF).into(),
+            t,
+        ));
         let me = cx.entity().downgrade();
         let main = div()
             .id("record")
@@ -3163,10 +3260,15 @@ impl StudioWindow {
             .pr_2()
             .rounded_l(px(7.))
             .cursor_pointer()
-            .when(active, |d| d.bg(tok::live()).text_color(rgb(0xFFFFFF)))
-            .when(!active, |d| d.hover(|d| d.bg(tok::bg_selected())))
+            .when(t > 0.0, |d| d.bg(ui::motion::mix_color(tok::bg_panel(), tok::live(), t)).text_color(ui::motion::mix_color(tok::text(), rgb(0xFFFFFF).into(), t)))
+            .when(t <= 0.0, |d| d.hover(|d| d.bg(tok::bg_selected())))
             .child(symbol)
-            .when(!(compact && !stop), |d| d.child(div().text_size(px(13.)).when(active, |d| d.font_family(crate::ui::MONO)).child(label)))
+            .when(shown, |d| {
+                d.child(ui::motion::fade_in(
+                    ("record-label", stop as usize),
+                    div().flex_none().whitespace_nowrap().text_size(px(13.)).when(active, |d| d.font_family(crate::ui::MONO)).child(label),
+                ))
+            })
             .when(!tip.is_empty(), |d| d.tooltip(move |w, cx| Tooltip::new(tip).build(w, cx)))
             .on_click(cx.listener(|this, _, _, cx| this.record_click(cx)));
         let chevron = Button::new("record-mode")
@@ -3203,8 +3305,8 @@ impl StudioWindow {
             .rounded(px(8.))
             .bg(tok::bg_panel())
             .border_1()
-            .border_color(if active { tok::live() } else { tok::border() })
-            .child(main)
+            .border_color(ui::motion::mix_color(tok::border(), tok::live(), t))
+            .children(self.revealed("record-main", true, 0.0, false, true, main))
             .child(div().w(px(1.)).h(px(16.)).bg(tok::border()))
             .child(div().px_0p5().child(chevron))
             .into_any_element()
@@ -3232,15 +3334,21 @@ impl StudioWindow {
             .border_1()
             .border_color(tok::border())
             .child(clip)
-            .when(replay, |d| {
-                d.child(div().w(px(1.)).h(px(16.)).bg(tok::border())).child(
+            // the last clip's Replay grows in beside Clip
+            .children(self.revealed(
+                "replay-btn",
+                replay,
+                2.0,
+                true,
+                false,
+                div().flex().items_center().gap_0p5().child(div().w(px(1.)).h(px(16.)).bg(tok::border())).child(
                     ui::icon_button("replay", "rewind", tok::text())
                         .size(px(28.))
                         .rounded(px(6.))
                         .tooltip(ui::tip("Play the last clip on the live scene"))
                         .on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, cx| s.replay_last_clip(cx)))),
-                )
-            })
+                ),
+            ))
             .into_any_element()
     }
 
@@ -3285,15 +3393,24 @@ impl StudioWindow {
         } else {
             "Start the virtual camera: Lightair as a camera in Zoom, Meet, FaceTime and other apps".into()
         };
-        let colour = if on {
-            rgb(0xFFFFFF).into()
-        } else if failed.is_some() {
-            tok::warn()
-        } else if busy {
-            tok::text_tertiary()
-        } else {
-            tok::text()
-        };
+        // green, the icon's colour and the camera's light ease in and out
+        let now = Instant::now();
+        let lit = ui::motion::remembered(&"vcam-on".into(), if on { 1.0 } else { 0.0 }, now);
+        if lit.moving(now) {
+            self.motion_frame.set(true);
+        }
+        let t = lit.value(now);
+        let colour: Hsla = ui::motion::mix_color(
+            if failed.is_some() {
+                tok::warn()
+            } else if busy {
+                tok::text_tertiary()
+            } else {
+                tok::text()
+            },
+            rgb(0xFFFFFF).into(),
+            t,
+        );
         let main = div()
             .id("virtual-camera")
             .relative()
@@ -3304,11 +3421,11 @@ impl StudioWindow {
             .w(px(32.))
             .rounded_l(px(7.))
             .cursor_pointer()
-            .when(on, |d| d.bg(tok::ok()))
-            .when(!on, |d| d.hover(|d| d.bg(tok::bg_selected())))
+            .when(t > 0.0, |d| d.bg(ui::motion::mix_color(tok::bg_panel(), tok::ok(), t)))
+            .when(t <= 0.0, |d| d.hover(|d| d.bg(tok::bg_selected())))
             .child(ui::icon("lightair-virtual-camera").size(px(16.)).text_color(colour))
             // on: a small dot, like a camera's light
-            .when(on, |d| d.child(div().absolute().top(px(5.)).right(px(5.)).size(px(5.)).rounded_full().bg(rgb(0xFFFFFF))))
+            .when(t > 0.0, |d| d.child(div().absolute().top(px(5.)).right(px(5.)).size(px(5.)).rounded_full().bg(rgb(0xFFFFFF)).opacity(t)))
             .tooltip(ui::tip(tip))
             .on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, cx| s.toggle_virtual_camera(cx))));
         let me = cx.entity().downgrade();
@@ -3500,7 +3617,13 @@ impl StudioWindow {
     /// The title bar, laid out for the window's `width`: full; compact (the performance readout
     /// as its dot, Record as its symbol) when that doesn't fit beside the centred Library · Live
     /// · Editor; and narrow (the switcher in the row, not centred) when even that doesn't.
-    fn title_bar(&self, workspace: &Workspace, width: f32, maximized: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn title_bar(
+        &self,
+        workspace: &Workspace,
+        width: f32,
+        maximized: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let editor = self.place == Place::Editor;
         let studio = self.studio.read(cx);
         let has_destination = workspace.outputs.destinations.iter().any(|d| d.enabled);
@@ -3538,7 +3661,7 @@ impl StudioWindow {
         let narrow = left > half || right(true) > half;
         let record = self.record_control(&rec_status, compact, cx);
         let paused = if taking { take_paused } else { rec_status.paused };
-        let recording_tools = recording.then(|| {
+        let recording_tools = {
             div()
                 .flex()
                 .items_center()
@@ -3559,7 +3682,9 @@ impl StudioWindow {
                         .tooltip(|w, cx| Tooltip::new("Continue in a new file").build(w, cx))
                         .on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, cx| s.split_recording(cx)))),
                 ))
-        });
+        };
+        // Pause, marker and split grow in beside Record while it records, and shrink away after
+        let recording_tools = self.revealed("rec-tools", recording && !taking, 12.0, true, false, recording_tools);
 
         let live_since = runtime().stream_since();
         let streaming = runtime().any_stream_running();
@@ -3624,19 +3749,22 @@ impl StudioWindow {
             .when(narrow, |d| d.child(div().flex_none().occlude().child(self.place_switcher(cx))))
             // the Editor: its workspace beside the workspace
             .when(editor, |d| d.child(div().occlude().child(self.editor.update(cx, |e, cx| e.title_left(cx)))))
-            .when(streaming, |d| {
-                d.child(
-                    div()
-                        .px_2()
-                        .py_0p5()
-                        .rounded(px(4.))
-                        .bg(tok::live())
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(0xFFFFFF))
-                        .child("LIVE"),
-                )
-            })
+            .children(self.revealed(
+                "live-badge",
+                streaming,
+                12.0,
+                true,
+                false,
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded(px(4.))
+                    .bg(tok::live())
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0xFFFFFF))
+                    .child("LIVE"),
+            ))
             .child(div().flex_1())
             .child(
                 div()
@@ -3646,8 +3774,8 @@ impl StudioWindow {
                     .occlude()
                     // the Editor: undo, redo and export here; what records and streams only while it does
                     .when(editor, |d| d.child(self.editor.update(cx, |e, cx| e.title_right(cx))))
-                    .when(!editor || streaming, |d| d.child(go_live))
-                    .children(recording_tools.filter(|_| !taking))
+                    .children((!editor || streaming).then(|| self.revealed("go-live-w", true, 0.0, false, false, go_live)).flatten())
+                    .children(recording_tools)
                     .when(!editor || recording || taking, |d| d.child(record))
                     .when(!editor, |d| d.child(self.clip_control(cx)))
                     .when(!editor && !cfg!(windows), |d| d.child(self.virtual_camera_control(cx)))
@@ -3743,7 +3871,8 @@ impl StudioWindow {
         self.open_add_object(window, cx);
     }
 
-    /// A transition tile under the pointer plays its preview (redrawn each frame while it is).
+    /// A transition tile under the pointer plays its preview once (redrawn each frame while it
+    /// plays; then it shows the still again while the pointer rests there).
     fn hover_transition(&mut self, i: usize, hovered: bool, cx: &mut Context<Self>) {
         if !hovered {
             if self.transition_hover.is_some_and(|(k, _)| k == i) {
@@ -3758,7 +3887,7 @@ impl StudioWindow {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
                 let still = this.update(cx, |this, cx| {
                     cx.notify();
-                    this.transition_hover.is_some_and(|(k, _)| k == i)
+                    this.transition_hover.is_some_and(|(k, since)| k == i && since.elapsed().as_secs_f32() < TRANSITION_PLAY)
                 });
                 if !matches!(still, Ok(true)) {
                     break;
@@ -3845,8 +3974,11 @@ impl StudioWindow {
                 TransitionKind::Scene => "A scene plays over the switch (an animated graphic); the scenes swap halfway",
             };
             // hovered: it plays (A, the switch, B, again); otherwise it shows the switch midway
-            let playing = self.transition_hover.filter(|(k, _)| *k == i).map(|(_, since)| {
-                let t = since.elapsed().as_secs_f32() % 1.8;
+            let playing = self
+                .transition_hover
+                .filter(|(k, since)| *k == i && since.elapsed().as_secs_f32() < TRANSITION_PLAY)
+                .map(|(_, since)| {
+                    let t = since.elapsed().as_secs_f32();
                 ((t - 0.3) / 1.0).clamp(0.0, 1.0)
             });
             let cmd = set(TransitionSettings { kind, ..current });
@@ -3878,14 +4010,20 @@ impl StudioWindow {
         for (i, k) in TransitionKind::ALL.iter().enumerate() {
             grid = grid.child(tile(i, *k));
         }
+        // (a row coming in with the kind fades in as the section grows to hold it)
         let row = |name: &'static str, control: AnyElement| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .min_h(px(28.))
-                .child(div().w(px(72.)).flex_none().text_size(px(12.)).text_color(tok::text_secondary()).child(name))
-                .child(div().flex_1().min_w_0().flex().items_center().child(control))
+            ui::motion::appear(
+                SharedString::from(format!("tr-row-{name}")),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(28.))
+                    .child(
+                        div().w(px(72.)).flex_none().text_size(px(12.)).text_color(tok::text_secondary()).child(name),
+                    )
+                    .child(div().flex_1().min_w_0().flex().items_center().child(control)),
+            )
         };
         let others = workspace.scenes.iter().filter(|s| s.id != sid && s.transition.is_some()).count();
         // (worth saying only when other scenes go their own way)
@@ -4243,13 +4381,10 @@ impl StudioWindow {
                     self.row_label(target, &scene.name, tok::text())
                 })
                 .when(on_air, |d| {
-                    d.child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(tok::live())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("ON AIR"),
-                    )
+                    d.child(ui::motion::fade_in(
+                        "on-air-label",
+                        div().text_size(px(10.)).text_color(tok::live()).font_weight(FontWeight::SEMIBOLD).child("ON AIR"),
+                    ))
                 })
                 .when(i < 9, |d| {
                     d.child(
@@ -4370,6 +4505,11 @@ impl StudioWindow {
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation());
         if workspace.canvases.len() > 1 {
+            let now = Instant::now();
+            let split = ui::motion::remembered(&"side-by-side-bg".into(), if self.side_by_side { 1.0 } else { 0.0 }, now);
+            if split.moving(now) {
+                self.motion_frame.set(true);
+            }
             bar = bar
                 .child(
                     ui::icon_button(
@@ -4377,7 +4517,7 @@ impl StudioWindow {
                         "columns-2",
                         if self.side_by_side { tok::text() } else { tok::text_secondary() },
                     )
-                    .when(self.side_by_side, |d| d.bg(tok::bg_selected()))
+                    .bg(tok::bg_selected().opacity(split.value(now)))
                     .tooltip(|w, cx| Tooltip::new("Every canvas side by side").build(w, cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.side_by_side = !this.side_by_side;
@@ -4477,6 +4617,11 @@ impl StudioWindow {
         for (i, f) in workspace.canvases.iter().enumerate() {
             let id = f.id;
             let is_active = !self.side_by_side && id == active;
+            let now = Instant::now();
+            let sel = ui::motion::remembered(&("canvas-tab-bg", i).into(), if is_active { 1.0 } else { 0.0 }, now);
+            if sel.moving(now) {
+                self.motion_frame.set(true);
+            }
             let (gw, gh) = if f.width >= f.height { (14.0, 9.0) } else { (8.0, 13.0) };
             bar = bar.child(
                 div()
@@ -4489,8 +4634,8 @@ impl StudioWindow {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_size(px(12.))
-                    .when(is_active, |d| d.bg(tok::bg_selected()))
                     .hover(|d| d.bg(tok::bg_raised()))
+                    .bg(tok::bg_selected().opacity(sel.value(now)))
                     .child(div().w(px(gw)).h(px(gh)).rounded(px(2.)).border_1().border_color(tok::text_secondary()))
                     .child(format!("{} {}×{}", f.name, f.width, f.height))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -4536,6 +4681,11 @@ impl StudioWindow {
                 })),
         );
         bar = bar.child(div().flex_1());
+        let now = Instant::now();
+        let cued = ui::motion::remembered(&"cue-btn-bg".into(), if self.cue_scenes { 1.0 } else { 0.0 }, now);
+        if cued.moving(now) {
+            self.motion_frame.set(true);
+        }
         bar = bar.child(
             div()
                 .id("studio-mode")
@@ -4547,8 +4697,8 @@ impl StudioWindow {
                 .rounded(px(6.))
                 .cursor_pointer()
                 .text_size(px(12.))
-                .when(self.cue_scenes, |d| d.bg(tok::bg_selected()))
                 .hover(|d| d.bg(tok::bg_raised()))
+                .bg(tok::bg_selected().opacity(cued.value(now)))
                 .child(ui::icon("lightair-cue").size(px(14.)).text_color(tok::text_secondary()))
                 .child("Cue scenes")
                 .tooltip(|w, cx| {
@@ -4596,7 +4746,7 @@ impl StudioWindow {
                     }
                 },
             )));
-        div().w_full().child(bar).child(row)
+        div().w_full().child(bar).child(ui::motion::appear("canvas-add-row", row))
     }
 
     /// One canvas's stage: live preview plus selection overlay and guides.
@@ -4812,6 +4962,14 @@ impl StudioWindow {
                     l.shape.is_some_and(|sh| sh.kind != lightair_model::ShapeKind::Rounded || sh.radius > 0.3);
                 // The rotate gizmo (rings per axis) replaces the other handles while it's on.
                 let gizmo_on = self.rotate_tool && !locked && editing && !cropping;
+                // the rings and crop lines fade in as their mode starts
+                let now = Instant::now();
+                let ring_in = ui::motion::remembered(&"gizmo-in".into(), if gizmo_on { 1.0 } else { 0.0 }, now);
+                let crop_in = ui::motion::remembered(&"crop-in".into(), if cropping { 1.0 } else { 0.0 }, now);
+                if ring_in.moving(now) || crop_in.moving(now) {
+                    self.motion_frame.set(true);
+                }
+                let (ring_t, crop_t) = (ring_in.value(now), crop_in.value(now));
                 let knob = (!locked && editing && !cropping && !gizmo_on).then(|| {
                     (to_stage(geo::rotate_handle(&l, 0.0)), to_stage(geo::rotate_handle(&l, ROTATE_OFFSET / s)))
                 });
@@ -4842,7 +5000,7 @@ impl StudioWindow {
                                     geo::Axis::Z => tok::gizmo_z(),
                                 }
                             };
-                            (colour, if hot { 3.5 } else { 2.5 }, pts.into_iter().map(to_stage).collect())
+                            (colour.opacity(ring_t), if hot { 3.5 } else { 2.5 }, pts.into_iter().map(to_stage).collect())
                         })
                         .collect()
                 } else {
@@ -4948,10 +5106,10 @@ impl StudioWindow {
                                     }
                                     line.close();
                                     if let Ok(path) = line.build() {
-                                        window.paint_path(path, tok::canvas_safe_area());
+                                        window.paint_path(path, tok::canvas_safe_area().opacity(crop_t));
                                     }
                                 }
-                                for (width, c) in [(3.0, edge), (1.5, colour)] {
+                                for (width, c) in [(3.0, edge.opacity(crop_t)), (1.5, colour.opacity(crop_t))] {
                                     let mut path = PathBuilder::stroke(px(width));
                                     path.move_to(at(shape[0]));
                                     for p in &shape[1..] {
@@ -4969,16 +5127,19 @@ impl StudioWindow {
                     .size_full(),
                 );
                 if let Some((_, _, handles)) = &crop_view {
-                    for (p, h) in handles {
-                        stage = stage.child(dot(*p, 10., round_handles, Some(*h)));
-                    }
+                    // (the handles fade in together as crop mode starts)
+                    stage = stage.child(ui::motion::fade_in(
+                        "crop-handles-in",
+                        div().absolute().inset_0().children(handles.iter().map(|(p, h)| dot(*p, 10., round_handles, Some(*h)))),
+                    ));
                 }
                 if gizmo_on {
                     // The angles under the gizmo, in the rings' colours.
                     // Above the frame, clear of the 3D knob below it.
                     let (gx, _) = to_stage(geo::centre(&l));
                     let top = outline.iter().map(|p| p.1).fold(f32::MAX, f32::min);
-                    stage = stage.child(
+                    stage = stage.child(ui::motion::fade_in(
+                        "gizmo-readout-in",
                         div()
                             .absolute()
                             .left(px(gx - 75.))
@@ -4996,7 +5157,7 @@ impl StudioWindow {
                             .child(div().text_color(tok::gizmo_x()).child(format!("X {:.0}°", l.tilt_x)))
                             .child(div().text_color(tok::gizmo_y()).child(format!("Y {:.0}°", l.tilt_y)))
                             .child(div().text_color(tok::gizmo_z()).child(format!("Z {:.0}°", l.rotation))),
-                    );
+                    ));
                 }
                 if let Some((_, (tx, ty))) = tilt_knob {
                     // A ring with a dot: "turn in space".
@@ -5174,8 +5335,11 @@ impl StudioWindow {
                     }),
             );
         // (the panel's own background where the preview doesn't show through)
-        let well = match self.cue_scenes.then(|| self.program_column(workspace, cx)) {
-            Some(column) => well.child(div().flex().h_full().bg(tok::bg_panel()).child(column)),
+        // (the column widens in beside the stage and narrows away)
+        let seen = self.cue_scenes || self.widths.borrow().contains_key("program-col");
+        let column = seen.then(|| self.program_column(workspace, cx));
+        let well = match column.and_then(|c| self.revealed("program-col", self.cue_scenes, 0.0, true, true, div().flex().h_full().bg(tok::bg_panel()).child(c))) {
+            Some(column) => well.child(column),
             None => well,
         };
         div()
@@ -5467,14 +5631,60 @@ impl StudioWindow {
         )
     }
 
-    /// The FPS readout in the top bar; a click shows the frame counts.
-    /// The frame rate and frame time, or (`compact`) just their dot; either opens the details.
-    fn performance(&self, dot: Hsla, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let studio = self.studio.read(cx);
+        let issue = studio.issue.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .h(px(26.))
+            .px_3()
+            .border_t_1()
+            .border_color(tok::border())
+            .text_size(px(11.))
+            .text_color(tok::text_secondary())
+            .children(self.console_chip(cx))
+            .children(self.plugin_activity_chip(cx))
+            // a new message rises in where the last one was
+            .children(issue.map(|i| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                i.hash(&mut h);
+                ui::motion::appear(("status-issue", h.finish() as usize), div().child(i))
+            }))
+            .child(div().flex_1())
+            // the frame rate and frame time (their details open upward)
+            .child(self.perf.clone())
+            .child(div().text_color(tok::text_tertiary()).child(concat!("Lightair ", env!("CARGO_PKG_VERSION"))))
+    }
+}
+
+/// The FPS · ms readout at the right of the status bar, and the details it opens. A view of its
+/// own so the studio's 1 Hz reading redraws only this, not the whole window.
+struct PerformanceView {
+    studio: Entity<Studio>,
+    window: WeakEntity<StudioWindow>,
+}
+
+impl PerformanceView {
+    fn new(studio: Entity<Studio>, window: WeakEntity<StudioWindow>, cx: &mut Context<Self>) -> Self {
+        cx.subscribe(&studio, |_, _, _: &crate::studio::StatsRead, cx| cx.notify()).detach();
+        Self { studio, window }
+    }
+}
+
+impl Render for PerformanceView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let studio = self.studio.read(cx);
         let stats = studio.stats;
         let recent = studio.recent_lagged;
-        let preview = self.previews.values().map(|p| p.frames()).max().unwrap_or(0);
-        let open = self.perf_open;
+        let dot = if stats.active_fps > 0.0 && recent == 0 { tok::ok() } else { tok::warn() };
+        let compact = false;
+        let window = self.window.upgrade();
+        let preview =
+            window.as_ref().map_or(0, |w| w.read(cx).previews.values().map(|p| p.frames()).max().unwrap_or(0));
+        let open = window.as_ref().is_some_and(|w| w.read(cx).perf_open);
         // Fixed-width digits so the numbers don't jiggle as they change.
         let readout = div()
             .id("performance")
@@ -5494,8 +5704,12 @@ impl StudioWindow {
             .when(!compact, |d| d.child(format!("{:>4.1} FPS", stats.active_fps)).child(format!("{:>4.1} ms", stats.average_frame_time_ms)))
             .when(compact, |d| d.tooltip(ui::tip(format!("{:.1} FPS · {:.1} ms a frame", stats.active_fps, stats.average_frame_time_ms))))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.perf_open = !this.perf_open;
-                cx.notify();
+                this.window
+                    .update(cx, |w, cx| {
+                        w.perf_open = !w.perf_open;
+                        cx.notify();
+                    })
+                    .ok();
             }));
         let row = |label: &'static str, value: String| {
             div()
@@ -5534,8 +5748,12 @@ impl StudioWindow {
                     .text_size(px(12.))
                     .occlude()
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        this.perf_open = false;
-                        cx.notify();
+                        this.window
+                            .update(cx, |w, cx| {
+                                w.perf_open = false;
+                                cx.notify();
+                            })
+                            .ok();
                     }))
                     .child(div().font_weight(FontWeight::SEMIBOLD).pb_1().child("Performance"))
                     .child(row("Frame rate", format!("{:.1} fps", stats.active_fps)))
@@ -5554,36 +5772,10 @@ impl StudioWindow {
         });
         div().relative().child(readout).children(panel)
     }
-
-    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let studio = self.studio.read(cx);
-        let issue = studio.issue.clone();
-        let fps_color = if studio.stats.active_fps > 0.0 && studio.recent_lagged == 0 { tok::ok() } else { tok::warn() };
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .h(px(26.))
-            .px_3()
-            .border_t_1()
-            .border_color(tok::border())
-            .text_size(px(11.))
-            .text_color(tok::text_secondary())
-            .children(self.console_chip(cx))
-            .children(self.plugin_activity_chip(cx))
-            // a new message rises in where the last one was
-            .children(issue.map(|i| {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                i.hash(&mut h);
-                ui::motion::appear(("status-issue", h.finish() as usize), div().child(i))
-            }))
-            .child(div().flex_1())
-            // the frame rate and frame time (their details open upward)
-            .child(self.performance(fps_color, false, cx))
-            .child(div().text_color(tok::text_tertiary()).child(concat!("Lightair ", env!("CARGO_PKG_VERSION"))))
-    }
 }
+
+/// How long a hovered transition tile plays its preview (A, the switch, B), seconds.
+const TRANSITION_PLAY: f32 = 1.8;
 
 /// A transition, drawn small: scene A (slate, a light card on the left) becoming scene B
 /// (warm, a dark card on the right). `t`: how far through (0 A .. 1 B) while it plays;

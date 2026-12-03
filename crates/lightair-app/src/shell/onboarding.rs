@@ -227,6 +227,8 @@ impl StudioWindow {
             Step::Recommended => self.setup_recommended(o, advice.as_ref(), busy, cx),
         };
 
+        let body = crate::ui::motion::appear(SharedString::from(format!("setup-step-{at}")), div().child(body));
+
         // footer: where you are, then Back (or Not now) and the one primary action
         let mut dots = div().flex().items_center().gap(px(6.)).flex_1();
         for i in 0..STEPS.len() {

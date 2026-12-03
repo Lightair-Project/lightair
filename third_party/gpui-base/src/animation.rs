@@ -6,6 +6,19 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
+/// Lightair patch: development: `LIGHTAIR_MOTION_SCALE=10` plays the patched animations ten
+/// times slower so a check can capture them (read once).
+pub fn motion_scale() -> f32 {
+    static SCALE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SCALE.get_or_init(|| {
+        std::env::var("LIGHTAIR_MOTION_SCALE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|s: &f32| *s > 0.0)
+            .unwrap_or(1.0)
+    })
+}
+
 /// A cubic bezier function like CSS `cubic-bezier`.
 ///
 /// Builder:

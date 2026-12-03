@@ -23,3 +23,9 @@ A copy of the published crate with these changes, each marked "Lightair patch":
 
 The workspace uses it through `[patch.crates-io]` in the root `Cargo.toml`. Drop it once
 upstream docks beside a whole split and exposes these.
+- **Motion.** A dock opening or closing eases its extent over 180 ms (`DockArea::toggle_dock`,
+  `animated_extent`, `render_dock`: the dock keeps its full size inside the easing box, pinned to
+  its outer edge, so panels slide instead of reflowing; dragging a dock's edge cancels the ease and
+  follows the pointer). A closed popover's surface stays 100 ms, fading out under a layer that
+  blocks the pointer (`popover.rs`, `PopoverState::closed_at`). `animation::motion_scale()` reads
+  `LIGHTAIR_MOTION_SCALE` once, so checks can slow these down. Reduced motion skips all of it.

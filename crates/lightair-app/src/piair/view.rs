@@ -225,6 +225,7 @@ impl CohostView {
     pub fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         self.open = true;
         self.page = page;
+        NAV_PILL.with(|p| p.set(None));
         self.scroll.set_offset(point(px(0.), px(0.)));
         window.focus(&self.focus, cx);
         cx.notify();
@@ -1123,7 +1124,36 @@ impl CohostView {
             return div().into_any_element();
         }
         let page = self.page;
-        let mut nav = div().flex().flex_col().gap_0p5().w(px(176.)).flex_none().p_2().border_r_1().border_color(tok::border());
+        // the chosen page's background slides to it (rows 30 px apart by 2, under 8 px of padding)
+        let now = std::time::Instant::now();
+        let chosen_y = 8.0 + 32.0 * PAGES.iter().position(|(p, ..)| *p == page).unwrap_or(0) as f32;
+        let (pill_y, pill_moving) = {
+            let mut e = NAV_PILL.with(|p| p.get()).unwrap_or(ui::motion::Eased::new(chosen_y));
+            let y = e.toward(chosen_y, now);
+            NAV_PILL.with(|p| p.set(Some(e)));
+            (y, e.moving(now))
+        };
+        let mut nav = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .w(px(176.))
+            .flex_none()
+            .p_2()
+            .border_r_1()
+            .border_color(tok::border())
+            .child(
+                div()
+                    .absolute()
+                    .left(px(8.))
+                    .right(px(8.))
+                    .top(px(pill_y))
+                    .h(px(30.))
+                    .rounded(px(6.))
+                    .bg(tok::bg_selected()),
+            )
+            .child(div().absolute().child(ui::motion::ticking(pill_moving)));
         for (i, (p, label, icon)) in PAGES.iter().enumerate() {
             let (on, p) = (*p == page, *p);
             nav = nav.child(
@@ -1137,7 +1167,7 @@ impl CohostView {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_size(px(13.))
-                    .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
+                    .when(on, |d| d.text_color(tok::text()))
                     .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
                     .child(ui::icon(icon).size(px(14.)))
                     .child(*label)
@@ -1228,7 +1258,7 @@ impl CohostView {
                                     .track_scroll(&self.scroll)
                                     .px_5()
                                     .pb_5()
-                                    .child(content),
+                                    .child(ui::motion::appear(SharedString::from(format!("cohost-page-{page:?}")), div().child(content))),
                             ),
                     ),
             )
@@ -1280,8 +1310,17 @@ fn tool_label(name: &str) -> String {
     }
 }
 
+thread_local! {
+    /// The co-host window's nav pill; forgotten when the window opens so it starts in place.
+    static NAV_PILL: std::cell::Cell<Option<ui::motion::Eased>> = const { std::cell::Cell::new(None) };
+}
+
 /// One choice of a small segmented control.
 fn seg(id: impl Into<ElementId>, label: &'static str, on: bool) -> Stateful<Div> {
+    let id = id.into();
+    let now = std::time::Instant::now();
+    let e = ui::motion::remembered(&id, if on { 1.0 } else { 0.0 }, now);
+    let lit = e.value(now);
     div()
         .id(id)
         .px_2()
@@ -1290,9 +1329,11 @@ fn seg(id: impl Into<ElementId>, label: &'static str, on: bool) -> Stateful<Div>
         .items_center()
         .rounded(px(5.))
         .text_size(px(11.))
-        .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
-        .when(!on, |d| d.cursor_pointer().text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
+        .bg(tok::bg_selected().opacity(lit))
+        .text_color(ui::motion::mix_color(tok::text_secondary(), tok::text(), lit))
+        .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(tok::bg_raised())))
         .child(label)
+        .child(div().absolute().child(ui::motion::ticking(e.moving(now))))
 }
 
 fn card(color: Hsla) -> Div {

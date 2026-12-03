@@ -95,10 +95,14 @@ impl Library {
 
     /// What can be done with several picked: a bar above the cards.
     pub(super) fn picked_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.picked.len() < 2 {
+        // (the count last shown stays while the bar closes)
+        if self.picked.len() >= 2 {
+            self.bar_count.set(self.picked.len());
+        }
+        let n = self.bar_count.get();
+        if n < 2 {
             return None;
         }
-        let n = self.picked.len();
         Some(
             div()
                 .flex()

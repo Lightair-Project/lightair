@@ -157,6 +157,16 @@ pub fn field<V: Host>(fields: &Fields<V>, f: Field<V>, cx: &mut Context<V>) -> S
     let editing = fields.typing.as_ref().filter(|e| e.key == key).map(|e| e.input.clone());
     let scrubbing = fields.drag.as_ref().is_some_and(|s| s.key == key);
     let weak = cx.weak_entity();
+    // the border fades in while it's edited or scrubbed, and out after
+    let (lit, moving) = {
+        let now = std::time::Instant::now();
+        let e = crate::ui::motion::remembered(
+            &ElementId::Name(format!("numfield-lit-{key}").into()),
+            if editing.is_some() || scrubbing { 1.0 } else { 0.0 },
+            now,
+        );
+        (e.value(now), e.moving(now))
+    };
     div()
         .id(ElementId::Name(key.clone()))
         .relative()
@@ -170,7 +180,8 @@ pub fn field<V: Host>(fields: &Fields<V>, f: Field<V>, cx: &mut Context<V>) -> S
         .rounded(px(5.))
         .bg(tok::bg_raised())
         .border_1()
-        .border_color(if editing.is_some() || scrubbing { tok::border_strong() } else { tok::bg_raised() })
+        .border_color(crate::ui::motion::mix_color(tok::bg_raised(), tok::border_strong(), lit))
+        .child(div().absolute().child(crate::ui::motion::ticking(moving)))
         .hover(|d| d.border_color(tok::border_strong()))
         .child(div().flex().flex_none().items_center().text_size(px(11.)).text_color(tok::text_tertiary()).child(label))
         .map(|d| match editing {

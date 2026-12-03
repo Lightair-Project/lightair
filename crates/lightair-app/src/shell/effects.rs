@@ -313,14 +313,24 @@ impl StudioWindow {
             .child(ui::icon(if open { "chevron-down" } else { "chevron-right" }).size(px(12.)).text_color(tok::text_tertiary()));
 
         let shell = cx.entity().downgrade();
+        // the card's border and background fade to their open look and back
+        let lit = {
+            let now = std::time::Instant::now();
+            let id = ElementId::Name(format!("fx-card-lit-{eid:?}").into());
+            let lit = ui::motion::remembered(&id, if open { 1.0 } else { 0.0 }, now);
+            if lit.moving(now) {
+                self.motion_frame.set(true);
+            }
+            lit.value(now)
+        };
         let mut card = div()
             .id(("fx-card", i))
             .flex()
             .flex_col()
             .rounded(px(9.))
             .border_1()
-            .border_color(if open { tok::border_strong() } else { tok::border() })
-            .bg(if open { tok::bg_raised() } else { tok::bg_panel() })
+            .border_color(ui::motion::mix_color(tok::border(), tok::border_strong(), lit))
+            .bg(ui::motion::mix_color(tok::bg_panel(), tok::bg_raised(), lit))
             .hover(|d| d.border_color(tok::border_strong()))
             .drag_over::<crate::effect_drag::DraggedEffect>(|s, _, _, _| s.border_t_2().border_color(tok::accent_primary()))
             .on_drop(cx.listener(move |this, d: &crate::effect_drag::DraggedEffect, _, cx| {

@@ -10,6 +10,7 @@ use std::hash::Hash;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 /// Hover, press, toggles, a list's row coming in or going, a page's content fading in.
@@ -70,12 +71,18 @@ pub fn reduced() -> bool {
     REDUCE.load(Ordering::Relaxed)
 }
 
-/// Follows the system's "Reduce motion" (read at launch), here and in GPUI's own animations;
+/// Follows the system's "Reduce motion" (read at launch and again whenever the system's
+/// accessibility display options change, on macOS), here and in GPUI's own animations;
 /// with `LIGHTAIR_UI_FRAMES` set, logs how often the views drew each second they drew at all.
 pub fn init(cx: &mut App) {
     let reduce = system_reduces_motion();
     REDUCE.store(reduce, Ordering::Relaxed);
     cx.set_reduce_motion(reduce);
+    #[cfg(target_os = "macos")]
+    watch_system_reduce_motion(cx);
+    // Windows: `SPI_GETCLIENTAREAANIMATION` needs the `windows` crate's
+    // `Win32_UI_WindowsAndMessaging` feature, which lightair-app doesn't enable yet; until then
+    // the setting is not read there.
     if std::env::var_os("LIGHTAIR_UI_FRAMES").is_some() {
         cx.background_executor()
             .spawn(async {
@@ -107,6 +114,47 @@ pub fn drawn(view: usize) {
     if let Some(n) = DRAWN.get(view) {
         n.fetch_add(1, Ordering::Relaxed);
     }
+}
+
+/// Reads the system's "Reduce motion" again whenever macOS says the accessibility display
+/// options changed, and applies it here and to GPUI.
+#[cfg(target_os = "macos")]
+fn watch_system_reduce_motion(cx: &mut App) {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSString;
+    let (changed, mut changes) = futures_channel::mpsc::unbounded::<()>();
+    let block = block2::RcBlock::new(move |_: *mut AnyObject| {
+        let _ = changed.unbounded_send(());
+    });
+    let Some(class) = AnyClass::get(c"NSWorkspace") else { return };
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class, sharedWorkspace];
+        if workspace.is_null() {
+            return;
+        }
+        let center: *mut AnyObject = msg_send![workspace, notificationCenter];
+        let name = NSString::from_str("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification");
+        let _observer: *mut AnyObject = msg_send![
+            center,
+            addObserverForName: &*name,
+            object: std::ptr::null_mut::<AnyObject>(),
+            queue: std::ptr::null_mut::<AnyObject>(),
+            usingBlock: &*block
+        ];
+    }
+    // the centre copies the block and keeps it for the life of the app
+    std::mem::forget(block);
+    cx.spawn(async move |cx| {
+        use futures_util::StreamExt;
+        while changes.next().await.is_some() {
+            let reduce = system_reduces_motion();
+            if reduce != REDUCE.swap(reduce, Ordering::Relaxed) {
+                let _ = cx.update(|cx| cx.set_reduce_motion(reduce));
+            }
+        }
+    })
+    .detach();
 }
 
 fn system_reduces_motion() -> bool {
@@ -283,6 +331,56 @@ pub fn ticking(moving: bool) -> AnyElement {
     }
 }
 
+thread_local! {
+    /// Each revealed block's natural height and how much of it is shown ([`reveal`]).
+    static REVEALS: std::cell::RefCell<HashMap<&'static str, (Option<f32>, Option<Eased>)>> = Default::default();
+}
+
+/// A block in a column whose gap is `gap` that grows open when `shown` and shrinks shut when it
+/// isn't, to the height it measures as it's laid out (it takes the gap above it with it). A block
+/// shown from the start is just there. `id` names it app-wide.
+pub fn reveal(id: &'static str, gap: f32, shown: bool, content: impl FnOnce() -> Div) -> AnyElement {
+    let now = Instant::now();
+    let (natural, eased) = REVEALS.with(|r| r.borrow().get(id).copied().unwrap_or((None, None)));
+    // a block shown from the start isn't held to a height until it's been measured
+    let first = shown && eased.is_none();
+    let target = if shown { natural.unwrap_or(0.0) } else { 0.0 };
+    let mut eased = eased.unwrap_or(Eased::new(target));
+    let height = eased.toward(target, now);
+    let moving = eased.moving(now);
+    REVEALS.with(|r| r.borrow_mut().insert(id, (natural, if first { None } else { Some(eased) })));
+    let built = shown || moving || height > 0.5;
+    div()
+        .flex()
+        .flex_col()
+        .mt(px(-gap))
+        .when(!first, |d| d.h(px(height)).overflow_hidden())
+        .on_children_prepainted(move |bounds, window, _| {
+            let Some(b) = bounds.first() else { return };
+            let measured = f32::from(b.size.height);
+            REVEALS.with(|r| {
+                let mut r = r.borrow_mut();
+                let entry = r.entry(id).or_insert((None, None));
+                if entry.0.is_none_or(|n| (n - measured).abs() > 0.5) {
+                    entry.0 = Some(measured);
+                    if entry.1.is_none() && shown {
+                        entry.1 = Some(Eased::new(measured));
+                    }
+                    window.request_animation_frame();
+                }
+            });
+        })
+        .when(built, |d| d.child(content().flex_none().pt(px(gap))))
+        .child(div().absolute().child(ticking(moving)))
+        .into_any_element()
+}
+
+/// Forgets what [`reveal`] knew of these blocks: shown next time, they're just there (a sheet's
+/// new step).
+pub fn forget_reveals(ids: &[&str]) {
+    REVEALS.with(|r| r.borrow_mut().retain(|k, _| !ids.contains(k)));
+}
+
 /// Mixes two colours: `a` at 0, `b` at 1 (through their RGB, so grey to green stays clean).
 pub fn mix_color(a: Hsla, b: Hsla, t: f32) -> Hsla {
     let (a, b) = (a.to_rgb(), b.to_rgb());
@@ -299,4 +397,105 @@ pub fn sheet(id: &'static str, overlay: AnyElement) -> AnyElement {
         .child(overlay)
         .with_animation(id, Animation::new(played(SLOW)).with_easing(|t| Curve::Out.at(t)), |d, t| d.opacity(t))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{BASE, Curve, Eased, EasedMap, slowed};
+
+    fn run() -> Duration {
+        BASE.mul_f32(slowed())
+    }
+
+    #[test]
+    fn a_new_value_is_at_rest() {
+        let now = Instant::now();
+        let e = Eased::new(3.0);
+        assert_eq!(e.value(now), 3.0);
+        assert!(!e.moving(now));
+    }
+
+    #[test]
+    fn it_travels_from_its_start_to_its_target_and_stops() {
+        let t0 = Instant::now();
+        let mut e = Eased::new(10.0);
+        assert_eq!(e.toward(20.0, t0), 10.0);
+        assert!(e.moving(t0));
+        let mid = e.value(t0 + run() / 2);
+        assert!(mid > 10.0 && mid < 20.0, "partway is between, got {mid}");
+        assert!(e.moving(t0 + run() / 2));
+        let end = t0 + run();
+        assert_eq!(e.value(end), 20.0);
+        assert!(!e.moving(end));
+    }
+
+    #[test]
+    fn retargeting_midway_starts_from_where_it_is() {
+        let t0 = Instant::now();
+        let mut e = Eased::new(0.0);
+        e.toward(10.0, t0);
+        let t1 = t0 + run() / 2;
+        let here = e.value(t1);
+        assert_eq!(e.toward(0.0, t1), here);
+        let later = e.value(t1 + run() / 10);
+        assert!(later < here && later > 0.0, "heads back from {here}, got {later}");
+    }
+
+    #[test]
+    fn asking_for_the_same_target_again_does_not_restart_it() {
+        let t0 = Instant::now();
+        let mut e = Eased::new(0.0);
+        e.toward(10.0, t0);
+        let t1 = t0 + run() / 2;
+        let before = e.value(t1);
+        assert_eq!(e.toward(10.0, t1), before);
+        assert_eq!(e.value(t0 + run()), 10.0);
+    }
+
+    #[test]
+    fn jump_puts_it_at_the_target_at_rest() {
+        let t0 = Instant::now();
+        let mut e = Eased::new(0.0);
+        e.toward(10.0, t0);
+        e.jump(7.0);
+        assert_eq!(e.value(t0), 7.0);
+        assert!(!e.moving(t0));
+    }
+
+    #[test]
+    fn a_curve_runs_from_zero_to_one_without_going_backwards() {
+        for curve in [Curve::Out, Curve::InOut] {
+            assert_eq!(curve.at(0.0), 0.0);
+            assert_eq!(curve.at(1.0), 1.0);
+            let mut last = 0.0;
+            for i in 1..=100 {
+                let v = curve.at(i as f32 / 100.0);
+                assert!(v >= last, "{curve:?} went back at step {i}");
+                last = v;
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_key_starts_at_rest_at_its_first_target() {
+        let now = Instant::now();
+        let mut map = EasedMap::<u32>::default();
+        assert_eq!(map.toward(1, 5.0, now), 5.0);
+        assert!(!map.moving(now));
+        assert_eq!(map.get(&1).unwrap().value(now), 5.0);
+    }
+
+    #[test]
+    fn retain_and_clear_forget_keys() {
+        let now = Instant::now();
+        let mut map = EasedMap::<u32>::default();
+        map.toward(1, 1.0, now);
+        map.toward(2, 2.0, now);
+        map.retain(|k, _| *k == 2);
+        assert!(map.get(&1).is_none() && map.get(&2).is_some());
+        map.clear();
+        assert!(map.get(&2).is_none());
+    }
 }

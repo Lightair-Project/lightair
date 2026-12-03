@@ -38,6 +38,8 @@ pub struct StreamPanel {
     notes: HashMap<Key, String>,
     /// Bytes sent per stream output when last looked at (for its bitrate): (bytes, when, kbps).
     sent: std::cell::RefCell<HashMap<lightair_model::Id, (u64, Instant, f64)>>,
+    /// How far the title and category editor is revealed (0 to 1) as it opens.
+    edit_shown: ui::motion::Eased,
 }
 
 fn since(ms: i64) -> String {
@@ -58,9 +60,14 @@ impl StreamPanel {
                 }
                 let on_screen = seen.get().elapsed() < Duration::from_secs(5);
                 if !on_screen || last_lookup.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
-                    // the "live for" clock still ticks while shown
+                    // the "live for" clock and the bitrate tick while shown and streaming
+                    // (nothing is drawn at rest)
                     if on_screen {
-                        let _ = this.update(cx, |_, cx| cx.notify());
+                        let _ = this.update(cx, |this, cx| {
+                            if this.streaming(cx) {
+                                cx.notify();
+                            }
+                        });
                     }
                     continue;
                 }
@@ -97,7 +104,32 @@ impl StreamPanel {
             }
         })
         .detach();
-        StreamPanel { studio, focus: cx.focus_handle(), info: HashMap::new(), drawn, windows: Vec::new(), editing: None, notes: HashMap::new(), sent: Default::default() }
+        StreamPanel {
+            studio,
+            focus: cx.focus_handle(),
+            info: HashMap::new(),
+            drawn,
+            windows: Vec::new(),
+            editing: None,
+            notes: HashMap::new(),
+            sent: Default::default(),
+            edit_shown: ui::motion::Eased::new(0.0),
+        }
+    }
+
+    /// Something is streaming (one of the outputs is on its way, on, or stopping), or a platform
+    /// says a channel is live: what the panel shows changes with the clock.
+    fn streaming(&self, cx: &App) -> bool {
+        use lightair_host::outputs::{OutputKey, OutputState, runtime};
+        let sending = self
+            .studio
+            .read(cx)
+            .workspace()
+            .outputs
+            .destinations
+            .iter()
+            .any(|d| !matches!(runtime().get(OutputKey::Stream(d.id)).state, OutputState::Idle));
+        sending || self.info.values().any(|i| i.as_ref().is_ok_and(|s| s.live))
     }
 
     fn open_dashboard(&mut self, url: String, name: String) {
@@ -244,8 +276,9 @@ impl StreamPanel {
                 })
                 .when_some(info.and_then(|r| r.as_ref().err()).cloned(), |d, e| d.child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(e)))
                 .when_some(self.editing.as_ref().filter(|(k, _, _, _)| k.0 == platform && k.1 == channel), |d, (_, t, c, desc)| {
-                    d.child(
-                        div()
+                    let shown = self.edit_shown.value(Instant::now());
+                    let full = if desc.is_some() { 128. } else { 96. };
+                    let editor = div()
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -262,8 +295,13 @@ impl StreamPanel {
                                         this.editing = None;
                                         cx.notify();
                                     }))),
-                            ),
-                    )
+                            );
+                    // the editor reveals its height as it opens (the gap above it goes with it)
+                    d.child(if shown < 1.0 {
+                        div().flex_none().h(px(full * shown)).mt(px(-4. * (1. - shown))).overflow_hidden().child(editor).into_any_element()
+                    } else {
+                        editor.into_any_element()
+                    })
                 })
                 .when_some(self.notes.get(&(platform.to_string(), channel.to_string())).cloned(), |d, n| d.child(div().text_size(px(11.)).text_color(tok::text_secondary()).child(n)))
                 .into_any_element(),
@@ -272,8 +310,17 @@ impl StreamPanel {
 }
 
 impl Render for StreamPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn.set(Instant::now());
+        let now = Instant::now();
+        if self.editing.is_some() {
+            self.edit_shown.toward(1.0, now);
+        } else {
+            self.edit_shown.jump(0.0);
+        }
+        if self.edit_shown.moving(now) {
+            window.request_animation_frame();
+        }
         let mut channels: Vec<Key> = self
             .studio
             .read(cx)

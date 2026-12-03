@@ -800,7 +800,7 @@ impl StudioWindow {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{TreeDrop, drop_command, rows};
+    use super::{TreeDrop, drop_command, folding_rows, rows};
     use lightair_model::{Command, Document, Id, Source, Object, Layout, Workspace, Scene};
 
     /// Back, Group{A, B}, Front — built through commands like the app does.
@@ -839,6 +839,36 @@ mod tests {
         };
         assert_eq!(shown(&HashSet::new()), ["Front", "Group", " B", " A", "Back"]);
         assert_eq!(shown(&HashSet::from([group])), ["Front", "Group", "Back"]);
+    }
+
+    /// Outer{Inner{X}}, with each group's fold value given by name.
+    #[test]
+    fn folding_rows_hide_a_folded_group_and_scale_the_reveal_through_nested_groups() {
+        let mut doc = Document::new(Workspace::new("T"));
+        let f = doc.workspace().primary_canvas().id;
+        let source = Source::new("I", "color_source_v3", serde_json::json!({}));
+        let iid = source.id;
+        doc.apply(&Command::AddSource { source }).unwrap();
+        let sc = Scene::new("S");
+        let sid = sc.id;
+        doc.apply(&Command::AddScene { scene: sc, index: None }).unwrap();
+        let outer = Object::empty("Outer", [(f, (0., 0.))]);
+        let inner = Object::empty("Inner", [(f, (0., 0.))]).under(outer.id);
+        let x = Object::new("X", iid, [(f, Layout::boxed(0., 0., 10., 10.))]).under(inner.id);
+        let (o, i) = (outer.id, inner.id);
+        for l in [outer, inner, x] {
+            doc.apply(&Command::AddObject { scene: sid, object: l, index: None }).unwrap();
+        }
+        let sc = doc.workspace().scene(sid).unwrap();
+        let shown = |outer_fold: f32, inner_fold: f32| {
+            let mut fold = |id| if id == o { outer_fold } else if id == i { inner_fold } else { 1.0 };
+            folding_rows(sc, &mut fold).iter().map(|(l, _, _, s)| (l.name.clone(), *s)).collect::<Vec<_>>()
+        };
+        let names = |rows: Vec<(String, f32)>| rows.into_iter().map(|r| r.0).collect::<Vec<_>>();
+        assert_eq!(names(shown(0.0, 1.0)), ["Outer"]);
+        assert_eq!(names(shown(1.0, 0.0)), ["Outer", "Inner"]);
+        assert_eq!(shown(1.0, 1.0), [("Outer".into(), 1.0), ("Inner".into(), 1.0), ("X".into(), 1.0)]);
+        assert_eq!(shown(0.5, 0.5), [("Outer".into(), 1.0), ("Inner".into(), 0.5), ("X".into(), 0.25)]);
     }
 
     #[test]

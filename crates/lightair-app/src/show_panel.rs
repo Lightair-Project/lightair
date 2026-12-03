@@ -208,7 +208,8 @@ impl SoundboardPanel {
 
 impl Render for SoundboardPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = window;
+        let now = Instant::now();
+        let mut moving = false;
         let pads = self.studio.read(cx).workspace().show.pads.clone();
         let studio = self.studio.clone();
         let bar = toolbar()
@@ -240,7 +241,14 @@ impl Render for SoundboardPanel {
         } else {
             let mut grid = div().flex().flex_wrap().gap_2().p_3();
             for (i, pad) in pads.iter().enumerate() {
-                let on = self.playing == Some(pad.id);
+                // the playing pad's fill fades in, and out when it ends
+                let lit = ui::motion::remembered(
+                    &SharedString::from(format!("pad-lit-{}", pad.id)).into(),
+                    if self.playing == Some(pad.id) { 1.0 } else { 0.0 },
+                    now,
+                );
+                moving |= lit.moving(now);
+                let lit = lit.value(now);
                 let colour = rgb(pad.color);
                 let p = pad.clone();
                 let (s1, s2, s3) = (studio.clone(), studio.clone(), studio.clone());
@@ -258,14 +266,14 @@ impl Render for SoundboardPanel {
                         .rounded(px(8.))
                         .border_2()
                         .cursor_pointer()
-                        .bg(if on { colour.into() } else { tok::bg_raised() })
+                        .bg(ui::motion::mix_color(tok::bg_raised(), colour.into(), lit))
                         .border_color(colour)
                         .hover(|d| d.opacity(0.9))
                         .child(
                             div()
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if on { gpui::white() } else { tok::text() })
+                                .text_color(ui::motion::mix_color(tok::text(), gpui::white(), lit))
                                 .line_clamp(2)
                                 .child(pad.name.clone()),
                         )
@@ -275,7 +283,7 @@ impl Render for SoundboardPanel {
                                 .items_center()
                                 .gap_1()
                                 .text_size(px(10.))
-                                .text_color(if on { gpui::white() } else { tok::text_tertiary() })
+                                .text_color(ui::motion::mix_color(tok::text_tertiary(), gpui::white(), lit))
                                 .when(pad.looped, |d| d.child(ui::icon("repeat").size(px(11.))))
                                 .when(!pad.hotkey.is_empty(), |d| d.child(pad.hotkey.clone())),
                         )
@@ -327,6 +335,9 @@ impl Render for SoundboardPanel {
             }
             div().id("pads").flex_1().min_h_0().overflow_y_scroll().child(grid).into_any_element()
         };
+        if moving {
+            window.request_animation_frame();
+        }
         div().flex().flex_col().size_full().bg(tok::bg_panel()).child(bar).child(body)
     }
 }
@@ -355,23 +366,6 @@ pub struct NotesPanel {
 impl NotesPanel {
     pub fn new(studio: Entity<Studio>, cx: &mut Context<Self>) -> Self {
         cx.observe(&studio, |_, _, cx| cx.notify()).detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(33)).await;
-                let Ok(()) = this.update(cx, |p, cx| {
-                    let now = Instant::now();
-                    let dt = now.duration_since(p.last_tick).as_secs_f32();
-                    p.last_tick = now;
-                    if p.prompter && p.rolling {
-                        p.offset += p.speed * dt;
-                        cx.notify();
-                    }
-                }) else {
-                    break;
-                };
-            }
-        })
-        .detach();
         Self {
             studio,
             focus: cx.focus_handle(),
@@ -405,6 +399,13 @@ impl NotesPanel {
 
 impl Render for NotesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // the teleprompter rolls by the clock, a frame at a time, only while it rolls
+        let now = Instant::now();
+        if self.prompter && self.rolling {
+            self.offset += self.speed * now.duration_since(self.last_tick).as_secs_f32();
+            window.request_animation_frame();
+        }
+        self.last_tick = now;
         let scene_id = self.scene(cx);
         let workspace = self.studio.read(cx).workspace().clone();
         let scene = scene_id.and_then(|s| workspace.scene(s)).cloned();
@@ -467,6 +468,7 @@ impl Render for NotesPanel {
                         .ghost()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.rolling = !this.rolling;
+                            this.last_tick = Instant::now();
                             cx.notify();
                         })),
                 )
@@ -522,6 +524,11 @@ impl Render for NotesPanel {
                 div().flex_1().min_h_0().p_2().child(Editor::new(state).h_full()).into_any_element()
             }
         };
+        // notes and the teleprompter cross-fade as one gives way to the other
+        let body = ui::motion::fade_in(
+            ("notes-body", self.prompter as usize),
+            div().flex().flex_col().flex_1().min_h_0().child(body),
+        );
         div().flex().flex_col().size_full().bg(tok::bg_panel()).child(bar).child(body)
     }
 }
@@ -608,7 +615,9 @@ fn clock(secs: u64) -> String {
 }
 
 impl Render for RundownPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        let mut moving = false;
         let workspace = self.studio.read(cx).workspace().clone();
         let rundown = workspace.show.rundown.clone();
         let at = self.index_of_current(&rundown);
@@ -682,6 +691,14 @@ impl Render for RundownPanel {
             let mut list = div().flex().flex_col().gap_1().p_2();
             for (i, seg) in rundown.iter().enumerate() {
                 let on = at == Some(i);
+                // the current segment's highlight fades in as it comes up, and out as it goes
+                let lit = ui::motion::remembered(
+                    &SharedString::from(format!("seg-lit-{}", seg.id)).into(),
+                    if on { 1.0 } else { 0.0 },
+                    now,
+                );
+                moving |= lit.moving(now);
+                let lit = lit.value(now);
                 let done = at.is_some_and(|a| i < a);
                 let elapsed = if on { self.current.map(|(_, t)| t.elapsed().as_secs()).unwrap_or(0) } else { 0 };
                 let over = on && seg.seconds > 0 && elapsed > seg.seconds as u64;
@@ -698,8 +715,8 @@ impl Render for RundownPanel {
                     .py_2()
                     .rounded(px(7.))
                     .border_1()
-                    .border_color(if on { tok::live() } else { tok::border() })
-                    .when(on, |d| d.bg(tok::bg_selected()))
+                    .border_color(ui::motion::mix_color(tok::border(), tok::live(), lit))
+                    .bg(ui::motion::mix_color(tok::bg_selected().opacity(0.0), tok::bg_selected(), lit))
                     .when(done, |d| d.opacity(0.55))
                     .child(
                         div()
@@ -794,6 +811,9 @@ impl Render for RundownPanel {
             }
             div().id("rundown").flex_1().min_h_0().overflow_y_scroll().child(list).into_any_element()
         };
+        if moving {
+            window.request_animation_frame();
+        }
         div().flex().flex_col().size_full().bg(tok::bg_panel()).child(bar).child(body)
     }
 }
@@ -802,6 +822,9 @@ panel_traits!(RundownPanel, "rundown", "list-ordered", "Rundown");
 
 // ---------------------------------------------------------------------------------------------
 // PTZ cameras
+
+/// About how tall the add form is (what it reveals toward as it opens).
+const PTZ_FORM_H: f32 = 150.;
 
 pub struct PtzPanel {
     studio: Entity<Studio>,
@@ -813,6 +836,8 @@ pub struct PtzPanel {
     saving: bool,
     /// The add form: the name and address fields, and the protocol.
     adding: Option<(Entity<InputState>, Entity<InputState>, String)>,
+    /// How far the add form is revealed (0 to 1) as it opens.
+    add_shown: ui::motion::Eased,
     /// The scene on air last time (a scene going on air recalls its presets).
     program: Option<Id>,
 }
@@ -835,7 +860,16 @@ impl PtzPanel {
             cx.notify();
         })
         .detach();
-        Self { studio, focus: cx.focus_handle(), selected: None, speed: 0.5, saving: false, adding: None, program }
+        Self {
+            studio,
+            focus: cx.focus_handle(),
+            selected: None,
+            speed: 0.5,
+            saving: false,
+            adding: None,
+            add_shown: ui::motion::Eased::new(0.0),
+            program,
+        }
     }
 
     fn camera(&self, cx: &App) -> Option<lightair_model::PtzCamera> {
@@ -869,7 +903,17 @@ impl PtzPanel {
 }
 
 impl Render for PtzPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        if self.adding.is_some() {
+            self.add_shown.toward(1.0, now);
+        } else {
+            self.add_shown.jump(0.0);
+        }
+        if self.add_shown.moving(now) {
+            window.request_animation_frame();
+        }
+        let add_shown = self.add_shown.value(now);
         let workspace = self.studio.read(cx).workspace().clone();
         let cam = self.camera(cx);
         let mut bar = toolbar();
@@ -908,8 +952,7 @@ impl Render for PtzPanel {
                     cx.notify();
                 })));
             }
-            body = body.child(
-                div()
+            let form = div()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -930,8 +973,19 @@ impl Render for PtzPanel {
                                 cx.notify();
                             })))
                             .child(Button::new("ptz-save").label("Add").xsmall().primary().on_click(cx.listener(|this, _, _, cx| this.add(cx)))),
-                    ),
-            );
+                    );
+            // the form reveals its height as it opens (the gap above it goes with it)
+            body = body.child(if add_shown < 1.0 {
+                div()
+                    .flex_none()
+                    .h(px(PTZ_FORM_H * add_shown))
+                    .mt(px(-12. * (1. - add_shown)))
+                    .overflow_hidden()
+                    .child(form)
+                    .into_any_element()
+            } else {
+                form.into_any_element()
+            });
         }
         let Some(cam) = cam else {
             if self.adding.is_none() {

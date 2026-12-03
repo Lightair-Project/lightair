@@ -38,11 +38,17 @@ impl StudioWindow {
     /// The footer's left: what needs attention (a click opens the console).
     pub(super) fn console_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let n = console::look(self.studio.read(cx).workspace(), self.connected.as_ref()).len();
-        if n == 0 && !self.console_open {
+        let open = self.console_open;
+        // (it widens in as the first thing needs attention, and narrows away after the last)
+        if n == 0 && !open && !self.chip_seen("console-chip") {
             return None;
         }
-        let open = self.console_open;
-        Some(
+        self.revealed(
+            "console-chip",
+            n > 0 || open,
+            12.0,
+            true,
+            false,
             div()
                 .relative()
                 .child(
@@ -65,8 +71,7 @@ impl StudioWindow {
                             cx.notify();
                         })),
                 )
-                .children(open.then(|| self.console_overlay(cx)))
-                .into_any_element(),
+                .children(open.then(|| self.console_overlay(cx))),
         )
     }
 
@@ -141,7 +146,8 @@ impl StudioWindow {
                     .children(fix),
             );
         }
-        deferred(
+        deferred(ui::motion::fade_in(
+            "console-panel-in",
             div()
                 .id("console-panel")
                 .absolute()
@@ -176,7 +182,7 @@ impl StudioWindow {
                         }))),
                 )
                 .child(list),
-        )
+        ))
         .with_priority(1)
         .into_any_element()
     }

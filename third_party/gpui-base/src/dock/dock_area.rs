@@ -107,6 +107,9 @@ pub struct DockArea {
 
     center: PaneTree,
     docks: HashMap<DockPlacement, DockRegion>,
+    /// Lightair patch: a dock opening or closing eases its extent: where it started (its extent
+    /// then) and when (`DOCK_TOGGLE_DURATION`).
+    extent_anim: HashMap<DockPlacement, (Pixels, std::time::Instant)>,
 
     groups: HashMap<NodeId, Cached<TabGroup>>,
     splits: HashMap<NodeId, CachedSplit>,
@@ -143,6 +146,7 @@ impl DockArea {
             this: cx.weak_entity(),
             center: PaneTree::new(RootKind::Split),
             docks: HashMap::new(),
+            extent_anim: HashMap::new(),
             groups: HashMap::new(),
             splits: HashMap::new(),
             panels: HashMap::new(),
@@ -317,6 +321,16 @@ impl DockArea {
             return;
         }
         let open = pane.dock.is_open();
+        // Lightair patch: the dock eases from the extent it has now to the one it's going to.
+        let from = self.animated_extent(placement).unwrap_or_else(|| {
+            let dock = self.dock_context(placement, &self.docks[&placement].dock);
+            dock_extent(&dock)
+        });
+        if !cx.reduce_motion() {
+            self.extent_anim
+                .insert(placement, (from, std::time::Instant::now()));
+        }
+        let pane = self.docks.get_mut(&placement).expect("checked above");
         pane.dock.set_open(!open);
         // A closed dock takes its displayed panel off screen, which the
         // active-state contract counts as no panel being displayed — that is
@@ -1414,6 +1428,8 @@ impl DockArea {
             .size_from_pointer(pointer)
             .min(sizing.clamp(Pixels::MAX));
 
+        // Lightair patch: dragging the edge follows the pointer at once.
+        self.extent_anim.remove(&placement);
         let Some(pane) = self.docks.get_mut(&placement) else {
             return;
         };
@@ -1578,7 +1594,18 @@ impl DockArea {
         // dock keeps a strip so its tab bar stays clickable. Nothing is drawn
         // for a dock with no extent, and the renderer is not asked for chrome
         // nobody can see.
-        let size = dock_extent(&dock);
+        let target = dock_extent(&dock);
+        // Lightair patch: while a toggle eases, the box is somewhere between.
+        let (size, easing) = match (self.animated_extent(placement), ()) {
+            (Some(now), ()) => {
+                window.request_animation_frame();
+                (
+                    now,
+                    Some(now.max(self.extent_anim[&placement].0).max(target)),
+                )
+            }
+            _ => (target, None),
+        };
         if size <= px(0.) {
             return Some(div().into_any_element());
         }
@@ -1593,7 +1620,39 @@ impl DockArea {
         // chrome hook, so a renderer that draws nothing at all still gets a
         // dock that is the right shape.
         let chrome = self.renderer.render_dock(&dock, content, window, cx);
+        // Lightair patch: while it eases the dock keeps its full extent inside, pinned to its
+        // outer edge and clipped by the box, so its panels slide rather than reflow.
+        let chrome = match easing {
+            Some(full) => div()
+                .absolute()
+                .map(|this| match placement {
+                    DockPlacement::Left => this.top_0().bottom_0().left_0().w(full),
+                    DockPlacement::Right => this.top_0().bottom_0().right_0().w(full),
+                    _ => this.top_0().left_0().right_0().h(full),
+                })
+                .flex()
+                .child(chrome)
+                .into_any_element(),
+            None => chrome,
+        };
         Some(dock_frame(&dock, size).child(chrome).into_any_element())
+    }
+
+    /// Lightair patch: where a dock's extent is on its way between open and closed, or `None`
+    /// when no toggle is easing (or the system asks for less motion).
+    fn animated_extent(&self, placement: DockPlacement) -> Option<Pixels> {
+        let (from, start) = *self.extent_anim.get(&placement)?;
+        let pane = self.docks.get(&placement)?;
+        let total = (std::time::Duration::from_millis(180)
+            .mul_f32(crate::animation::motion_scale()))
+        .as_secs_f32();
+        let t = start.elapsed().as_secs_f32() / total;
+        if t >= 1.0 || pane.dock.live_size().is_some() {
+            return None;
+        }
+        let target = dock_extent(&self.dock_context(placement, &pane.dock));
+        let eased = crate::animation::ease_in_out_cubic(t);
+        Some(from + (target - from) * eased)
     }
 
     fn dock_context(&self, placement: DockPlacement, dock: &Dock) -> DockContext {

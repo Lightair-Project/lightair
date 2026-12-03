@@ -324,6 +324,28 @@ fn form_card(title: &'static str) -> Div {
         .child(div().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text_tertiary()).child(title.to_uppercase()))
 }
 
+thread_local! {
+    /// The step of the sheet last drawn (its revealed blocks start again on a new one).
+    static SHEET_STEP: std::cell::Cell<Option<(u8, u64)>> = const { std::cell::Cell::new(None) };
+    /// The settings a revealed block last held, to close on.
+    static LAST_ENCODING: std::cell::Cell<Option<Encoding>> = const { std::cell::Cell::new(None) };
+    static LAST_DELAY: std::cell::Cell<Option<lightair_model::StreamDelay>> = const { std::cell::Cell::new(None) };
+}
+
+/// A segment's look as it's chosen or let go: 1 chosen, 0 not, easing between.
+fn lit(id: &ElementId, on: bool) -> (f32, bool) {
+    let now = Instant::now();
+    let e = ui::motion::remembered(id, if on { 1.0 } else { 0.0 }, now);
+    (e.value(now), e.moving(now))
+}
+
+/// `opacity` easing to its value for `id` (a row dimmed when it's off).
+fn dimmed(id: &ElementId, opacity: f32) -> (f32, bool) {
+    let now = Instant::now();
+    let e = ui::motion::remembered(&ElementId::Name(format!("dim-{id}").into()), opacity, now);
+    (e.value(now), e.moving(now))
+}
+
 /// Choices side by side in one well (a segmented control)...
 fn segments() -> Div {
     div().flex().flex_wrap().gap(px(2.)).p(px(2.)).rounded(px(7.)).bg(tok::bg_app())
@@ -331,6 +353,8 @@ fn segments() -> Div {
 
 /// ...and one of them.
 fn segment(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool, enabled: bool) -> Stateful<Div> {
+    let id = id.into();
+    let (l, moving) = lit(&id, on);
     div()
         .id(id)
         .px_2p5()
@@ -340,10 +364,13 @@ fn segment(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool, en
         .gap_1p5()
         .rounded(px(5.))
         .text_size(px(12.))
-        .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()).font_weight(FontWeight::MEDIUM))
-        .when(!on && enabled, |d| d.cursor_pointer().text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
+        .bg(tok::bg_selected().opacity(l))
+        .text_color(ui::motion::mix_color(tok::text_secondary(), tok::text(), l))
+        .when(on, |d| d.font_weight(FontWeight::MEDIUM))
+        .when(!on && enabled, |d| d.cursor_pointer().hover(|d| d.text_color(tok::text())))
         .when(!enabled, |d| d.opacity(0.4).text_color(tok::text_tertiary()))
         .child(text.into())
+        .child(div().absolute().child(ui::motion::ticking(moving)))
 }
 
 fn toggle(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
@@ -1062,7 +1089,11 @@ impl OutputsPanel {
                     cx.notify();
                 }))),
         );
+        let shown_own = e.encoding.is_some();
         if let Some(enc) = e.encoding {
+            LAST_ENCODING.with(|l| l.set(Some(enc)));
+        }
+        if let Some(enc) = e.encoding.or_else(|| LAST_ENCODING.with(|l| l.get())) {
             let mut encoders = seg();
             for (i, choice) in [VideoEncoder::H264, VideoEncoder::Hevc, VideoEncoder::X264].into_iter().enumerate() {
                 let ok = crate::encoding::available(&caps, choice);
@@ -1144,7 +1175,8 @@ impl OutputsPanel {
                 );
             }
             let hevc = enc.encoder == VideoEncoder::Hevc;
-            quality = quality
+            quality = quality.child(ui::motion::reveal("out-quality", 10., shown_own, move || {
+                div().flex().flex_col().gap_2p5()
                 .child(div().h(px(1.)).bg(tok::border()))
                 .child(row(
                     "Encoder",
@@ -1161,7 +1193,8 @@ impl OutputsPanel {
                     rates.into_any_element(),
                 ))
                 .child(row("Keyframes", Some("How often a full picture is sent: 2 s is what most platforms ask for."), keys.into_any_element()))
-                .child(row("Audio bitrate", None, audio.into_any_element()));
+                .child(row("Audio bitrate", None, audio.into_any_element()))
+            }));
         }
         // Adaptive bitrate: RTMP/RTMPS only (the other protocols manage congestion themselves).
         let address = match e.server.and_then(|i| e.platform.servers.get(i)) {
@@ -1446,7 +1479,11 @@ impl OutputsPanel {
                         cx.notify();
                     }))),
             );
+            let shown_delay = current.is_some();
             if let Some(d) = current {
+                LAST_DELAY.with(|l| l.set(Some(d)));
+            }
+            if let Some(d) = current.or_else(|| LAST_DELAY.with(|l| l.get())) {
                 let mut secs = seg();
                 for (i, n) in [10u32, 30, 60, 120].into_iter().enumerate() {
                     secs = secs.child(
@@ -1458,7 +1495,13 @@ impl OutputsPanel {
                             }))),
                     );
                 }
-                card_ = card_
+                let preserve = toggle("edit-delay-preserve", d.preserve_cutoff).on_click(set_opts(Box::new(|o| {
+                    if let Some(x) = &mut o.delay {
+                        x.preserve_cutoff = !x.preserve_cutoff
+                    }
+                })));
+                card_ = card_.child(ui::motion::reveal("out-delay", 10., shown_delay, move || {
+                    div().flex().flex_col().gap_2p5()
                     .child(div().h(px(1.)).bg(tok::border()))
                     .child(row("Seconds", None, secs.into_any_element()))
                     .child(
@@ -1472,12 +1515,9 @@ impl OutputsPanel {
                                     "After a dropped connection, resume where it stopped instead of skipping ahead. Uses more memory while it reconnects.",
                                 ),
                             ))
-                            .child(toggle("edit-delay-preserve", d.preserve_cutoff).on_click(set_opts(Box::new(|o| {
-                                if let Some(x) = &mut o.delay {
-                                    x.preserve_cutoff = !x.preserve_cutoff
-                                }
-                            })))),
-                    );
+                            .child(preserve),
+                    )
+                }));
             }
             card_
         };
@@ -1751,12 +1791,30 @@ impl OutputsPanel {
             c.canvas = Some(f.id);
             c.want_vertical = false;
         }
+        if self.setup.is_none() {
+            SHEET_STEP.with(|s| s.set(None));
+        }
         let wide = matches!(self.setup, Some(Setup::Pick(_)));
+        // each step's own blocks start at rest; the step itself fades in
+        let step = match self.setup.as_ref()? {
+            Setup::Pick(_) => (0, 0),
+            Setup::Configure(_) => (1, 0),
+            Setup::Edit(e) => {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                format!("{:?}", e.id).hash(&mut h);
+                (2, h.finish())
+            }
+        };
+        if SHEET_STEP.with(|s| s.replace(Some(step))) != Some(step) {
+            ui::motion::forget_reveals(&["out-quality", "out-delay"]);
+        }
         let body = match self.setup.as_ref()? {
             Setup::Pick(p) => self.picker(&p.search.clone(), cx),
             Setup::Configure(c) => self.configure(c, &workspace, cx),
             Setup::Edit(e) => self.edit_view(e, &workspace, cx),
         };
+        let body = ui::motion::fade_in(SharedString::from(format!("out-step-{}-{}", step.0, step.1)), body);
         let close = cx.listener(|this, _, _, cx| {
             this.setup = None;
             cx.notify();
@@ -2070,8 +2128,10 @@ impl Render for OutputsPanel {
             let state =
                 if on || running { status_text(&st.state) } else { ("Not recorded".into(), tok::text_tertiary()) };
             recordings = recordings.child(
-                card(("out-rec", i).into())
-                    .when(!on && !running, |d| d.opacity(0.6))
+                {
+                    let (o, moving) = dimmed(&ElementId::from(("out-rec", i)), if !on && !running { 0.6 } else { 1.0 });
+                    card(("out-rec", i).into()).opacity(o).child(div().absolute().child(ui::motion::ticking(moving)))
+                }
                     .child(
                         div()
                             .size(px(28.))
@@ -2335,9 +2395,11 @@ impl Render for OutputsPanel {
                 where_
             };
             streams = streams.child(
-                card(("out-dest", i).into())
+                {
+                    let (o, moving) = dimmed(&ElementId::from(("out-dest", i)), if enabled { 1.0 } else { 0.6 });
+                    card(("out-dest", i).into()).opacity(o).child(div().absolute().child(ui::motion::ticking(moving)))
+                }
                     .cursor_pointer()
-                    .when(!enabled, |d| d.opacity(0.6))
                     // drag to reorder: the order is the order they start in
                     .on_drag(
                         crate::rows::DraggedDestination { id, name: d.name.clone().into() },

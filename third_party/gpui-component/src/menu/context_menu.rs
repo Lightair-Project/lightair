@@ -4,11 +4,11 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, App, Bounds, Context, DismissEvent, Element, ElementId, Entity,
-    FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    InteractiveElement, IntoElement, LayoutId, LongPressEvent, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Point, Position, Style, StyleRefinement, Styled, Subscription,
-    TouchPhase, Window, anchored, deferred, div, px, Animation, AnimationExt as _,
+    Anchor, Animation, AnimationExt as _, AnyElement, App, Bounds, Context, DismissEvent, Element,
+    ElementId, Entity, FocusHandle, Focusable, GlobalElementId, Hitbox, HitboxBehavior,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, LongPressEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Position, Style, StyleRefinement, Styled,
+    Subscription, TouchPhase, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::{input::AnyInputState, menu::PopupMenu, root::WindowState};
@@ -124,6 +124,8 @@ struct ContextMenuSharedState {
     /// after the input has left the focused-input registry.
     selection_input: Option<AnyInputState>,
     open: bool,
+    /// Lightair patch: when it was dismissed, so the menu can fade out (`EXIT_DURATION`).
+    closed_at: Option<std::time::Instant>,
     position: Point<Pixels>,
     /// Registered on this element's dispatch node every frame and never
     /// focused, so the menu can resolve its shortcut hints against the
@@ -155,6 +157,7 @@ impl Default for ContextMenuState {
                 menu_view: None,
                 selection_input: None,
                 open: false,
+                closed_at: None,
                 position: Default::default(),
                 trigger_focus_handle: None,
                 _subscription: None,
@@ -169,12 +172,17 @@ impl Default for ContextMenuState {
 /// whose bounds contain the press builds and lays out the menu, so an open
 /// menu is rendered once per frame rather than once per row.
 struct DeferredMenu {
+    /// Lightair patch: how far through its fade-out a dismissed menu is (0 to 1), if it is.
+    fading: Option<f32>,
     draws: Rc<Cell<bool>>,
     menu_view: Entity<PopupMenu>,
     position: Point<Pixels>,
     anchor: Anchor,
     menu: Option<AnyElement>,
 }
+
+/// Lightair patch: how long a dismissed menu stays, fading out and out of reach.
+const EXIT_DURATION: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl DeferredMenu {
     fn build_menu(&self, window: &mut Window) -> AnyElement {
@@ -183,6 +191,8 @@ impl DeferredMenu {
                 div()
                     .w(window.bounds().size.width)
                     .h(window.bounds().size.height)
+                    // Lightair patch: a fading menu takes no input and blocks what's under it.
+                    .when(self.fading.is_some(), |this| this.occlude())
                     .on_scroll(|_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -192,12 +202,20 @@ impl DeferredMenu {
                             .snap_to_window_with_margin(px(8.))
                             .anchor(self.anchor)
                             // Lightair patch: a context menu fades in as it opens.
-                            .child(div().child(self.menu_view.clone()).with_animation(
+                            .child(match self.fading {
+                                Some(t) => div()
+                                    .opacity(1.0 - crate::animation::ease_out_cubic(t))
+                                    .child(self.menu_view.clone())
+                                    .into_any_element(),
+                                None => div().child(self.menu_view.clone()).with_animation(
                                 "context-menu-enter",
-                                Animation::new(std::time::Duration::from_millis(120))
+                                Animation::new(
+                                    std::time::Duration::from_millis(120)
+                                        .mul_f32(gpui_base::animation::motion_scale()),
+                                )
                                     .with_easing(crate::animation::ease_out_cubic),
                                 |menu, delta| menu.opacity(delta),
-                            )),
+                            ).into_any_element()}),
                     ),
             ),
         )
@@ -301,10 +319,24 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
             window,
             cx,
             |this, state: &mut ContextMenuState, window, cx| {
-                let (position, open) = {
+                let (position, open, fading) = {
                     let shared_state = state.shared_state.borrow();
-                    (shared_state.position, shared_state.open)
+                    // Lightair patch: a dismissed menu fades out for `EXIT_DURATION`.
+                    let fading = shared_state
+                        .closed_at
+                        .filter(|_| !shared_state.open && !cx.reduce_motion())
+                        .map(|at| {
+                            at.elapsed().as_secs_f32()
+                                / EXIT_DURATION
+                                    .mul_f32(gpui_base::animation::motion_scale())
+                                    .as_secs_f32()
+                        })
+                        .filter(|t| *t < 1.0);
+                    (shared_state.position, shared_state.open, fading)
                 };
+                if fading.is_some() {
+                    window.request_animation_frame();
+                }
                 state
                     .shared_state
                     .borrow_mut()
@@ -313,8 +345,9 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                 let menu_view = state.shared_state.borrow().menu_view.clone();
                 let draws_menu = Rc::new(Cell::new(false));
                 let menu_element = menu_view
-                    .filter(|menu| open && !menu.read(cx).is_empty())
+                    .filter(|menu| (open || fading.is_some()) && !menu.read(cx).is_empty())
                     .map(|menu_view| DeferredMenu {
+                        fading,
                         draws: draws_menu.clone(),
                         menu_view,
                         position,
@@ -462,6 +495,7 @@ fn open_menu(
         shared_state._subscription = None;
         shared_state.position = position;
         shared_state.open = true;
+        shared_state.closed_at = None;
     }
 
     // Use defer to build the menu in the next frame, avoiding race conditions
@@ -522,6 +556,7 @@ fn open_menu(
                     if let Some(shared_state) = shared_state.upgrade() {
                         let mut state = shared_state.borrow_mut();
                         state.open = false;
+                        state.closed_at = Some(std::time::Instant::now());
                         state.selection_input = None;
                         window.refresh();
                     }

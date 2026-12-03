@@ -69,6 +69,8 @@ pub struct PngEditor {
     tracks: Vec<(Id, String)>,
     mic: Option<Id>,
     level_db: f32,
+    /// What the window last drew of the preview: the mic's level (to half a dB) and the pose.
+    drawn: Option<(i32, lightair_pngtuber::Pose)>,
     name: Entity<InputState>,
     /// The chosen expression's name, being edited.
     expression_name: Entity<InputState>,
@@ -179,6 +181,7 @@ pub fn open(
                 tracks,
                 mic,
                 level_db: f32::NEG_INFINITY,
+                drawn: None,
                 name,
                 expression_name,
                 more_voice: false,
@@ -359,7 +362,13 @@ impl PngEditor {
             expression: expression.as_deref(),
             dt,
         });
-        cx.notify();
+        // drawn again only when the level or the puppet moved (the meter and the picture)
+        let level = if self.level_db.is_finite() { (self.level_db * 2.0).round() as i32 } else { i32::MIN };
+        let pose = self.puppet.pose();
+        if self.drawn.as_ref().is_none_or(|(l, p)| *l != level || p != pose) {
+            self.drawn = Some((level, pose.clone()));
+            cx.notify();
+        }
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {

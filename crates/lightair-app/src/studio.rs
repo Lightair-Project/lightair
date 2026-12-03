@@ -210,6 +210,12 @@ fn check_start(state: &OutputState, elapsed: std::time::Duration) -> StartCheck 
     }
 }
 
+/// Emitted by the studio's 1 Hz tick: the frame rate and frame time were read again (the
+/// performance readout redraws for it; the rest of the window doesn't).
+pub struct StatsRead;
+
+impl gpui_kit::EventEmitter<StatsRead> for Studio {}
+
 pub struct Studio {
     /// The chat of the destinations' channels (docs/plans/live-integrations.md), read while the
     /// workspace is open.
@@ -239,6 +245,8 @@ pub struct Studio {
     /// Frames the compositor lagged since the previous stats sample (health is about now, not
     /// startup).
     pub recent_lagged: u32,
+    /// What the window shows of the outputs and the studio at the last tick (`ui_changed`).
+    ui_seen: u64,
     /// Destinations to start again once they've stopped (a restart from the Outputs panel).
     restart: Vec<Id>,
     /// Going live one destination at a time, while it runs.
@@ -319,6 +327,7 @@ impl Studio {
             stats: Stats::default(),
             clips_seen: HashMap::new(),
             recent_lagged: 0,
+            ui_seen: 0,
             restart: Vec::new(),
             sequence: None,
             refit: None,
@@ -1683,6 +1692,32 @@ impl Studio {
         self.recent_lagged = stats.lagged_frames.saturating_sub(self.stats.lagged_frames);
         self.stats = stats;
         self.sample_mics();
+        cx.emit(StatsRead);
+    }
+
+    /// Whether anything the window shows changed since the last time this was asked (the 1 Hz tick
+    /// redraws the window only then): an output starting, stopping or failing, a message, a clip,
+    /// the workspace. While something records or streams the tick always says yes, as its live
+    /// numbers (time, bytes, dropped frames) change every second.
+    pub fn ui_changed(&mut self) -> bool {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let mut keys = vec![OutputKey::VirtualCamera];
+        keys.extend(
+            self.workspace().canvases.iter().flat_map(|c| [OutputKey::Clips(c.id), OutputKey::Recording(c.id)]),
+        );
+        keys.extend(self.workspace().outputs.destinations.iter().map(|d| OutputKey::Stream(d.id)));
+        for key in keys {
+            let s = runtime().get(key);
+            (format!("{:?}", s.state), s.paused, s.saved_clips, s.markers, s.files, &s.path).hash(&mut h);
+        }
+        (Arc::as_ptr(self.workspace()) as usize, &self.issue, &self.last_clip, self.replays.len()).hash(&mut h);
+        (self.library_version, self.studio_take.is_some(), self.pending.is_some(), self.sequence.is_some())
+            .hash(&mut h);
+        let seen = h.finish();
+        let moved = std::mem::replace(&mut self.ui_seen, seen) != seen;
+        let running = self.is_recording() || runtime().any_stream_running() || self.studio_take.is_some();
+        moved || running
     }
 
     fn mic_tracks(&self) -> Vec<(Id, String)> {

@@ -109,6 +109,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
 impl StudioWindow {
     pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        NAV_PILL.with(|p| p.set(None));
         cx.notify();
     }
 
@@ -116,6 +117,7 @@ impl StudioWindow {
     pub(super) fn open_settings(&mut self, page: Page, cx: &mut Context<Self>) {
         self.settings_open = true;
         self.settings_page = page;
+        NAV_PILL.with(|p| p.set(None));
         cx.notify();
     }
 
@@ -309,8 +311,36 @@ impl StudioWindow {
             return None;
         }
         let page = self.settings_page;
-        let mut nav =
-            div().flex().flex_col().gap_0p5().w(px(176.)).flex_none().p_2().border_r_1().border_color(tok::border());
+        // the chosen page's background slides to it (rows are 30 px apart by 2, under 8 px of padding)
+        let now = std::time::Instant::now();
+        let chosen_y = 8.0 + 32.0 * PAGES.iter().position(|(p, ..)| *p == page).unwrap_or(0) as f32;
+        let (pill_y, pill_moving) = {
+            let mut e = NAV_PILL.with(|p| p.get()).unwrap_or(ui::motion::Eased::new(chosen_y));
+            let y = e.toward(chosen_y, now);
+            NAV_PILL.with(|p| p.set(Some(e)));
+            (y, e.moving(now))
+        };
+        let mut nav = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .w(px(176.))
+            .flex_none()
+            .p_2()
+            .border_r_1()
+            .border_color(tok::border())
+            .child(
+                div()
+                    .absolute()
+                    .left(px(8.))
+                    .right(px(8.))
+                    .top(px(pill_y))
+                    .h(px(30.))
+                    .rounded(px(6.))
+                    .bg(tok::bg_selected()),
+            )
+            .child(div().absolute().child(ui::motion::ticking(pill_moving)));
         for (i, (p, label, icon)) in PAGES.iter().enumerate() {
             let on = *p == page;
             let p = *p;
@@ -325,7 +355,7 @@ impl StudioWindow {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_size(px(13.))
-                    .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
+                    .when(on, |d| d.text_color(tok::text()))
                     .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
                     .child(ui::icon(icon).size(px(14.)))
                     .child(*label)
@@ -444,7 +474,7 @@ impl StudioWindow {
                                         .track_scroll(&self.settings_scroll)
                                         .px_5()
                                         .pb_5()
-                                        .child(content),
+                                        .child(ui::motion::appear(SharedString::from(format!("settings-page-{page:?}")), content)),
                                 ),
                         ),
                 )
@@ -1299,8 +1329,8 @@ impl StudioWindow {
                         }),
                         chips("rec-encoder", encoder_choices, cx),
                     ))
-                    .when(!prores, |g| {
-                        g.child(row(
+                    .child(ui::motion::reveal("rec-quality", 6., !prores, || {
+                        row(
                             "Quality",
                             Some("Higher is sharper and bigger: about 90 MB a minute at 12 Mbps."),
                             stepper(
@@ -1310,8 +1340,8 @@ impl StudioWindow {
                                 bitrate(rec.bitrate_kbps + 2_000),
                                 cx,
                             ),
-                        ))
-                    })
+                        )
+                    }))
                     .child(row(
                         "Resolution",
                         Some("Smaller than the canvas is scaled down."),
@@ -1355,13 +1385,13 @@ impl StudioWindow {
             })
             .collect();
         group("Multitrack audio")
-            .when(!mixes.is_empty(), |g| {
-                g.child(row(
+            .child(ui::motion::reveal("rec-mixes", 6., !mixes.is_empty(), || {
+                row(
                     "Mixes in the video file",
                     Some("Extra audio tracks after the program (MOV or MKV keep them all)."),
                     chips("rec-file-mixes", mixes, cx),
-                ))
-            })
+                )
+            }))
             .child(row(
                 "Each track to its own file",
                 Some("WAV files beside the video, lined up to the sample. Tracks marked Record, or all of them."),
@@ -2350,7 +2380,22 @@ fn value(text: &str) -> Div {
     div().text_size(px(12.)).font_family(crate::ui::MONO).text_color(tok::text_secondary()).child(text.to_string())
 }
 
+thread_local! {
+    /// The Settings nav's selection pill; forgotten when Settings opens so it starts in place.
+    static NAV_PILL: std::cell::Cell<Option<ui::motion::Eased>> = const { std::cell::Cell::new(None) };
+}
+
+/// A chip's look as it's chosen or let go: 1 chosen, 0 not, easing between (and whether it's still
+/// moving, so the chip asks for frames meanwhile).
+fn chip_lit(id: &ElementId, on: bool) -> (f32, bool) {
+    let now = std::time::Instant::now();
+    let e = ui::motion::remembered(id, if on { 1.0 } else { 0.0 }, now);
+    (e.value(now), e.moving(now))
+}
+
 fn pref_chip(id: impl Into<ElementId>, label: String, on: bool) -> Stateful<Div> {
+    let id = id.into();
+    let (lit, moving) = chip_lit(&id, on);
     div()
         .id(id)
         .px_2()
@@ -2360,9 +2405,11 @@ fn pref_chip(id: impl Into<ElementId>, label: String, on: bool) -> Stateful<Div>
         .rounded(px(5.))
         .text_size(px(11.))
         .cursor_pointer()
-        .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
-        .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
+        .bg(tok::bg_selected().opacity(lit))
+        .text_color(ui::motion::mix_color(tok::text_secondary(), tok::text(), lit))
+        .when(!on, |d| d.hover(|d| d.bg(tok::bg_raised())))
         .child(label)
+        .child(ui::motion::ticking(moving))
 }
 
 fn plural(n: usize) -> &'static str {
@@ -2378,21 +2425,23 @@ pub(crate) fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
 fn chips(id: &'static str, options: Vec<(String, bool, bool, Command)>, cx: &mut Context<StudioWindow>) -> AnyElement {
     let mut row = div().flex().flex_wrap().justify_end().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
     for (i, (label, on, enabled, cmd)) in options.into_iter().enumerate() {
+        let eid = ElementId::from((id, i));
+        let (lit, moving) = chip_lit(&eid, on);
         row = row.child(
             div()
-                .id((id, i))
+                .id(eid)
                 .px_2()
                 .h(px(24.))
                 .flex()
                 .items_center()
                 .rounded(px(5.))
                 .text_size(px(11.))
-                .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
-                .when(!on && enabled, |d| {
-                    d.cursor_pointer().text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised()))
-                })
+                .bg(tok::bg_selected().opacity(lit))
+                .text_color(ui::motion::mix_color(tok::text_secondary(), tok::text(), lit))
+                .when(!on && enabled, |d| d.cursor_pointer().hover(|d| d.bg(tok::bg_raised())))
                 .when(!enabled, |d| d.text_color(tok::text_tertiary()).opacity(0.5))
                 .child(label)
+                .child(ui::motion::ticking(moving))
                 .when(enabled && !on, |d| d.on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx)))),
         );
     }

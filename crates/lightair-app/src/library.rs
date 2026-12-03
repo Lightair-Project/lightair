@@ -88,6 +88,13 @@ pub struct Library {
     pub new_workspace: Option<String>,
     /// The new workspace's name, being typed.
     naming: Option<Entity<InputState>>,
+    /// How far the selection bar and the note bar are revealed (0 to 1), and the note last
+    /// shown (kept while its bar closes).
+    bars: (ui::motion::Eased, ui::motion::Eased),
+    last_note: Option<SharedString>,
+    bar_count: std::cell::Cell<usize>,
+    /// Something drawn this time is still moving (a card's selection fading): draw again.
+    moving: std::cell::Cell<bool>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -206,6 +213,10 @@ impl Library {
             open_workspace: None,
             new_workspace: None,
             naming: None,
+            bars: (ui::motion::Eased::new(0.0), ui::motion::Eased::new(0.0)),
+            last_note: None,
+            bar_count: Default::default(),
+            moving: Default::default(),
             _subscriptions: subs,
         }
     }
@@ -765,6 +776,16 @@ impl Library {
         };
 
         let picked = self.is_picked(&dir, id);
+        let now = std::time::Instant::now();
+        let lit = ui::motion::remembered(
+            &SharedString::from(format!("lib-card-lit-{}-{id}", dir.display())).into(),
+            if picked { 1.0 } else { 0.0 },
+            now,
+        );
+        if lit.moving(now) {
+            self.moving.set(true);
+        }
+        let lit = lit.value(now);
         let (bounds, key, pdir) = (self.card_bounds.clone(), (dir.clone(), id), dir.clone());
         div()
             .id(("lib-card", n))
@@ -777,8 +798,8 @@ impl Library {
             .rounded(px(10.))
             .cursor_pointer()
             .border_2()
-            .border_color(if picked { tok::accent_primary() } else { rgba(0x00000000).into() })
-            .when(picked, |d| d.bg(tok::bg_selected()))
+            .border_color(ui::motion::mix_color(rgba(0x00000000).into(), tok::accent_primary(), lit))
+            .bg(ui::motion::mix_color(rgba(0x00000000).into(), tok::bg_selected(), lit))
             .hover(|d| d.bg(tok::bg_raised()))
             .child(canvas(move |b, _, _| {
                 bounds.borrow_mut().insert(key.clone(), b);
@@ -1122,6 +1143,48 @@ impl Render for Library {
         if self.playing.is_some() {
             window.request_animation_frame();
         }
+        // the selection bar and the note bar reveal their height as they come and go
+        let now = std::time::Instant::now();
+        let picked_bar = {
+            let n = self.picked.len();
+            let open = if n >= 2 { 1.0 } else { 0.0 };
+            let shown = self.bars.0.toward(open, now);
+            if self.bars.0.moving(now) {
+                self.moving.set(true);
+            }
+            let bar = if shown > 0.0 { self.picked_bar(cx) } else { None };
+            bar.map(|bar| reveal(shown, PICKED_BAR_H, bar))
+        };
+        let note_bar = {
+            if self.note.is_some() {
+                self.last_note = self.note.clone();
+            }
+            let shown = self.bars.1.toward(if self.note.is_some() { 1.0 } else { 0.0 }, now);
+            if self.bars.1.moving(now) {
+                self.moving.set(true);
+            }
+            let note = self.last_note.clone().filter(|_| shown > 0.0);
+            note.map(|note| {
+                let bar = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .border_t_1()
+                    .border_color(tok::border())
+                    .text_size(px(12.))
+                    .text_color(tok::text_secondary())
+                    .child(div().flex_1().child(note))
+                    .child(ui::icon_button("lib-note-close", "x", tok::text_tertiary()).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.note = None;
+                            cx.notify();
+                        },
+                    )))
+                    .into_any_element();
+                reveal(shown, NOTE_BAR_H, bar)
+            })
+        };
         let shown = self.shown(cx);
         let searching = !self.search.read(cx).value().is_empty() || self.kind.is_some();
         let title = match &self.selected {
@@ -1205,7 +1268,7 @@ impl Render for Library {
                             )
                             .child(self.filters(cx)),
                     )
-                    .children(self.picked_bar(cx))
+                    .children(picked_bar)
                     .child({
                         let bounds = self.body_bounds.clone();
                         div()
@@ -1215,7 +1278,20 @@ impl Render for Library {
                             .min_h_0()
                             .overflow_y_scroll()
                             .child(canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {}).absolute().size_full())
-                            .map(|d| if shown.is_empty() { d.child(self.empty(searching, cx)) } else { d.child(body) })
+                            .map(|d| {
+                                // another workspace or kind swaps the grid: it fades in
+                                let key = format!(
+                                    "lib-grid-{}-{}",
+                                    self.selected.as_ref().map_or(String::new(), |p| p.display().to_string()),
+                                    self.kind.map_or(9, |k| k as usize)
+                                );
+                                let grid = if shown.is_empty() {
+                                    div().child(self.empty(searching, cx))
+                                } else {
+                                    div().child(body)
+                                };
+                                d.child(ui::motion::fade_in(SharedString::from(key), grid))
+                            })
                             .children(self.marquee_overlay())
                             // the space between cards: a box to pick with
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
@@ -1230,31 +1306,25 @@ impl Render for Library {
                             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_marquee(cx)))
                             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_marquee(cx)))
                     })
-                    .when_some(self.note.clone(), |d, note| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_4()
-                                .py_1p5()
-                                .border_t_1()
-                                .border_color(tok::border())
-                                .text_size(px(12.))
-                                .text_color(tok::text_secondary())
-                                .child(div().flex_1().child(note))
-                                .child(ui::icon_button("lib-note-close", "x", tok::text_tertiary()).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.note = None;
-                                        cx.notify();
-                                    },
-                                ))),
-                        )
-                    }),
+                    .children(note_bar),
             )
-            .children(self.trash_dialog(cx))
-            .children(self.player(cx))
+            .children(self.trash_dialog(cx).map(|d| ui::motion::sheet("lib-trash", d)))
+            .children(self.player(cx).map(|d| ui::motion::sheet("lib-player", d)))
+            .child(ui::motion::ticking(self.moving.take()))
     }
+}
+
+/// The selection bar's and the note bar's heights (what they are when fully shown).
+const PICKED_BAR_H: f32 = 37.;
+const NOTE_BAR_H: f32 = 34.;
+
+/// `bar` (`full` tall when shown) shown `shown` of the way: its height grows or shrinks, clipped.
+fn reveal(shown: f32, full: f32, bar: AnyElement) -> Div {
+    div()
+        .flex_none()
+        .h(px(full * shown))
+        .overflow_hidden()
+        .child(div().h(px(full)).flex().flex_col().justify_center().child(bar))
 }
 
 /// What Lightair Editor has checked out in a workspace: item id → the device's name, those seen

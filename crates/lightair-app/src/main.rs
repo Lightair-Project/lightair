@@ -216,7 +216,10 @@ fn main() {
                     if ticks.is_multiple_of(60) {
                         s.compact();
                     }
-                    cx.notify();
+                    // the window draws only for what changed (the readout has its own redraw)
+                    if s.ui_changed() {
+                        cx.notify();
+                    }
                 });
                 if alive.is_err() {
                     break;

@@ -41,7 +41,7 @@ impl StudioWindow {
     /// The chip, when a plugin used anything this run (nothing otherwise: the bar stays calm).
     pub(super) fn plugin_activity_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tallies = pa::tallies();
-        if tallies.is_empty() && !self.plugin_activity_open {
+        if tallies.is_empty() && !self.plugin_activity_open && !self.chip_seen("plugin-chip") {
             return None;
         }
         let lit: BTreeSet<Kind> = pa::lit().into_iter().map(|(_, k)| k).collect();
@@ -84,7 +84,15 @@ impl StudioWindow {
             Some(n) => n.text.clone(),
             None => "Plugins".to_string(),
         });
-        Some(div().relative().child(chip).children(open.then(|| self.plugin_activity_overlay(cx))).into_any_element())
+        // (it widens in with the first plugin's use, and narrows away when there's none)
+        self.revealed(
+            "plugin-chip",
+            !tallies.is_empty() || open,
+            12.0,
+            true,
+            false,
+            div().relative().child(chip).children(open.then(|| self.plugin_activity_overlay(cx))),
+        )
     }
 
     fn plugin_activity_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -145,35 +153,38 @@ impl StudioWindow {
         }
         let full_access: Vec<String> =
             tallies.iter().filter(|(_, k)| k.contains_key(&Kind::FullAccess)).map(|(p, _)| p.clone()).collect();
-        div()
-            .id("plugin-activity-overlay")
-            .absolute()
-            .bottom(px(26.))
-            .left_0()
-            .w(px(380.))
-            .max_h(px(480.))
-            .overflow_y_scroll()
-            .p_3()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(tok::border())
-            .bg(tok::bg_panel())
-            .shadow_lg()
-            .text_size(px(11.5))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.plugin_activity_open = false;
-                cx.notify();
-            }))
-            .child(div().pb_2().text_color(tok::text()).font_weight(FontWeight::SEMIBOLD).child("Plugin activity"))
-            .children((!full_access.is_empty()).then(|| {
-                div().mb_2().p_2().rounded(px(6.)).bg(tok::bg_raised()).text_color(tok::text_secondary()).child(
+        crate::ui::motion::fade_in(
+            "plugin-activity-in",
+            div()
+                .id("plugin-activity-overlay")
+                .absolute()
+                .bottom(px(26.))
+                .left_0()
+                .w(px(380.))
+                .max_h(px(480.))
+                .overflow_y_scroll()
+                .p_3()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(tok::border())
+                .bg(tok::bg_panel())
+                .shadow_lg()
+                .text_size(px(11.5))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.plugin_activity_open = false;
+                    cx.notify();
+                }))
+                .child(div().pb_2().text_color(tok::text()).font_weight(FontWeight::SEMIBOLD).child("Plugin activity"))
+                .children((!full_access.is_empty()).then(|| {
+                    div().mb_2().p_2().rounded(px(6.)).bg(tok::bg_raised()).text_color(tok::text_secondary()).child(
                     format!(
                         "{} running with full access: Lightair can't see what it does beyond its calls into Lightair.",
                         full_access.join(", ")
                     ),
                 )
-            }))
-            .child(list)
-            .into_any_element()
+                }))
+                .child(list),
+        )
+        .into_any_element()
     }
 }

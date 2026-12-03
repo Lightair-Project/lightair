@@ -198,8 +198,18 @@ impl StudioWindow {
         let selected = self.selected_asset.clone();
         let shell = cx.entity().downgrade();
         let mut grid = div().flex().flex_wrap().gap_2().p_2().content_start();
+        let now = Instant::now();
+        let mut moving = false;
         for (i, asset) in assets.iter().enumerate() {
             let is_sel = selected.as_ref() == Some(&asset.path);
+            // the selection's background fades in and out
+            let lit = ui::motion::remembered(
+                &SharedString::from(format!("asset-lit-{}", asset.path.display())).into(),
+                if is_sel { 1.0 } else { 0.0 },
+                now,
+            );
+            moving |= lit.moving(now);
+            let lit = lit.value(now);
             let name = asset.name();
             let thumb = div()
                 .size(px(64.))
@@ -231,7 +241,7 @@ impl StudioWindow {
                     .gap_1()
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .when(is_sel, |d| d.bg(tok::bg_selected()))
+                    .bg(ui::motion::mix_color(tok::bg_selected().opacity(0.0), tok::bg_selected(), lit))
                     .when(!is_sel, |d| d.hover(|d| d.bg(tok::bg_raised())))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         this.selected_asset = Some(a1.path.clone());
@@ -289,6 +299,14 @@ impl StudioWindow {
         // in a folder: back up to the one holding it
         let root = self.studio.read(cx).assets_dir();
         let here = self.asset_dir(cx);
+        // opening another folder swaps the grid: it fades in
+        let folder_key = SharedString::from(format!(
+            "assets-grid-{}",
+            here.as_deref().map_or(String::new(), |h| h.display().to_string())
+        ));
+        if moving {
+            self.motion_frame.set(true);
+        }
         let crumb = here.filter(|h| Some(h) != root.as_ref()).map(|h| {
             let up = h.parent().map(Path::to_path_buf).filter(|p| Some(p) != root.as_ref());
             div()
@@ -330,19 +348,21 @@ impl StudioWindow {
                 cx.notify();
             }))
             .children(crumb)
-            .child(grid)
-            .when(empty, |d| {
-                d.child(
-                    div()
-                        .px_4()
-                        .py_2()
-                        .text_size(px(12.))
-                        .text_color(tok::text_tertiary())
-                        .child(
-                            "Drop images, video, sound or avatars here. Drag an object from the Hierarchy to make a prefab, or a scene to keep it.",
-                        ),
-                )
-            })
+            .child(ui::motion::fade_in(
+                folder_key,
+                div().child(grid).when(empty, |d| {
+                    d.child(
+                        div()
+                            .px_4()
+                            .py_2()
+                            .text_size(px(12.))
+                            .text_color(tok::text_tertiary())
+                            .child(
+                                "Drop images, video, sound or avatars here. Drag an object from the Hierarchy to make a prefab, or a scene to keep it.",
+                            ),
+                    )
+                }),
+            ))
     }
 
     /// Copies files into the assets folder (new names when taken) and returns where they went.

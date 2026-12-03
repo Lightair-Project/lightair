@@ -10,7 +10,10 @@ use crate::ui::{self, tok};
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum RowTarget {
     Scene(Id),
-    Object { scene: Id, object: Id },
+    Object {
+        scene: Id,
+        object: Id,
+    },
     /// A mixer strip (track, bus or mix).
     Strip(lightair_model::MixerStrip),
     /// A new folder for this scene (the name typed is the folder's).
@@ -25,7 +28,9 @@ impl RowTarget {
             RowTarget::Scene(scene) => Command::RenameScene { scene, name },
             RowTarget::Object { scene, object } => Command::RenameObject { scene, object, name },
             RowTarget::Strip(strip) => Command::RenameStrip { strip, name },
-            RowTarget::MoveToFolder(scene) | RowTarget::RenameFolder(scene) => Command::SetSceneFolder { scene, folder: name },
+            RowTarget::MoveToFolder(scene) | RowTarget::RenameFolder(scene) => {
+                Command::SetSceneFolder { scene, folder: name }
+            }
         }
     }
 }
@@ -78,20 +83,24 @@ pub struct DraggedRow {
 
 impl Render for DraggedRow {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .h(px(32.))
-            .px_3()
-            .rounded(px(6.))
-            .bg(tok::bg_raised())
-            .border_1()
-            .border_color(tok::accent_primary())
-            .text_color(tok::text())
-            .shadow_md()
-            .child(ui::icon(self.icon).size(px(15.)).text_color(tok::text_secondary()))
-            .child(self.name.clone())
+        // the ghost fades in as the drag starts
+        ui::motion::fade_in(
+            "drag-ghost",
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(32.))
+                .px_3()
+                .rounded(px(6.))
+                .bg(tok::bg_raised())
+                .border_1()
+                .border_color(tok::accent_primary())
+                .text_color(tok::text())
+                .shadow_md()
+                .child(ui::icon(self.icon).size(px(15.)).text_color(tok::text_secondary()))
+                .child(self.name.clone()),
+        )
     }
 }
 
@@ -104,19 +113,23 @@ pub struct DraggedDestination {
 
 impl Render for DraggedDestination {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .h(px(32.))
-            .px_3()
-            .rounded(px(6.))
-            .bg(tok::bg_raised())
-            .border_1()
-            .border_color(tok::accent_primary())
-            .text_color(tok::text())
-            .shadow_md()
-            .child(ui::icon("radio").size(px(15.)).text_color(tok::text_secondary()))
-            .child(self.name.clone())
+        // the ghost fades in as the drag starts
+        ui::motion::fade_in(
+            "drag-ghost",
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(32.))
+                .px_3()
+                .rounded(px(6.))
+                .bg(tok::bg_raised())
+                .border_1()
+                .border_color(tok::accent_primary())
+                .text_color(tok::text())
+                .shadow_md()
+                .child(ui::icon("radio").size(px(15.)).text_color(tok::text_secondary()))
+                .child(self.name.clone()),
+        )
     }
 }

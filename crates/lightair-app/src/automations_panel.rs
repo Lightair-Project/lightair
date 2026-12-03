@@ -30,6 +30,9 @@ pub struct AutomationsPanel {
     json: Option<Entity<EditorState>>,
     show_json: bool,
     error: Option<String>,
+    /// How far the error row is revealed (0 to 1), and the error it last showed (kept while it closes).
+    error_shown: ui::motion::Eased,
+    last_error: Option<String>,
     _events: Vec<Subscription>,
 }
 
@@ -329,7 +332,20 @@ impl AutomationsPanel {
         })
         .detach();
         let selected = automations.list().first().map(|a| a.id.clone());
-        AutomationsPanel { automations, widgets, focus: cx.focus_handle(), selected, built_for: None, inputs: Vec::new(), json: None, show_json: false, error: None, _events: Vec::new() }
+        AutomationsPanel {
+            automations,
+            widgets,
+            focus: cx.focus_handle(),
+            selected,
+            built_for: None,
+            inputs: Vec::new(),
+            json: None,
+            show_json: false,
+            error: None,
+            error_shown: ui::motion::Eased::new(0.0),
+            last_error: None,
+            _events: Vec::new(),
+        }
     }
 
     fn current(&self) -> Option<Automation> {
@@ -914,7 +930,17 @@ impl AutomationsPanel {
         {
             body = body.child(div().h(px(260.)).rounded(px(6.)).border_1().border_color(tok::border()).child(Editor::new(editor).h_full()));
         }
-        body = body.when_some(self.error.clone(), |d, e| d.child(div().text_size(px(11.)).text_color(tok::error()).child(e)));
+        let shown = self.error_shown.value(std::time::Instant::now());
+        body =
+            body.when_some(self.last_error.clone().filter(|_| shown > 0.0), |d, e| {
+                // the row reveals its height (the gap above it goes with it); a long message takes more lines
+                let full = 16. * (e.chars().count().div_ceil(55)).clamp(1, 4) as f32;
+                d.child(
+                    div().flex_none().h(px(full * shown)).mt(px(-12. * (1. - shown))).overflow_hidden().child(
+                        div().h(px(full)).text_size(px(11.)).line_height(px(16.)).text_color(tok::error()).child(e),
+                    ),
+                )
+            });
         body.child(div().flex().flex_col().gap_1().child(label("Latest runs")).child(self.runs(a))).into_any_element()
     }
 }
@@ -932,6 +958,15 @@ impl Render for AutomationsPanel {
             self.selected = self.automations.list().first().map(|a| a.id.clone());
         }
         self.sync(window, cx);
+        let now = std::time::Instant::now();
+        if self.error.is_some() {
+            self.last_error = self.error.clone();
+        }
+        self.error_shown.toward(if self.error.is_some() { 1.0 } else { 0.0 }, now);
+        if self.error_shown.moving(now) {
+            window.request_animation_frame();
+        }
+        let key = SharedString::from(format!("automation-{}", self.selected.as_deref().unwrap_or("none")));
         let right = match self.current() {
             Some(a) => self.editor(&a, cx),
             None => div()
@@ -954,6 +989,8 @@ impl Render for AutomationsPanel {
                 )
                 .into_any_element(),
         };
+        // picking another automation swaps the editor: it fades in
+        let right = ui::motion::fade_in(key, div().flex().flex_1().min_w_0().h_full().child(right));
         div().flex().size_full().bg(tok::bg_panel()).child(self.list(cx)).child(right)
     }
 }

@@ -13,7 +13,7 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, AnyView, App, AppContext as _, Context, Div, Empty,
+    Anchor, AnimationExt as _, AnyElement, AnyView, App, AppContext as _, Context, Div, Empty,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, deferred, div,
     prelude::FluentBuilder as _, px,
@@ -810,6 +810,7 @@ impl TabGroupRenderer for TabGroupSkin {
             return Empty.into_any_element();
         }
 
+        let panel_id = panel.entity_id().as_u64();
         // Lightair patch: a panel may ask not to be cached (`Panel::cached`)
         let cached = group.active_panel().and_then(PanelHandle::of).is_none_or(|h| h.cached(cx));
         let content = if cached {
@@ -817,12 +818,32 @@ impl TabGroupRenderer for TabGroupSkin {
         } else {
             div().absolute().size_full().child(panel).into_any_element()
         };
-        div()
+        let tab_content = div()
             .id("tab-content")
             .overflow_y_scroll()
             .overflow_x_hidden()
             .flex_1()
-            .child(content)
+            .child(content);
+        // Lightair patch: a tab switch fades the new panel in (120 ms). A transparent panel
+        // (the canvas, whose preview is drawn under the UI) never fades: the desktop would
+        // show through.
+        let transparent = group
+            .active_panel()
+            .and_then(PanelHandle::of)
+            .is_some_and(|h| h.transparent(cx));
+        if transparent {
+            return tab_content.into_any_element();
+        }
+        tab_content
+            .with_animation(
+                ("tab-content-fade", panel_id),
+                gpui::Animation::new(
+                    std::time::Duration::from_millis(120)
+                        .mul_f32(gpui_base::animation::motion_scale()),
+                )
+                .with_easing(gpui_base::animation::ease_out_cubic),
+                |el, t| el.opacity(t),
+            )
             .into_any_element()
     }
 

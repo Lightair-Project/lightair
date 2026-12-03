@@ -68,6 +68,11 @@ pub(super) struct AddObject {
     /// Pictures other apps share (name, id), for the Shared step; NDI sources there instead.
     shared: Vec<(String, String)>,
     ndi: bool,
+    /// The rail's selection pill: where it is (the row it's on), and how visible it is (it
+    /// fades out while a second step is open).
+    pill: std::cell::RefCell<(crate::ui::motion::Eased, crate::ui::motion::Eased)>,
+    /// How highlighted each type is (0 to 1), so the highlight fades from one to the next.
+    lit: std::cell::RefCell<crate::ui::motion::EasedMap<usize>>,
     _events: Subscription,
 }
 
@@ -310,6 +315,11 @@ impl StudioWindow {
             looked_at: None,
             shared: Vec::new(),
             ndi: false,
+            pill: std::cell::RefCell::new((
+                ui::motion::Eased::new(0.0),
+                ui::motion::Eased::new(1.0).with(ui::motion::FAST, ui::motion::Curve::Out),
+            )),
+            lit: std::cell::RefCell::new(ui::motion::EasedMap::new(ui::motion::FAST, ui::motion::Curve::Out)),
             _events: events,
         });
         cx.notify();
@@ -679,8 +689,37 @@ impl StudioWindow {
         let screen_mode = state.screens.as_ref().map(|p| p.mode);
 
         // the rail: the groups (with how many types each shows), and the scene they're added to
-        let mut rail =
-            div().flex().flex_col().flex_none().w(px(184.)).p_2().gap(px(2.)).border_r_1().border_color(tok::border());
+        let now = std::time::Instant::now();
+        let mut moving = false;
+        let mut rail = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(184.))
+            .p_2()
+            .gap(px(2.))
+            .border_r_1()
+            .border_color(tok::border());
+        {
+            // the selection pill slides to the chosen group's row, and fades while none is chosen
+            let row = GROUPS.iter().position(|g| g.0 == state.group).unwrap_or(0) as f32;
+            let mut pill = state.pill.borrow_mut();
+            let y = pill.0.toward(row, now);
+            let shown = pill.1.toward(if step == Step::Types { 1.0 } else { 0.0 }, now);
+            moving |= pill.0.moving(now) || pill.1.moving(now);
+            rail = rail.child(
+                div()
+                    .absolute()
+                    .left(px(8.))
+                    .top(px(8. + y * 32.))
+                    .w(px(168.))
+                    .h(px(30.))
+                    .rounded(px(6.))
+                    .bg(tok::bg_selected())
+                    .opacity(shown),
+            );
+        }
         for &(group, name, icon) in GROUPS {
             let on = step == Step::Types && state.group == group;
             let count = entries(&query, group).len();
@@ -695,7 +734,7 @@ impl StudioWindow {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_size(px(13.))
-                    .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
+                    .when(on, |d| d.text_color(tok::text()))
                     .when(!on, |d| {
                         d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised()).text_color(tok::text()))
                     })
@@ -739,6 +778,12 @@ impl StudioWindow {
             Step::Types => {
                 let shown = entries(&query, state.group);
                 let sel = state.sel.min(shown.len().saturating_sub(1));
+                // each type's highlight eases to where it should be (at rest at its first look)
+                let mut lit = state.lit.borrow_mut();
+                let glow: Vec<f32> =
+                    (0..shown.len()).map(|i| lit.toward(i, if i == sel { 1.0 } else { 0.0 }, now)).collect();
+                moving |= lit.moving(now);
+                drop(lit);
                 let mut body = list().track_scroll(&state.scroll).gap(px(4.));
                 if shown.is_empty() {
                     body = body.child(empty_state(
@@ -769,7 +814,7 @@ impl StudioWindow {
                         Line::Row(a, b) => {
                             let card = |i: usize| {
                                 let e = shown[i];
-                                tile(("add-object-type", i), e.icon, e.name, None, Some(e.about.into()), Some(i == sel))
+                                tile(("add-object-type", i), e.icon, e.name, None, Some(e.about.into()), Some(glow[i]))
                                     .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
                                         if let Some(a) = this.add_object.as_mut().filter(|a| a.sel != i) {
                                             a.sel = i;
@@ -1241,6 +1286,9 @@ impl StudioWindow {
                     .child(key_hint("esc", "Close")),
             });
 
+        if moving {
+            self.motion_frame.set(true);
+        }
         Some(
             div()
                 .absolute()
@@ -1274,7 +1322,22 @@ impl StudioWindow {
                             cx.listener(|this, ev: &KeyDownEvent, window, cx| this.add_object_key(ev, window, cx)),
                         )
                         .child(header)
-                        .child(div().flex().flex_1().min_h_0().child(rail).child(content))
+                        .child(div().flex().flex_1().min_h_0().child(rail).child(
+                            // a group or a step swaps the content: it fades in (a step also rises)
+                            if step == Step::Types {
+                                ui::motion::fade_in(
+                                    ("add-object-group-content", state.group as usize),
+                                    div().flex().flex_1().min_h_0().min_w_0().child(content),
+                                )
+                                .into_any_element()
+                            } else {
+                                ui::motion::appear(
+                                    ("add-object-step-content", step as usize),
+                                    div().flex().flex_1().min_h_0().min_w_0().child(content),
+                                )
+                                .into_any_element()
+                            },
+                        ))
                         .child(footer),
                 )
                 .into_any_element(),
@@ -1283,8 +1346,8 @@ impl StudioWindow {
 }
 
 /// A type, camera, window or app: its icon in a well, its name, and what it is. `on`: whether
-/// it's highlighted, for a list walked by keys (where the pointer moves the highlight too);
-/// `None` for one that just lights up under the pointer.
+/// how highlighted it is (0 to 1, eased), for a list walked by keys (where the pointer moves the
+/// highlight too); `None` for one that just lights up under the pointer.
 /// A choice: its icon and name; under it only a value (a window's app, "Virtual camera"),
 /// what it is behind its tooltip (docs/ui-sweep.md).
 fn tile(
@@ -1293,9 +1356,9 @@ fn tile(
     name: impl Into<SharedString>,
     line: Option<SharedString>,
     about: Option<SharedString>,
-    on: Option<bool>,
+    on: Option<f32>,
 ) -> Stateful<Div> {
-    let (hover, on) = (on.is_none(), on.unwrap_or(false));
+    let (hover, on) = (on.is_none(), on.unwrap_or(0.0));
     div()
         .id(id)
         .when_some(about, |d, a| d.tooltip(ui::tip(a)))
@@ -1310,8 +1373,8 @@ fn tile(
         .rounded(px(8.))
         .border_1()
         .cursor_pointer()
-        .when(on, |d| d.bg(tok::bg_raised()).border_color(tok::border_strong()))
-        .when(!on, |d| d.border_color(transparent_black()))
+        .bg(ui::motion::mix_color(transparent_black(), tok::bg_raised(), on))
+        .border_color(ui::motion::mix_color(transparent_black(), tok::border_strong(), on))
         .when(hover, |d| d.hover(|d| d.bg(tok::bg_raised())))
         .child(
             div()
@@ -1321,7 +1384,7 @@ fn tile(
                 .justify_center()
                 .size(px(34.))
                 .rounded(px(8.))
-                .bg(if on { tok::bg_selected() } else { tok::bg_raised() })
+                .bg(ui::motion::mix_color(tok::bg_raised(), tok::bg_selected(), on))
                 .border_1()
                 .border_color(tok::border())
                 .child(ui::icon(icon).size(px(16.)).text_color(tok::text())),

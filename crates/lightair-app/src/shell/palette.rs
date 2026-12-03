@@ -352,8 +352,18 @@ impl StudioWindow {
         let list = self.palette_matches(cx);
         let count = list.len();
         let selected = p.selected.min(count.saturating_sub(1));
+        let now = std::time::Instant::now();
+        let mut moving = false;
         let rows = list.into_iter().take(12).enumerate().map(|(i, e)| {
             let action = e.action;
+            // the chosen row's background fades in, and the row it left fades out
+            let lit = ui::motion::remembered(
+                &("palette-row-lit", i).into(),
+                if i == selected { 1.0 } else { 0.0 },
+                now,
+            );
+            moving |= lit.moving(now);
+            let lit = lit.value(now);
             div()
                 .id(("palette-row", i))
                 .flex()
@@ -363,7 +373,7 @@ impl StudioWindow {
                 .px_3()
                 .rounded(px(6.))
                 .cursor_pointer()
-                .when(i == selected, |d| d.bg(tok::bg_selected()))
+                .bg(ui::motion::mix_color(tok::bg_selected().opacity(0.0), tok::bg_selected(), lit))
                 .hover(|d| d.bg(tok::bg_raised()))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -374,6 +384,10 @@ impl StudioWindow {
                 .child(div().flex_1().child(e.label))
                 .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(crate::ui::keys_label(e.hint).into_owned()))
         });
+        let rows: Vec<_> = rows.collect();
+        if moving {
+            self.motion_frame.set(true);
+        }
         Some(
             div()
                 .absolute()
@@ -419,10 +433,18 @@ impl StudioWindow {
                             cx.notify();
                         }))
                         .child(TextInput::new(&p.input))
-                        .when(count == 0, |d| {
-                            d.child(div().px_3().py_2().text_color(tok::text_tertiary()).child("No matches"))
-                        })
-                        .children(rows)
+                        // results and "No matches" cross-fade as one gives way to the other
+                        .child(ui::motion::fade_in(
+                            ("palette-body", (count == 0) as usize),
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .when(count == 0, |d| {
+                                    d.child(div().px_3().py_2().text_color(tok::text_tertiary()).child("No matches"))
+                                })
+                                .children(rows),
+                        ))
                         .tooltip(|w, cx| Tooltip::new("↑↓ to choose, ↩ to run, Esc to close").build(w, cx)),
                 )
                 .into_any_element(),

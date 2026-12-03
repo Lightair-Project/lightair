@@ -23,6 +23,10 @@ const SHOWN: usize = 200;
 pub struct ActivityPanel {
     studio: Entity<Studio>,
     focus: FocusHandle,
+    /// How far each alert (by event id) has grown in, 0 to 1; one that's new starts at 0.
+    grown: ui::motion::EasedMap<u64>,
+    /// The first draw has been made (what's already there isn't grown in).
+    drawn: bool,
 }
 
 fn kind_icon(kind: &str) -> &'static str {
@@ -77,7 +81,12 @@ impl ActivityPanel {
             }
         })
         .detach();
-        ActivityPanel { studio, focus: cx.focus_handle() }
+        ActivityPanel {
+            studio,
+            focus: cx.focus_handle(),
+            grown: ui::motion::EasedMap::new(ui::motion::BASE, ui::motion::Curve::InOut),
+            drawn: false,
+        }
     }
 
     fn totals(&self, cx: &App) -> Option<Div> {
@@ -204,10 +213,44 @@ impl ActivityPanel {
 }
 
 impl Render for ActivityPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let history = self.studio.read(cx).chat.history();
         let events: Vec<&ChatEvent> = history.iter().rev().filter(|e| e.alert_kind().is_some() && !e.deleted).take(SHOWN).collect();
-        let rows: Vec<AnyElement> = events.iter().enumerate().filter_map(|(i, e)| self.row(e, i)).collect();
+        // an alert that arrives grows in at the top (the ones already there stay as they are)
+        let now = std::time::Instant::now();
+        let mut heights = Vec::with_capacity(events.len());
+        for e in &events {
+            if self.grown.get(&e.id).is_none() {
+                self.grown.jump(e.id, if self.drawn { 0.0 } else { 1.0 });
+            }
+            heights.push(self.grown.toward(e.id, 1.0, now));
+        }
+        self.drawn = true;
+        self.grown.retain(|id, _| events.iter().any(|e| e.id == *id));
+        if self.grown.moving(now) {
+            window.request_animation_frame();
+        }
+        let rows: Vec<AnyElement> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let row = self.row(e, i)?;
+                let grown = heights[i];
+                if grown >= 1.0 {
+                    return Some(row);
+                }
+                let full = if e.text.is_empty() { 33. } else { 49. };
+                Some(
+                    div()
+                        .flex_none()
+                        .h(px(full * grown))
+                        .overflow_hidden()
+                        .opacity(grown)
+                        .child(div().h(px(full)).child(row))
+                        .into_any_element(),
+                )
+            })
+            .collect();
         let body = if rows.is_empty() {
             div()
                 .flex()

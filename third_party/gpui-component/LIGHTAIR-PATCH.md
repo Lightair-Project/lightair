@@ -15,3 +15,9 @@ column or row drawn over the dock rather than clipped to the hovered group (`src
 popover, dropdown menu and context menu fading in over 120 ms as it opens (`src/popover.rs`,
 `src/menu/context_menu.rs`, marked "Lightair patch"). The workspace uses it through
 `[patch.crates-io]` in the root `Cargo.toml`. Drop it once upstream offers the switch.
+
+Motion (all marked "Lightair patch", durations times `LIGHTAIR_MOTION_SCALE` in checks via
+`gpui_base::animation::motion_scale`): a tab switch fades the new panel in over 120 ms, except a
+`Panel::transparent` one (`src/dock/tab_panel.rs`, `render_active_panel`); a dismissed context
+menu stays 100 ms, fading out and blocking the pointer (`src/menu/context_menu.rs`); the popover
+and dropdown enter durations are slowed the same way (`src/popover.rs`).

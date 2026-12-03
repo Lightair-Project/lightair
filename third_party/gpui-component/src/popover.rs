@@ -95,7 +95,8 @@ pub(crate) fn dropdown_popup(
 
     dropdown_positioner(bounds).child(surface.with_animation(
         id,
-        Animation::new(DROPDOWN_ENTER_DURATION).with_easing(ease_out_cubic),
+        // Lightair patch: slowed by LIGHTAIR_MOTION_SCALE in checks.
+        Animation::new(DROPDOWN_ENTER_DURATION.mul_f32(gpui_base::animation::motion_scale())).with_easing(ease_out_cubic),
         move |surface, delta| {
             surface
                 .top(px(travel * (1. - delta)))
@@ -406,7 +407,7 @@ impl RenderOnce for Popover {
                     })
                     .with_animation(
                         "popover-enter",
-                        Animation::new(POPOVER_ENTER_DURATION).with_easing(ease_out_cubic),
+                        Animation::new(POPOVER_ENTER_DURATION.mul_f32(gpui_base::animation::motion_scale())).with_easing(ease_out_cubic),
                         |content, delta| content.opacity(delta),
                     )
             })

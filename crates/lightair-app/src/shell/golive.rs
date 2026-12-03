@@ -28,8 +28,7 @@ impl StudioWindow {
             return;
         }
         let workspace = self.studio.read(cx).workspace().clone();
-        let has_key =
-            workspace.outputs.destinations.iter().map(|d| (d.id, crate::keys::has_key(d))).collect();
+        let has_key = workspace.outputs.destinations.iter().map(|d| (d.id, crate::keys::has_key(d))).collect();
         self.go_live_sheet = Some(GoLiveSheet { has_key, record_too: false });
         cx.notify();
     }
@@ -199,6 +198,14 @@ impl StudioWindow {
         let ready = preflight::can_go_live(&checks);
         let record_too = sheet.record_too;
 
+        // a check's box fills (and its border follows) over a moment; `moving` asks for frames
+        let now = std::time::Instant::now();
+        let mut moving = false;
+        let mut lit = |id: ElementId, on: bool| {
+            let e = ui::motion::remembered(&id, if on { 1.0 } else { 0.0 }, now);
+            moving |= e.moving(now);
+            e.value(now)
+        };
         let mut destinations = div().flex().flex_col().gap_1();
         if workspace.outputs.destinations.is_empty() {
             destinations = destinations
@@ -207,6 +214,7 @@ impl StudioWindow {
         for (i, d) in workspace.outputs.destinations.iter().enumerate() {
             let (id, enabled) = (d.id, d.enabled);
             // (no canvas chosen: the main one)
+            let t = lit(("golive-dest-lit", i).into(), enabled);
             let canvas = d.canvas.and_then(|f| workspace.canvas(f)).unwrap_or(workspace.primary_canvas()).name.clone();
             destinations = destinations.child(
                 div()
@@ -227,13 +235,13 @@ impl StudioWindow {
                             .size(px(14.))
                             .rounded(px(3.))
                             .border_1()
-                            .border_color(if enabled { tok::accent_primary() } else { tok::border_strong() })
-                            .when(enabled, |d| d.bg(tok::accent_primary())),
+                            .border_color(ui::motion::mix_color(tok::border_strong(), tok::accent_primary(), t))
+                            .bg(ui::motion::mix_color(tok::accent_primary().opacity(0.0), tok::accent_primary(), t)),
                     )
                     .child(
                         div()
                             .flex_1()
-                            .text_color(if enabled { tok::text() } else { tok::text_tertiary() })
+                            .text_color(ui::motion::mix_color(tok::text_tertiary(), tok::text(), t))
                             .child(d.name.clone()),
                     )
                     .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(canvas)),
@@ -262,6 +270,11 @@ impl StudioWindow {
                 );
         }
 
+        let record_t = lit("golive-record-lit".into(), record_too);
+        let record_shown = lit("golive-record-shown".into(), !recording);
+        if moving {
+            self.motion_frame.set(true);
+        }
         let section = |title: &'static str| {
             div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text_secondary()).child(title)
         };
@@ -295,33 +308,46 @@ impl StudioWindow {
                         .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child("Go live"))
                         .child(div().flex().flex_col().gap_2().child(section("DESTINATIONS")).child(destinations))
                         .child(div().flex().flex_col().gap_2().child(section("CHECKS")).child(list))
-                        .when(!recording, |d| {
+                        .when(record_shown > 0.0, |d| {
+                            // the row reveals its height (the sheet's gap above it goes with it)
                             d.child(
                                 div()
-                                    .id("golive-record")
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(s) = &mut this.go_live_sheet {
-                                            s.record_too = !s.record_too;
-                                        }
-                                        cx.notify();
-                                    }))
+                                    .flex_none()
+                                    .h(px(20. * record_shown))
+                                    .mt(px(-16. * (1. - record_shown)))
+                                    .overflow_hidden()
                                     .child(
                                         div()
-                                            .size(px(14.))
-                                            .rounded(px(3.))
-                                            .border_1()
-                                            .border_color(if record_too {
-                                                tok::accent_primary()
-                                            } else {
-                                                tok::border_strong()
-                                            })
-                                            .when(record_too, |d| d.bg(tok::accent_primary())),
-                                    )
-                                    .child("Also start recording"),
+                                            .id("golive-record")
+                                            .flex()
+                                            .items_center()
+                                            .h(px(20.))
+                                            .gap_2()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Some(s) = &mut this.go_live_sheet {
+                                                    s.record_too = !s.record_too;
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .size(px(14.))
+                                                    .rounded(px(3.))
+                                                    .border_1()
+                                                    .border_color(ui::motion::mix_color(
+                                                        tok::border_strong(),
+                                                        tok::accent_primary(),
+                                                        record_t,
+                                                    ))
+                                                    .bg(ui::motion::mix_color(
+                                                        tok::accent_primary().opacity(0.0),
+                                                        tok::accent_primary(),
+                                                        record_t,
+                                                    )),
+                                            )
+                                            .child("Also start recording"),
+                                    ),
                             )
                         })
                         .child(

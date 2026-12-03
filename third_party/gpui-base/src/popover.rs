@@ -46,7 +46,13 @@ pub struct PopoverState {
     /// Held while open, so that a state collected without being closed — this
     /// lives in element state — takes its registration with it.
     deferred_context: Option<DeferredPopover>,
+    /// Lightair patch: when it last closed, so its surface can fade out (`EXIT_DURATION`).
+    closed_at: Option<std::time::Instant>,
 }
+
+/// Lightair patch: how long a closed popover's surface stays, fading out and out of reach
+/// (`motion::FAST` is 120 ms; the exit is a little shorter).
+const EXIT_DURATION: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl PopoverState {
     pub fn new(default_open: bool, cx: &mut App) -> Self {
@@ -58,6 +64,7 @@ impl PopoverState {
             on_open_change: None,
             dismiss_subscription: None,
             deferred_context: None,
+            closed_at: None,
         }
     }
 
@@ -79,6 +86,8 @@ impl PopoverState {
 
     #[doc(hidden)]
     pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        // Lightair patch: remember when it closed, for the fade-out.
+        self.closed_at = (self.open && !open).then(std::time::Instant::now);
         self.open = open;
         self.deferred_context = open.then(|| GlobalState::register_deferred_popover(cx));
     }
@@ -361,7 +370,30 @@ impl RenderOnce for Popover {
                 }
             });
         if !open {
-            return popup.into_any_element();
+            // Lightair patch: for a moment after it closes the surface stays, fading out, and
+            // takes no input (a covering layer blocks the pointer; the keyboard has already
+            // gone back to where it was).
+            let fade = state
+                .read(cx)
+                .closed_at
+                .filter(|_| !cx.reduce_motion())
+                .map(|at| {
+                    let total = EXIT_DURATION.mul_f32(crate::animation::motion_scale());
+                    at.elapsed().as_secs_f32() / total.as_secs_f32()
+                })
+                .filter(|t| *t < 1.0);
+            let (Some(fade), Some(content)) = (fade, self.content) else {
+                return popup.into_any_element();
+            };
+            window.request_animation_frame();
+            let surface = state.update(cx, |state, cx| (content)(state, window, cx));
+            let closing = div()
+                .id("content-closing")
+                .occlude()
+                .opacity(1.0 - crate::animation::ease_out_cubic(fade))
+                .child(surface)
+                .child(div().absolute().inset_0().occlude());
+            return popup.content(closing).into_any_element();
         }
 
         let content = div()
