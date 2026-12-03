@@ -3277,7 +3277,7 @@ impl StudioWindow {
                 };
                 menu.item(PopupMenuItem::new("Record").icon(ui::icon("circle")).checked(mode == RecordMode::Program).on_click(pick(RecordMode::Program)))
                     .item(
-                        PopupMenuItem::new("Studio take (for the Editor)")
+                        PopupMenuItem::new("Studio take")
                             .icon(ui::icon("mouse-pointer-2"))
                             .checked(mode == RecordMode::StudioTake)
                             .on_click(pick(RecordMode::StudioTake)),
