@@ -6,7 +6,7 @@ members = ["crates/*", "xtask"]
 exclude = ["crates/lightair-moc3", "crates/lightair-inochi2d"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false

@@ -2,7 +2,7 @@
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
   "UUID": "app.lightair",
   "Name": "Lightair",
-  "Version": "0.1.0.0",
+  "Version": "1.0.0.0",
   "Author": "Lightair",
   "Description": "Switch scenes, go live, record, save clips, run automations and mute tracks in Lightair. Keys light up with what's on.",
   "Icon": "imgs/plugin",

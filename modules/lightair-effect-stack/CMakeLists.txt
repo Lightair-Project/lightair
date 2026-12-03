@@ -7,11 +7,11 @@ cmake_minimum_required(VERSION 3.24)
 
 # (WIN32 is only known after project(); the host is: Lightair builds natively on Windows)
 if(CMAKE_HOST_WIN32)
-  project(lightair-effect-stack VERSION 0.1.0 LANGUAGES C CXX)
+  project(lightair-effect-stack VERSION 1.0.0 LANGUAGES C CXX)
   include(cmake/windows-tracker.cmake)
   return()
 endif()
-project(lightair-effect-stack VERSION 0.1.0 LANGUAGES C CXX OBJC OBJCXX)
+project(lightair-effect-stack VERSION 1.0.0 LANGUAGES C CXX OBJC OBJCXX)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_CXX_STANDARD 17)

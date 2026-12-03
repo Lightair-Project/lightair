@@ -161,7 +161,7 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 	<key>CFBundleExecutable</key><string>lightair</string>
 	<key>CFBundleIconFile</key><string>Lightair</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>0.1.0</string>
+	<key>CFBundleShortVersionString</key><string>1.0.0</string>
 	<key>CFBundleVersion</key><string>1</string>
 	<key>NSHumanReadableCopyright</key><string>© 2026 Bregas S. Wicaksono (MoonGoblin). GPL-3.0-or-later or commercial terms.</string>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -283,7 +283,7 @@ fn bundle_chromium(root: &Path, app: &Path, profile: &str, copy: bool, id: &str)
 	<key>CFBundleExecutable</key><string>{name}</string>
 	<key>CFBundleIdentifier</key><string>{prefix}.helper{id}</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>0.1.0</string>
+	<key>CFBundleShortVersionString</key><string>1.0.0</string>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>LSUIElement</key><true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key><true/>

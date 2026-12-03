@@ -4429,7 +4429,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -4520,7 +4520,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-avatar"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "glam",
  "image",
@@ -4534,7 +4534,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-camera-win"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -4661,7 +4661,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-helper-run"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "lightair-helpers",
@@ -4670,7 +4670,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-helpers"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -4680,7 +4680,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-host"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -4821,7 +4821,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-phone-camera"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "bytes",
  "futures",
@@ -4865,7 +4865,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-preview"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -4950,7 +4950,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-sandbox"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lightair-helpers",
 ]
@@ -4998,7 +4998,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-web"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cef",
  "libc",
@@ -5009,7 +5009,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-web-helper"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "lightair-web",
 ]
@@ -11211,7 +11211,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
