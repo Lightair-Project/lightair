@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION,
     D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device, ID3D11Device1,
     ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4, ID3D11Fence, ID3D11Multithread, ID3D11Query,
-    ID3D11Texture2D,
+    ID3D11Texture2D, ID3D11VideoDevice,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
@@ -116,10 +116,19 @@ static GPU: Mutex<Option<Arc<Gpu>>> = Mutex::new(None);
 /// on a device of the same adapter). Buffers already made keep theirs.
 pub fn set_adapter(luid: Option<LUID>) {
     let new = luid.map(|l| (l.LowPart, l.HighPart));
-    let mut adapter = ADAPTER.lock();
-    if *adapter != new {
-        *adapter = new;
-        *GPU.lock() = None;
+    let changed = {
+        let mut adapter = ADAPTER.lock();
+        let changed = *adapter != new;
+        if changed {
+            *adapter = new;
+            *GPU.lock() = None;
+        }
+        changed
+    };
+    if changed {
+        // made now, so media decoded from here on is decoded on this adapter too (`gpu` hands the
+        // device to the decoders)
+        let _ = gpu();
     }
 }
 
@@ -128,6 +137,11 @@ fn gpu() -> Option<Arc<Gpu>> {
     if gpu.is_none() {
         let luid = ADAPTER.lock().map(|(low, high)| LUID { LowPart: low, HighPart: high });
         *gpu = make_gpu(luid).map(Arc::new);
+        // media files decode on this device (made with video support): their pictures then need
+        // no device of their own, on this adapter, and reach the compositor as shared textures
+        lightair_media::decode::windows::set_device(
+            (*gpu).as_ref().filter(|g| g.device.cast::<ID3D11VideoDevice>().is_ok()).map(|g| g.device.clone()),
+        );
     }
     gpu.clone()
 }
