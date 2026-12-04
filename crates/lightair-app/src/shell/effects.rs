@@ -20,6 +20,21 @@ use super::StudioWindow;
 use crate::camera_studio::{self, with};
 use crate::ui::{self, tok};
 
+/// An effect the mixer asked to see (`UiRequest::OpenEffect`): where it is, the Inspector's
+/// scroll on its way there, then the card's pop.
+pub(super) struct EffectFocus {
+    effect: Id,
+    asked: std::time::Instant,
+    scroll: Option<ui::motion::Eased>,
+    pop: Option<std::time::Instant>,
+}
+
+impl EffectFocus {
+    fn new(effect: Id) -> Self {
+        Self { effect, asked: std::time::Instant::now(), scroll: None, pop: None }
+    }
+}
+
 /// Whose effects these are: a source's (video) or a mixer track's (audio).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Owner {
@@ -323,13 +338,31 @@ impl StudioWindow {
             }
             lit.value(now)
         };
+        let (pop, locate) = self.effect_focus_step(eid);
         let mut card = div()
             .id(("fx-card", i))
+            .relative()
             .flex()
             .flex_col()
             .rounded(px(9.))
             .border_1()
-            .border_color(ui::motion::mix_color(tok::border(), tok::border_strong(), lit))
+            .border_color(ui::motion::mix_color(
+                ui::motion::mix_color(tok::border(), tok::border_strong(), lit),
+                tok::accent_primary(),
+                pop,
+            ))
+            // the pop: an accent ring that springs out and settles
+            .when(pop > 0.0, |d| {
+                d.shadow(vec![BoxShadow {
+                    color: tok::accent_primary().opacity(0.35 * pop),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(3. * pop),
+                    inset: false,
+                }])
+            })
+            // where it is, once, so the Inspector can scroll to it
+            .when(locate, |d| d.child(self.effect_locator()))
             .bg(ui::motion::mix_color(tok::bg_panel(), tok::bg_raised(), lit))
             .hover(|d| d.border_color(tok::border_strong()))
             .drag_over::<crate::effect_drag::DraggedEffect>(|s, _, _, _| s.border_t_2().border_color(tok::accent_primary()))
@@ -370,6 +403,79 @@ impl StudioWindow {
             card = card.child(self.effect_footer(iid, e, def, i, count, cx));
         }
         card.into_any_element()
+    }
+
+    /// This card's part in showing an effect the mixer asked for: the Inspector's scroll eased
+    /// to it, then its pop (how far, 0 to 1); and whether it must say where it is first.
+    fn effect_focus_step(&self, eid: Id) -> (f32, bool) {
+        let mut focus = self.effect_focus.borrow_mut();
+        let Some(f) = focus.as_mut().filter(|f| f.effect == eid) else { return (0.0, false) };
+        let now = std::time::Instant::now();
+        if let Some(scroll) = f.scroll {
+            let x = self.inspector_scroll.offset().x;
+            self.inspector_scroll.set_offset(point(x, px(scroll.value(now))));
+            if scroll.moving(now) {
+                self.motion_frame.set(true);
+                return (0.0, false);
+            }
+            f.scroll = None;
+            f.pop = Some(now);
+        }
+        if let Some(start) = f.pop {
+            let t = now.saturating_duration_since(start).as_secs_f32() / ui::motion::slowed();
+            let (rise, fall) = (ui::motion::FAST.as_secs_f32(), 2.0 * ui::motion::SLOW.as_secs_f32());
+            if t >= rise + fall {
+                *focus = None;
+                return (0.0, false);
+            }
+            self.motion_frame.set(true);
+            let p = if t < rise {
+                ui::motion::Curve::Out.at(t / rise)
+            } else {
+                1.0 - ui::motion::Curve::InOut.at((t - rise) / fall)
+            };
+            return (p, false);
+        }
+        // not drawn yet (its section folded, or not this subject): given up after a moment
+        if f.asked.elapsed() > std::time::Duration::from_secs(2) {
+            *focus = None;
+            return (0.0, false);
+        }
+        (0.0, true)
+    }
+
+    /// Notes where the focused card is as it's laid out, and starts the Inspector's scroll
+    /// toward it (its top just under the top of the panel), or the pop when it's already there.
+    fn effect_locator(&self) -> AnyElement {
+        let (focus, scroll) = (self.effect_focus.clone(), self.inspector_scroll.clone());
+        canvas(
+            move |card, window, _| {
+                let mut focus = focus.borrow_mut();
+                let Some(f) = focus.as_mut().filter(|f| f.scroll.is_none() && f.pop.is_none()) else { return };
+                let (view, offset, max) = (scroll.bounds(), scroll.offset(), scroll.max_offset());
+                let now = std::time::Instant::now();
+                // the card's top in the content, and the offset that brings it under the top
+                let top = f32::from(card.origin.y - view.origin.y - offset.y);
+                let target = -(top - 8.0).clamp(0.0, f32::from(max.y).max(0.0));
+                let from = f32::from(offset.y);
+                let fits = top + f32::from(offset.y) >= 0.0
+                    && top + f32::from(offset.y) + f32::from(card.size.height) <= f32::from(view.size.height);
+                if fits || (target - from).abs() < 1.0 {
+                    f.pop = Some(now);
+                } else {
+                    let mut eased = ui::motion::Eased::new(from).with(ui::motion::SLOW, ui::motion::Curve::InOut);
+                    eased.toward(target, now);
+                    f.scroll = Some(eased);
+                }
+                window.request_animation_frame();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
     }
 
     fn effect_footer(
@@ -1227,7 +1333,13 @@ impl StudioWindow {
             other => Owner::Strip(other),
         };
         match req {
-            UiRequest::OpenEffect(_, e) => self.props.open_effect = Some(e),
+            UiRequest::OpenEffect(_, e) => {
+                self.props.open_effect = Some(e);
+                // the Inspector in front, its Effects open, scrolled to the card, which then pops
+                self.show_panel("inspector", cx);
+                self.collapsed.borrow_mut().remove("Effects");
+                *self.effect_focus.borrow_mut() = Some(EffectFocus::new(e));
+            }
             UiRequest::AddEffect(_) => self.open_effect_catalog(owner, Page::All, window, cx),
         }
         cx.notify();

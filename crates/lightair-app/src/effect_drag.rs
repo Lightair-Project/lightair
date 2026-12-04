@@ -14,7 +14,7 @@ pub enum Home {
 }
 
 impl Home {
-    fn effects(self, p: &Workspace) -> Option<&[Effect]> {
+    pub fn effects(self, p: &Workspace) -> Option<&[Effect]> {
         Some(match self {
             Home::Source(id) => &p.sources.get(&id)?.effects,
             Home::Strip(MixerStrip::Track(id)) => &p.track(id)?.effects,

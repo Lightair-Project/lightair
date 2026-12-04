@@ -1043,7 +1043,6 @@ impl MixerPanel {
                     .cursor_pointer()
                     .bg(if on > 0 { tok::bg_selected() } else { tok::bg_app() })
                     .text_color(if on > 0 { tok::text_secondary() } else { tok::text_tertiary() })
-                    .opacity(1.0 - reveal.fx)
                     .child(format!("FX {on}"))
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
@@ -1103,9 +1102,13 @@ impl MixerPanel {
                 }
             }
         };
+        let count = view.effects.len();
         for (n, (eid, name, on)) in view.effects.iter().cloned().enumerate() {
             let cmd = Command::SetStripEffectEnabled { strip: kind, effect: eid, enabled: !on };
             let open = request.clone();
+            let me = cx.entity().downgrade();
+            let menu = Rc::new(effect_menu(me, kind, eid, on, n, count));
+            let dropdown = menu.clone();
             let dragged = crate::effect_drag::DraggedEffect { home, effect: eid, name: name.clone().into() };
             fx = fx.child(
                 div()
@@ -1124,6 +1127,14 @@ impl MixerPanel {
                     .gap_1()
                     .border_b_1()
                     .border_color(tok::border())
+                    .cursor_pointer()
+                    .hover(|d| d.bg(tok::bg_selected()))
+                    // a click opens it in the Inspector; a right click (or the button) is its menu
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        open(crate::studio::UiRequest::OpenEffect(kind, eid), cx);
+                    })
+                    .context_menu(move |m, window, cx| menu(m, window, cx))
                     .child(
                         div()
                             .id(("fx-dot", i * 64 + n))
@@ -1152,20 +1163,14 @@ impl MixerPanel {
                             .child(name),
                     )
                     .child(
-                        div()
-                            .id(("fx-edit", i * 64 + n))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(18.))
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(|d| d.bg(tok::bg_selected()))
-                            .child(ui::icon("sliders-horizontal").size(px(12.)).text_color(tok::text_secondary()))
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                open(crate::studio::UiRequest::OpenEffect(kind, eid), cx);
-                            }),
+                        // (its press stays here: the row's click would open the Inspector too)
+                        div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(
+                            gpui_kit::component::button::Button::new(("fx-edit", i * 64 + n))
+                                .icon(ui::icon("sliders-horizontal").text_color(tok::text_secondary()))
+                                .ghost()
+                                .xsmall()
+                                .dropdown_menu(move |m, window, cx| dropdown(m, window, cx)),
+                        ),
                     ),
             );
         }
@@ -1499,7 +1504,7 @@ impl MixerPanel {
             // effects and routing: the same height on every strip
             // (each clipped to the height it has so far, and faded as much)
             .when(reveal.fx > 0.0, |d| {
-                d.child(div().flex().flex_col().flex_shrink(1.0).min_h_0().h(px(fx_h)).overflow_hidden().opacity(reveal.fx).child(fx))
+                d.child(div().flex().flex_col().flex_shrink(1.0).min_h_0().h(px(fx_h)).overflow_hidden().child(fx))
             })
             .when(reveal.routing > 0.0, |d| {
                 // drawn whenever it's on its way in, so its height is known (none hidden till then)
@@ -1517,7 +1522,6 @@ impl MixerPanel {
                         .min_h_0()
                         .h(px(routing_h))
                         .overflow_hidden()
-                        .opacity(reveal.routing)
                         .children(section),
                 )
             })
@@ -2089,6 +2093,103 @@ impl StripMenu {
 }
 
 /// A strip's menu (its ⌄ and right-click): mute, listen, back to 0 dB, remove.
+/// What an effect's menu on a strip does.
+#[derive(Clone, Copy)]
+enum FxAction {
+    Open,
+    Toggle,
+    Move(i32),
+    Duplicate,
+    Remove,
+}
+
+impl MixerPanel {
+    fn effect_action(&mut self, strip: MixerStrip, effect: Id, action: FxAction, cx: &mut Context<Self>) {
+        let p = self.studio.read(cx).workspace().clone();
+        let home = crate::effect_drag::Home::Strip(strip);
+        let Some(effects) = home.effects(&p) else { return };
+        let Some(at) = effects.iter().position(|e| e.id == effect) else { return };
+        let fx = effects[at].clone();
+        let cmd = match action {
+            FxAction::Open => {
+                self.studio.update(cx, |s, cx| {
+                    s.ui_request = Some(crate::studio::UiRequest::OpenEffect(strip, effect));
+                    cx.notify();
+                });
+                return;
+            }
+            FxAction::Toggle => Command::SetStripEffectEnabled { strip, effect, enabled: !fx.enabled },
+            FxAction::Move(by) => {
+                let to = at as i32 + by;
+                if to < 0 || to as usize >= effects.len() {
+                    return;
+                }
+                let label = format!("Move {}", fx.name);
+                Command::Batch {
+                    label,
+                    commands: vec![
+                        Command::RemoveStripEffect { strip, effect },
+                        Command::AddStripEffect { strip, effect: fx, index: Some(to as usize) },
+                    ],
+                }
+            }
+            FxAction::Duplicate => {
+                let mut copy = fx;
+                copy.id = Id::new();
+                Command::AddStripEffect { strip, effect: copy, index: Some(at + 1) }
+            }
+            FxAction::Remove => Command::RemoveStripEffect { strip, effect },
+        };
+        self.exec(cmd, cx);
+    }
+}
+
+/// An effect's menu on a strip (its right click and its button): open it in the Inspector,
+/// switch it, move, duplicate or remove it.
+fn effect_menu(
+    me: WeakEntity<MixerPanel>,
+    strip: MixerStrip,
+    effect: Id,
+    on: bool,
+    at: usize,
+    count: usize,
+) -> impl Fn(
+    gpui_kit::component::menu::PopupMenu,
+    &mut Window,
+    &mut Context<gpui_kit::component::menu::PopupMenu>,
+) -> gpui_kit::component::menu::PopupMenu
++ 'static {
+    use gpui_kit::component::menu::PopupMenuItem;
+    move |mut menu, _, _| {
+        let run = |action: FxAction| {
+            let me = me.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                if let Some(me) = me.upgrade() {
+                    me.update(cx, |this, cx| this.effect_action(strip, effect, action, cx));
+                }
+            }
+        };
+        menu = menu
+            .item(PopupMenuItem::new("Open in Inspector").icon(crate::ui::icon("sliders-horizontal")).on_click(run(FxAction::Open)))
+            .item(
+                PopupMenuItem::new(if on { "Bypass" } else { "Turn on" })
+                    .icon(crate::ui::icon("power"))
+                    .on_click(run(FxAction::Toggle)),
+            )
+            .separator();
+        if at > 0 {
+            menu = menu.item(PopupMenuItem::new("Move up").icon(crate::ui::icon("chevron-up")).on_click(run(FxAction::Move(-1))));
+        }
+        if at + 1 < count {
+            menu =
+                menu.item(PopupMenuItem::new("Move down").icon(crate::ui::icon("chevron-down")).on_click(run(FxAction::Move(1))));
+        }
+        menu.item(PopupMenuItem::new("Duplicate").icon(crate::ui::icon("copy-plus")).on_click(run(FxAction::Duplicate)))
+            .separator()
+            .item(PopupMenuItem::new("Remove").icon(crate::ui::icon("trash")).on_click(run(FxAction::Remove)))
+    }
+}
+
 fn strip_menu(
     studio: WeakEntity<Studio>,
     me: WeakEntity<MixerPanel>,

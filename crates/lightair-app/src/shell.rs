@@ -400,6 +400,8 @@ pub struct StudioWindow {
     /// Something drawn this frame is still moving (ui::motion): the panel drawing it asks for
     /// the next frame (`ShellPanel::render`). Never set at rest.
     motion_frame: std::cell::Cell<bool>,
+    /// An effect the mixer asked to see: the Inspector scrolls to its card, then the card pops.
+    effect_focus: Rc<RefCell<Option<effects::EffectFocus>>>,
     sliders: RefCell<HashMap<String, inspector::BoundSlider>>,
     /// An Inspector number being dragged, or typed into.
     /// The inspector's number being dragged or typed (crate::number_field).
@@ -990,6 +992,7 @@ impl StudioWindow {
             section_folds: Default::default(),
             inspector_subject: RefCell::new(0),
             motion_frame: Default::default(),
+            effect_focus: Default::default(),
             sliders: RefCell::default(),
             number_fields: Default::default(),
             effect_sheet: None,
@@ -3263,6 +3266,8 @@ impl StudioWindow {
             .pl_2p5()
             .pr_2()
             .rounded_l(px(7.))
+            // (its right corners round as the mode menu beside it goes, while it records)
+            .rounded_r(px(7. * t))
             .cursor_pointer()
             .when(t > 0.0, |d| d.bg(ui::motion::mix_color(tok::bg_panel(), tok::live(), t)).text_color(ui::motion::mix_color(tok::text(), rgb(0xFFFFFF).into(), t)))
             .when(t <= 0.0, |d| d.hover(|d| d.bg(tok::bg_selected())))
@@ -3308,8 +3313,20 @@ impl StudioWindow {
             .border_1()
             .border_color(ui::motion::mix_color(tok::border(), tok::live(), t))
             .children(self.revealed("record-main", true, 0.0, false, true, main))
-            .child(div().w(px(1.)).h(px(16.)).bg(tok::border()))
-            .child(div().px_0p5().child(chevron))
+            // what Record records: only while it doesn't (it shrinks away as recording starts)
+            .children(self.revealed(
+                "record-mode",
+                !active,
+                0.0,
+                false,
+                true,
+                div()
+                    .flex()
+                    .items_center()
+                    .h_full()
+                    .child(div().w(px(1.)).h(px(16.)).bg(tok::border()))
+                    .child(div().px_0p5().child(chevron)),
+            ))
             .into_any_element()
     }
 
@@ -3696,7 +3713,7 @@ impl StudioWindow {
             } else {
                 live_since.map(|t| format!("Live {}", elapsed(t))).unwrap_or_else(|| "Going live…".into())
             };
-            Button::new("go-live").label(label).small().danger().on_click(cx.listener(|this, _, _, cx| {
+            Button::new("go-live").label(label).small().danger().h(px(30.)).rounded(px(8.)).on_click(cx.listener(|this, _, _, cx| {
                 if !this.prefs.confirm_end_stream || this.confirm_end.is_some_and(|t| t.elapsed().as_secs_f32() < 3.0) {
                     this.confirm_end = None;
                     this.studio.update(cx, |s, cx| s.end_stream(cx));
@@ -3707,8 +3724,11 @@ impl StudioWindow {
             }))
         } else {
             Button::new("go-live")
-                .label("Go live")
+                .child(go_live_label())
+                .accessibility_label("Go live")
                 .small()
+                .h(px(30.))
+                .rounded(px(8.))
                 .primary()
                 .disabled(!has_destination)
                 .tooltip(if has_destination {
@@ -5898,6 +5918,44 @@ fn transition_preview(kind: TransitionKind, direction: Direction, t: Option<f32>
 const TITLE_BAR_LEFT: f32 = if cfg!(target_os = "macos") { 84.0 } else { 12.0 };
 
 /// Windows: the width of the window's buttons (three, 46 px each, as Windows draws them).
+/// "Go live" in semibold, its i's dot in the live red: the word set whole with a dotless ı (so
+/// it keeps its spacing), and the dot painted where the i's dot goes, measured from the word.
+fn go_live_label() -> Div {
+    const WORD: &str = "Go l\u{131}ve";
+    const SIZE: f32 = 14.0;
+    const LINE: f32 = 18.0;
+    const DOT: f32 = 3.0;
+    // the dot's top, from the top of the line (14 pt semibold, 18 pt line)
+    const DOT_TOP: f32 = 3.3;
+    div()
+        .relative()
+        .text_size(px(SIZE))
+        .line_height(px(LINE))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(WORD)
+        .child(
+            canvas(
+                |_, _, _| {},
+                |b, _, window, _| {
+                    let style = window.text_style();
+                    let font_size = style.font_size.to_pixels(window.rem_size());
+                    let width = |text: &'static str| {
+                        window.text_system().shape_line(text.into(), font_size, &[style.to_run(text.len())], None).width
+                    };
+                    // the ı: after "Go l", as wide as itself
+                    let (from, to) = (width("Go l"), width("Go l\u{131}"));
+                    let x = b.origin.x + (from + to) / 2.0 - px(DOT / 2.0);
+                    let dot = Bounds::new(point(x, b.origin.y + px(DOT_TOP)), size(px(DOT), px(DOT)));
+                    window.paint_quad(fill(dot, tok::live()).corner_radii(px(DOT / 2.0)));
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+}
+
 fn window_controls_width() -> f32 {
     if cfg!(windows) { 3.0 * 46.0 } else { 0.0 }
 }
