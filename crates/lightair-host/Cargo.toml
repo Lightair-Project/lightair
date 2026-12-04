@@ -32,6 +32,8 @@ libc = "0.2"
 lightair-platform.workspace = true
 lightair-web.workspace = true
 lightair-render.workspace = true
+# live media sources and stingers read by Lightair's own reader
+lightair-media.workspace = true
 cpal = "0.18"
 base64 = "0.22"
 vst3 = "0.3"

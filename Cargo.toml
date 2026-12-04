@@ -36,6 +36,8 @@ lightair-feed = { git = "https://github.com/Lightair-Project/lightair-core", rev
 lightair-store = { git = "https://github.com/Lightair-Project/lightair-core", rev = "694dd0e838f9b7bcbf211580ff8bfb353735df95" }
 lightair-audio = { git = "https://github.com/Lightair-Project/lightair-core", rev = "694dd0e838f9b7bcbf211580ff8bfb353735df95" }
 lightair-render = { git = "https://github.com/Lightair-Project/lightair-core", rev = "694dd0e838f9b7bcbf211580ff8bfb353735df95" }
+# media read by Lightair's own demuxers and the platforms' decoders (live media sources, stingers)
+lightair-media = { git = "https://github.com/Lightair-Project/lightair-core", rev = "694dd0e838f9b7bcbf211580ff8bfb353735df95" }
 lightair-live = { git = "https://github.com/Lightair-Project/lightair-core", rev = "694dd0e838f9b7bcbf211580ff8bfb353735df95" }
 lightair-widgets = { git = "https://github.com/Lightair-Project/lightair-core", rev = "694dd0e838f9b7bcbf211580ff8bfb353735df95" }
 lightair-automation = { git = "https://github.com/Lightair-Project/lightair-core", rev = "694dd0e838f9b7bcbf211580ff8bfb353735df95" }
