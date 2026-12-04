@@ -185,7 +185,6 @@ impl EditSession {
 
     /// The first clip on a picture or sound track in `from..to` whose file can't be read, by
     /// the file's name (the export refuses to start over it).
-    #[allow(dead_code)] // the export's check, before it starts
     pub fn unreadable_clip_in(&self, from: u64, to: u64) -> Option<String> {
         let p = self.project.as_ref()?;
         let seq = self.seq()?;

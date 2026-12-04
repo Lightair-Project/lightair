@@ -238,26 +238,10 @@ impl EditSession {
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let ext = if media.kind == MediaKind::Audio { "wav" } else { "mp4" };
                 let out = dir.join(format!("{} {}-{} reversed.{ext}", media.name.replace(['/', ':', '\\'], "-"), clip.in_ms, clip.out_ms));
-                // a sound: its samples read backwards, here
-                if media.kind == MediaKind::Audio {
-                    lightair_render::sound::out::reversed(&media.path, clip.stream, (clip.in_ms, clip.out_ms), &out).map_err(|e| e.to_string())?;
-                    let mut m = Media::from_file(&out).map_err(|e| e.to_string())?;
-                    m.name = format!("{} (reversed)", media.name);
-                    return Ok(m);
-                }
-                let ff = lightair_render::media::ffmpeg().map_err(|e| e.to_string())?;
-                let mut cmd = std::process::Command::new(ff);
-                cmd.args(["-v", "error", "-y", "-ss", &format!("{:.3}", clip.in_ms as f64 / 1000.0), "-to", &format!("{:.3}", clip.out_ms as f64 / 1000.0), "-i"]).arg(&media.path);
-                if media.kind == MediaKind::Video {
-                    cmd.args(["-vf", "reverse"]);
-                }
-                if media.kind == MediaKind::Audio || !media.audio.is_empty() {
-                    cmd.args(["-af", "areverse"]);
-                }
-                let ok = cmd.arg(&out).status().map_err(|e| e.to_string())?.success();
-                if !ok {
-                    return Err("FFmpeg couldn't reverse it".to_string());
-                }
+                // its pictures read from the end and its sound read backwards, here (FFmpeg
+                // behind it for what Lightair can't read or encode yet); a sound file: a WAV
+                let sound = media.kind == MediaKind::Audio || !media.audio.is_empty();
+                lightair_render::proxy::reverse(&media.path, clip.stream, sound, (clip.in_ms, clip.out_ms), &out).map_err(|e| e.to_string())?;
                 let mut m = Media::from_file(&out).map_err(|e| e.to_string())?;
                 m.name = format!("{} (reversed)", media.name);
                 Ok(m)

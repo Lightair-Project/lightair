@@ -17,7 +17,7 @@ impl EditSession {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let progress = tx.clone();
-            let r = lightair_render::media::make_proxy(&m.path, &m.proxy_path(), m.duration_ms, |f| progress.send(Done::ProxyProgress(f)).is_ok()).map_err(|e| e.to_string());
+            let r = lightair_render::proxy::make_proxy(&m.path, &m.proxy_path(), m.duration_ms, |f| progress.send(Done::ProxyProgress(f)).is_ok()).map_err(|e| e.to_string());
             let _ = tx.send(Done::Proxied(m.path.clone(), r));
         });
         cx.notify();

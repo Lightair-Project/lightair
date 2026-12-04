@@ -46,7 +46,7 @@ const FORMATS: &[(&str, usize)] = &[
     ("MP4 · H.264, high bitrate (YouTube)", 1),
     ("MP4 · HEVC, smaller file", 3),
     ("MOV · ProRes 422 HQ (for editing)", 4),
-    ("MOV · DNxHR HQ (for editing)", 5),
+    ("MP4 · AV1, smallest file (slower to make)", 5),
     ("WebM · VP9 (for the web)", 6),
     ("MKV · lossless (archive)", 7),
     ("MOV · ProRes 4444 (transparent)", 8),
@@ -55,13 +55,15 @@ const FORMATS: &[(&str, usize)] = &[
     ("GIF (animated)", 11),
     ("PNG frames", 12),
     ("WAV (sound only)", 13),
-    ("MP3 (sound only)", 14),
+    ("FLAC (sound only)", 14),
+    ("M4A · AAC (podcast, sound only)", 15),
 ];
 
 /// Whether a preset is offered on this platform: one asking for transparency only where it keeps
-/// it (HEVC's needs Apple's encoder, so Windows doesn't offer it).
+/// it (HEVC's needs Apple's encoder, so Windows doesn't offer it), and only formats Lightair
+/// makes (the lossless archive once its encoder is ready).
 fn offered_here(preset: &ExportSettings) -> bool {
-    !preset.alpha || preset.alpha_possible()
+    (!preset.alpha || preset.alpha_possible()) && preset.available()
 }
 
 /// Whether `s` is `preset`'s kind of file (its container and codecs: the rest may differ).
@@ -385,6 +387,18 @@ impl EditSession {
         if panel.started.is_some() {
             return;
         }
+        // a clip whose file can't be read would export as a hole: refused before it starts
+        let (from, to) = self.export_range();
+        if let Some(name) = self.unreadable_clip_in(from, to) {
+            let says = format!("Can't export: {name} can't be read.");
+            if let Some(panel) = &mut self.export_panel {
+                panel.result = Some(Err(says.clone()));
+            }
+            self.note = Some(says.into());
+            cx.notify();
+            return;
+        }
+        let Some(panel) = &self.export_panel else { return };
         let settings = panel.settings;
         let typed = self.text_field("exp-name").map(|i| i.read(cx).value().trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| p.name.clone());
         let ext = settings.container.ext();

@@ -52,7 +52,7 @@ serde_json.workspace = true
 lightair-platform.workspace = true
 # first-run setup (setup.rs): the displays and cameras, without asking for access
 lightair-capture.workspace = true
-lightair-render.workspace = true
+lightair-render = { workspace = true, features = ["export"] }
 lightair-remote.workspace = true
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
