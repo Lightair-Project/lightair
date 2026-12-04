@@ -86,7 +86,43 @@ mod mac {
     }
 }
 
-/// Every permission, as it stands now.
+/// May Lightair control Spotify or Music, as last checked. The check (an Apple Event question
+/// to macOS and the app) can wait a long time, even without asking, so it never runs where it's
+/// asked for (a view drawing): it runs on a thread of its own, at most every two seconds, and
+/// this says what it last found (not now, until it has). A check that never ends holds up only
+/// its own thread, and no other starts meanwhile.
+#[cfg(target_os = "macos")]
+fn music_state() -> State {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    struct Checked {
+        state: State,
+        at: Option<Instant>,
+        running: bool,
+    }
+    static CHECKED: Mutex<Checked> = Mutex::new(Checked { state: State::NotNow, at: None, running: false });
+    let mut c = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+    if !c.running && c.at.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+        c.running = true;
+        std::thread::spawn(|| {
+            // the first music app that's open
+            let state = ["com.spotify.client", "com.apple.Music"]
+                .iter()
+                .map(|b| mac::automation(b, false))
+                .find(|r| r.is_ok())
+                .map_or(State::NotNow, |r| match r {
+                    Ok(Some(true)) => State::Allowed,
+                    Ok(Some(false)) => State::Denied,
+                    _ => State::NotAsked,
+                });
+            let mut c = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+            *c = Checked { state, at: Some(Instant::now()), running: false };
+        });
+    }
+    c.state
+}
+
+/// Every permission, as it stands now. Never waits on macOS (it's read as views draw).
 pub fn all() -> Vec<Permission> {
     use lightair_host::access::{Media, allowed};
     let av = |m| match allowed(m) {
@@ -97,13 +133,7 @@ pub fn all() -> Vec<Permission> {
     #[cfg(target_os = "macos")]
     let (screen, music) = {
         let screen = if mac::screen() { State::Allowed } else { State::Denied };
-        // the first music app that's open
-        let music = ["com.spotify.client", "com.apple.Music"].iter().map(|b| mac::automation(b, false)).find(|r| r.is_ok()).map_or(State::NotNow, |r| match r {
-            Ok(Some(true)) => State::Allowed,
-            Ok(Some(false)) => State::Denied,
-            _ => State::NotAsked,
-        });
-        (screen, music)
+        (screen, music_state())
     };
     #[cfg(not(target_os = "macos"))]
     let (screen, music) = (State::Allowed, State::NotNow);
