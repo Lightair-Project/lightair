@@ -9,8 +9,8 @@ Lightair, the desktop app, is **dual-licensed**. You may use it under either:
    study it, change it and share it, on the GPL's terms, which include publishing the source of
    anything you distribute that's built on it.
 2. **A commercial licence from the copyright holder**, for use the GPL doesn't allow, such as in
-   a product whose own source isn't published. Ask the copyright holder through GitHub
-   (https://github.com/MoonGoblinDev).
+   a product whose own source isn't published. Write to
+   hello@lightair.app.
 
 ## Who holds the copyright
 

@@ -14,8 +14,11 @@ the copyright holder the right to license your contribution under the GPL and un
 including commercial ones.
 
 Without that agreement, a contribution can't be used on both sets of terms, so it can't be
-merged, however good it is. Until the agreement is published in its final form, outside
-contributions aren't being merged; issues, ideas and bug reports are very welcome.
+merged, however good it is.
+
+You sign it once, on your first pull request to Lightair or Lightair Core: the CLA check asks
+you to, and you sign by posting the comment it gives. The one signature covers both repositories
+and every later contribution. Issues, ideas and bug reports need no signature.
 
 ## What a good change looks like
 
@@ -29,4 +32,4 @@ contributions aren't being merged; issues, ideas and bug reports are very welcom
 ## Reporting a problem
 
 Open an issue with what you did, what you expected and what happened instead. Security problems:
-open an issue asking for a private contact, without details.
+write to hello@lightair.app instead, not in a public issue.
