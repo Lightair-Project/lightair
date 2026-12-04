@@ -50,7 +50,7 @@ struct Playing {
 /// A file as it is, or a Studio take as it'll look once edited (its layers, zooms and pointer).
 enum Source {
     File { player: Arc<Player>, preview: Preview },
-    Take(crate::editor::take_player::TakePlayer),
+    Take(Box<crate::editor::take_player::TakePlayer>),
 }
 
 impl Playing {
@@ -316,7 +316,7 @@ impl Library {
         self.close_player(cx);
         let title = item.title.clone();
         let take = crate::editor::take_player::TakePlayer::open(item, looks);
-        self.playing = Some(Playing { source: Source::Take(take), title, bar: Default::default() });
+        self.playing = Some(Playing { source: Source::Take(Box::new(take)), title, bar: Default::default() });
         cx.notify();
     }
 
