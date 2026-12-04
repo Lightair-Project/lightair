@@ -3,8 +3,7 @@
 //! whose file can't be read is drawn hatched with a ⚠, its player frame says so, and its
 //! Inspector gives the reason and **Replace file…**.
 //!
-//! One function ([`describe`]) turns a reason into its one line and its ⓘ tooltip, and every
-//! place uses it.
+//! The wording is `crate::cant_read::describe`, shared with Studio.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -13,48 +12,11 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
 use lightair_render::sequence::{Media, TrackKind};
-use lightair_render::unreadable::{Cause, Format};
+use lightair_render::unreadable::Cause;
 
 use super::{Done, EditSession};
+use crate::cant_read::{Described, describe};
 use crate::ui::{self, tok};
-
-/// A reason, as people read it: the line on screen and what to do (the ⓘ).
-#[derive(Clone)]
-pub(super) struct Described {
-    pub line: SharedString,
-    pub tip: SharedString,
-}
-
-const CONVERT: &str = "Convert it to MP4 (H.264) or MOV (ProRes) first.";
-
-/// A reason in words: one short line, and the tooltip that says what to do.
-pub(super) fn describe(cause: &Cause) -> Described {
-    let (line, tip): (String, String) = match cause {
-        Cause::Missing => (
-            "The file isn't there.".into(),
-            "It was moved or deleted. Replace file… points the clip at it again.".into(),
-        ),
-        Cause::Format(Format::Avi) => {
-            ("AVI files can't be read.".into(), "Export it as MP4 from the app that made it.".into())
-        }
-        Cause::Format(Format::Asf) => ("Windows Media files can't be read.".into(), CONVERT.into()),
-        Cause::Format(Format::Flv) => ("Flash video files can't be read.".into(), CONVERT.into()),
-        Cause::Format(Format::MpegPs) => ("MPEG program stream files can't be read.".into(), CONVERT.into()),
-        Cause::Format(Format::Unknown) => ("This kind of file can't be read.".into(), CONVERT.into()),
-        Cause::Format(f) => (format!("{} files can't be read.", f.name()), CONVERT.into()),
-        Cause::Codec(c) if c == "HEVC" => {
-            ("This computer's graphics can't decode HEVC video.".to_string(), "Convert it to H.264 first.".into())
-        }
-        Cause::Codec(c) => {
-            (format!("{c} can't be decoded on this computer."), format!("This file uses {c}. {CONVERT}"))
-        }
-        Cause::Damaged(_) => {
-            ("This file is damaged.".into(), "Export or copy it again from where it came from.".into())
-        }
-        Cause::Other(_) => ("This file can't be read.".into(), CONVERT.into()),
-    };
-    Described { line: line.into(), tip: tip.into() }
-}
 
 /// A file that wasn't added.
 #[derive(Clone)]

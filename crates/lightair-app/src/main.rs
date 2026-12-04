@@ -14,6 +14,7 @@ mod stall_watch;
 mod triggers;
 mod updater;
 mod camera_studio;
+mod cant_read;
 mod chat_panel;
 mod chat_send;
 mod editor;

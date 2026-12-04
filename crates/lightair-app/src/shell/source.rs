@@ -246,6 +246,9 @@ impl StudioWindow {
                             }
                         })),
                     )
+                    .children(
+                        (!avatar).then(|| self.cant_read_line(lightair_host::media_source::cant_read(id))).flatten(),
+                    )
                     .into_any_element(),
             );
         }

@@ -368,6 +368,9 @@ impl StudioWindow {
                     (true, false) => tok::text_secondary(),
                 }))
                 .child(self.row_label(target, &object.name, text))
+                .when(object.source.is_some_and(|s| super::cant_read::blocked(s).is_some()), |d| {
+                    d.child(super::cant_read::row_warning(i))
+                })
                 .child(
                     ui::icon_button(
                         ("lock", i),

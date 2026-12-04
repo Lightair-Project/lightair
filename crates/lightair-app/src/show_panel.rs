@@ -285,6 +285,20 @@ impl Render for SoundboardPanel {
                                 .gap_1()
                                 .text_size(px(10.))
                                 .text_color(ui::motion::mix_color(tok::text_tertiary(), gpui::white(), lit))
+                                .when_some(
+                                    lightair_host::media_source::cant_read_input(&pad.file).filter(|w| !w.plays()),
+                                    |d, why| {
+                                        d.child(
+                                            div()
+                                                .id(("pad-cant-read", i))
+                                                .child(ui::icon("triangle-alert").size(px(11.)).text_color(tok::error()))
+                                                .tooltip(ui::tip(format!(
+                                                    "Can't read its file. {}",
+                                                    crate::cant_read::describe_source(&why).tip
+                                                ))),
+                                        )
+                                    },
+                                )
                                 .when(pad.looped, |d| d.child(ui::icon("repeat").size(px(11.))))
                                 .when(!pad.hotkey.is_empty(), |d| d.child(pad.hotkey.clone())),
                         )

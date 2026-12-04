@@ -1109,6 +1109,18 @@ impl StudioWindow {
                     .when(on, |d| d.bg(tok::bg_selected()))
                     .child(div().w(px(18.)).text_size(px(10.)).font_family(crate::ui::MONO).text_color(tok::text_tertiary()).child(format!("{}", i + 1)))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).child(name))
+                    .when_some(lightair_host::media_source::cant_read_input(f).filter(|w| !w.plays()), |d, why| {
+                        d.child(
+                            div()
+                                .id(("pl-cant-read", i))
+                                .flex_none()
+                                .child(crate::ui::icon("triangle-alert").size(px(12.)).text_color(tok::error()))
+                                .tooltip(crate::ui::tip(format!(
+                                    "Can't read this file. {}",
+                                    crate::cant_read::describe_source(&why).tip
+                                ))),
+                        )
+                    })
                     .child(Button::new(("pl-remove", i)).icon(crate::ui::icon("x")).xsmall().ghost().on_click(cx.listener(move |this, _, _, cx| {
                         this.exec(Command::SetSourceSettings { source: id, settings: without.clone() }, cx)
                     }))),

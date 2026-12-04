@@ -41,6 +41,7 @@ mod editor_dock;
 mod api_editor;
 mod effects;
 mod golive;
+mod cant_read;
 mod hierarchy;
 mod inspector;
 mod object_props;
@@ -546,6 +547,8 @@ pub struct StudioWindow {
     space_down: bool,
     /// Sources' pixel sizes, refreshed a few times a second: frames and handles hug the picture.
     sizes: RefCell<SizeCache>,
+    /// The media sources the host says it can't read, as last drawn (a change redraws).
+    cant_read_seen: RefCell<Vec<(Id, lightair_host::media_source::CantRead)>>,
     /// The source picker, and fetched source lists per (source, setting).
     source_picker: Option<source::SourcePicker>,
     source_cache: RefCell<HashMap<(Id, &'static str), SourceOptions>>,
@@ -1072,6 +1075,7 @@ impl StudioWindow {
             panning: None,
             space_down: false,
             sizes: RefCell::default(),
+            cant_read_seen: RefCell::default(),
             source_picker: None,
             source_cache: RefCell::default(),
             source_asked: RefCell::default(),
@@ -3840,7 +3844,10 @@ impl StudioWindow {
         cx.spawn(async move |this, cx| {
             let Ok(sizes) = rx.await else { return };
             let _ = this.update(cx, |this, cx| {
-                let changed = this.sizes.borrow().1 != sizes;
+                let noted = cant_read::noted(this.studio.read(cx).workspace());
+                let unreadable = this.cant_read_seen.borrow().as_slice() != noted.as_slice();
+                *this.cant_read_seen.borrow_mut() = noted;
+                let changed = unreadable || this.sizes.borrow().1 != sizes;
                 this.sizes.borrow_mut().1 = sizes;
                 if changed {
                     cx.notify();
@@ -4916,6 +4923,10 @@ impl StudioWindow {
                     .absolute()
                     .size_full(),
                 );
+            }
+            // Sources whose file can't be read: dashed boxes on the editing canvas only.
+            if editing && let Some(scene) = studio.selected_scene.and_then(|id| workspace.scene(id)) {
+                stage = stage.children(self.cant_read_boxes(scene, workspace, fid, (lx, ly, s)));
             }
             if let Some((l, locked, lid)) = selected {
                 let colour = if editing { tok::canvas_selection() } else { tok::text_secondary() };
