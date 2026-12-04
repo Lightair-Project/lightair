@@ -967,6 +967,8 @@ fn audio_kbps(codec: AudioCodec, kbps: u32) -> u32 {
     match codec {
         AudioCodec::Aac => kbps.clamp(64, 320),
         AudioCodec::Opus => kbps.clamp(32, 256),
+        // the live outputs use only AAC and Opus; the other codecs are for files
+        _ => kbps,
     }
 }
 
