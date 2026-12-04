@@ -1,41 +1,201 @@
-//! The Editor player's sound: the sequence's mix (FFmpeg, from the playhead) played on the
-//! computer's output, and how far it has played (the picture follows it).
+//! The Editor player's sound (and the take player's): the sequence's mix (`mix::Mix`, the same
+//! one the export renders) pulled from the playhead on a thread and played on the monitor
+//! output; and how far it has played (the picture follows it).
+//!
+//! One output stream stays open while the Editor plays and scrubs (paused a few seconds after
+//! the last sound). Playing from anywhere only changes where the mix is read: the mix is kept
+//! while the sequence doesn't change, its sources' sound already read, so play and seek start
+//! within a buffer of the output. Nothing is started per play or per seek.
 
-use std::io::Read;
-use std::process::Child;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
+use lightair_render::mix::{Mix, Recipe};
 use lightair_render::sequence::SeqRef;
+use lightair_render::sound::resample::{Quality, Resample};
+
+/// The mix's rate (the output's may differ: changed on the way, quickly).
+const RATE: u32 = lightair_render::sound::RATE;
+/// Mix frames made at a time (about 21 ms).
+const BLOCK: usize = 1024;
+
+/// One play (or one scrubbing moment): where the output stands in it.
+struct Session {
+    /// Output frames heard.
+    frames: AtomicU64,
+    /// Silent until the picture is ready.
+    go: AtomicBool,
+    stop: AtomicBool,
+    /// A snippet's length (output frames), and its fades in and out.
+    limit: Option<u64>,
+    fades: (u64, u64),
+    /// The engine's count of sessions alive.
+    alive: Arc<AtomicUsize>,
+}
 
 /// Sound playing. Dropped: it stops.
 pub struct Speaker {
-    _stream: cpal::Stream,
-    child: Child,
-    stop: Arc<AtomicBool>,
+    session: Arc<Session>,
     clock: Clock,
 }
 
 /// How much of the sound has been heard (shared with the picture's thread).
 #[derive(Clone)]
 pub struct Clock {
-    frames: Arc<AtomicU64>,
+    session: Arc<Session>,
     rate: u32,
-    /// Silent until the picture is ready.
-    go: Arc<AtomicBool>,
 }
 
 impl Clock {
     /// The sound starts (with the first frame).
     pub fn start(&self) {
-        self.go.store(true, Ordering::Relaxed);
+        self.session.go.store(true, Ordering::Relaxed);
     }
 
     /// Heard so far, in ms; `None` before the first sound.
     pub fn heard_ms(&self) -> Option<u64> {
-        let f = self.frames.load(Ordering::Relaxed);
+        let f = self.session.frames.load(Ordering::Relaxed);
         (f > 0).then(|| f * 1000 / self.rate as u64)
+    }
+}
+
+/// A session's sound as the output takes it.
+struct Feed {
+    rx: rtrb::Consumer<f32>,
+    session: Arc<Session>,
+}
+
+/// The output stream, open on its own thread.
+struct Engine {
+    /// The output it was opened on (its id in the preferences; empty: the system's).
+    device: String,
+    rate: u32,
+    /// The next session, taken by the output at its next buffer.
+    next: Arc<Mutex<Option<Feed>>>,
+    /// Wakes the stream (paused while nothing plays).
+    wake: mpsc::Sender<()>,
+    alive: Arc<AtomicUsize>,
+    broken: Arc<AtomicBool>,
+}
+
+static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+
+impl Engine {
+    /// Opens `device` (else the system's output) on a thread of its own; `None` if there's
+    /// nowhere to play.
+    fn open(device: String) -> Option<Engine> {
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Option<u32>>(1);
+        let (wake, woken) = mpsc::channel::<()>();
+        let next: Arc<Mutex<Option<Feed>>> = Arc::new(Mutex::new(None));
+        let alive = Arc::new(AtomicUsize::new(0));
+        let broken = Arc::new(AtomicBool::new(false));
+        let (taken, playing_now, failed) = (next.clone(), alive.clone(), broken.clone());
+        let chosen = device.clone();
+        std::thread::Builder::new()
+            .name("editor-sound".into())
+            .spawn(move || {
+                let Some(dev) =
+                    lightair_host::devices::find_output(&chosen).or_else(|| lightair_host::devices::find_output(""))
+                else {
+                    let _ = ready_tx.send(None);
+                    return;
+                };
+                let Ok(config) = dev.default_output_config() else {
+                    let _ = ready_tx.send(None);
+                    return;
+                };
+                let (rate, channels) = (config.sample_rate(), config.channels() as usize);
+                let mut current: Option<Feed> = None;
+                let stream = dev.build_output_stream(
+                    cpal::StreamConfig {
+                        channels: channels as u16,
+                        sample_rate: rate,
+                        buffer_size: cpal::BufferSize::Default,
+                    },
+                    move |data: &mut [f32], _| {
+                        data.fill(0.0);
+                        // a new session: from its first sample
+                        if let Ok(mut n) = taken.try_lock()
+                            && let Some(f) = n.take()
+                        {
+                            current = Some(f);
+                        }
+                        let Some(f) = current.as_mut() else { return };
+                        let s = &f.session;
+                        if s.stop.load(Ordering::Relaxed) {
+                            current = None;
+                            return;
+                        }
+                        if !s.go.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let want = data.len() / channels;
+                        let have = (f.rx.slots() / 2).min(want);
+                        let done = s.frames.load(Ordering::Relaxed);
+                        // a snippet: its envelope, then nothing
+                        let gain = |k: usize| -> f32 {
+                            let Some(limit) = s.limit else { return 1.0 };
+                            let i = done + k as u64;
+                            if i >= limit {
+                                return 0.0;
+                            }
+                            let up = (i as f32 / s.fades.0.max(1) as f32).min(1.0);
+                            let down = ((limit - i) as f32 / s.fades.1.max(1) as f32).min(1.0);
+                            up * down
+                        };
+                        if let Ok(chunk) = f.rx.read_chunk(have * 2) {
+                            let (a, b) = chunk.as_slices();
+                            let at = |i: usize| if i < a.len() { a[i] } else { b[i - a.len()] };
+                            for k in 0..have {
+                                let g = gain(k);
+                                let (l, r) = (at(k * 2) * g, at(k * 2 + 1) * g);
+                                if channels == 1 {
+                                    data[k] = (l + r) * 0.5;
+                                } else {
+                                    data[k * channels] = l;
+                                    data[k * channels + 1] = r;
+                                }
+                            }
+                            chunk.commit_all();
+                        }
+                        // (sound not made in time isn't heard: the picture waits for it)
+                        s.frames.fetch_add(have as u64, Ordering::Relaxed);
+                    },
+                    move |e| {
+                        tracing::warn!(%e, "editor sound");
+                        failed.store(true, Ordering::Relaxed);
+                    },
+                    None,
+                );
+                let Ok(stream) = stream else {
+                    let _ = ready_tx.send(None);
+                    return;
+                };
+                if stream.play().is_err() {
+                    let _ = ready_tx.send(None);
+                    return;
+                }
+                let _ = ready_tx.send(Some(rate));
+                // paused a few seconds after the last session, played again when one starts
+                let mut running = true;
+                loop {
+                    match woken.recv_timeout(Duration::from_secs(3)) {
+                        Ok(()) if !running => running = stream.play().is_ok(),
+                        Ok(()) => {}
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if running && playing_now.load(Ordering::Relaxed) == 0 {
+                                running = stream.pause().is_err();
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            })
+            .ok()?;
+        let rate = ready_rx.recv_timeout(Duration::from_secs(3)).ok().flatten()?;
+        Some(Engine { device, rate, next, wake, alive, broken })
     }
 }
 
@@ -54,106 +214,37 @@ impl Speaker {
     }
 
     fn open(seq: SeqRef<'_>, from_ms: u64, limit_ms: Option<u64>) -> Option<Speaker> {
+        let recipe = Recipe::of(seq, RATE)?;
         // the headphones chosen in Settings (by their id), else the system's output
-        let chosen = crate::prefs::load_from(&crate::prefs::path()).headphones_device.map(|(_, id)| id).unwrap_or_default();
-        let device = lightair_host::devices::find_output(&chosen).or_else(|| lightair_host::devices::find_output(""))?;
-        let config = device.default_output_config().ok()?;
-        let (rate, channels) = (config.sample_rate(), config.channels() as usize);
-        // a snippet's length and its fades, in frames
-        let limit = limit_ms.map(|ms| ms * rate as u64 / 1000);
-        let (fade_in, fade_out) = ((rate / 400) as u64, (rate / 60) as u64);
-        let mut child = lightair_render::sound::stream(seq, from_ms, rate).ok()??;
-        let mut out = child.stdout.take()?;
-        let (mut tx, mut rx) = rtrb::RingBuffer::<f32>::new(rate as usize * 2);
-        let stop = Arc::new(AtomicBool::new(false));
-        // the sound has all been read: silence after it still counts as time going by
-        let ended = Arc::new(AtomicBool::new(false));
-        let reader_ended = ended.clone();
-        // FFmpeg's output into the ring (waiting while it's full)
-        let reader_stop = stop.clone();
-        std::thread::spawn(move || {
-            let mut buf = vec![0u8; 16_384];
-            let mut carry: Vec<u8> = Vec::new();
-            while !reader_stop.load(Ordering::Relaxed) {
-                let n = match out.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                carry.extend_from_slice(&buf[..n]);
-                let whole = carry.len() / 4 * 4;
-                let mut samples = carry[..whole].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).peekable();
-                while samples.peek().is_some() {
-                    if reader_stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let room = tx.slots();
-                    if room == 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(5));
-                        continue;
-                    }
-                    for _ in 0..room {
-                        match samples.next() {
-                            Some(s) => {
-                                let _ = tx.push(s);
-                            }
-                            None => break,
-                        }
-                    }
-                }
-                carry.drain(..whole);
-            }
-            reader_ended.store(true, Ordering::Relaxed);
+        let chosen =
+            crate::prefs::load_from(&crate::prefs::path()).headphones_device.map(|(_, id)| id).unwrap_or_default();
+        let mut engine = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+        if engine.as_ref().is_none_or(|e| e.device != chosen || e.broken.load(Ordering::Relaxed)) {
+            *engine = None;
+            *engine = Some(Engine::open(chosen)?);
+        }
+        let e = engine.as_ref()?;
+        let rate = e.rate;
+        let session = Arc::new(Session {
+            frames: AtomicU64::new(0),
+            go: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            limit: limit_ms.map(|ms| ms * rate as u64 / 1000),
+            fades: ((rate / 400) as u64, (rate / 60) as u64),
+            alive: e.alive.clone(),
         });
-        let frames = Arc::new(AtomicU64::new(0));
-        let heard = frames.clone();
-        let go = Arc::new(AtomicBool::new(false));
-        let going = go.clone();
-        let stream = device
-            .build_output_stream(
-                cpal::StreamConfig { channels: channels as u16, sample_rate: rate, buffer_size: cpal::BufferSize::Default },
-                move |data: &mut [f32], _| {
-                    data.fill(0.0);
-                    if !going.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let want = data.len() / channels;
-                    let have = (rx.slots() / 2).min(want);
-                    let done = heard.load(Ordering::Relaxed);
-                    // a snippet: its envelope, then nothing
-                    let gain = |k: usize| -> f32 {
-                        let Some(limit) = limit else { return 1.0 };
-                        let i = done + k as u64;
-                        if i >= limit {
-                            return 0.0;
-                        }
-                        let up = (i as f32 / fade_in.max(1) as f32).min(1.0);
-                        let down = ((limit - i) as f32 / fade_out.max(1) as f32).min(1.0);
-                        up * down
-                    };
-                    if let Ok(chunk) = rx.read_chunk(have * 2) {
-                        let (a, b) = chunk.as_slices();
-                        let at = |i: usize| if i < a.len() { a[i] } else { b[i - a.len()] };
-                        for k in 0..have {
-                            let g = gain(k);
-                            let (l, r) = (at(k * 2) * g, at(k * 2 + 1) * g);
-                            if channels == 1 {
-                                data[k] = (l + r) * 0.5;
-                            } else {
-                                data[k * channels] = l;
-                                data[k * channels + 1] = r;
-                            }
-                        }
-                        chunk.commit_all();
-                    }
-                    let gone = if ended.load(Ordering::Relaxed) { want } else { have };
-                    heard.fetch_add(gone as u64, Ordering::Relaxed);
-                },
-                |e| tracing::warn!(%e, "editor sound"),
-                None,
-            )
+        e.alive.fetch_add(1, Ordering::Relaxed);
+        // a second of sound made ahead
+        let (tx, rx) = rtrb::RingBuffer::<f32>::new(rate as usize * 2);
+        *e.next.lock().unwrap_or_else(|e| e.into_inner()) = Some(Feed { rx, session: session.clone() });
+        let _ = e.wake.send(());
+        drop(engine);
+        let feeding = session.clone();
+        std::thread::Builder::new()
+            .name("editor-sound-mix".into())
+            .spawn(move || feed(recipe, from_ms, rate, tx, &feeding))
             .ok()?;
-        stream.play().ok()?;
-        Some(Speaker { _stream: stream, child, stop, clock: Clock { frames, rate, go } })
+        Some(Speaker { clock: Clock { session: session.clone(), rate }, session })
     }
 
     pub fn clock(&self) -> Clock {
@@ -161,10 +252,54 @@ impl Speaker {
     }
 }
 
+/// The mix from `from_ms` into the output's ring at its `rate`, waiting while it's full, until
+/// the session stops (or, a snippet, has made its length). Past the sequence's end: silence,
+/// time still going by.
+fn feed(recipe: Recipe, from_ms: u64, rate: u32, mut tx: rtrb::Producer<f32>, s: &Session) {
+    let mix = match Mix::shared(recipe) {
+        Ok(m) => m,
+        Err(e) => {
+            tracing::warn!(%e, "editor sound");
+            return;
+        }
+    };
+    let mut at = from_ms * RATE as u64 / 1000;
+    let mut resample = (rate != RATE).then(|| Resample::new(RATE, rate, 2, Quality::Fast));
+    let mut out: Vec<f32> = Vec::with_capacity(BLOCK * 4);
+    let mut made = 0u64;
+    while !s.stop.load(Ordering::Relaxed) {
+        if s.limit.is_some_and(|l| made >= l) {
+            return;
+        }
+        let block = mix.render_at(at, BLOCK);
+        at += BLOCK as u64;
+        out.clear();
+        match &mut resample {
+            Some(r) => r.push(&block, &mut out),
+            None => out.extend_from_slice(&block),
+        }
+        let mut i = 0;
+        while i < out.len() {
+            if s.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let room = tx.slots() / 2 * 2;
+            if room == 0 {
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+            for v in &out[i..(i + room).min(out.len())] {
+                let _ = tx.push(*v);
+            }
+            i = (i + room).min(out.len());
+        }
+        made += (out.len() / 2) as u64;
+    }
+}
+
 impl Drop for Speaker {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.session.stop.store(true, Ordering::Relaxed);
+        self.session.alive.fetch_sub(1, Ordering::Relaxed);
     }
 }

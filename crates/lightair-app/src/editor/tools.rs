@@ -234,11 +234,18 @@ impl EditSession {
         self.note = Some("Reversing…".into());
         std::thread::spawn(move || {
             let r = (|| {
-                let ff = lightair_render::media::ffmpeg().map_err(|e| e.to_string())?;
                 let dir = ws.join("edits").join("reversed");
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let ext = if media.kind == MediaKind::Audio { "wav" } else { "mp4" };
                 let out = dir.join(format!("{} {}-{} reversed.{ext}", media.name.replace(['/', ':', '\\'], "-"), clip.in_ms, clip.out_ms));
+                // a sound: its samples read backwards, here
+                if media.kind == MediaKind::Audio {
+                    lightair_render::sound::out::reversed(&media.path, clip.stream, (clip.in_ms, clip.out_ms), &out).map_err(|e| e.to_string())?;
+                    let mut m = Media::from_file(&out).map_err(|e| e.to_string())?;
+                    m.name = format!("{} (reversed)", media.name);
+                    return Ok(m);
+                }
+                let ff = lightair_render::media::ffmpeg().map_err(|e| e.to_string())?;
                 let mut cmd = std::process::Command::new(ff);
                 cmd.args(["-v", "error", "-y", "-ss", &format!("{:.3}", clip.in_ms as f64 / 1000.0), "-to", &format!("{:.3}", clip.out_ms as f64 / 1000.0), "-i"]).arg(&media.path);
                 if media.kind == MediaKind::Video {
