@@ -40,6 +40,16 @@ mod rules;
 mod tidy;
 mod update;
 
+/// Marks `target/` for Spotlight to skip, so the apps built in it aren't registered with macOS
+/// and launched in place of the installed Lightair (a stale build found by Spotlight or
+/// Launchpad, with the same app id). `cargo clean` removes the marker; each bundle puts it back.
+pub(crate) fn hide_builds_from_spotlight() {
+    let target = root().join("target");
+    if std::fs::create_dir_all(&target).is_ok() {
+        let _ = std::fs::write(target.join(".metadata_never_index"), b"");
+    }
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
@@ -193,6 +203,7 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 fn bundle(release: bool) -> anyhow::Result<()> {
     anyhow::ensure!(cfg!(target_os = "macos"), "the .app bundle is for macOS; on Windows, `cargo xtask dev`");
     let root = root();
+    hide_builds_from_spotlight();
     let profile = if release { "release" } else { "debug" };
     let mut build = Command::new("cargo");
     build.current_dir(&root).args(["build", "-p", "lightair-app", "-p", "lightair-web-helper", "-p", "lightair-sandbox"]);

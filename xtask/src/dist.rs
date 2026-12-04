@@ -59,6 +59,7 @@ const TOOLS: &[&str] = &["ffmpeg", "ffprobe", "whisper-cli"];
 /// then installed and checked.
 pub fn dist() -> anyhow::Result<()> {
     crate::release_env();
+    crate::hide_builds_from_spotlight();
     let result = build();
     if result.is_err() {
         let out = root().join("target/dist");
