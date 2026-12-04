@@ -129,6 +129,9 @@ fn main() {
     catalogs::start();
     // the chat readers that need a browser (Kick, the signed-in platforms) use Lightair's
     lightair_live::pages::set_host(Arc::new(chat_panel::HiddenPages));
+    // media (the Editor, filmstrips, frames, waveforms, thumbnails) read by Lightair's own
+    // reader, FFmpeg behind it for what it can't read yet
+    lightair_render::media::set_backend(Arc::new(lightair_render::native::Chain::default()));
 
     // the workspace: the one asked for, the one open last, or the default
     let workspace_dir = std::env::var_os("LIGHTAIR_PROJECT")
