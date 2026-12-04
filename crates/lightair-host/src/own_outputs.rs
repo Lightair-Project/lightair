@@ -858,8 +858,13 @@ struct AudioPipe {
 
 impl AudioPipe {
     fn open(key: AudioKey) -> Result<Arc<AudioPipe>, String> {
-        let settings =
-            AudioSettings { codec: key.codec, sample_rate: SAMPLE_RATE, channels: CHANNELS, bitrate_kbps: key.kbps };
+        let settings = AudioSettings {
+            codec: key.codec,
+            sample_rate: SAMPLE_RATE,
+            channels: CHANNELS,
+            bitrate_kbps: key.kbps,
+            bits_per_sample: 16,
+        };
         let encoder = AudioEncoder::new(settings)
             .map_err(|e| format!("Couldn't open the {} encoder ({e}).", key.codec.name()))?;
         let format = encoder.format().clone();
@@ -2071,6 +2076,8 @@ impl State {
             h264_profile: key.profile,
             quality: key.quality.map(|q| f32::from(q) / 100.0),
             spatial_aq: key.spatial_aq,
+            alpha: None,
+            alpha_quality: None,
         };
         let pipe = VideoPipe::open(key, canvas, settings, track.map(|t| (t.gop, t.place)))?;
         self.videos.push(pipe.clone());
