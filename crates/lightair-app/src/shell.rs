@@ -47,6 +47,7 @@ mod object_props;
 mod canvas_text;
 mod colour_field;
 mod connections;
+mod crash_note;
 mod console_panel;
 mod plugin_activity_ui;
 mod plugin_panels;
@@ -2874,6 +2875,8 @@ impl Render for StudioWindow {
                 Place::Editor => div().flex().flex_1().min_h_0().child(self.editor_view.clone()),
             })
             .child(self.status_bar(cx))
+            // under every sheet and overlay
+            .children(self.crash_note_overlay(cx))
             .children(self.widget_code_overlay(cx))
             .children(self.add_object_overlay(cx))
             .child(self.cohost_window.clone())
@@ -3395,8 +3398,6 @@ impl StudioWindow {
         }
         let on = matches!(state, OutputState::Active { .. });
         let busy = matches!(state, OutputState::Starting | OutputState::Stopping);
-        let installed = lightair_host::vcam::installed();
-        let ours_installable = lightair_host::vcam::lightair_installable();
         let failed = match &state {
             OutputState::Failed(e) => Some(e.clone()),
             _ => None,
@@ -3462,13 +3463,14 @@ impl StudioWindow {
                     .icon(ui::icon(if on || busy { "square" } else { "play" }))
                     .on_click(act(|s, cx| s.toggle_virtual_camera(cx))),
             );
-            // Windows: Lightair's camera isn't installed: install it
-            if cfg!(windows) && (!installed || ours_installable) {
-                menu = menu.item(
-                    PopupMenuItem::new(if ours_installable { "Install Lightair Virtual Camera…" } else { "Install virtual camera…" })
-                        .icon(ui::icon("download"))
-                        .on_click(act(|s, cx| s.install_virtual_camera(cx))),
-                );
+            // set the camera up or take it away (Windows: install it; macOS: allow it, remove it)
+            for setup in lightair_host::vcam::setup() {
+                let me = me.clone();
+                menu = menu.item(PopupMenuItem::new(setup.label()).icon(ui::icon(setup.icon())).on_click(move |_, _, cx| {
+                    if let Some(me) = me.upgrade() {
+                        me.update(cx, |this, cx| this.studio.update(cx, |s, cx| s.set_up_virtual_camera(setup, cx)));
+                    }
+                }));
             }
             // which scene: the one on air, or a scene of its own
             menu = menu.separator().item(PopupMenuItem::label("Shows")).item(

@@ -4,6 +4,6 @@
 <dict>
 	<key>com.apple.security.app-sandbox</key><true/>
 	<key>com.apple.security.application-groups</key>
-	<array><string>$(TeamIdentifierPrefix)app.lightair.virtual-camera</string></array>
+	<array><string>$(TeamIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string></array>
 </dict>
 </plist>

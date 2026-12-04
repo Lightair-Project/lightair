@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Development and check hooks: `LIGHTAIR_TRACKER` (another tracker library loaded).
+# lightair-app's `test-hooks`, on by default, turns it on; the shipped app is built without it.
+test-hooks = []
+
 [dependencies]
 lightair-model.workspace = true
 lightair-audio.workspace = true
@@ -39,6 +44,10 @@ objc2 = "0.6"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFString"] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVPixelBufferPool", "CVReturn", "objc2-io-surface"] }
 objc2-video-toolbox = { version = "0.3.2", default-features = false, features = ["std", "VTPixelRotationProperties", "VTPixelRotationSession", "VTPixelTransferSession", "VTSession", "objc2-core-video"] }
+# the virtual camera's extension, activated and removed by Lightair (SystemExtensions)
+objc2-system-extensions = { version = "0.3.2", default-features = false, features = ["std", "dispatch2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSString"] }
+dispatch2 = { version = "0.3", default-features = false, features = ["std", "objc2"] }
 # Lightair's own encoders, recording files and senders
 lightair-encode.workspace = true
 lightair-feed.workspace = true

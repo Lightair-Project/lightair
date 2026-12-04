@@ -1,11 +1,16 @@
-; Lightair's classic Windows installer (Inno Setup 6 or later), built by `cargo xtask dist`:
+; Lightair's Windows installer (Inno Setup 6.3 or later), the one way Lightair ships on Windows,
+; built by `cargo xtask dist`:
 ;   iscc /DVersion=<version> /DSource=<target\dist\Lightair> /DOutput=<target\dist> lightair.iss
+; (with /DSign and /Slightair=<signtool command>, it signs itself and its uninstaller).
 ; Installs for every user into Program Files (as administrator), and on Windows 11 registers
 ; Lightair Virtual Camera (lightair_camera.dll: its class in HKLM, where Windows' Frame Server
 ; looks), unregistered again on uninstall. Or, chosen in its first page or with /CURRENTUSER,
 ; for this user only, without administrator rights: the camera is then registered by Lightair
 ; when it's first turned on (Windows asks then). What Lightair keeps for its users (%APPDATA%\Lightair)
 ; stays when it's uninstalled.
+; Updates: Lightair downloads the next version's installer and, once it has quit, runs it with
+; /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS and /ALLUSERS or /CURRENTUSER (as it was
+; installed); /RESTART=1 when it quit to install it, and Lightair opens again afterwards.
 
 #ifndef Version
   #error Version isn't set (/DVersion=...)
@@ -47,9 +52,17 @@ Compression={#Compression}
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
+; only programs (Lightair and its helpers): the camera's DLL, which Windows' Frame Server may
+; hold for another app, is replaced on restart instead (restartreplace below), so an update never
+; stops the Frame Server under a call
+CloseApplicationsFilter=*.exe
 RestartApplications=no
 VersionInfoVersion={#Version}
 VersionInfoProductName=Lightair
+#ifdef Sign
+SignTool=lightair
+SignedUninstaller=yes
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -67,6 +80,8 @@ Name: "{autodesktop}\Lightair"; Filename: "{app}\lightair.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\lightair.exe"; Description: "{cm:LaunchProgram,Lightair}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+; an update Lightair quit to install: it opens again
+Filename: "{app}\lightair.exe"; Flags: nowait runasoriginaluser; Check: RestartAfterUpdate
 
 [Code]
 // MFCreateVirtualCamera: Windows 11 (build 22000) and later
@@ -76,4 +91,10 @@ var
 begin
   GetWindowsVersionEx(V);
   Result := V.Build >= 22000;
+end;
+
+// a silent update Lightair started with /RESTART=1 (crates/lightair-app/src/updater.rs)
+function RestartAfterUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:RESTART|0}') = '1');
 end;

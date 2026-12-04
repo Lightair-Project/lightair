@@ -8,20 +8,22 @@
 //!   cargo xtask dist       the app to ship: target/dist/Lightair.app and Lightair-<version>.dmg,
 //!                              everything it runs inside it, signed with a Developer ID and
 //!                              notarized (LIGHTAIR_NOTARY_PROFILE) (macOS); on Windows
-//!                              target/dist/Lightair and Lightair-<version>-windows-x64.zip,
-//!                              everything beside lightair.exe (LIGHTAIR_SIGN_CERT signs it)
+//!                              Lightair-<version>-windows-x64-setup.exe, the installer (Inno
+//!                              Setup), of target/dist/Lightair: everything beside lightair.exe
+//!                              (LIGHTAIR_SIGN_CERT signs it)
 //!   cargo xtask dev        Windows: Chromium's runtime next to target/debug for `cargo run`
-//!   cargo xtask virtual-camera [--uninstall]  build "Lightair Virtual Camera" (the camera
-//!                          extension and its installer, modules/lightair-virtual-camera),
-//!                          put the installer in /Applications and open it (macOS)
+//!   cargo xtask virtual-camera  the development bundle (the camera extension,
+//!                          modules/lightair-virtual-camera, is built into Lightair.app by
+//!                          `bundle` and `dist`: xtask/src/camera.rs)
 //!
 //!   cargo xtask test [--machine] [filter]  build every test program, then run them all at once
 //!
 //! The edit loop (docs/build-speed.md):
 //!   cargo xtask check [--changed]  `cargo check` every target for this Mac (`--changed`: only
 //!                              the crates changed since the last commit and those that use them)
-//!   cargo xtask precommit      clippy for macOS and for Windows, then `cargo xtask test`: what a
-//!                              commit needs (0 warnings, 0 failures)
+//!   cargo xtask precommit      clippy for macOS and for Windows, `cargo deny check` (when
+//!                              cargo-deny is installed), then `cargo xtask test`: what a commit
+//!                              needs (0 warnings, 0 failures)
 //!   cargo xtask prune          delete object files no program in target/debug/deps uses
 //!   cargo xtask tidy [--dry-run]  free space in target/: every incremental directory, and all
 //!                              but the newest 3 hashed copies of each crate (--dry-run lists
@@ -33,6 +35,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
+mod camera;
 #[cfg(target_os = "macos")]
 mod dist;
 mod licences;
@@ -240,7 +244,23 @@ fn bundle(release: bool) -> anyhow::Result<()> {
         .filter(|s| !s.is_empty())
         .or_else(apple_development_identity)
         .unwrap_or_else(|| "-".into());
-    run(Command::new("codesign").args(["--force", "--sign", &identity]).arg(app.parent().unwrap()))?;
+    // The virtual camera's extension (Contents/Library/SystemExtensions) and the profile that lets
+    // the app install it, when there's one for this identity: the extension signed first.
+    let mut sign_app = Command::new("codesign");
+    sign_app.args(["--force", "--sign", &identity]);
+    #[cfg(target_os = "macos")]
+    if let Some(camera) = camera::embed(&app, "app.lightair.dev", &identity)? {
+        let out = root.join("target/virtual-camera/app.lightair.dev");
+        let (ext_ent, app_ent) = (out.join("extension.entitlements"), out.join("app.entitlements"));
+        std::fs::write(&ext_ent, &camera.extension_entitlements)?;
+        std::fs::write(&app_ent, camera::plist(&camera.app_entitlements))?;
+        run(Command::new("codesign")
+            .args(["--force", "--options", "runtime", "--sign", &identity, "--entitlements"])
+            .arg(&ext_ent)
+            .arg(&camera.extension))?;
+        sign_app.arg("--entitlements").arg(&app_ent);
+    }
+    run(sign_app.arg(app.parent().unwrap()))?;
     if identity == "-" {
         eprintln!(
             "signed ad hoc: macOS will ask for permissions again after rebuilds (set LIGHTAIR_SIGN_IDENTITY to keep them)"
@@ -324,24 +344,27 @@ fn dev(release: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Windows: the app to ship, `target/dist/Lightair` (a folder that runs from anywhere) and
-/// `target/dist/Lightair-<version>-windows-x64.zip`. Everything Lightair runs sits beside
-/// `lightair.exe`: Chromium for web sources, the MSVC runtime, the Effect Stack's trackers
-/// (`lightair-tracker.dll` with ONNX Runtime and their models; DirectML is the system's), the virtual camera's
-/// `lightair_camera.dll`, the command-line tools some features run (FFmpeg; whisper.cpp when
-/// it's installed). PiAir isn't in it: it's a plugin, installed from the catalog. Nothing of libobs
-/// or OBS is in it. From it, the installers: the
-/// classic one (`packaging/windows/lightair.iss`, when Inno Setup is installed) and the MSIX
-/// (`packaging/windows/AppxManifest.xml`, with the Windows SDK's makeappx).
+/// Windows: the app to ship, its installer `target/dist/Lightair-<version>-windows-x64-setup.exe`
+/// (`packaging/windows/lightair.iss`, Inno Setup), made from the folder `target/dist/Lightair`.
+/// Everything Lightair runs sits beside `lightair.exe`: Chromium for web sources, the MSVC
+/// runtime, the Effect Stack's trackers (`lightair-tracker.dll` with ONNX Runtime and their
+/// models; DirectML is the system's), the virtual camera's `lightair_camera.dll`, the
+/// command-line tools some features run (FFmpeg; whisper.cpp when it's installed), and the
+/// licences (`Licences`, xtask/src/licences.rs). PiAir isn't in it: it's a plugin, installed from
+/// the catalog. Nothing of libobs or OBS is in it.
 ///
 /// Signed with Authenticode (`signtool`) when `LIGHTAIR_SIGN_CERT` names a certificate's SHA-1
-/// thumbprint in the user's store; unsigned otherwise (SmartScreen warns on first run).
+/// thumbprint in the user's store: every .exe and .dll in it that isn't validly signed already
+/// (Lightair's own, Chromium's, FFmpeg's), then the installer and its uninstaller; unsigned
+/// otherwise (SmartScreen warns on first run).
 #[cfg(windows)]
 fn dist_windows() -> anyhow::Result<()> {
     let root = root();
+    // the shipped build leaves out the test hooks (the `test-hooks` feature, on by default)
     run(Command::new("cargo").current_dir(&root).args([
         "build",
         "--release",
+        "--no-default-features",
         "-p",
         "lightair-app",
         "-p",
@@ -380,79 +403,109 @@ fn dist_windows() -> anyhow::Result<()> {
     }
     copy_dir(&modules.join("tracker-models"), &out.join("tracker-models"))?;
     // the tools features run (found beside the app first)
+    let mut tools = Vec::new();
     for (tool, needed) in [("ffmpeg", true), ("ffprobe", true), ("whisper-cli", false)] {
         match installed_tool(tool) {
             Some(found) => {
                 std::fs::copy(&found, out.join(format!("{tool}.exe")))?;
+                tools.push(found);
             }
-            None if needed => anyhow::bail!("{tool} isn't installed (scoop install ffmpeg)"),
+            None if needed => anyhow::bail!("{tool} isn't installed (scoop install ffmpeg, or choco install ffmpeg)"),
             None => eprintln!("{tool} isn't installed: transcription won't be in the app"),
         }
     }
-    // signed, when there's a certificate
-    let signing = std::env::var("LIGHTAIR_SIGN_CERT").ok();
-    if let Some(thumbprint) = &signing {
-        for entry in std::fs::read_dir(&out)? {
-            let path = entry?.path();
-            let ours = path.file_name().is_some_and(|n| {
-                let n = n.to_string_lossy();
-                n.starts_with("lightair")
-            });
-            if ours {
-                sign(thumbprint, &path)?;
+    licences::write_windows(&out, &tools)?;
+    let iscc = inno_setup().ok_or_else(|| {
+        anyhow::anyhow!("Inno Setup isn't installed (scoop install extras/inno-setup, or choco install innosetup)")
+    })?;
+    // signed, when there's a certificate: what isn't signed yet, then the installer
+    let signtool = windows_sdk_tool("signtool.exe").unwrap_or_else(|| PathBuf::from("signtool"));
+    let signing = std::env::var("LIGHTAIR_SIGN_CERT").ok().filter(|t| !t.trim().is_empty());
+    match &signing {
+        Some(thumbprint) => {
+            let mut unsigned = Vec::new();
+            binaries(&out, &mut unsigned)?;
+            unsigned.retain(|file| !signed(&signtool, file));
+            for chunk in unsigned.chunks(16) {
+                sign(&signtool, thumbprint, chunk)?;
             }
+            eprintln!("signed {} programs and libraries", unsigned.len());
         }
-    } else {
-        eprintln!("unsigned (set LIGHTAIR_SIGN_CERT to a code-signing certificate's thumbprint)");
+        None => eprintln!("unsigned (set LIGHTAIR_SIGN_CERT to a code-signing certificate's thumbprint)"),
     }
     let version = app_version()?;
-    let zip = dist.join(format!("Lightair-{version}-windows-x64.zip"));
-    let _ = std::fs::remove_file(&zip);
-    // (Windows' own tar writes zip files)
-    run(Command::new("tar").arg("-a").arg("-c").arg("-f").arg(&zip).arg("-C").arg(&dist).arg("Lightair"))?;
-    eprintln!("built {} and {}", out.display(), zip.display());
-    // the installers: the classic one (Inno Setup) and the MSIX
-    match installed_tool("iscc") {
-        Some(iscc) => {
-            let setup = dist.join(format!("Lightair-{version}-windows-x64-setup.exe"));
-            let _ = std::fs::remove_file(&setup);
-            run(Command::new(iscc)
-                .current_dir(root.join("packaging/windows"))
-                .arg("/Q")
-                .arg(format!("/DVersion={version}"))
-                .arg(format!("/DSource={}", out.display()))
-                .arg(format!("/DOutput={}", dist.display()))
-                .arg("lightair.iss"))?;
-            if let Some(thumbprint) = &signing {
-                sign(thumbprint, &setup)?;
-            }
-            eprintln!("built {}", setup.display());
-        }
-        None => eprintln!("no installer: Inno Setup isn't installed (scoop install extras/inno-setup)"),
+    let setup = dist.join(format!("Lightair-{version}-windows-x64-setup.exe"));
+    let _ = std::fs::remove_file(&setup);
+    let mut iscc = Command::new(iscc);
+    iscc.current_dir(root.join("packaging/windows"))
+        .arg("/Q")
+        .arg(format!("/DVersion={version}"))
+        .arg(format!("/DSource={}", out.display()))
+        .arg(format!("/DOutput={}", dist.display()));
+    if let Some(thumbprint) = &signing {
+        // Inno Setup signs the installer and the uninstaller it carries with this command ($q is
+        // a quote, $f the file)
+        iscc.arg("/DSign").arg(format!("/Slightair=$q{}$q {} $f", signtool.display(), sign_args(thumbprint).join(" ")));
     }
-    match windows_sdk_tool("makeappx.exe") {
-        Some(makeappx) => {
-            let msix = msix(&root, &out, &dist, &version, &makeappx)?;
-            match &signing {
-                Some(thumbprint) => sign(thumbprint, &msix)?,
-                None => eprintln!("the MSIX installs only once signed (or registered unpacked in Developer Mode)"),
-            }
-            eprintln!("built {}", msix.display());
-        }
-        None => eprintln!("no MSIX: the Windows SDK's makeappx isn't installed"),
-    }
+    run(iscc.arg("lightair.iss"))?;
+    eprintln!("built {}", setup.display());
     Ok(())
 }
 
-/// Signs a file with Authenticode (`signtool`), with the certificate of that SHA-1 thumbprint
-/// in the user's store, timestamped.
+/// signtool's arguments for signing with the certificate of that SHA-1 thumbprint in the user's
+/// store, timestamped.
 #[cfg(windows)]
-fn sign(thumbprint: &str, file: &Path) -> anyhow::Result<()> {
-    let signtool = windows_sdk_tool("signtool.exe").unwrap_or_else(|| PathBuf::from("signtool"));
-    run(Command::new(signtool)
-        .args(["sign", "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256", "/sha1"])
-        .arg(thumbprint)
-        .arg(file))
+fn sign_args(thumbprint: &str) -> Vec<String> {
+    ["sign", "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256", "/sha1", thumbprint]
+        .map(String::from)
+        .to_vec()
+}
+
+/// Signs files with Authenticode (`signtool`), with the certificate of that SHA-1 thumbprint in
+/// the user's store, timestamped; tried again twice, as timestamp servers fail now and then.
+#[cfg(windows)]
+fn sign(signtool: &Path, thumbprint: &str, files: &[PathBuf]) -> anyhow::Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let mut attempt = 1;
+    loop {
+        match run(Command::new(signtool).args(sign_args(thumbprint)).args(files)) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt == 3 => return Err(e),
+            Err(_) => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        }
+    }
+}
+
+/// Whether a file carries a valid Authenticode signature already (Microsoft's runtime and ONNX
+/// Runtime do).
+#[cfg(windows)]
+fn signed(signtool: &Path, file: &Path) -> bool {
+    Command::new(signtool)
+        .args(["verify", "/pa", "/q"])
+        .arg(file)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Every .exe and .dll in a folder and the folders inside it.
+#[cfg(windows)]
+fn binaries(dir: &Path, found: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            binaries(&path, found)?;
+        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("dll")) {
+            found.push(path);
+        }
+    }
+    Ok(())
 }
 
 /// A tool of the newest Windows SDK installed (`bin\<version>\x64`).
@@ -470,48 +523,25 @@ fn windows_sdk_tool(name: &str) -> Option<PathBuf> {
     found.pop()
 }
 
-/// The MSIX: `out` as it is (listed in a mapping file, not copied), with
-/// `packaging/windows/AppxManifest.xml` (its version and publisher filled in) and its tiles.
+/// Inno Setup's compiler: on PATH, or where its installer puts it (for every user, or for this
+/// user only).
 #[cfg(windows)]
-fn msix(root: &Path, out: &Path, dist: &Path, version: &str, makeappx: &Path) -> anyhow::Result<PathBuf> {
-    let packaging = root.join("packaging/windows");
-    // MSIX versions have four parts
-    let mut parts: Vec<&str> = version.split(['.', '-', '+']).take(4).collect();
-    parts.resize(4, "0");
-    let publisher = std::env::var("LIGHTAIR_MSIX_PUBLISHER").unwrap_or_else(|_| "CN=Lightair Project".into());
-    let manifest = std::fs::read_to_string(packaging.join("AppxManifest.xml"))?
-        .replace("{VERSION}", &parts.join("."))
-        .replace("{PUBLISHER}", &publisher);
-    let filled = dist.join("AppxManifest.xml");
-    std::fs::write(&filled, manifest)?;
-    let mut map = String::from("[Files]\n");
-    let mut line = |from: &Path, to: &str| map.push_str(&format!("\"{}\" \"{}\"\n", from.display(), to));
-    line(&filled, "AppxManifest.xml");
-    for entry in std::fs::read_dir(packaging.join("Assets"))? {
-        let path = entry?.path();
-        line(&path, &format!("Assets\\{}", path.file_name().unwrap().to_string_lossy()));
-    }
-    fn walk(dir: &Path, base: &Path, line: &mut dyn FnMut(&Path, &str)) -> anyhow::Result<()> {
-        for entry in std::fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                walk(&path, base, line)?;
-            } else {
-                let rel = path.strip_prefix(base)?.to_string_lossy().replace('/', "\\");
-                line(&path, &rel);
-            }
-        }
-        Ok(())
-    }
-    walk(out, out, &mut line)?;
-    let mapping = dist.join("msix.map");
-    std::fs::write(&mapping, map)?;
-    let msix = dist.join(format!("Lightair-{version}-windows-x64.msix"));
-    run(Command::new(makeappx).args(["pack", "/o", "/f"]).arg(&mapping).arg("/p").arg(&msix))?;
-    Ok(msix)
+fn inno_setup() -> Option<PathBuf> {
+    installed_tool("iscc").or_else(|| {
+        ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+            .flat_map(|base| {
+                let base = PathBuf::from(base);
+                [base.join(r"Inno Setup 6\ISCC.exe"), base.join(r"Programs\Inno Setup 6\ISCC.exe")]
+            })
+            .find(|p| p.is_file())
+    })
 }
 
-/// A command-line tool as installed: on PATH (through a Scoop shim, the program it points at).
+/// A command-line tool as installed: on PATH, through a Scoop shim (the program it points at) or
+/// a Chocolatey one (a program of its own in Chocolatey's `bin`: the program is in its package,
+/// under `lib`).
 #[cfg(windows)]
 fn installed_tool(tool: &str) -> Option<PathBuf> {
     let exe = format!("{tool}.exe");
@@ -521,7 +551,32 @@ fn installed_tool(tool: &str) -> Option<PathBuf> {
         let target = text.lines().find_map(|l| l.trim().strip_prefix("path = "))?.trim().trim_matches('"');
         return Some(PathBuf::from(target));
     }
+    let chocolatey = found
+        .parent()
+        .filter(|bin| bin.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")))
+        .and_then(Path::parent)
+        .filter(|c| c.file_name().is_some_and(|n| n.eq_ignore_ascii_case("chocolatey")));
+    if let Some(chocolatey) = chocolatey {
+        let lib = chocolatey.join("lib");
+        // the tool's own package first (ffprobe comes in ffmpeg's)
+        return find_file(&lib.join(tool), &exe, 6).or_else(|| find_file(&lib, &exe, 7));
+    }
     Some(found)
+}
+
+/// A file of that name in a folder or the folders inside it, `depth` deep at most.
+#[cfg(windows)]
+fn find_file(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+    if let Some(file) =
+        entries.iter().find(|p| p.is_file() && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+    {
+        return Some(file.clone());
+    }
+    if depth == 0 {
+        return None;
+    }
+    entries.iter().filter(|p| p.is_dir()).find_map(|d| find_file(d, name, depth - 1))
 }
 
 /// The app's version (lightair-app's, from the workspace).
@@ -937,7 +992,8 @@ fn clippy(target: Option<&str>) -> anyhow::Result<usize> {
     Ok(warnings)
 }
 
-/// What a commit needs: clippy clean for macOS and for Windows, and every test passing.
+/// What a commit needs: clippy clean for macOS and for Windows, `cargo deny check` passing, and
+/// every test passing.
 fn precommit() -> anyhow::Result<()> {
     be_polite();
     let started = std::time::Instant::now();
@@ -951,6 +1007,12 @@ fn precommit() -> anyhow::Result<()> {
         windows_took.as_secs_f64()
     );
     anyhow::ensure!(mac + windows == 0, "clippy warnings");
+    // licences, banned crates, sources and advisories (deny.toml)
+    if cargo().args(["deny", "--version"]).output().is_ok_and(|o| o.status.success()) {
+        run(cargo().args(["deny", "check"]))?;
+    } else {
+        eprintln!("skipped `cargo deny check`: cargo-deny isn't installed (cargo install cargo-deny)");
+    }
     // the Stream Deck plugin, between a stand-in Stream Deck and Lightair (needs Node)
     if Command::new("node").arg("--version").output().is_ok_and(|o| o.status.success()) {
         run(Command::new("node").arg(root().join("streamdeck/test/run.js")))?;
@@ -1023,69 +1085,20 @@ fn prune(programs: Option<&[PathBuf]>) -> anyhow::Result<(usize, u64)> {
     Ok((files, bytes))
 }
 
-/// The SHA-1 of the first valid "Apple Development" code signing identity, if any.
-/// The team of the keychain's Apple Development certificate (its subject's OU).
-fn development_team() -> Option<String> {
-    let pem = Command::new("security").args(["find-certificate", "-c", "Apple Development", "-p"]).output().ok()?;
-    let mut x509 = Command::new("openssl")
-        .args(["x509", "-noout", "-subject"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    use std::io::Write;
-    x509.stdin.take()?.write_all(&pem.stdout).ok()?;
-    let out = x509.wait_with_output().ok()?;
-    let subject = String::from_utf8_lossy(&out.stdout).into_owned();
-    let ou = subject.split(['/', ',']).map(str::trim).find_map(|p| p.strip_prefix("OU=").or_else(|| p.strip_prefix("OU = ")))?;
-    let team: String = ou.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-    (team.len() == 10).then_some(team)
-}
-
-/// "Lightair Virtual Camera" (modules/lightair-virtual-camera): XcodeGen makes the Xcode project
-/// in target/virtual-camera, xcodebuild builds and signs it for the team (automatic signing makes
-/// the provisioning profiles the extension needs), and the installer goes to /Applications, the
-/// only place macOS installs camera extensions from, then opens (with `--uninstall`, to remove
-/// the camera). macOS asks the user to allow the extension in System Settings the first time.
+/// The virtual camera is built into Lightair.app (`cargo xtask bundle`, `cargo xtask dist`;
+/// xtask/src/camera.rs): this builds the development bundle. Lightair installs and removes the
+/// camera itself (the virtual camera's menu).
 fn virtual_camera(uninstall: bool) -> anyhow::Result<()> {
     anyhow::ensure!(cfg!(target_os = "macos"), "the virtual camera extension is for macOS");
-    let root = root();
-    let team = std::env::var("LIGHTAIR_TEAM").ok().or_else(development_team).ok_or_else(|| {
-        anyhow::anyhow!("no Apple Development certificate in the keychain (or set LIGHTAIR_TEAM)")
-    })?;
-    let out = root.join("target/virtual-camera");
-    std::fs::create_dir_all(&out)?;
-    run(Command::new("xcodegen")
-        .args(["generate", "--quiet", "--spec"])
-        .arg(root.join("modules/lightair-virtual-camera/project.yml"))
-        .arg("--project")
-        .arg(&out)
-        .arg("--project-root")
-        .arg(root.join("modules/lightair-virtual-camera")))?;
-    run(Command::new("xcodebuild")
-        .arg("-project")
-        .arg(out.join("LightairVirtualCamera.xcodeproj"))
-        .args(["-scheme", "Installer", "-configuration", "Release", "-quiet", "-allowProvisioningUpdates", "-derivedDataPath"])
-        .arg(out.join("build"))
-        .arg(format!("DEVELOPMENT_TEAM={team}"))
-        .arg(format!("LIGHTAIR_VC_SRC={}", root.join("modules/lightair-virtual-camera").display()))
-        .arg("build"))?;
-    let built = out.join("build/Build/Products/Release/Lightair Virtual Camera.app");
-    let installed = PathBuf::from("/Applications/Lightair Virtual Camera.app");
-    if installed.exists() {
-        std::fs::remove_dir_all(&installed)?;
-    }
-    run(Command::new("ditto").arg(&built).arg(&installed))?;
-    let mut open = Command::new("open");
-    open.arg("-n").arg(&installed);
-    if uninstall {
-        open.args(["--args", "--uninstall"]);
-    }
-    run(&mut open)?;
-    eprintln!("opened {}", installed.display());
-    Ok(())
+    anyhow::ensure!(
+        !uninstall,
+        "Lightair removes its camera itself: the virtual camera's menu (⌄) › Remove Lightair Virtual Camera"
+    );
+    eprintln!("the virtual camera is built into Lightair.app: building the development bundle");
+    bundle(false)
 }
 
+/// The SHA-1 of the first valid "Apple Development" code signing identity, if any.
 fn apple_development_identity() -> Option<String> {
     let out = Command::new("security").args(["find-identity", "-v", "-p", "codesigning"]).output().ok()?;
     String::from_utf8_lossy(&out.stdout)

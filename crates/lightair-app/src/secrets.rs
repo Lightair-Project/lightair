@@ -9,12 +9,32 @@ fn entry(destination: Id) -> Option<keyring::Entry> {
     keyring::Entry::new(SERVICE, &destination.to_string()).ok()
 }
 
+/// Whether this copy takes test hooks: environment variables that drive it (`LIGHTAIR_OPEN`, the
+/// check driver), fake what it shows or loosen a check. Development builds, tests and
+/// `cargo xtask bundle` do (the `test-hooks` feature, on by default); the shipped app, built
+/// without it, ignores them all.
+pub(crate) const fn test_hooks() -> bool {
+    cfg!(feature = "test-hooks")
+}
+
+/// A test hook's variable: its value in a copy that takes test hooks, never in the shipped app.
+pub(crate) fn hook_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|_| test_hooks())
+}
+
+/// The launch hook (`LIGHTAIR_OPEN`: a screenshot, a check script, a dialog opened), if this copy
+/// takes test hooks and was started with one.
+pub(crate) fn open_hook() -> Option<String> {
+    hook_var("LIGHTAIR_OPEN")
+}
+
 /// `LIGHTAIR_NO_KEYCHAIN=1`, for runs nobody is watching (the benchmark, unattended checks): the
 /// app reads and writes nothing in the Keychain, so it never asks for it. Saved secrets act as
 /// absent and new ones aren't kept; the remote API's password is `LIGHTAIR_REMOTE_PASSWORD` (else
 /// one made for this run). Debug builds' phone pairing (`LIGHTAIR_DEV_PAIRING`) does the same.
+/// Test hooks, so never in the shipped app.
 pub fn keychain_off() -> bool {
-    dev_pairing() || std::env::var("LIGHTAIR_NO_KEYCHAIN").is_ok_and(|v| v == "1")
+    dev_pairing() || hook_var("LIGHTAIR_NO_KEYCHAIN").is_some_and(|v| v == "1")
 }
 
 pub fn set_stream_key(destination: Id, key: &str) -> Result<(), String> {
@@ -57,8 +77,7 @@ pub fn dev_pairing() -> bool {
 /// for this run.
 fn dev_password() -> String {
     static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    P.get_or_init(|| std::env::var("LIGHTAIR_REMOTE_PASSWORD").unwrap_or_else(|_| lightair_remote::new_password()))
-        .clone()
+    P.get_or_init(|| hook_var("LIGHTAIR_REMOTE_PASSWORD").unwrap_or_else(lightair_remote::new_password)).clone()
 }
 
 /// The remote API's password, made (and saved) the first time it's asked for.

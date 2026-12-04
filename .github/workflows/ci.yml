@@ -58,5 +58,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: ffmpeg (the recording tests read files back with ffprobe)
+        run: brew install ffmpeg
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo xtask test

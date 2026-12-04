@@ -73,7 +73,10 @@ unsafe impl Sync for Lib {}
 /// next to the running binary's `target` folder.
 fn candidates() -> Vec<(PathBuf, PathBuf)> {
     let mut out = Vec::new();
-    if let Ok(path) = std::env::var("LIGHTAIR_TRACKER") {
+    // another build of it (development; test copies only: the `test-hooks` feature)
+    if let Ok(path) = std::env::var("LIGHTAIR_TRACKER")
+        && cfg!(feature = "test-hooks")
+    {
         let lib = PathBuf::from(path);
         let models = lib.parent().map(|p| p.join("tracker-models")).unwrap_or_default();
         out.push((lib, models));

@@ -1,7 +1,8 @@
 //! Where PiAir comes from and how it's started (plugins.md §5).
 //!
 //! In order:
-//! - `LIGHTAIR_PIAIR` (a path, or `bun` to run the piair checkout's source): development;
+//! - `LIGHTAIR_PIAIR` (a path, or `bun` to run the piair checkout's source): development, test
+//!   copies only (the shipped app always starts the package);
 //! - the installed package `app.lightair.piair`: started as a sandboxed helper
 //!   (`lightair-helpers`), with its own data folder and only the permissions its manifest
 //!   declares;
@@ -120,7 +121,7 @@ fn checkout() -> PathBuf {
 }
 
 fn dev_command() -> Option<Vec<String>> {
-    let v = std::env::var("LIGHTAIR_PIAIR").ok()?;
+    let v = crate::secrets::hook_var("LIGHTAIR_PIAIR")?;
     if v == "bun" {
         let main = checkout().join("src/main.ts");
         return main.exists().then(|| vec!["bun".into(), main.to_string_lossy().into_owned()]);

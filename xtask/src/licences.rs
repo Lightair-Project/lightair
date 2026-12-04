@@ -1,6 +1,6 @@
 //! The app's licences (docs/15-platform-distribution-licensing.md, "Licensing"): written into
-//! `Contents/Resources/Licences` by `bundle` and `dist`, and listed in Settings › About ›
-//! Licences. One text file per part: Lightair's own licence, where its source is (with the exact
+//! `Contents/Resources/Licences` by `bundle` and `dist` on macOS, into `Licences` beside
+//! lightair.exe by `dist` on Windows, and listed in Settings › About › Licences. One text file per part: Lightair's own licence, where its source is (with the exact
 //! sources, patches and build recipes of the copyleft parts it ships), every third-party Rust crate
 //! compiled in, Chromium's credits, the command-line tools and their libraries, the trackers'
 //! models, and the third-party code inside Lightair's own crates. (PiAir is a plugin, installed
@@ -34,10 +34,165 @@ const SEPARATOR: &str = "\n\n---------------------------------------------------
 
 /// Writes the licences for the bundle whose `Contents` is `contents` into `dir`.
 pub(crate) fn write(contents: &Path, dir: &Path) -> anyhow::Result<()> {
+    let mut copyleft: Vec<Copyleft> = Vec::new();
+    lightair_and_crates(dir)?;
+
+    // Chromium
+    let chromium = contents.join("Frameworks/Chromium Embedded Framework.framework");
+    if chromium.exists() {
+        std::fs::copy(chromium_credits("macos")?, dir.join("Chromium.html"))?;
+    }
+
+    // the command-line tools and the libraries that came with them (Homebrew's builds)
+    if let Some((text, gpl_parts)) = homebrew_parts(contents)? {
+        std::fs::write(dir.join("FFmpeg, whisper.cpp and their libraries.txt"), text)?;
+        copyleft.extend(gpl_parts);
+    }
+
+    models_and_assets(dir)?;
+
+    // where the source is: Lightair's, and the copyleft parts' exact sources and recipes
+    std::fs::write(dir.join("Source code.txt"), source_text(&copyleft, "")?)?;
+    Ok(())
+}
+
+/// Writes the Windows app's licences into `Licences` in its folder `out` (target/dist/Lightair);
+/// `tools` are the command-line tools copied beside lightair.exe, where they were installed from.
+#[cfg(windows)]
+pub(crate) fn write_windows(out: &Path, tools: &[PathBuf]) -> anyhow::Result<()> {
+    let dir = out.join("Licences");
+    lightair_and_crates(&dir)?;
+
+    // Chromium
+    if out.join("libcef.dll").exists() {
+        std::fs::copy(chromium_credits("windows")?, dir.join("Chromium.html"))?;
+    }
+
+    // the command-line tools (FFmpeg's static build, as Scoop or Chocolatey installed it)
+    let mut sources = String::new();
+    if let Some((text, source)) = windows_tools(tools)? {
+        std::fs::write(dir.join("FFmpeg and the other tools.txt"), text)?;
+        sources = source;
+    }
+
+    // the trackers' runtime: ONNX Runtime (Microsoft's NuGet package, MIT), DirectML when bundled
+    let deps = root().join("modules/lightair-effect-stack/.deps");
+    if out.join("onnxruntime.dll").exists() {
+        let mut text =
+            String::from("Lightair's trackers run on ONNX Runtime (onnxruntime.dll), Microsoft's build, unmodified.\n");
+        for (name, body) in licence_files(&deps.join("ort")).into_iter().chain(third_party_notices(&deps.join("ort"))) {
+            text.push_str(&format!("\n--- {name} ---\n\n{}\n", body.trim_end()));
+        }
+        std::fs::write(dir.join("ONNX Runtime.txt"), text)?;
+    }
+    if out.join("DirectML.dll").exists() {
+        let mut text = String::from(
+            "This build carries DirectML (DirectML.dll), Microsoft's redistributable, under Microsoft's own\n\
+             licence terms (below), not the GPL's.\n",
+        );
+        for (name, body) in licence_files(&deps.join("dml")) {
+            text.push_str(&format!("\n--- {name} ---\n\n{}\n", body.trim_end()));
+        }
+        std::fs::write(dir.join("DirectML.txt"), text)?;
+    }
+
+    // the MSVC runtime the programs link
+    std::fs::write(
+        dir.join("Microsoft Visual C++ runtime.txt"),
+        "vcruntime140*.dll, msvcp140*.dll and the other Visual C++ runtime libraries beside lightair.exe are\n\
+         Microsoft's Visual C++ Redistributable, unmodified, distributed under the Visual Studio licence\n\
+         terms for distributable code. They are the compiler's runtime, which Lightair's programs link.\n",
+    )?;
+
+    models_and_assets(&dir)?;
+
+    std::fs::write(dir.join("Source code.txt"), source_text(&[], &sources)?)?;
+    Ok(())
+}
+
+/// ONNX Runtime's notices for the code it includes (beside its licence in the package).
+#[cfg(windows)]
+fn third_party_notices(dir: &Path) -> Option<(String, String)> {
+    let name = "ThirdPartyNotices.txt";
+    std::fs::read_to_string(dir.join(name)).ok().map(|t| (name.to_string(), t))
+}
+
+/// The command-line tools copied beside lightair.exe: each build's folder (the one holding its
+/// `bin`), with its README (its version, configuration, the libraries built in and its source)
+/// and licence files. Also, for the source page, what that README says about the source.
+#[cfg(windows)]
+fn windows_tools(tools: &[PathBuf]) -> anyhow::Result<Option<(String, String)>> {
+    // build folder -> the tools from it
+    let mut builds: BTreeMap<PathBuf, Vec<String>> = BTreeMap::new();
+    for tool in tools {
+        let parent = tool.parent().context("a tool without a folder")?;
+        let build = if parent.file_name().is_some_and(|n| n.eq_ignore_ascii_case("bin")) {
+            parent.parent().unwrap_or(parent)
+        } else {
+            parent
+        };
+        let name = tool.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        builds.entry(build.to_path_buf()).or_default().push(name);
+    }
+    if builds.is_empty() {
+        return Ok(None);
+    }
+    let mut text = String::from(
+        "Lightair runs FFmpeg (exports and sound tools), and whisper.cpp (transcription) when it's in this\n\
+         build, as separate programs beside lightair.exe. They are third-party builds, unmodified, as the\n\
+         Scoop or Chocolatey package manager installs them; FFmpeg's is a static build, with the libraries\n\
+         it uses inside ffmpeg.exe and ffprobe.exe. Each is listed with its build's own README, which names\n\
+         its version, licence, configuration and the libraries built in, and its licence files.\n",
+    );
+    let mut source = String::from(
+        "\nThe command-line tools beside lightair.exe are third-party builds, unmodified (\"FFmpeg and the\n\
+         other tools\" has each build's README). FFmpeg's is under the GPL as built; its source is\n\
+         FFmpeg's (https://ffmpeg.org, https://github.com/FFmpeg/FFmpeg) at the revision its README\n\
+         names, with the libraries at the versions it lists, built by the configuration it gives.\n",
+    );
+    for (build, from) in &builds {
+        // the folder's name and its parent's (a package's name and version), not the whole path
+        let named: Vec<String> = build.iter().rev().take(2).map(|c| c.to_string_lossy().into_owned()).collect();
+        let named = named.into_iter().rev().collect::<Vec<_>>().join("\\");
+        text.push_str(SEPARATOR);
+        text.push_str(&format!("{named}\nIn Lightair: {}\n", from.join(", ")));
+        let readme = ["README.txt", "README.md", "README"]
+            .iter()
+            .find_map(|n| std::fs::read_to_string(build.join(n)).ok().map(|t| (n.to_string(), t)));
+        for line in readme.iter().flat_map(|(_, t)| t.lines()) {
+            let l = line.trim();
+            let lower = l.to_lowercase();
+            if (lower.starts_with("version") || lower.starts_with("source") || lower.starts_with("license"))
+                && l.contains(':')
+            {
+                source.push_str(&format!("  {named}: {l}\n"));
+            }
+        }
+        for (name, body) in readme.into_iter().chain(licence_files(build)) {
+            text.push_str(&format!("\n--- {name} ---\n\n{}\n", body.trim_end()));
+        }
+    }
+    Ok(Some((text, source)))
+}
+
+/// Chromium's credits from the CEF build of that platform in target/cef.
+fn chromium_credits(platform: &str) -> anyhow::Result<PathBuf> {
+    std::fs::read_dir(cef_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|v| std::fs::read_dir(v.path()).into_iter().flatten().flatten())
+        .map(|p| p.path().join("CREDITS.html"))
+        .find(|p| p.exists() && p.to_string_lossy().contains(platform))
+        .context("Chromium is bundled but its CREDITS.html isn't in target/cef")
+}
+
+/// Starts `dir` afresh with Lightair's own licence and the Rust crates compiled in (with
+/// Lightair's own crates' third-party parts).
+fn lightair_and_crates(dir: &Path) -> anyhow::Result<()> {
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir)?;
     let root = root();
-    let mut copyleft: Vec<Copyleft> = Vec::new();
 
     // Lightair
     let gpl = std::fs::read_to_string(root.join("LICENSE"))?;
@@ -69,26 +224,12 @@ pub(crate) fn write(contents: &Path, dir: &Path) -> anyhow::Result<()> {
         )?;
     }
 
-    // Chromium
-    let chromium = contents.join("Frameworks/Chromium Embedded Framework.framework");
-    if chromium.exists() {
-        let credits = std::fs::read_dir(cef_dir())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .flat_map(|v| std::fs::read_dir(v.path()).into_iter().flatten().flatten())
-            .map(|p| p.path().join("CREDITS.html"))
-            .find(|p| p.exists() && p.to_string_lossy().contains("macos"));
-        let credits = credits.context("Chromium is bundled but its CREDITS.html isn't in target/cef")?;
-        std::fs::copy(credits, dir.join("Chromium.html"))?;
-    }
+    Ok(())
+}
 
-    // the command-line tools and the libraries that came with them (Homebrew's builds)
-    if let Some((text, gpl_parts)) = homebrew_parts(contents)? {
-        std::fs::write(dir.join("FFmpeg, whisper.cpp and their libraries.txt"), text)?;
-        copyleft.extend(gpl_parts);
-    }
-
+/// The trackers' models, the web widgets' jQuery and the platforms' logos.
+fn models_and_assets(dir: &Path) -> anyhow::Result<()> {
+    let root = root();
     // the trackers' models
     let models = root.join("modules/lightair-effect-stack/data/models/NOTICE.md");
     if models.exists() {
@@ -118,9 +259,6 @@ pub(crate) fn write(contents: &Path, dir: &Path) -> anyhow::Result<()> {
     if logos.exists() {
         std::fs::write(dir.join("Platform logos.txt"), std::fs::read_to_string(logos)?)?;
     }
-
-    // where the source is: Lightair's, and the copyleft parts' exact sources and recipes
-    std::fs::write(dir.join("Source code.txt"), source_text(&copyleft)?)?;
     Ok(())
 }
 
@@ -178,7 +316,11 @@ fn rust_crates() -> anyhow::Result<Crates> {
         .filter_map(|n| Some((n["id"].as_str()?, n)))
         .collect();
     // what the shipped programs are built from: their normal dependencies, transitively
-    let roots = ["lightair-app", "lightair-web-helper", "lightair-sandbox"];
+    let mut roots = vec!["lightair-app", "lightair-web-helper", "lightair-sandbox"];
+    if cfg!(windows) {
+        // the virtual camera (lightair_camera.dll)
+        roots.push("lightair-camera-win");
+    }
     let mut todo: Vec<&str> =
         packages.iter().filter(|(_, p)| roots.contains(&p["name"].as_str().unwrap_or(""))).map(|(id, _)| *id).collect();
     let mut seen: BTreeSet<&str> = BTreeSet::new();
@@ -395,7 +537,9 @@ fn core_rev() -> String {
         .unwrap_or_else(|| "an unknown commit".into())
 }
 
-fn source_text(copyleft: &[Copyleft]) -> anyhow::Result<String> {
+/// Where the source is: Lightair's, then `other` (what the build says of its other parts'
+/// sources), then the copyleft parts from Homebrew with their exact sources and recipes.
+fn source_text(copyleft: &[Copyleft], other: &str) -> anyhow::Result<String> {
     let app = git_rev(&root()).unwrap_or_else(|| "an unknown commit".into());
     let mut text = format!(
         "Lightair's complete source is public:\n\n\
@@ -404,6 +548,7 @@ fn source_text(copyleft: &[Copyleft]) -> anyhow::Result<String> {
          How to build it is in the Lightair repository (README, `cargo xtask dist`).\n",
         core_rev()
     );
+    text.push_str(other);
     if copyleft.is_empty() {
         return Ok(text);
     }

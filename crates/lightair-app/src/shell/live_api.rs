@@ -139,9 +139,9 @@ pub(super) fn feed_widgets(automations: Automations, widgets: Option<lightair_wi
 }
 
 impl StudioWindow {
-    /// LIGHTAIR_TEST_EVENTS ("sub,paid,…"), sent 4 s apart (the screenshot hooks).
+    /// LIGHTAIR_TEST_EVENTS ("sub,paid,…"), sent 4 s apart (the screenshot hooks; test copies only).
     pub(super) fn send_test_events(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tests: Vec<String> = std::env::var("LIGHTAIR_TEST_EVENTS").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect();
+        let tests: Vec<String> = crate::secrets::hook_var("LIGHTAIR_TEST_EVENTS").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect();
         cx.spawn_in(window, async move |this, cx| {
             for kind in tests {
                 cx.background_executor().timer(Duration::from_millis(4000)).await;

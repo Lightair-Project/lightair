@@ -243,7 +243,8 @@ impl RenderCtx {
 		for node in nodes.iter().skip(1) {
 			if let Some(drawable_kind) = DrawableKind::new(node.uuid, comps, false) {
 				let parent = nodes.get_parent(node.uuid);
-				let node_zsort = comps.get::<ZSort>(node.uuid).unwrap().0;
+				// (every node has one once the puppet is set up to render; 0 rather than a panic)
+				let node_zsort = comps.get::<ZSort>(node.uuid).map_or(0.0, |z| z.0);
 
 				if !self.hidden.contains(&node.uuid)
 					&& !matches!(
@@ -270,9 +271,9 @@ impl RenderCtx {
 						);
 
 						zsorted_children_list.sort_by(|a, b| {
-							let zsort_a = comps.get::<ZSort>(*a).unwrap();
-							let zsort_b = comps.get::<ZSort>(*b).unwrap();
-							zsort_a.total_cmp(zsort_b).reverse()
+							let zsort_a = comps.get::<ZSort>(*a).map_or(0.0, |z| z.0);
+							let zsort_b = comps.get::<ZSort>(*b).map_or(0.0, |z| z.0);
+							zsort_a.total_cmp(&zsort_b).reverse()
 						});
 
 						swap(
@@ -294,9 +295,9 @@ impl RenderCtx {
 						);
 						let order = &self.order;
 						list.sort_by(|a, b| {
-							let za = comps.get::<ZSort>(*a).unwrap();
-							let zb = comps.get::<ZSort>(*b).unwrap();
-							za.total_cmp(zb).reverse().then_with(|| order.get(a).cmp(&order.get(b)))
+							let za = comps.get::<ZSort>(*a).map_or(0.0, |z| z.0);
+							let zb = comps.get::<ZSort>(*b).map_or(0.0, |z| z.0);
+							za.total_cmp(&zb).reverse().then_with(|| order.get(a).cmp(&order.get(b)))
 						});
 						swap(
 							&mut list,

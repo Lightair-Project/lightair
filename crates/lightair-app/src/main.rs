@@ -9,6 +9,7 @@ mod automations_panel;
 mod avatar_library;
 mod browser_import;
 mod console;
+mod crash;
 mod stall_watch;
 mod triggers;
 mod updater;
@@ -110,9 +111,14 @@ fn main() {
     }
     // Chromium's library before any other thread exists (lightair_web::preload)
     lightair_web::preload();
-    tracing_subscriber::fmt()
-        .with_env_filter(std::env::var("LIGHTAIR_LOG").unwrap_or_else(|_| "info".into()))
-        .init();
+    // A copy started by a test or screenshot hook stays in the background: it must never take
+    // the keyboard from the app someone is typing in.
+    // LIGHTAIR_BACKGROUND=1 (the benchmark) also stays behind the app in front
+    let background =
+        std::env::var_os("LIGHTAIR_OPEN").is_some() || std::env::var("LIGHTAIR_BACKGROUND").is_ok_and(|v| v == "1");
+    // the log (stdout and a file), the crash log and how the last launch ended (crash.rs); such a
+    // copy leaves the last launch's note to the one people use
+    crash::start(!background);
     // Chromium's profile (cookies: platforms signed in to) kept with Lightair's data
     lightair_web::set_profile_dir(lightair_platform::paths::data_dir().join("Chromium"));
     // voice isolation's models, in the data folder (Settings › Audio downloads them)
@@ -140,10 +146,8 @@ fn main() {
     prefs::LOUDNESS_TARGET.store(prefs.loudness_target, std::sync::atomic::Ordering::Relaxed);
     let sample_rate = if prefs.sample_rate == 44_100 { 44_100 } else { 48_000 };
     prefs::RUNNING_SAMPLE_RATE.store(sample_rate, std::sync::atomic::Ordering::Relaxed);
-    let engine = Arc::new(
-        Engine::start(EngineConfig { sample_rate })
-            .unwrap_or_else(|e| panic!("could not start the engine: {e}")),
-    );
+    // without it there's nothing to show: said in a system dialog, then Lightair exits
+    let engine = Arc::new(Engine::start(EngineConfig { sample_rate }).unwrap_or_else(|e| crash::engine_failed(&e)));
     tracing::info!(version = engine.version, workspace = %workspace_dir.display(), "engine started");
     if let Some((name, id)) = prefs.headphones_device.clone() {
         engine.call(move |_| lightair_host::monitoring::set(&name, &id));
@@ -216,8 +220,9 @@ fn main() {
                     if ticks.is_multiple_of(60) {
                         s.compact();
                     }
-                    // the window draws only for what changed (the readout has its own redraw)
-                    if s.ui_changed() {
+                    // the window draws only for what changed (the readout has its own redraw); the
+                    // engine stopping shows its note once
+                    if s.ui_changed() || crash::engine_stop_news() {
                         cx.notify();
                     }
                 });
@@ -232,6 +237,8 @@ fn main() {
         cx.on_app_quit(move |cx| {
             // (saved before quitting: the package writes on a thread of its own)
             on_quit.update(cx, |s, _| s.save_and_wait());
+            // a clean quit: the next launch has nothing to say about this one
+            crash::quit_cleanly();
             async {}
         })
         .detach();
@@ -245,12 +252,8 @@ fn main() {
         })
         .detach();
 
-        // A copy started by a test or screenshot hook stays in the background: it must never take
-        // the keyboard from the app someone is typing in.
         // LIGHTAIR_STALLS=1: where the UI thread is when the window stops answering
         stall_watch::start(cx);
-        // LIGHTAIR_BACKGROUND=1 (the benchmark) also stays behind the app in front
-        let background = std::env::var_os("LIGHTAIR_OPEN").is_some() || std::env::var("LIGHTAIR_BACKGROUND").is_ok_and(|v| v == "1");
         // its size; a screenshot hook can ask for another ("900x700")
         let (w, h) = std::env::var("LIGHTAIR_WINDOW")
             .ok()

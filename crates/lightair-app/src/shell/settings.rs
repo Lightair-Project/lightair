@@ -2188,22 +2188,68 @@ impl StudioWindow {
             .child(licences_group())
     }
 
-    /// Settings › About › Updates: the newest release, checked and installed from here.
+    /// Whether Lightair is live or recording (a stream, a recording, a Studio take, the virtual
+    /// camera on): an update never installs then, only once Lightair quits.
+    fn live_or_recording(&self, cx: &App) -> bool {
+        use lightair_host::outputs::{OutputKey, runtime};
+        let studio = self.studio.read(cx);
+        studio.is_recording()
+            || studio.is_taking()
+            || runtime().any_stream_running()
+            || runtime().get(OutputKey::VirtualCamera).state.is_running()
+    }
+
+    /// Settings › About › Updates: the newest release, checked and installed from here. While
+    /// Lightair is live or recording, it's staged and installs when Lightair quits.
     fn updates_group(&self, cx: &mut Context<Self>) -> Div {
         use crate::updater::{self, State};
+        #[derive(Clone, Copy)]
+        enum Do {
+            Check,
+            /// download and stage it; then restart into it, unless Lightair was live or recording
+            Install {
+                restart: bool,
+            },
+            Restart,
+        }
         if !updater::enabled() {
-            return group("Updates").child(row("This build doesn't update itself", Some("Development builds don't; releases from GitHub do."), div()));
+            return group("Updates").child(row(
+                "This build doesn't update itself",
+                Some("Development builds don't; releases from GitHub do."),
+                div(),
+            ));
         }
         let auto = self.prefs.check_updates;
         let state = updater::state();
-        let (text, action): (String, Option<(&'static str, bool)>) = match &state {
-            State::Idle => ("Not checked yet".into(), Some(("Check now", false))),
+        let busy = self.live_or_recording(cx);
+        let (text, action): (String, Option<(&'static str, Do)>) = match &state {
+            State::Idle => ("Not checked yet".into(), Some(("Check now", Do::Check))),
             State::Checking => ("Looking…".into(), None),
-            State::UpToDate => (format!("Lightair {} is the newest", env!("CARGO_PKG_VERSION")), Some(("Check now", false))),
-            State::Available(r) => (format!("Lightair {} is out{}", r.version, if r.notes.is_empty() { String::new() } else { format!(": {}", r.notes.lines().next().unwrap_or("")) }), Some(("Install and restart", true))),
+            State::UpToDate => {
+                (format!("Lightair {} is the newest", env!("CARGO_PKG_VERSION")), Some(("Check now", Do::Check)))
+            }
+            State::Available(r) => (
+                format!(
+                    "Lightair {} is out{}",
+                    r.version,
+                    if r.notes.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", r.notes.lines().next().unwrap_or(""))
+                    }
+                ),
+                Some(if busy {
+                    ("Install on quit", Do::Install { restart: false })
+                } else {
+                    ("Install and restart", Do::Install { restart: true })
+                }),
+            ),
             State::Downloading(v) => (format!("Downloading Lightair {v}…"), None),
+            State::Ready(v) => {
+                (format!("Lightair {v} installs when Lightair quits"), (!busy).then_some(("Restart now", Do::Restart)))
+            }
             State::Installing => ("Restarting into the new version…".into(), None),
-            State::Failed(e) => (format!("Couldn't update: {e}"), Some(("Check now", false))),
+            State::Failed(e) => (format!("Couldn't update: {e}"), Some(("Check now", Do::Check))),
         };
         // while it works, look again shortly
         if matches!(state, State::Checking | State::Downloading(_)) {
@@ -2226,30 +2272,45 @@ impl StudioWindow {
                     .items_center()
                     .gap_1()
                     .when_some(page, |d, url| {
-                        d.child(Button::new("update-notes").label("What's new").xsmall().ghost().on_click(move |_, _, cx| cx.open_url(&url)))
+                        d.child(
+                            Button::new("update-notes")
+                                .label("What's new")
+                                .xsmall()
+                                .ghost()
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        )
                     })
-                    .when_some(action, |d, (label, install)| {
-                        d.child(Button::new("update-action").label(label).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| {
-                            if !install {
-                                updater::check();
-                                cx.notify();
-                                return;
-                            }
-                            // download and check in the background; quit once it's staged
-                            cx.spawn(async move |this, cx| {
-                                let r = cx.background_executor().spawn(async { updater::install() }).await;
-                                let _ = this.update(cx, |_, cx| {
-                                    if r.is_ok() {
+                    .when_some(action, |d, (label, what)| {
+                        d.child(Button::new("update-action").label(label).xsmall().outline().on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                match what {
+                                    Do::Check => updater::check(),
+                                    // never while live or recording: it stays staged until Lightair quits
+                                    Do::Restart if !this.live_or_recording(cx) => {
+                                        updater::restart_after();
                                         cx.quit();
-                                    } else {
-                                        cx.notify();
                                     }
-                                });
-                            })
-                            .detach();
-                            let _ = this;
-                            cx.notify();
-                        })))
+                                    Do::Restart => {}
+                                    // download and check in the background; restart into it once it's
+                                    // staged, if Lightair still isn't live or recording
+                                    Do::Install { restart } => {
+                                        cx.spawn(async move |this, cx| {
+                                            let r = cx.background_executor().spawn(async { updater::install() }).await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                if r.is_ok() && restart && !this.live_or_recording(cx) {
+                                                    updater::restart_after();
+                                                    cx.quit();
+                                                } else {
+                                                    cx.notify();
+                                                }
+                                            });
+                                        })
+                                        .detach();
+                                    }
+                                }
+                                cx.notify();
+                            },
+                        )))
                     }),
             ))
             .child(row(
@@ -2516,12 +2577,14 @@ pub(super) fn keystroke_keys(k: &Keystroke) -> Option<String> {
 }
 
 /// Settings › About › Licences: Lightair's licence, where its source is, and every third-party
-/// part it ships with that part's notice and licence. The texts are files the bundle carries in
-/// Resources/Licences (written by `cargo xtask bundle` and `dist`); Show opens one.
+/// part it ships with that part's notice and licence. The texts are files the app carries
+/// (written by `cargo xtask bundle` and `dist`): in Lightair.app's Resources/Licences on macOS,
+/// in Licences beside lightair.exe on Windows. Show opens one.
 fn licences_group() -> Div {
+    let place = if cfg!(windows) { "Licences" } else { "../Resources/Licences" };
     let dir = std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(|m| m.join("../Resources/Licences")))
+        .and_then(|exe| exe.parent().map(|m| m.join(place)))
         .and_then(|d| d.canonicalize().ok());
     let mut files: Vec<std::path::PathBuf> = dir
         .iter()
@@ -2541,11 +2604,21 @@ fn licences_group() -> Div {
         "Lightair is free software under the GNU GPL, version 3 or later, with no warranty; its copyright holder also offers it under commercial terms. These are the licences of Lightair and of everything it includes, and where the source is.",
     );
     if files.is_empty() {
-        return g.child(row("Licences", Some("They ship inside Lightair.app (cargo xtask bundle builds one)."), div()));
+        let shipped = if cfg!(windows) {
+            "They ship beside lightair.exe (cargo xtask dist writes them)."
+        } else {
+            "They ship inside Lightair.app (cargo xtask bundle builds one)."
+        };
+        return g.child(row("Licences", Some(shipped), div()));
     }
     for (i, path) in files.into_iter().enumerate() {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let url = format!("file://{}", path.to_string_lossy().replace(' ', "%20"));
+        // (Windows opens a path as it is; canonicalize gave it a \\?\ prefix, which it doesn't take)
+        let url = if cfg!(windows) {
+            path.to_string_lossy().trim_start_matches(r"\\?\").to_string()
+        } else {
+            format!("file://{}", path.to_string_lossy().replace(' ', "%20"))
+        };
         g = g.child(row(
             &name,
             None,

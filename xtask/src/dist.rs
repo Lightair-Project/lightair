@@ -5,6 +5,10 @@
 //! command-line tools some features run (FFmpeg, whisper.cpp) with their libraries. Nothing in it
 //! points outside it, and nothing of libobs or OBS is in it.
 //!
+//! The virtual camera's extension goes in `Contents/Library/SystemExtensions` with the Developer
+//! ID provisioning profile that lets the app install it (xtask/src/camera.rs); without that
+//! profile the app is built without the camera, with a warning.
+//!
 //! Then every piece is signed with a Developer ID (hardened runtime, secure timestamp), inside
 //! out, and the disk image is notarized and stapled when `LIGHTAIR_NOTARY_PROFILE` names a
 //! notarytool keychain profile (`xcrun notarytool store-credentials <name> ...`).
@@ -78,7 +82,18 @@ fn build() -> anyhow::Result<()> {
     anyhow::ensure!(cfg!(target_os = "macos"), "the shipped app is built on macOS");
     let root = root();
     let version = env!("CARGO_PKG_VERSION");
-    run(Command::new("cargo").current_dir(&root).args(["build", "--release", "-p", "lightair-app", "-p", "lightair-web-helper", "-p", "lightair-sandbox"]))?;
+    // the shipped build leaves out the test hooks (the `test-hooks` feature, on by default)
+    run(Command::new("cargo").current_dir(&root).args([
+        "build",
+        "--release",
+        "--no-default-features",
+        "-p",
+        "lightair-app",
+        "-p",
+        "lightair-web-helper",
+        "-p",
+        "lightair-sandbox",
+    ]))?;
     modules()?;
     let out = root.join("target/dist");
     let _ = std::fs::remove_dir_all(&out);
@@ -90,7 +105,14 @@ fn build() -> anyhow::Result<()> {
 
     // the app
     std::fs::copy(root.join("target/release/lightair"), c.join("MacOS/lightair"))?;
-    let plist = INFO_PLIST.replace("app.lightair.dev", ID).replace("<string>1.0.0</string>", &format!("<string>{version}</string>"));
+    // CFBundleVersion rises with every release (the commit count): macOS compares it
+    let plist = INFO_PLIST
+        .replace("app.lightair.dev", ID)
+        .replace("<string>1.0.0</string>", &format!("<string>{version}</string>"))
+        .replace(
+            "<key>CFBundleVersion</key><string>1</string>",
+            &format!("<key>CFBundleVersion</key><string>{}</string>", crate::camera::build_number()),
+        );
     std::fs::write(c.join("Info.plist"), plist)?;
     std::fs::copy(root.join("branding/final/icon/Lightair.icns"), c.join("Resources/Lightair.icns"))?;
     std::fs::copy(root.join("branding/final/icon/lightair-icon-512.png"), c.join("Resources/lightair-icon-512.png"))?;
@@ -131,7 +153,9 @@ fn build() -> anyhow::Result<()> {
     let identity = std::env::var("LIGHTAIR_DIST_IDENTITY").ok().filter(|s| !s.is_empty()).or_else(developer_id).ok_or_else(|| {
         anyhow::anyhow!("no \"Developer ID Application\" identity in the keychain (or set LIGHTAIR_DIST_IDENTITY)")
     })?;
-    sign_all(&app, &identity, &out)?;
+    // the virtual camera, put in last: nothing above looks inside it
+    let camera = crate::camera::embed(&c, ID, &identity)?;
+    sign_all(&app, &identity, &out, camera.as_ref())?;
     run(Command::new("codesign").args(["--verify", "--deep", "--strict", "--verbose=1"]).arg(&app))?;
 
     // the disk image: the app and a link to /Applications
@@ -348,11 +372,15 @@ fn developer_id() -> Option<String> {
 }
 
 /// Signs inside out: every piece of code, then every nested bundle (deepest first), then the
-/// app, all with the hardened runtime and a secure timestamp.
-fn sign_all(app: &Path, identity: &str, out: &Path) -> anyhow::Result<()> {
+/// virtual camera's extension with its own entitlements, then the app, all with the hardened
+/// runtime and a secure timestamp.
+fn sign_all(app: &Path, identity: &str, out: &Path, camera: Option<&crate::camera::Embedded>) -> anyhow::Result<()> {
     let app_ent = out.join("app.entitlements");
     let helper_ent = out.join("helper.entitlements");
-    std::fs::write(&app_ent, APP_ENTITLEMENTS)?;
+    let camera_ent = out.join("camera.entitlements");
+    // with the camera, the app may install its extension (its provisioning profile allows it)
+    let extra = camera.map(|c| c.app_entitlements.as_str()).unwrap_or_default();
+    std::fs::write(&app_ent, APP_ENTITLEMENTS.replace("</dict>", &format!("{extra}</dict>")))?;
     std::fs::write(&helper_ent, HELPER_ENTITLEMENTS)?;
     let sign = |path: &Path, entitlements: Option<&Path>| -> anyhow::Result<()> {
         let mut cmd = Command::new("codesign");
@@ -376,6 +404,8 @@ fn sign_all(app: &Path, identity: &str, out: &Path) -> anyhow::Result<()> {
         unreachable!()
     };
     let is_bundle = |p: &Path| p.extension().is_some_and(|e| e == "framework" || e == "plugin" || e == "app" || e == "bundle");
+    // the camera's extension is signed whole, with its entitlements, after the rest
+    let extensions = app.join("Contents/Library/SystemExtensions");
     // bundles inside the app, deepest first
     let mut bundles = Vec::new();
     let mut todo = vec![app.join("Contents")];
@@ -383,7 +413,7 @@ fn sign_all(app: &Path, identity: &str, out: &Path) -> anyhow::Result<()> {
         for e in std::fs::read_dir(&d)?.flatten() {
             let p = e.path();
             let meta = std::fs::symlink_metadata(&p)?;
-            if meta.is_dir() {
+            if meta.is_dir() && p != extensions {
                 if is_bundle(&p) {
                     bundles.push(p.clone());
                 }
@@ -392,7 +422,7 @@ fn sign_all(app: &Path, identity: &str, out: &Path) -> anyhow::Result<()> {
         }
     }
     bundles.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
-    let code: Vec<PathBuf> = files(app).into_iter().filter(|p| is_macho(p)).collect();
+    let code: Vec<PathBuf> = files(app).into_iter().filter(|p| is_macho(p) && !p.starts_with(&extensions)).collect();
     eprintln!("signing {} pieces of code and {} bundles with the hardened runtime", code.len(), bundles.len());
     for f in &code {
         let helper = f.to_string_lossy().contains("Lightair Helper");
@@ -401,6 +431,10 @@ fn sign_all(app: &Path, identity: &str, out: &Path) -> anyhow::Result<()> {
     for b in &bundles {
         let helper = b.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Lightair Helper"));
         sign(b, helper.then_some(helper_ent.as_path()))?;
+    }
+    if let Some(camera) = camera {
+        std::fs::write(&camera_ent, &camera.extension_entitlements)?;
+        sign(&camera.extension, Some(&camera_ent))?;
     }
     sign(app, Some(&app_ent))
 }

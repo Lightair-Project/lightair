@@ -23,7 +23,9 @@ and every later contribution. Issues, ideas and bug reports need no signature.
 ## What a good change looks like
 
 - One idea per change, with a commit message that says what changes and why.
-- `cargo xtask check` passes (clippy and every test).
+- `cargo xtask precommit` passes: clippy for macOS and Windows, `cargo deny check` (licences,
+  sources and advisories, when cargo-deny is installed) and every test. (`cargo xtask check` is the
+  quick `cargo check` for while you work.)
 - Only the files the change needs; formatting changes only in files the change touches.
 - No code copied from elsewhere. If a file comes from another project, say where it comes from
   and under which licence, and expect to be asked whether it can be used on both sets of terms

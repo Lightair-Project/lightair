@@ -115,11 +115,11 @@ impl Computer {
         self.call_mac(method, p, ask)
     }
 
-    /// Answers one `computer.*` call: not available on this system yet.
+    /// Answers one `computer.*` call: computer use works on macOS only.
     #[cfg(not(target_os = "macos"))]
     pub fn call(&self, method: &str, p: &Value, ask: &dyn Fn(String) -> bool) -> Result<Value, Refusal> {
         let _ = (method, p, ask);
-        Err(refuse("unsupported", "Computer use isn't available on this system yet."))
+        Err(refuse("unsupported", "Computer use works on macOS only."))
     }
 
     #[cfg(target_os = "macos")]

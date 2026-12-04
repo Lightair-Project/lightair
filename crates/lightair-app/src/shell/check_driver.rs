@@ -1,4 +1,5 @@
-//! Development only: `LIGHTAIR_OPEN=check-driver` with `LIGHTAIR_CHECK_FILE=<file>` steps the
+//! Test copies only (`crate::secrets::test_hooks`: the shipped app is built without them):
+//! `LIGHTAIR_OPEN=check-driver` with `LIGHTAIR_CHECK_FILE=<file>` steps the
 //! window through what a check needs to look at, one command at a time, so a script can capture
 //! each state from a single running Lightair (no relaunching, no clicking). Each time the file's
 //! contents change, its last line runs, and "CHECK done <command>" is logged.
@@ -39,7 +40,7 @@ use super::hierarchy::TreeDrop;
 
 impl StudioWindow {
     pub(super) fn start_check_driver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = std::env::var_os("LIGHTAIR_CHECK_FILE").map(PathBuf::from) else { return };
+        let Some(file) = crate::secrets::hook_var("LIGHTAIR_CHECK_FILE").map(PathBuf::from) else { return };
         cx.spawn_in(window, async move |this, cx| {
             let mut last = String::new();
             loop {

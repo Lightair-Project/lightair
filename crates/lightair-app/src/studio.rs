@@ -837,11 +837,16 @@ impl Studio {
         cx.notify();
     }
 
-    /// Windows: installs the virtual camera (Windows asks for administrator approval):
-    /// Lightair's (Windows 11), used from the next start of the camera.
-    pub fn install_virtual_camera(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = lightair_host::vcam::install() {
-            tracing::warn!(%e, "virtual camera install");
+    /// Sets the virtual camera up or takes it away, as its menu offers (`vcam::setup`): Windows
+    /// installs Lightair's camera (Windows asks for administrator approval), used from the next
+    /// start; macOS opens System Settings where the camera is allowed, or removes the camera
+    /// (stopped first).
+    pub fn set_up_virtual_camera(&mut self, setup: lightair_host::vcam::Setup, cx: &mut Context<Self>) {
+        if setup == lightair_host::vcam::Setup::Remove {
+            self.engine.post(|s| s.outputs.stop_virtual_camera());
+        }
+        if let Err(e) = lightair_host::vcam::set_up(setup) {
+            tracing::warn!(%e, ?setup, "virtual camera set-up");
         }
         cx.notify();
     }
@@ -1897,7 +1902,7 @@ fn free_gb(path: &std::path::Path) -> Option<f64> {
 }
 
 /// The virtual cameras Lightair sends to, by their device ids, and what apps call them: its own
-/// (modules/lightair-virtual-camera), else OBS's when OBS is installed (macOS).
+/// (macOS: modules/lightair-virtual-camera, inside Lightair.app).
 const VIRTUAL_CAMERAS: [&str; 1] = ["2DF109AC-DE07-42DF-A0D7-098033FFE986"];
 
 /// Whether a camera's unique id is Lightair's own virtual camera.
@@ -1907,12 +1912,7 @@ pub fn is_virtual_camera(uid: &str) -> bool {
 pub const VIRTUAL_CAMERA_NAMES: [&str; 2] = ["Lightair Virtual Camera", "OBS Virtual Camera"];
 
 fn virtual_camera_name() -> &'static str {
-    // Windows: Lightair's camera (Windows 11)
-    if cfg!(windows) {
-        return lightair_host::vcam::camera().unwrap_or(lightair_host::vcam::Camera::Lightair).name();
-    }
-    let ours = lightair_host::kinds::cameras().iter().any(|(_, uid)| VIRTUAL_CAMERAS.iter().any(|v| uid.eq_ignore_ascii_case(v)));
-    VIRTUAL_CAMERA_NAMES[usize::from(!ours)]
+    lightair_host::vcam::camera().unwrap_or(lightair_host::vcam::Camera::Lightair).name()
 }
 
 /// `command`, and when it removes the last object showing a web page, the page's mixer track

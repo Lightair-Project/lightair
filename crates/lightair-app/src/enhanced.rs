@@ -5,7 +5,8 @@
 //!
 //! For development and checks, `LIGHTAIR_MULTITRACK_PLAN=<file.json>` reads the plan from a file
 //! instead of asking Twitch (point the destination at Stream Check to look at the stream), and
-//! `LIGHTAIR_ENHANCED_URL` asks another service.
+//! `LIGHTAIR_ENHANCED_URL` asks another service. Test copies only: the shipped app always asks
+//! Twitch.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -126,10 +127,10 @@ pub fn go(engine: Arc<Engine>, cfg: StreamConfig, req: Request, single_canvas: O
         audio_rate: 48_000,
         audio_channels: 2,
     };
-    let plan = match std::env::var("LIGHTAIR_MULTITRACK_PLAN").ok().filter(|p| !p.is_empty()) {
+    let plan = match crate::secrets::hook_var("LIGHTAIR_MULTITRACK_PLAN").filter(|p| !p.is_empty()) {
         Some(path) => std::fs::read_to_string(&path).map_err(|e| format!("the plan file couldn't be read ({e})")).and_then(|t| eb::read(&t)),
         None => {
-            let url = std::env::var("LIGHTAIR_ENHANCED_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| eb::TWITCH.into());
+            let url = crate::secrets::hook_var("LIGHTAIR_ENHANCED_URL").filter(|u| !u.is_empty()).unwrap_or_else(|| eb::TWITCH.into());
             eb::fetch(&url, &ask)
         }
     };

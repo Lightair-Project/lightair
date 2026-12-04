@@ -3,11 +3,14 @@
 //! hours; installing it on request (Settings › About).
 //!
 //! Nothing is trusted that the update key didn't sign: the manifest's signature (Ed25519, the
-//! public key below), the download's SHA-256 from it, and on macOS the new app's own code
-//! signature, which must be valid and from the same team as the running app's. Then the app is
-//! swapped once Lightair has quit, and opened again.
+//! public key below), the download's SHA-256 from it, and the new version's own code signature,
+//! which must be valid and from the same developer as the running app's (macOS: the team;
+//! Windows: the Authenticode certificate's subject, when this copy is signed). The update is
+//! staged and waits for Lightair to quit, so it never installs while Lightair is live or
+//! recording: macOS swaps the app, Windows runs the installer silently in the mode it was
+//! installed in. Lightair opens again only when it quit to install (`restart_after`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -28,7 +31,9 @@ pub enum State {
     UpToDate,
     Available(Release),
     Downloading(String),
-    /// Ready: Lightair quits and the new version opens.
+    /// Downloaded, checked and staged (the version): it installs once Lightair quits.
+    Ready(String),
+    /// Quitting to install it: the new version opens.
     Installing,
     Failed(String),
 }
@@ -44,6 +49,10 @@ pub struct Release {
 
 static STATE: Mutex<State> = Mutex::new(State::Idle);
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// The staged update's folder, where `restart_after` leaves its mark.
+static STAGED: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// In the staged update's folder: Lightair quit to install it, so it opens again afterwards.
+const RESTART: &str = "restart";
 
 pub fn state() -> State {
     STATE.lock().clone()
@@ -94,7 +103,7 @@ fn newest() -> Result<Option<Release>, String> {
 
 /// Looks for an update now (in the background).
 pub fn check() {
-    if !enabled() || matches!(state(), State::Checking | State::Downloading(_) | State::Installing) {
+    if !enabled() || matches!(state(), State::Checking | State::Downloading(_) | State::Ready(_) | State::Installing) {
         return;
     }
     set(State::Checking);
@@ -118,7 +127,9 @@ pub fn start(auto: impl Fn() -> bool + Send + 'static) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(15));
         loop {
-            if auto() && !matches!(state(), State::Available(_) | State::Downloading(_) | State::Installing) {
+            if auto()
+                && !matches!(state(), State::Available(_) | State::Downloading(_) | State::Ready(_) | State::Installing)
+            {
                 check();
             }
             std::thread::sleep(Duration::from_secs(6 * 3600));
@@ -126,12 +137,22 @@ pub fn start(auto: impl Fn() -> bool + Send + 'static) {
     });
 }
 
-/// Downloads, checks and stages the update, then starts the swap that runs once Lightair has
-/// quit: Ok means quit now.
+/// Downloads, checks and stages the update, and starts what installs it once Lightair has quit
+/// (State::Ready). It doesn't quit Lightair: `restart_after`, then quit, to install it now.
 pub fn install() -> Result<(), String> {
     let State::Available(r) = state() else { return Err("no update to install".into()) };
     set(State::Downloading(r.version.clone()));
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<PathBuf, String> {
+        #[cfg(windows)]
+        let mode = match install_mode() {
+            Some(mode) => mode,
+            None => {
+                if !r.page.is_empty() {
+                    let _ = hidden("explorer.exe").arg(&r.page).spawn();
+                }
+                return Err("this copy wasn't installed by Lightair's installer: get the new one from its page".into());
+            }
+        };
         let bytes = lightair_live::download(&r.url, 2 << 30)?;
         if format!("{:x}", sha2::Sha256::digest(&bytes)) != r.sha256 {
             return Err("the download doesn't match the signed manifest".into());
@@ -139,11 +160,16 @@ pub fn install() -> Result<(), String> {
         let dir = std::env::temp_dir().join(format!("lightair-update-{}", r.version));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        stage_and_swap(&dir, &bytes)
+        #[cfg(windows)]
+        stage(&dir, &bytes, mode)?;
+        #[cfg(not(windows))]
+        stage(&dir, &bytes)?;
+        Ok(dir)
     })();
     match result {
-        Ok(()) => {
-            set(State::Installing);
+        Ok(dir) => {
+            *STAGED.lock() = Some(dir);
+            set(State::Ready(r.version));
             Ok(())
         }
         Err(e) => {
@@ -151,6 +177,14 @@ pub fn install() -> Result<(), String> {
             Err(e)
         }
     }
+}
+
+/// With an update staged: Lightair opens again once it's installed. Then quit to install it.
+pub fn restart_after() {
+    if let Some(dir) = STAGED.lock().as_ref() {
+        let _ = std::fs::write(dir.join(RESTART), b"");
+    }
+    set(State::Installing);
 }
 
 fn run(cmd: &mut std::process::Command) -> Result<String, String> {
@@ -175,8 +209,10 @@ fn team(app: &Path) -> Option<String> {
     text.lines().find_map(|l| l.strip_prefix("TeamIdentifier=")).map(str::trim).filter(|t| *t != "not set").map(String::from)
 }
 
+/// Checks the new app and starts the swap that waits for Lightair to quit; it opens the new
+/// version if Lightair quit to install it (`RESTART` in `dir`).
 #[cfg(target_os = "macos")]
-fn stage_and_swap(dir: &Path, dmg_bytes: &[u8]) -> Result<(), String> {
+fn stage(dir: &Path, dmg_bytes: &[u8]) -> Result<(), String> {
     let app = this_app().ok_or("Lightair isn't running from an app bundle")?;
     let ours = team(&app).ok_or("this copy isn't signed for release: install the update from its page")?;
     let dmg = dir.join("Lightair.dmg");
@@ -204,10 +240,11 @@ fn stage_and_swap(dir: &Path, dmg_bytes: &[u8]) -> Result<(), String> {
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\nwhile kill -0 {pid} 2>/dev/null; do sleep 0.2; done\nAPP={app}\nrm -rf \"$APP.old\"\nif mv \"$APP\" \"$APP.old\" && /usr/bin/ditto {new} \"$APP\"; then rm -rf \"$APP.old\"; else rm -rf \"$APP\"; mv \"$APP.old\" \"$APP\"; fi\n/usr/bin/xattr -dr com.apple.quarantine \"$APP\" 2>/dev/null\n/usr/bin/open \"$APP\"\n",
+            "#!/bin/sh\nwhile kill -0 {pid} 2>/dev/null; do sleep 0.2; done\nAPP={app}\nrm -rf \"$APP.old\"\nif mv \"$APP\" \"$APP.old\" && /usr/bin/ditto {new} \"$APP\"; then rm -rf \"$APP.old\"; else rm -rf \"$APP\"; mv \"$APP.old\" \"$APP\"; fi\n/usr/bin/xattr -dr com.apple.quarantine \"$APP\" 2>/dev/null\nif [ -e {restart} ]; then /usr/bin/open \"$APP\"; fi\n",
             pid = std::process::id(),
             app = q(&app),
             new = q(&staged),
+            restart = q(&dir.join(RESTART)),
         ),
     )
     .map_err(|e| e.to_string())?;
@@ -215,41 +252,112 @@ fn stage_and_swap(dir: &Path, dmg_bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Inno Setup's uninstall entry for Lightair (its AppId in packaging/windows/lightair.iss), in
+/// HKLM when installed for every user, in HKCU when for this user only.
 #[cfg(windows)]
-fn stage_and_swap(dir: &Path, zip_bytes: &[u8]) -> Result<(), String> {
-    // the portable folder: …\Lightair\bin\64bit\lightair.exe
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let root = exe.parent().and_then(Path::parent).and_then(Path::parent).ok_or("no install folder")?.to_path_buf();
-    let zip = dir.join("Lightair.zip");
-    std::fs::write(&zip, zip_bytes).map_err(|e| e.to_string())?;
-    let out = dir.join("new");
-    run(std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("Expand-Archive -Path '{}' -DestinationPath '{}' -Force", zip.display(), out.display())]))?;
-    let new_root = out.join("Lightair");
-    if !new_root.join(r"bin\64bit\lightair.exe").exists() {
-        return Err("the download isn't a Lightair build".into());
+const UNINSTALL_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B0E7F2A-3C41-4B8E-9A55-1F0C2D7E8A31}_is1";
+
+/// A command run without a console window (Lightair is a windowed program: each console
+/// program it starts would flash one).
+#[cfg(windows)]
+fn hidden(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = std::process::Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+/// PowerShell running `script` (given encoded, so nothing in it needs quoting; paths go in
+/// through environment variables), its output in UTF-8.
+#[cfg(windows)]
+fn powershell(script: &str) -> std::process::Command {
+    use base64::Engine;
+    let script = format!("[Console]::OutputEncoding = [Text.Encoding]::UTF8\n{script}");
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut cmd = hidden("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand"])
+        .arg(base64::engine::general_purpose::STANDARD.encode(utf16));
+    cmd
+}
+
+/// How the installer put this copy here, as its command line says it: for every user
+/// (`/ALLUSERS`, Program Files, Windows asks for administrator rights) or for this user only
+/// (`/CURRENTUSER`). None: no uninstall entry names this folder (a copy run from elsewhere).
+#[cfg(windows)]
+fn install_mode() -> Option<&'static str> {
+    let exe = std::env::current_exe().ok()?;
+    let folder = exe.parent()?;
+    if !folder.join("unins000.exe").exists() {
+        return None;
     }
-    let script = dir.join("swap.ps1");
-    std::fs::write(
-        &script,
-        format!(
-            "while (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 200 }}\nrobocopy '{new}' '{root}' /MIR /NFL /NDL /NJH /NJS | Out-Null\nStart-Process '{exe}'\n",
-            pid = std::process::id(),
-            new = new_root.display(),
-            root = root.display(),
-            exe = root.join(r"bin\64bit\lightair.exe").display(),
-        ),
+    let here = folder.to_string_lossy().trim_end_matches('\\').to_lowercase();
+    let script = format!(
+        "foreach ($hive in 'HKLM', 'HKCU') {{\n\
+         $entry = Get-ItemProperty -LiteralPath \"$($hive):\\{UNINSTALL_KEY}\" -ErrorAction SilentlyContinue\n\
+         if ($entry) {{ \"$hive|$($entry.InstallLocation)\" }}\n\
+         }}"
+    );
+    let out = run(&mut powershell(&script)).ok()?;
+    out.lines().find_map(|line| {
+        let (hive, location) = line.trim().split_once('|')?;
+        if location.trim_end_matches('\\').to_lowercase() != here {
+            return None;
+        }
+        match hive {
+            "HKLM" => Some("/ALLUSERS"),
+            "HKCU" => Some("/CURRENTUSER"),
+            _ => None,
+        }
+    })
+}
+
+/// Checks the installer (signed by the same subject as this copy, when this copy is signed) and
+/// starts what runs it once Lightair has quit: silently, in the mode this copy was installed in;
+/// it opens Lightair again if Lightair quit to install it (`RESTART` in `dir`).
+#[cfg(windows)]
+fn stage(dir: &Path, setup_bytes: &[u8], mode: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let setup = dir.join("Lightair-setup.exe");
+    std::fs::write(&setup, setup_bytes).map_err(|e| e.to_string())?;
+    let signature = run(powershell(
+        "$ours = Get-AuthenticodeSignature -LiteralPath $env:LIGHTAIR_EXE\n\
+         if ($ours.Status -ne 'Valid') { 'unsigned'; exit }\n\
+         $new = Get-AuthenticodeSignature -LiteralPath $env:LIGHTAIR_SETUP\n\
+         if ($new.Status -ne 'Valid') { 'invalid'; exit }\n\
+         if ($new.SignerCertificate.Subject -ne $ours.SignerCertificate.Subject) { 'other'; exit }\n\
+         'same'",
     )
+    .env("LIGHTAIR_EXE", &exe)
+    .env("LIGHTAIR_SETUP", &setup))?;
+    match signature.trim() {
+        "unsigned" | "same" => {}
+        "invalid" => return Err("the new version's signature isn't valid".into()),
+        "other" => return Err("the new version isn't signed by the same developer".into()),
+        other => return Err(format!("couldn't check the new version's signature ({other})")),
+    }
+    powershell(
+        "$ErrorActionPreference = 'SilentlyContinue'\n\
+         while (Get-Process -Id $env:LIGHTAIR_PID) { Start-Sleep -Milliseconds 200 }\n\
+         $arguments = @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', $env:LIGHTAIR_MODE)\n\
+         if (Test-Path -LiteralPath $env:LIGHTAIR_RESTART) { $arguments += '/RESTART=1' }\n\
+         Start-Process -FilePath $env:LIGHTAIR_SETUP -ArgumentList $arguments",
+    )
+    .env("LIGHTAIR_PID", std::process::id().to_string())
+    .env("LIGHTAIR_MODE", mode)
+    .env("LIGHTAIR_SETUP", &setup)
+    .env("LIGHTAIR_RESTART", dir.join(RESTART))
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .spawn()
     .map_err(|e| e.to_string())?;
-    std::process::Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(&script)
-        .spawn()
-        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn stage_and_swap(_: &Path, _: &[u8]) -> Result<(), String> {
+fn stage(_: &Path, _: &[u8]) -> Result<(), String> {
     Err("updates install on macOS and Windows".into())
 }
 

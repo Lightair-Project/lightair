@@ -359,9 +359,9 @@ impl StudioWindow {
             return id;
         }
         let (title, detail) = install_screen(&prepared);
-        // a check run (LIGHTAIR_OPEN) has nobody to answer: the screen's text goes to the log and
-        // it installs, so a script can check both
-        let unattended = std::env::var_os("LIGHTAIR_OPEN").is_some();
+        // a check run (LIGHTAIR_OPEN, test copies only) has nobody to answer: the screen's text
+        // goes to the log and it installs, so a script can check both
+        let unattended = crate::secrets::open_hook().is_some();
         if !ask {
             tracing::info!(target: "packages", "installed from its page: {title}");
         } else if unattended {

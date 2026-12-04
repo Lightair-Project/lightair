@@ -1086,7 +1086,7 @@ pub(crate) fn chat_moderate(hub: &lightair_live::Hub, params: &Value) -> lightai
             Action::Timeout { user_id, login, seconds, reason }
         }
         "ban" => Action::Ban { user_id, login, reason },
-        "unban" => return Err(ApiError::state("unban them on the platform: Lightair can't yet")),
+        "unban" => return Err(ApiError::state("Lightair doesn't unban: unban them on the platform")),
         other => return Err(ApiError::invalid(format!("unknown action {other:?}"))),
     };
     act(&e.platform, &e.channel, a).map(|_| json!({"done": true})).map_err(ApiError::state)

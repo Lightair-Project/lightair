@@ -569,6 +569,6 @@ pub fn set_output(name: &str) -> Result<(), String> {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        if name.is_empty() { Ok(()) } else { Err("NDI out works on macOS and Windows only for now.".into()) }
+        if name.is_empty() { Ok(()) } else { Err("NDI out works on macOS and Windows only.".into()) }
     }
 }

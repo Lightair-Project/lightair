@@ -1,0 +1,82 @@
+# Lightair stays licensable both ways (LICENSING.md: GPL-3.0-or-later, or commercial terms): its
+# dependency trees hold only permissive licences (and MPL-2.0, file-level), never third-party GPL,
+# LGPL or AGPL code; nothing of libobs or OBS. `cargo deny check`, run by `cargo xtask precommit`
+# when cargo-deny is installed.
+[graph]
+all-features = true
+targets = ["aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
+         "0BSD", "ISC", "Zlib", "Unicode-3.0", "MPL-2.0", "CC0-1.0", "bzip2-1.0.6",
+         "CDLA-Permissive-2.0"]
+confidence-threshold = 0.9
+# this repo's and lightair-core's own crates: GPL or commercial terms, by their copyright holder
+# (LICENSING.md)
+exceptions = [
+  { name = "lightair-app",          allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-avatar",       allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-camera-win",   allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-helper-run",   allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-helpers",      allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-host",         allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-phone-camera", allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-preview",      allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-sandbox",      allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-web",          allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-web-helper",   allow = ["GPL-3.0-or-later"] },
+  { name = "xtask",                 allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-model",        allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-store",        allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-audio",        allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-render",       allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-live",         allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-automation",   allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-widgets",      allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-remote",       allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-platform",     allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-fonts",        allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-feed",         allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-engine",       allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-encode",       allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-pngtuber",     allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-packages",     allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-capture",      allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-isolate",      allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-overlay",      allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-voice",        allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-script",       allow = ["GPL-3.0-or-later"] },
+]
+
+[licenses.private]
+ignore = false
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+  # nothing of libobs or OBS (docs/plans/no-libobs.md)
+  { name = "libobs-sys" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-git = ["https://github.com/Lightair-Project/lightair-core"]
+
+[advisories]
+unmaintained = "workspace"
+ignore = [
+  # chrono is unmaintained (no known vulnerability) and has no successor release: GPUI and
+  # gpui-kit depend on it, and Lightair formats dates with it. Revisit when they move off it.
+  { id = "RUSTSEC-2026-0543", reason = "unmaintained, no vulnerability, no fix; GPUI depends on it" },
+  # curve25519-dalek 4 (under ed25519-dalek 2: the update and rules signatures) is affected only
+  # on its AVX-512 backend, which 4.x enables only when built with a nightly compiler; Lightair
+  # builds on stable (rust-toolchain.toml), so it runs the unaffected backends. The fixed 5.x
+  # comes with ed25519-dalek 3: drop this once lightair-core (lightair-live) and xtask move to it.
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only, nightly-only in 4.x; built on stable" },
+  # SQLite before 3.54 (rusqlite 0.37's bundled copy, Windows only: reading a browser's cookie
+  # store when importing a sign-in) can return stale memory for a crafted database and -wal pair.
+  # Lightair opens only a copy of the user's own browser's store, read-only, without its -wal.
+]

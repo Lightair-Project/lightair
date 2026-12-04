@@ -1816,7 +1816,7 @@ impl Host {
         }
         #[cfg(not(target_os = "macos"))]
         if on {
-            return Err("Computer use isn't available on this system yet.".into());
+            return Err("Computer use works on macOS only.".into());
         }
         self.0.computer.ai_drives.store(on, Ordering::Relaxed);
         self.send(json!({"t": "computer", "ai_drives": on, "paused": false}));
@@ -1914,7 +1914,7 @@ impl Listener {
     fn start(engine: &std::sync::Arc<lightair_host::Engine>, h: &Hearing) -> Result<Listener, String> {
         let cloud = matches!(h.engine.kind.as_str(), "elevenlabs" | "openrouter");
         if !cloud && !cfg!(target_os = "macos") {
-            return Err("On-device hearing needs macOS for now; choose ElevenLabs or OpenRouter to hear here.".into());
+            return Err("On-device hearing works on macOS only; choose ElevenLabs or OpenRouter to hear here.".into());
         }
         let muted = std::sync::Arc::new(AtomicBool::new(h.muted));
         let (tap, mut consumer) =

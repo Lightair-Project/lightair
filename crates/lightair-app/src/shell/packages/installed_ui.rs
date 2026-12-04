@@ -726,7 +726,7 @@ impl PackagesPanel {
                 .child("Kept for later")
                 .child(ui::info(
                     ("pkg-later", j),
-                    "Installed and kept with your shows. This Lightair doesn't use this kind yet.",
+                    "Installed and kept with your shows. This version of Lightair doesn't use this kind of package.",
                 ))
                 .into_any_element(),
             (Use::Empty, _) => {

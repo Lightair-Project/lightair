@@ -12,7 +12,7 @@
 pub mod protocol;
 
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::sync::atomic::{Ordering, fence};
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,12 @@ const FRAME_100NS: i64 = 10_000_000 / p::FPS as i64;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
+}
+
+/// A lock taken in a call from Windows: a panic there ends the process the camera runs in (and
+/// every app showing it), so a lock left poisoned is taken as it is rather than unwrapped.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 // ---- the DLL's exports ----
@@ -323,22 +329,23 @@ impl IMFActivate_Impl for Activate_Impl {
         if ppv.is_null() {
             return Err(E_POINTER.into());
         }
-        let mut slot = self.source.lock().unwrap();
+        let mut slot = lock(&self.source);
         if slot.is_none() {
             *slot = Some(new_source()?);
         }
-        unsafe { slot.as_ref().unwrap().query(riid, ppv).ok() }
+        let Some(source) = slot.as_ref() else { return Err(E_UNEXPECTED.into()) };
+        unsafe { source.query(riid, ppv).ok() }
     }
 
     fn ShutdownObject(&self) -> Result<()> {
-        if let Some(s) = self.source.lock().unwrap().take() {
+        if let Some(s) = lock(&self.source).take() {
             let _ = unsafe { s.Shutdown() };
         }
         Ok(())
     }
 
     fn DetachObject(&self) -> Result<()> {
-        self.source.lock().unwrap().take();
+        lock(&self.source).take();
         Ok(())
     }
 }
@@ -388,9 +395,9 @@ fn new_source() -> Result<IMFMediaSourceEx> {
         attrs.SetUINT32(&MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, 1)?;
         attrs.SetGUID(&MFT_TRANSFORM_CLSID_Attribute, &CLSID)?;
     }
-    let types = [Some(media_type()?)];
-    let sd = unsafe { MFCreateStreamDescriptor(0, &types)? };
-    unsafe { sd.GetMediaTypeHandler()?.SetCurrentMediaType(types[0].as_ref().unwrap())? };
+    let ty = media_type()?;
+    let sd = unsafe { MFCreateStreamDescriptor(0, &[Some(ty.clone())])? };
+    unsafe { sd.GetMediaTypeHandler()?.SetCurrentMediaType(&ty)? };
     let pd = unsafe { MFCreatePresentationDescriptor(Some(&[Some(sd.clone())]))? };
     unsafe { pd.SelectStream(0)? };
     let source: IMFMediaSourceEx =
@@ -400,7 +407,7 @@ fn new_source() -> Result<IMFMediaSourceEx> {
         }
         .into();
     let stream: IMFMediaStream2 = Stream::new(source.cast()?, sd)?.into();
-    unsafe { source.as_impl() }.st.lock().unwrap().stream = Some(stream);
+    lock(&unsafe { source.as_impl() }.st).stream = Some(stream);
     Ok(source)
 }
 
@@ -420,7 +427,7 @@ fn time_variant(t: i64) -> PROPVARIANT {
 
 impl Source_Impl {
     fn queue(&self) -> Result<IMFMediaEventQueue> {
-        self.st.lock().unwrap().queue.clone().ok_or_else(|| MF_E_SHUTDOWN.into())
+        lock(&self.st).queue.clone().ok_or_else(|| MF_E_SHUTDOWN.into())
     }
 }
 
@@ -447,7 +454,7 @@ impl IMFMediaSource_Impl for Source_Impl {
     }
 
     fn CreatePresentationDescriptor(&self) -> Result<IMFPresentationDescriptor> {
-        let st = self.st.lock().unwrap();
+        let st = lock(&self.st);
         if st.queue.is_none() {
             return Err(MF_E_SHUTDOWN.into());
         }
@@ -457,7 +464,7 @@ impl IMFMediaSource_Impl for Source_Impl {
     fn Start(&self, pd: Ref<IMFPresentationDescriptor>, _format: *const GUID, _start: *const PROPVARIANT) -> Result<()> {
         let pd = pd.ok()?;
         let (queue, stream, was) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = lock(&self.st);
             let queue = st.queue.clone().ok_or(Error::from(MF_E_SHUTDOWN))?;
             let was = std::mem::replace(&mut st.started, true);
             (queue, st.stream.clone().ok_or(Error::from(MF_E_SHUTDOWN))?, was)
@@ -481,7 +488,7 @@ impl IMFMediaSource_Impl for Source_Impl {
 
     fn Stop(&self) -> Result<()> {
         let (queue, stream) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = lock(&self.st);
             st.started = false;
             (st.queue.clone().ok_or(Error::from(MF_E_SHUTDOWN))?, st.stream.clone())
         };
@@ -499,7 +506,7 @@ impl IMFMediaSource_Impl for Source_Impl {
 
     fn Shutdown(&self) -> Result<()> {
         let (queue, stream) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = lock(&self.st);
             (st.queue.take(), st.stream.take())
         };
         if let Some(s) = stream {
@@ -514,11 +521,11 @@ impl IMFMediaSource_Impl for Source_Impl {
 
 impl IMFMediaSourceEx_Impl for Source_Impl {
     fn GetSourceAttributes(&self) -> Result<IMFAttributes> {
-        Ok(self.st.lock().unwrap().attrs.clone())
+        Ok(lock(&self.st).attrs.clone())
     }
 
     fn GetStreamAttributes(&self, id: u32) -> Result<IMFAttributes> {
-        let st = self.st.lock().unwrap();
+        let st = lock(&self.st);
         match (&st.stream, id) {
             (Some(s), 0) => Ok(unsafe { s.as_impl() }.attrs.clone()),
             (None, _) => Err(MF_E_SHUTDOWN.into()),
@@ -596,7 +603,7 @@ impl Stream {
 
     fn start(&self, ty: &IMFMediaType, time: &PROPVARIANT) -> Result<()> {
         let queue = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = lock(&self.st);
             let queue = st.queue.clone().ok_or(Error::from(MF_E_SHUTDOWN))?;
             if st.allocator.is_none() {
                 let mut a: *mut c_void = std::ptr::null_mut();
@@ -617,7 +624,7 @@ impl Stream {
 
     fn stop(&self) {
         let queue = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = lock(&self.st);
             let was = st.state;
             st.state = MF_STREAM_STATE_STOPPED;
             if was == MF_STREAM_STATE_STOPPED { None } else { st.queue.clone() }
@@ -629,7 +636,7 @@ impl Stream {
     }
 
     fn shutdown(&self) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = lock(&self.st);
         st.state = MF_STREAM_STATE_STOPPED;
         if let Some(q) = st.queue.take() {
             let _ = unsafe { q.Shutdown() };
@@ -645,7 +652,7 @@ impl Stream {
 
 impl Stream_Impl {
     fn queue(&self) -> Result<IMFMediaEventQueue> {
-        self.st.lock().unwrap().queue.clone().ok_or_else(|| MF_E_SHUTDOWN.into())
+        lock(&self.st).queue.clone().ok_or_else(|| MF_E_SHUTDOWN.into())
     }
 }
 
@@ -666,11 +673,11 @@ impl IMFMediaEventGenerator_Impl for Stream_Impl {
 
 impl IMFMediaStream_Impl for Stream_Impl {
     fn GetMediaSource(&self) -> Result<IMFMediaSource> {
-        self.st.lock().unwrap().source.clone().ok_or_else(|| MF_E_SHUTDOWN.into())
+        lock(&self.st).source.clone().ok_or_else(|| MF_E_SHUTDOWN.into())
     }
 
     fn GetStreamDescriptor(&self) -> Result<IMFStreamDescriptor> {
-        let st = self.st.lock().unwrap();
+        let st = lock(&self.st);
         if st.queue.is_none() {
             return Err(MF_E_SHUTDOWN.into());
         }
@@ -679,7 +686,7 @@ impl IMFMediaStream_Impl for Stream_Impl {
 
     fn RequestSample(&self, token: Ref<IUnknown>) -> Result<()> {
         let (queue, sample) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = lock(&self.st);
             let queue = st.queue.clone().ok_or(Error::from(MF_E_SHUTDOWN))?;
             if st.state != MF_STREAM_STATE_RUNNING {
                 return Err(MF_E_INVALIDREQUEST.into());
@@ -712,16 +719,16 @@ impl IMFMediaStream_Impl for Stream_Impl {
 
 impl IMFMediaStream2_Impl for Stream_Impl {
     fn SetStreamState(&self, value: MF_STREAM_STATE) -> Result<()> {
-        let running = self.st.lock().unwrap().state == MF_STREAM_STATE_RUNNING;
+        let running = lock(&self.st).state == MF_STREAM_STATE_RUNNING;
         match value {
             MF_STREAM_STATE_STOPPED if running => self.stop(),
-            v => self.st.lock().unwrap().state = v,
+            v => lock(&self.st).state = v,
         }
         Ok(())
     }
 
     fn GetStreamState(&self) -> Result<MF_STREAM_STATE> {
-        Ok(self.st.lock().unwrap().state)
+        Ok(lock(&self.st).state)
     }
 }
 

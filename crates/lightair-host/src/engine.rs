@@ -5,6 +5,8 @@
 //! (`crate::show`), the mixer plays the sound (`crate::audio_host`), and Lightair's own encoders
 //! make the recordings and streams (`crate::own_outputs`).
 
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -70,6 +72,39 @@ const SLOW_MS: u128 = 60;
 /// job comes.
 const TICK: Duration = Duration::from_millis(100);
 
+/// Set once the engine thread has ended other than by [`Engine`] being dropped (a job panicked).
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the engine thread has stopped while the app still runs: nothing reaches the outputs or
+/// the mixer any more, and [`Engine::call`] answers from an empty stand-in. Any thread.
+pub fn stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed)
+}
+
+/// Said once, whichever noticed first: the engine thread unwinding, or a call finding it gone.
+fn mark_stopped() {
+    if !STOPPED.swap(true, Ordering::Relaxed) {
+        tracing::error!("the engine thread stopped: nothing is shown, heard, recorded or streamed until a restart");
+    }
+}
+
+/// On the engine thread: marks the engine stopped if the thread ends by a panic.
+struct StopGuard;
+
+impl Drop for StopGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            mark_stopped();
+        }
+    }
+}
+
+thread_local! {
+    /// After the engine thread has stopped, calls run on this instead (per calling thread): an
+    /// empty host with no outputs, so they get "nothing there" answers rather than a panic.
+    static STAND_IN: RefCell<Option<EngineState>> = const { RefCell::new(None) };
+}
+
 /// The engine thread. Dropping it stops the outputs and the host on that thread.
 pub struct Engine {
     tx: Option<Sender<Job>>,
@@ -92,6 +127,7 @@ impl Engine {
         let thread = std::thread::Builder::new()
             .name("lightair-engine".into())
             .spawn(move || {
+                let _guard = StopGuard;
                 let mut state = EngineState { reconciler: crate::host::Host::new(rate), ..Default::default() };
                 let _ = ready_tx.send(());
                 let mut ticked = Instant::now();
@@ -137,27 +173,55 @@ impl Engine {
     }
 
     /// Runs `f` on the engine thread and returns its result (the caller waits: behind whatever
-    /// the engine is doing first, too).
+    /// the engine is doing first, too). Once the engine thread has stopped ([`stopped`]), `f`
+    /// runs on the calling thread against an empty stand-in instead.
     #[track_caller]
     pub fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut EngineState) -> R + Send + 'static) -> R {
         let at = std::panic::Location::caller();
+        if stopped() {
+            return stand_in(f);
+        }
         let t = Instant::now();
         let (tx, rx) = bounded(1);
-        if let Some(q) = &self.tx {
-            let _ = q.send((
-                Box::new(move |s: &mut EngineState| {
+        // taken by the engine thread when it runs the job; still here if the job never ran
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(f)));
+        let job = {
+            let slot = slot.clone();
+            move |s: &mut EngineState| {
+                let f = slot.lock().ok().and_then(|mut f| f.take());
+                if let Some(f) = f {
                     let _ = tx.send(f(s));
-                }),
-                at,
-            ));
+                }
+            }
+        };
+        if let Some(q) = &self.tx {
+            let _ = q.send((Box::new(job), at));
         }
-        let r = rx.recv().expect("engine thread stopped");
+        let Ok(r) = rx.recv() else {
+            mark_stopped();
+            let f = slot.lock().ok().and_then(|mut f| f.take());
+            // the engine thread ended while this job waited (or before it was sent): the
+            // stand-in answers; if the job itself was what panicked there, there's no answer
+            return match f {
+                Some(f) => stand_in(f),
+                None => panic!("the engine stopped while running a call from {at}"),
+            };
+        };
         let ms = t.elapsed().as_millis();
         if ms >= SLOW_MS {
             tracing::warn!(ms, at = %at, thread = std::thread::current().name().unwrap_or("?"), "waited on the engine");
         }
         r
     }
+}
+
+/// Runs `f` on this thread's stand-in for the stopped engine.
+fn stand_in<R>(f: impl FnOnce(&mut EngineState) -> R) -> R {
+    STAND_IN.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut state) => f(state.get_or_insert_with(EngineState::default)),
+        // (a call from inside a stand-in call: a fresh one)
+        Err(_) => f(&mut EngineState::default()),
+    })
 }
 
 impl Drop for Engine {

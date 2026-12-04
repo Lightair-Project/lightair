@@ -643,9 +643,10 @@ mod imp {
                 ]
                 .into_iter()
                 .map(String::from)
-                // a developer's own, ";"-separated (host-resolver-rules, logging)
+                // a developer's own, ";"-separated (host-resolver-rules, logging; test copies
+                // only: the `test-hooks` feature)
                 .chain(super::GPU_ADAPTER.get().map(|luid| format!("use-adapter-luid={luid}")))
-                .chain(std::env::var("LIGHTAIR_WEB_SWITCHES").unwrap_or_default().split(';').filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string()))
+                .chain(std::env::var("LIGHTAIR_WEB_SWITCHES").ok().filter(|_| cfg!(feature = "test-hooks")).unwrap_or_default().split(';').filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string()))
                 {
                     match switch.split_once('=') {
                         Some((name, value)) => line.append_switch_with_value(Some(&CefString::from(name)), Some(&CefString::from(value))),

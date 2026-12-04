@@ -711,7 +711,7 @@ impl StudioWindow {
             let why = if flat {
                 "2D models follow the face."
             } else {
-                "Body following comes to Windows later: the face, for now."
+                "On Windows, 3D models follow the face; following the body works on macOS."
             };
             row(
                 "Follows",

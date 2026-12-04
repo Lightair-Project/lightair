@@ -76,7 +76,7 @@ fn asset(dir: &Path, name: &str, tag: &str) -> anyhow::Result<serde_json::Value>
 }
 
 /// `latest.json` (and `.sig`) for `version` from the files in `dir`: the macOS disk image and the
-/// Windows zip, whichever are there.
+/// Windows installer (the updater runs it silently), whichever are there.
 pub fn manifest(version: &str, dir: &str, notes: Option<&str>) -> anyhow::Result<()> {
     let dir = Path::new(dir);
     let tag = format!("v{version}");
@@ -85,11 +85,11 @@ pub fn manifest(version: &str, dir: &str, notes: Option<&str>) -> anyhow::Result
         let name = entry.file_name().to_string_lossy().into_owned();
         if name == format!("Lightair-{version}.dmg") {
             assets.insert("macos".into(), asset(dir, &name, &tag)?);
-        } else if name == format!("Lightair-{version}-windows-x64.zip") {
+        } else if name == format!("Lightair-{version}-windows-x64-setup.exe") {
             assets.insert("windows".into(), asset(dir, &name, &tag)?);
         }
     }
-    anyhow::ensure!(!assets.is_empty(), "no Lightair-{version}.dmg or Lightair-{version}-windows-x64.zip in {}", dir.display());
+    anyhow::ensure!(!assets.is_empty(), "no Lightair-{version}.dmg or Lightair-{version}-windows-x64-setup.exe in {}", dir.display());
     let doc = serde_json::json!({
         "version": version,
         "notes": notes.unwrap_or(""),
@@ -151,9 +151,11 @@ mod tests {
 
     #[test]
     fn a_manifest_signed_and_read_back() {
+        // the Windows installer is what the updater runs; a portable zip beside it isn't offered
         let dir = std::env::temp_dir().join(format!("lightair-manifest-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Lightair-9.9.9.dmg"), b"a disk image").unwrap();
+        std::fs::write(dir.join("Lightair-9.9.9-windows-x64-setup.exe"), b"an installer").unwrap();
         std::fs::write(dir.join("Lightair-9.9.9-windows-x64.zip"), b"a zip").unwrap();
         let seed = [9u8; 32];
         // SAFETY: only this test reads it
@@ -166,6 +168,10 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(v["notes"], "Faster, calmer");
         assert_eq!(v["assets"]["macos"]["url"], "https://github.com/Lightair-Project/lightair/releases/download/v9.9.9/Lightair-9.9.9.dmg");
+        assert_eq!(
+            v["assets"]["windows"]["url"],
+            "https://github.com/Lightair-Project/lightair/releases/download/v9.9.9/Lightair-9.9.9-windows-x64-setup.exe"
+        );
         assert_eq!(v["assets"]["windows"]["sha256"].as_str().unwrap().len(), 64);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -125,7 +125,7 @@ pub(super) fn populate_dock(
     cx: &mut Context<gpui_kit::component::dock::DockArea>,
 ) {
     use super::modes::Preset;
-    let hook = std::env::var("LIGHTAIR_OPEN").ok();
+    let hook = crate::secrets::open_hook();
     let open_hook = |h: &str| hook.as_deref().is_some_and(|v| v.starts_with(h));
     area.set_center(DockLayout::tabs().panel_view(panel_handle(panels.canvas.clone()), cx), window, cx);
     // the mixer and assets: a dock of their own, so they hide like the side panels
@@ -456,7 +456,8 @@ impl StudioWindow {
         self.register_shell(cx);
         // The arrangement last used on these displays comes back (a hook can ask for a mode
         // to look at instead).
-        match std::env::var("LIGHTAIR_OPEN").ok().as_deref().and_then(|h| h.strip_prefix("mode:")) {
+        let hook = crate::secrets::open_hook();
+        match hook.as_deref().and_then(|h| h.strip_prefix("mode:")) {
             Some(name) => {
                 let name = name.to_string();
                 // "roundtrip": Live saved as a layout, Edit, then the saved layout back
@@ -480,7 +481,7 @@ impl StudioWindow {
                     );
                 }
             }
-            None if std::env::var_os("LIGHTAIR_OPEN").is_none() => {
+            None if hook.is_none() => {
                 let restored = self.last_arrangement(cx).is_some_and(|last| self.apply_arrangement(last, window, cx));
                 if !restored {
                     let mode = self.current_mode(cx);
@@ -495,8 +496,9 @@ impl StudioWindow {
         // followed from now on: what's dropped on it from other windows, and its changes
         self.watch_area(&dock, cx);
         self.refresh_window_menu(cx);
-        // Development: open a dialog on launch for screenshots (no clicking needed).
-        match std::env::var("LIGHTAIR_OPEN").as_deref() {
+        // Development: open a dialog on launch for screenshots (no clicking needed). Test copies
+        // only (`secrets::open_hook`): `Ok` with the hook given.
+        match hook.ok_or(()).as_deref() {
             Ok("add-object") => self.open_add_object(window, cx),
             // a check script steps the window through states (shell/check_driver.rs)
             Ok("check-driver") => self.start_check_driver(window, cx),
@@ -663,7 +665,7 @@ impl StudioWindow {
             Ok(hook) if hook.starts_with("signin-") => {
                 static KEPT: parking_lot::Mutex<Option<Box<dyn lightair_live::pages::Page>>> = parking_lot::Mutex::new(None);
                 let closed: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| tracing::info!("CHECK sign-in window closed"));
-                if let Ok(url) = std::env::var("LIGHTAIR_SIGNIN_URL") {
+                if let Some(url) = crate::secrets::hook_var("LIGHTAIR_SIGNIN_URL") {
                     *KEPT.lock() = Some(crate::chat_panel::window_page(&url, closed));
                 } else {
                     match lightair_live::accounts::sign_in(&hook[7..], closed) {
@@ -758,7 +760,7 @@ impl StudioWindow {
                 // a test key for the first destination, only in a workspace opened for this
                 // (LIGHTAIR_PROJECT), kept for the run and removed after it
                 let first = self.studio.read(cx).workspace().outputs.destinations.first().map(|d| d.id);
-                let test_key = std::env::var("LIGHTAIR_TEST_KEY").ok().filter(|_| std::env::var_os("LIGHTAIR_PROJECT").is_some());
+                let test_key = crate::secrets::hook_var("LIGHTAIR_TEST_KEY").filter(|_| std::env::var_os("LIGHTAIR_PROJECT").is_some());
                 if let (Some(id), Some(key)) = (first, &test_key) {
                     let _ = crate::secrets::set_stream_key(id, key);
                 }

@@ -153,9 +153,9 @@ pub(crate) struct PackagesPanel {
     pill: crate::ui::motion::Eased,
 }
 
-/// A copy started by a check or screenshot hook: no prompts.
+/// A copy started by a check or screenshot hook (test copies only): no prompts.
 fn unattended() -> bool {
-    std::env::var_os("LIGHTAIR_OPEN").is_some()
+    crate::secrets::open_hook().is_some()
 }
 
 fn file_name(p: &Path) -> String {

@@ -1026,7 +1026,8 @@ fn usb_watchers(host: &Arc<Host>) -> Vec<Box<dyn std::any::Any>> {
         Ok(w) => out.push(Box::new(w)),
         Err(e) => tracing::warn!(%e, "phone cameras: Android phones by USB"),
     }
-    let addresses: Vec<std::net::SocketAddr> = std::env::var("LIGHTAIR_PHONE_LINK")
+    // (developers' TCP addresses: test copies only)
+    let addresses: Vec<std::net::SocketAddr> = crate::secrets::hook_var("LIGHTAIR_PHONE_LINK")
         .unwrap_or_default()
         .split(',')
         .filter_map(|a| a.trim().parse().ok())

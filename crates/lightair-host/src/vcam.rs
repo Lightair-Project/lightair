@@ -1,5 +1,7 @@
-//! The virtual camera: on macOS the camera extension (modules/lightair-virtual-camera), sent the
-//! compositor's frames by [`crate::vcam_mac::Sink`] (`own_outputs::start_virtual_camera`).
+//! The virtual camera: on macOS the camera extension (modules/lightair-virtual-camera) inside
+//! Lightair.app, activated by Lightair when the camera first starts
+//! ([`crate::vcam_mac::install`]) and sent the compositor's frames by [`crate::vcam_mac::Sink`]
+//! (`own_outputs::start_virtual_camera`).
 //!
 //! On Windows 11, Lightair's own camera: a Media Foundation camera source
 //! (`lightair_camera.dll`, crates/lightair-camera-win) that Windows' Frame Server runs for any
@@ -15,8 +17,7 @@ pub const NOT_INSTALLED: &str = "The virtual camera isn't installed on this PC."
 pub enum Camera {
     /// Lightair Virtual Camera (macOS: the camera extension; Windows 11: lightair_camera.dll).
     Lightair,
-    /// OBS Virtual Camera, when OBS is installed ([`camera`] doesn't pick it; macOS's sink falls
-    /// back to its device by itself, `vcam_mac`).
+    /// OBS Virtual Camera, when OBS is installed ([`camera`] doesn't pick it).
     Obs,
 }
 
@@ -68,10 +69,84 @@ pub fn install() -> Result<(), String> {
     win::install()
 }
 
-/// Installs a camera (it comes with Lightair on macOS).
+/// Installs a camera (on macOS it comes with Lightair, activated when it first starts).
 #[cfg(not(windows))]
 pub fn install() -> Result<(), String> {
     Err("The virtual camera installs with Lightair on this system.".into())
+}
+
+/// What the virtual camera's menu offers to set the camera up, or take it away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setup {
+    /// Install Lightair's camera (Windows, as administrator: [`install`]).
+    Install,
+    /// Open System Settings where the user allows the camera (macOS, while it waits for that).
+    Allow,
+    /// Remove the camera (macOS: its extension deactivated).
+    Remove,
+}
+
+impl Setup {
+    pub fn label(self) -> &'static str {
+        match self {
+            Setup::Install if lightair_installable() => "Install Lightair Virtual Camera…",
+            Setup::Install => "Install virtual camera…",
+            Setup::Allow => "Allow in System Settings…",
+            Setup::Remove => "Remove Lightair Virtual Camera",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Setup::Install => "download",
+            Setup::Allow => "external-link",
+            Setup::Remove => "trash",
+        }
+    }
+}
+
+/// What the menu offers now (looks for the camera's device on macOS: call it when the menu opens,
+/// not every frame).
+pub fn setup() -> Vec<Setup> {
+    #[cfg(windows)]
+    {
+        (!installed() || lightair_installable()).then_some(Setup::Install).into_iter().collect()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use crate::vcam_mac::install::{self, State};
+        if install::embedded().is_none() {
+            return Vec::new();
+        }
+        match install::state() {
+            State::NeedsApproval => vec![Setup::Allow],
+            State::Removing => Vec::new(),
+            State::Active | State::AfterRestart => vec![Setup::Remove],
+            _ if crate::vcam_mac::camera_present() => vec![Setup::Remove],
+            _ => Vec::new(),
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    Vec::new()
+}
+
+/// Does what the menu's `setup` item says (the virtual camera stopped first, for Remove).
+pub fn set_up(setup: Setup) -> Result<(), String> {
+    match setup {
+        Setup::Install => install(),
+        #[cfg(target_os = "macos")]
+        Setup::Allow => {
+            crate::vcam_mac::install::open_settings();
+            Ok(())
+        }
+        #[cfg(target_os = "macos")]
+        Setup::Remove => {
+            crate::vcam_mac::install::remove();
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        Setup::Allow | Setup::Remove => Ok(()),
+    }
 }
 
 #[cfg(windows)]
@@ -238,10 +313,8 @@ pub mod win {
         Ok(())
     }
 
-    /// Registers the camera DLL beside Lightair, as administrator. Installed from the MSIX,
-    /// Lightair's folder is one the Frame Server's service can't read, and moves with every
-    /// update, so the DLL is copied to Program Files (`Lightair Virtual Camera`) and that copy
-    /// is registered.
+    /// Registers the camera DLL beside Lightair, as administrator (the installer does it when it
+    /// installs for every user; installed for this user only, Lightair does it here).
     pub fn install() -> Result<(), String> {
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
@@ -249,21 +322,8 @@ pub mod win {
             return Err("Lightair's virtual camera needs Windows 11.".into());
         }
         let dll = dll().ok_or("The virtual camera's file (lightair_camera.dll) isn't beside Lightair.")?;
-        let (program, args) = match packaged_copy_to() {
-            Some(folder) => {
-                let to = folder.join("lightair_camera.dll");
-                // (cmd keeps the quotes: the line doesn't start with one)
-                let line = format!(
-                    "/c mkdir \"{folder}\" 2>nul & copy /y \"{from}\" \"{to}\" >nul && regsvr32 /s \"{to}\"",
-                    folder = folder.display(),
-                    from = dll.display(),
-                    to = to.display(),
-                );
-                ("cmd.exe", line)
-            }
-            None => ("regsvr32.exe", format!("/s \"{}\"", dll.display())),
-        };
-        let (verb, file, params) = (wide("runas"), wide(program), wide(&args));
+        let args = format!("/s \"{}\"", dll.display());
+        let (verb, file, params) = (wide("runas"), wide("regsvr32.exe"), wide(&args));
         // above 32: started (the user may still say no to the prompt)
         let r = unsafe {
             ShellExecuteW(
@@ -276,15 +336,6 @@ pub mod win {
             )
         };
         if r as isize > 32 { Ok(()) } else { Err("Windows didn't start the installation.".into()) }
-    }
-
-    /// Where the camera is copied to when Lightair runs from its MSIX (installed under
-    /// `WindowsApps`); `None` otherwise.
-    fn packaged_copy_to() -> Option<std::path::PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        let packaged = exe.components().any(|c| c.as_os_str().eq_ignore_ascii_case("WindowsApps"));
-        let program_files = std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles"))?;
-        packaged.then(|| std::path::PathBuf::from(program_files).join("Lightair Virtual Camera"))
     }
 
     /// The camera's memory, there while an app has the camera open (the camera makes it).

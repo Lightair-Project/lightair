@@ -32,6 +32,8 @@ pub enum InoxParseError {
 	InvalidMatrix2dData(#[from] Matrix2dFromSliceVecsError),
 	#[error("Unknown param map mode {0:?}")]
 	UnknownParamMapMode(String),
+	#[error("Unknown physics model {0:?}")]
+	UnknownPhysicsModel(String),
 	#[error("Unknown mask mode {0:?}")]
 	UnknownMaskMode(String),
 	#[error("Unknown interpolate mode {0:?}")]
@@ -152,7 +154,7 @@ fn deserialize_simple_physics(obj: JsonObject) -> InoxParseResult<SimplePhysics>
 		model_type: match obj.get_str("model_type")? {
 			"Pendulum" => PhysicsModel::RigidPendulum,
 			"SpringPendulum" => PhysicsModel::SpringPendulum,
-			a => todo!("{}", a),
+			unknown => return Err(InoxParseError::UnknownPhysicsModel(unknown.to_owned())),
 		},
 		map_mode: match obj.get_str("map_mode")? {
 			"AngleLength" => PhysicsParamMapMode::AngleLength,

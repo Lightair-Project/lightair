@@ -804,7 +804,7 @@ fn screenshot(p: &Value) -> Result<Value, Refusal> {
 
 #[cfg(not(target_os = "macos"))]
 fn screenshot(_: &Value) -> Result<Value, Refusal> {
-    Err(("unsupported".into(), "Screenshots for plugins aren't available on this platform yet".into()))
+    Err(("unsupported".into(), "Screenshots for plugins work on macOS only".into()))
 }
 
 /// New chat to the helpers that may read it.

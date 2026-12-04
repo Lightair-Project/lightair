@@ -1,8 +1,18 @@
-# Lightair Virtual Camera (macOS): a camera extension ("Lightair Virtual Camera" in other apps)
-# and the app that installs it. Built and signed by `cargo xtask virtual-camera` (XcodeGen, then
-# xcodebuild with automatic signing: the team comes from the keychain's Apple Development
-# certificate, LIGHTAIR_TEAM overrides; nothing about the team is kept here). The project is
-# generated in target/virtual-camera; LIGHTAIR_VC_SRC (set by xtask) is this folder.
+# Lightair Virtual Camera (macOS): the camera extension ("Lightair Virtual Camera" in other apps)
+# that Lightair.app carries in Contents/Library/SystemExtensions and activates itself
+# (lightair-host's vcam_mac). `cargo xtask bundle` and `cargo xtask dist` build it
+# (xtask/src/camera.rs): XcodeGen makes the project in target/virtual-camera, xcodebuild compiles
+# the extension, and xtask signs it inside Lightair.app with the app's identity and the
+# extension's provisioning profile.
+#
+# Host is a stand-in for Lightair.app (its bundle id, the entitlement to install system
+# extensions, the extension embedded): built once with automatic signing, it makes Xcode create
+# the provisioning profiles the app and the extension need. Nothing of it ships.
+#
+# From xtask: LIGHTAIR_APP_ID (the app's bundle id: app.lightair, or app.lightair.dev for
+# development builds; the extension's is that plus ".camera"), DEVELOPMENT_TEAM,
+# MARKETING_VERSION, CURRENT_PROJECT_VERSION (a number that rises every release) and
+# LIGHTAIR_VC_SRC (this folder). Nothing about the team is kept here.
 name: LightairVirtualCamera
 options:
   deploymentTarget:
@@ -11,9 +21,8 @@ settings:
   base:
     CODE_SIGN_STYLE: Automatic
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "2"
     ENABLE_HARDENED_RUNTIME: YES
+    ARCHS: arm64
 targets:
   Extension:
     type: system-extension
@@ -23,22 +32,22 @@ targets:
         excludes: ["Info.plist", "Extension.entitlements"]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.lightair.virtual-camera.extension
-        PRODUCT_NAME: app.lightair.virtual-camera.extension
+        PRODUCT_BUNDLE_IDENTIFIER: ${LIGHTAIR_APP_ID}.camera
+        PRODUCT_NAME: ${LIGHTAIR_APP_ID}.camera
         INFOPLIST_FILE: $(LIGHTAIR_VC_SRC)/Extension/Info.plist
         CODE_SIGN_ENTITLEMENTS: $(LIGHTAIR_VC_SRC)/Extension/Extension.entitlements
-  Installer:
+  Host:
     type: application
     platform: macOS
     sources:
-      - path: Installer
-        excludes: ["Info.plist", "Installer.entitlements"]
+      - path: Host
+        excludes: ["Info.plist", "Host.entitlements"]
     dependencies:
       - target: Extension
         embed: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.lightair.virtual-camera
-        PRODUCT_NAME: Lightair Virtual Camera
-        INFOPLIST_FILE: $(LIGHTAIR_VC_SRC)/Installer/Info.plist
-        CODE_SIGN_ENTITLEMENTS: $(LIGHTAIR_VC_SRC)/Installer/Installer.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: ${LIGHTAIR_APP_ID}
+        PRODUCT_NAME: Lightair
+        INFOPLIST_FILE: $(LIGHTAIR_VC_SRC)/Host/Info.plist
+        CODE_SIGN_ENTITLEMENTS: $(LIGHTAIR_VC_SRC)/Host/Host.entitlements

@@ -1,11 +1,15 @@
 //! The macOS virtual camera's sink: pictures queued on Lightair's camera extension's sink stream
-//! (CoreMediaIO), as the camera shows them.
+//! (CoreMediaIO), as the camera shows them. The extension is inside Lightair.app; Lightair
+//! activates it the first time the camera starts ([`install`]).
 
 use std::ffi::c_void;
 use std::ptr;
 
-use objc2_core_foundation::{CFRetained, CFString};
+use objc2_core_foundation::CFString;
 use objc2_core_video::CVPixelBuffer;
+
+#[path = "vcam_mac_install.rs"]
+pub mod install;
 
 /// Frames a second the camera shows (its extension's rate).
 pub const FPS: u32 = 60;
@@ -112,14 +116,6 @@ unsafe extern "C" {
     fn CFRelease(cf: *const c_void);
     fn CFGetTypeID(cf: *const c_void) -> usize;
     fn CFStringGetTypeID() -> usize;
-    fn CFURLCreateFromFileSystemRepresentation(
-        allocator: *const c_void,
-        path: *const u8,
-        len: isize,
-        directory: bool,
-    ) -> *const c_void;
-    fn CFBundleCreate(allocator: *const c_void, url: *const c_void) -> *const c_void;
-    fn CFBundleGetValueForInfoDictionaryKey(bundle: *const c_void, key: *const c_void) -> *const c_void;
 }
 
 /// A CFString's text (borrowed reference).
@@ -195,35 +191,35 @@ fn find_camera(uuid: &str) -> Option<ObjectId> {
         .find(|d| device_uid(*d).is_some_and(|u| u.eq_ignore_ascii_case(uuid)))
 }
 
-/// The OBS Virtual Camera's device UUID, from OBS's plug-in (beside Lightair's, or in OBS.app).
-fn obs_camera_uuid() -> Option<String> {
-    let beside =
-        std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.join("PlugIns/mac-virtualcam.plugin")));
-    let places = beside
-        .into_iter()
-        .chain(std::iter::once("/Applications/OBS.app/Contents/PlugIns/mac-virtualcam.plugin".into()));
-    let key = CFString::from_static_str("OBSCameraDeviceUUID");
-    for place in places.filter(|p: &std::path::PathBuf| p.exists()) {
-        let path = place.as_os_str().as_encoded_bytes();
-        unsafe {
-            let url = CFURLCreateFromFileSystemRepresentation(ptr::null(), path.as_ptr(), path.len() as isize, true);
-            if url.is_null() {
-                continue;
-            }
-            let bundle = CFBundleCreate(ptr::null(), url);
-            CFRelease(url);
-            if bundle.is_null() {
-                continue;
-            }
-            let value = CFBundleGetValueForInfoDictionaryKey(bundle, CFRetained::as_ptr(&key).as_ptr().cast());
-            let uuid = text(value);
-            CFRelease(bundle);
-            if uuid.is_some() {
-                return uuid;
-            }
-        }
+/// Whether Lightair's camera is there for apps (its extension active).
+pub fn camera_present() -> bool {
+    find_camera(LIGHTAIR_CAMERA_UUID).is_some()
+}
+
+/// Said when this build has no camera extension inside it (built without its provisioning
+/// profile).
+pub const NOT_IN_BUILD: &str = "This build of Lightair doesn't include the virtual camera.";
+
+/// Said while macOS waits for the user to allow the camera.
+pub const NEEDS_APPROVAL: &str = "Allow Lightair's camera in System Settings › General › Login Items & Extensions › \
+     Camera Extensions (the camera's menu opens it), then start the camera again.";
+
+/// Why the camera isn't there (not in this build, not allowed yet, ...).
+fn not_there(embedded: bool) -> String {
+    use install::State;
+    if !embedded {
+        return NOT_IN_BUILD.into();
     }
-    None
+    if !install::in_applications() {
+        return install::NOT_IN_APPLICATIONS.into();
+    }
+    match install::state() {
+        State::NeedsApproval => NEEDS_APPROVAL.into(),
+        State::AfterRestart => "The virtual camera is installed: it works once you restart your Mac.".into(),
+        State::Failed(why) => why,
+        State::Active => "The virtual camera is starting. Try again in a moment.".into(),
+        _ => "Installing the virtual camera… Try again in a moment.".into(),
+    }
 }
 
 /// The sink queue's "it changed" callback: nothing to do (frames are only ever added).
@@ -254,7 +250,7 @@ impl Wanted {
 pub struct Watch(ObjectId);
 
 impl Watch {
-    /// `None` from a camera that doesn't say (an older extension, OBS's).
+    /// `None` from a camera that doesn't say (an older extension).
     pub fn wanted(self) -> Option<Wanted> {
         Wanted::parse(&string_property(self.0, CAMERA_READERS)?, &string_property(self.0, CAMERA_FORMAT)?)
     }
@@ -280,14 +276,25 @@ impl Sink {
         Watch(self.device)
     }
 
-    /// Finds the camera and starts its sink stream.
+    /// Finds the camera and starts its sink stream. The first time in a run, the extension
+    /// inside Lightair.app is activated (or put in place of an older one): when the camera isn't
+    /// there yet, this waits up to two seconds for macOS's answer.
     pub fn open() -> Result<Sink, String> {
-        let device = find_camera(LIGHTAIR_CAMERA_UUID).or_else(|| obs_camera_uuid().and_then(|u| find_camera(&u)));
+        let embedded = install::embedded().is_some();
+        if embedded && install::in_applications() {
+            install::activate();
+        }
+        let mut device = find_camera(LIGHTAIR_CAMERA_UUID);
+        let since = std::time::Instant::now();
+        while device.is_none()
+            && matches!(install::state(), install::State::Activating | install::State::Active)
+            && since.elapsed() < std::time::Duration::from_secs(2)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            device = find_camera(LIGHTAIR_CAMERA_UUID);
+        }
         let Some(device) = device else {
-            return Err(
-                "The virtual camera isn't installed. Open “Lightair Virtual Camera” in Applications to install it."
-                    .into(),
-            );
+            return Err(not_there(embedded));
         };
         let streams = ids(device, DEVICE_STREAMS);
         // the second stream takes frames in (the first is what apps read)

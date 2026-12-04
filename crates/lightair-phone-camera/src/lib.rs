@@ -46,8 +46,12 @@ pub trait Feeds: Send + Sync {
 /// For looking into a phone's stream: with `LIGHTAIR_PHONE_FEED_DUMP=<folder>`, each stream
 /// that starts is also written to `<folder>/<source>-<ms>.ts` as it came, and beside it
 /// `….times`: a line per piece, its byte offset in the file and when it arrived (Unix ms), so a
-/// frame's arrival can be set against what it shows (latency).
+/// frame's arrival can be set against what it shows (latency). Test copies only (the
+/// `test-hooks` feature): the shipped app never writes them.
 pub fn dump_file(source: &str) -> Option<Dump> {
+    if !cfg!(feature = "test-hooks") {
+        return None;
+    }
     let dir = std::path::PathBuf::from(std::env::var_os("LIGHTAIR_PHONE_FEED_DUMP")?);
     std::fs::create_dir_all(&dir).ok()?;
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
