@@ -265,6 +265,7 @@ impl EditSession {
         }
         self.want_peaks();
         self.want_strips();
+        self.want_checks();
         self.duck_for_canvas();
         div()
             .flex()

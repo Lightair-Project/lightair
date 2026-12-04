@@ -30,6 +30,7 @@ use crate::ui::{self, tok};
 pub mod api;
 mod audio;
 mod canvases;
+mod cant_read;
 mod compose;
 pub mod commands;
 mod effects;
@@ -82,6 +83,11 @@ enum Done {
     /// Caption lines heard in the project's sound.
     Captions(Result<Vec<(u64, u64, String)>, String>),
     Downloaded(Result<(), String>),
+    /// Files an import couldn't read, and why (cant_read.rs).
+    Rejected(Vec<(String, lightair_render::unreadable::Cause)>),
+    /// A project file checked for whether it opens, and a file put in a medium's place.
+    Checked(PathBuf, Result<(), lightair_render::unreadable::Cause>),
+    Relinked(Id, Result<Media, lightair_render::unreadable::Cause>),
     /// Playback reached the end.
     Ended,
     /// A file's waveform.
@@ -384,6 +390,8 @@ pub struct EditSession {
     export_panel: Option<export::ExportPanel>,
     fields: export::Fields,
     note: Option<SharedString>,
+    /// Files that can't be read: the import's note, the project's files checked.
+    cant_read: cant_read::CantRead,
     /// Timeline zoom (× PPS) and scroll (ms at the left edge).
     zoom: f32,
     scroll_ms: f32,
@@ -717,6 +725,7 @@ impl EditSession {
             export_panel: None,
             fields: Default::default(),
             note: None,
+            cant_read: Default::default(),
             zoom: 1.0,
             scroll_ms: 0.0,
             drag: None,
@@ -905,6 +914,9 @@ impl EditSession {
                                     this.play_with(true, cx);
                                 }
                             }
+                            Done::Rejected(files) => this.cant_read.rejected(files),
+                            Done::Checked(path, r) => this.cant_read.checked(path, r),
+                            Done::Relinked(id, r) => this.take_relinked(id, r, cx),
                             Done::Downloaded(r) => {
                                 this.downloading = false;
                                 this.note = Some(match r {
@@ -1243,10 +1255,7 @@ impl EditSession {
         let tx = self.tx.clone();
         cx.spawn_in(window, async move |_, _| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
-            std::thread::spawn(move || {
-                let media: Vec<Part> = paths.iter().filter_map(|p| Media::from_file(p).ok()).map(Part::of).collect();
-                let _ = tx.send(Done::Media(media, Put::Keep, None));
-            });
+            std::thread::spawn(move || Self::read_files(paths, Put::Keep, tx));
         })
         .detach();
     }
@@ -1258,10 +1267,7 @@ impl EditSession {
             self.new_project("Untitled", cx);
         }
         let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let media: Vec<Part> = paths.iter().filter_map(|p| Media::from_file(p).ok()).map(Part::of).collect();
-            let _ = tx.send(Done::Media(media, Put::End, None));
-        });
+        std::thread::spawn(move || Self::read_files(paths, Put::End, tx));
     }
 
     // ------------------------------------------------------------ the player
@@ -2012,7 +2018,7 @@ impl EditSession {
                     .child(if self.library.is_empty() { line("Recordings, takes and clips appear here.") } else { grid })
                     .when(!imported.is_empty(), |d| d.child(heading("IMPORTED")).child(own)),
         };
-        div().flex().flex_col().size_full().child(div().id("ed-media").flex_1().min_h_0().overflow_y_scroll().px_3().pb_3().pt_1().child(body))
+        div().flex().flex_col().size_full().child(div().id("ed-media").flex_1().min_h_0().overflow_y_scroll().px_3().pb_3().pt_1().child(body)).child(self.cant_read_note(cx))
     }
 
     /// The looks to put on the timeline: effects, transitions, filters, text, shapes and sound,
@@ -2100,6 +2106,7 @@ impl EditSession {
                         .size_full()
                     })
                     .when_some(self.preview.clone(), |d, p| d.child(p.element()))
+                    .children(self.cant_read_frame())
                     .children(self.stage_overlay())
                     .when(self.hiding, |d| d.cursor_crosshair())
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.stage_down(ev.position, cx)))
@@ -2264,7 +2271,12 @@ impl EditSession {
                 // a multicam cut: the multicam and the angle it shows
                 let (icon, what) = if c.angle.is_some() { ("layout-grid", "Multicam") } else { (icon, what) };
                 let shown_name = self.angle_name(&c).unwrap_or_else(|| m.name.clone());
-                head = Some(self.inspector_head(icon, shown_name, format!("{what} · {}", short(c.len_ms()))));
+                let head_row = self.inspector_head(icon, shown_name, format!("{what} · {}", short(c.len_ms())));
+                // a file that can't be read: why, and Replace file…, under the head
+                head = Some(match self.cant_read_card(&m, cx) {
+                    Some(card) => div().flex().flex_col().child(head_row).child(card).into_any_element(),
+                    None => head_row,
+                });
                 tab_row = Some(self.tab_bar(&tabs, tab, cx));
                 let cid = c.id;
                 // its motion being tracked: that, over the tabs' sections
@@ -2511,6 +2523,8 @@ impl EditSession {
                     continue;
                 }
                 let selected = self.is_picked(c.id);
+                // a file that can't be read: hatched, in the error colour, with a ⚠
+                let broken = c.content.is_none() && m.is_some_and(|m| self.why_unreadable(m).is_some());
                 let colour = match (track.kind, &c.content, m.and_then(|m| m.studio_take.as_ref())) {
                     (TrackKind::Audio, _, _) => rgb(0x1E4E8C),
                     _ if c.adjustment => rgb(0x52525B),
@@ -2544,10 +2558,11 @@ impl EditSession {
                 // every property's keys (not the volume's, drawn apart)
                 let diamonds: Vec<f32> = c.key_times().into_iter().map(|k| k as f32 / 1000.0 * pps_).collect();
                 let volume_marks: Vec<f32> = c.volume_keys.iter().map(|k| k.at_ms as f32 / 1000.0 * pps_).collect();
-                let wave = if track.kind == TrackKind::Audio { self.wave(c, m, left, width, h) } else { None };
+                let colour: Hsla = if broken { tok::bg_raised() } else { colour.into() };
+                let wave = if track.kind == TrackKind::Audio && !broken { self.wave(c, m, left, width, h) } else { None };
                 // a ducked clip: how far down it goes, over time
                 let duck_line = self.duck_line(c, left, width, h - 10.0);
-                let strip = if track.kind == TrackKind::Video && c.content.is_none() { self.filmstrip(c, m, left, width, h - 6.0) } else { None };
+                let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken { self.filmstrip(c, m, left, width, h - 6.0) } else { None };
                 let has_strip = strip.is_some();
                 // a transition straddles the cut before the clip
                 if let Some(tn) = c.transition {
@@ -2641,7 +2656,7 @@ impl EditSession {
                         .rounded(px(5.))
                         .bg(colour)
                         .border_2()
-                        .border_color(if selected { tok::playhead() } else { tok::bg_app() })
+                        .border_color(if selected { tok::playhead() } else if broken { tok::error() } else { tok::bg_app() })
                         .overflow_hidden()
                         .px_1p5()
                         .py_0p5()
@@ -2656,6 +2671,7 @@ impl EditSession {
                             tools::Tool::Slip | tools::Tool::Slide => d.cursor(CursorStyle::ResizeLeftRight),
                             tools::Tool::Select => d,
                         })
+                        .children(broken.then(|| cant_read::hatch(tok::error().opacity(0.14), 12.)))
                         .children(wave)
                         .children(duck_line)
                         .children(strip)
@@ -2666,6 +2682,7 @@ impl EditSession {
                                 .gap_2()
                                 .whitespace_nowrap()
                                 .when(has_strip, |d| d.self_start().px_1().rounded(px(3.)).bg(rgba(0x000000a0)))
+                                .when(broken, |d| d.items_center().child(ui::icon("triangle-alert").flex_none().size(px(12.)).text_color(tok::error())))
                                 .when(linked, |d| d.child(ui::icon("link").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFD0))))
                                 .child(div().min_w_0().truncate().when(linked, |d| d.underline()).child(title))
                                 .child(div().flex_none().opacity(0.7).child(short(c.len_ms())))
