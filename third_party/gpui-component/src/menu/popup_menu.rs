@@ -1386,7 +1386,7 @@ impl PopupMenu {
                     .items_center()
                     .gap_x_1()
                     .children(Self::render_icon(has_left_icon, false, None, window, cx))
-                    .child(div().flex_1().child(label.clone())),
+                    .child(div().flex_1().min_w_0().truncate().child(label.clone())), // Lightair patch: long labels end in …
             ),
             PopupMenuItem::ElementItem {
                 render,
@@ -1449,7 +1449,8 @@ impl PopupMenu {
                         .gap_3()
                         .items_center()
                         .justify_between()
-                        .when(!show_link_icon, |this| this.child(label.clone()))
+                        // Lightair patch: a long label ends in … inside the menu's width; the keys keep their size.
+                        .when(!show_link_icon, |this| this.child(div().flex_1().min_w_0().truncate().child(label.clone())))
                         .children(right_check_icon)
                         .when(show_link_icon, |this| {
                             this.child(
@@ -1457,7 +1458,7 @@ impl PopupMenu {
                                     .w_full()
                                     .justify_between()
                                     .gap_1p5()
-                                    .child(label.clone())
+                                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                                     .child(
                                         Icon::new(IconName::ExternalLink)
                                             .xsmall()
@@ -1501,7 +1502,8 @@ impl PopupMenu {
                                 .gap_2()
                                 .items_center()
                                 .justify_between()
-                                .child(label.clone())
+                                .min_w_0()
+                                .child(div().flex_1().min_w_0().truncate().child(label.clone()))
                                 .child(
                                     Icon::new(IconName::ChevronRight)
                                         .xsmall()

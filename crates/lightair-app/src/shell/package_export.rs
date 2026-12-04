@@ -407,12 +407,12 @@ impl StudioWindow {
                             d.child(
                                 div()
                                     .flex()
-                                    .items_center()
+                                    .items_start()
                                     .gap_1p5()
                                     .text_size(px(12.))
                                     .text_color(tok::error())
-                                    .child(ui::icon("circle-alert").size(px(13.)))
-                                    .child(div().flex_1().child(e)),
+                                    .child(ui::icon("circle-alert").flex_none().mt(px(2.)).size(px(13.)))
+                                    .child(div().flex_1().min_w_0().child(e)),
                             )
                         })
                         .child(

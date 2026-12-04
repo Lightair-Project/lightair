@@ -168,9 +168,10 @@ impl ChatPanel {
         platforms.dedup();
         let label = if self.target.is_empty() { "All".to_string() } else { platforms::by_id(&self.target).map_or(self.target.clone(), |p| p.name.to_string()) };
         let now = std::time::Instant::now();
-        let (error_shown, reply_shown) = (self.bars.0.value(now), self.bars.1.value(now));
+        let reply_shown = self.bars.1.value(now);
+        let last_error = self.last_error.clone().unwrap_or_default();
         let me = cx.entity().downgrade();
-        let menu = Button::new("chat-target").label(label).xsmall().ghost().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+        let menu = Button::new("chat-target").flex_none().label(label).xsmall().ghost().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
             for (key, name) in std::iter::once((String::new(), "All".to_string())).chain(platforms.iter().map(|p| (p.clone(), platforms::by_id(p).map_or(p.clone(), |x| x.name.to_string())))) {
                 let me = me.clone();
                 menu = menu.item(PopupMenuItem::new(name).on_click(move |_, _, cx| {
@@ -192,13 +193,10 @@ impl ChatPanel {
             .border_t_1()
             .border_color(tok::border())
             // each bar reveals its height as it comes and goes (the gap above it goes with it)
-            .when_some(self.last_error.clone().filter(|_| error_shown > 0.0), |d, e| {
-                d.child(
-                    div().flex_none().h(px(16. * error_shown)).mt(px(-4. * (1. - error_shown))).overflow_hidden().child(
-                        div().h(px(16.)).truncate().text_size(px(11.)).text_color(tok::error()).child(e),
-                    ),
-                )
-            })
+            // the error wraps: it grows to the height of its lines
+            .child(ui::motion::reveal("chat-send-error", 4., self.send_error.is_some(), move || {
+                div().text_size(px(11.)).text_color(tok::error()).child(last_error)
+            }))
             .when_some(self.last_reply.as_ref().filter(|_| reply_shown > 0.0), |d, r| {
                 d.child(
                     div().flex_none().h(px(22. * reply_shown)).mt(px(-4. * (1. - reply_shown))).overflow_hidden().child(
@@ -209,15 +207,15 @@ impl ChatPanel {
                             .gap_1()
                             .text_size(px(11.))
                             .text_color(tok::text_secondary())
-                            .child(div().flex_1().truncate().child(format!("Replying to {}: {}", r.name(), r.text)))
-                            .child(ui::icon_button("chat-reply-cancel", "x", tok::text_tertiary()).on_click(cx.listener(|this, _, _, cx| {
+                            .child(div().flex_1().min_w_0().truncate().child(format!("Replying to {}: {}", r.name(), r.text)))
+                            .child(ui::icon_button("chat-reply-cancel", "x", tok::text_tertiary()).flex_none().on_click(cx.listener(|this, _, _, cx| {
                                 this.reply = None;
                                 cx.notify();
                             }))),
                     ),
                 )
             })
-            .child(div().flex().items_center().gap_1().child(menu).child(div().flex_1().child(TextInput::new(&self.input).small())))
+            .child(div().flex().items_center().gap_1().child(menu).child(div().flex_1().min_w_0().child(TextInput::new(&self.input).small())))
     }
 
     fn header(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -268,7 +266,7 @@ impl ChatPanel {
                     .child(badge(p, 14.))
                     .child(div().size(px(6.)).rounded_full().bg(colour))
                     .child(div().text_size(px(11.)).text_color(tok::text_secondary()).child(text))
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)),
+                    .tooltip(ui::tip(tip)),
             );
         }
         Some(row)
@@ -307,10 +305,11 @@ impl ChatPanel {
         let head = div()
             .flex()
             .items_center()
+            .min_w_0()
             .gap_1()
             .child(badge(p, 14.))
             .children(roles.iter().filter_map(|r| role_tag(*r)))
-            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(name_colour).child(name.clone()));
+            .child(div().min_w_0().truncate().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(name_colour).child(name.clone()));
         let body = self.message(e);
         let el = match &e.kind {
             Kind::Deletion { .. } => return None,
@@ -425,6 +424,7 @@ impl ChatPanel {
                 .child(
                     div().flex().items_center().justify_between().child(head).child(
                         div()
+                            .flex_none()
                             .text_size(px(12.))
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0xF5A623))
@@ -452,10 +452,10 @@ impl ChatPanel {
                     .child(
                         div()
                             .flex()
-                            .items_center()
+                            .items_start()
                             .gap_2()
-                            .child(badge(p, 14.))
-                            .child(div().text_size(px(12.)).text_color(tok::text()).child(line)),
+                            .child(div().flex_none().mt(px(2.)).child(badge(p, 14.)))
+                            .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(tok::text()).child(line)),
                     )
                     .when(!e.text.is_empty(), |d| d.child(body))
             }
@@ -485,7 +485,7 @@ impl ChatPanel {
                     row = row.child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()));
                 }
                 Fragment::Link { url } => {
-                    row = row.child(div().underline().text_color(tok::accent_primary()).child(url.clone()));
+                    row = row.child(div().min_w_0().truncate().underline().text_color(tok::accent_primary()).child(url.clone()));
                 }
                 Fragment::Text { text } => {
                     // words as separate pieces so lines wrap between them

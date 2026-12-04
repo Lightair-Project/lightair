@@ -405,7 +405,7 @@ impl CohostView {
             let label =
                 p["name"].as_str().unwrap_or(if provider.is_empty() { "Choose" } else { &provider }).to_string();
             let list = providers.clone();
-            Button::new("cohost-provider").label(label).xsmall().outline().dropdown_caret(true).dropdown_menu(
+            Button::new("cohost-provider").label(label).xsmall().outline().min_w_0().flex_shrink_1().dropdown_caret(true).dropdown_menu(
                 move |mut menu, _, _| {
                     let mut apps_heading = false;
                     for x in &list {
@@ -446,7 +446,7 @@ impl CohostView {
                 .and_then(|m| m["name"].as_str())
                 .unwrap_or(&model)
                 .to_string();
-            Button::new("cohost-model").label(label).xsmall().outline().dropdown_caret(true).dropdown_menu(
+            Button::new("cohost-model").label(label).xsmall().outline().min_w_0().flex_shrink_1().dropdown_caret(true).dropdown_menu(
                 move |mut menu, _, _| {
                     for m in list.iter().take(100) {
                         let id = m["id"].as_str().unwrap_or("").to_string();
@@ -798,7 +798,7 @@ impl CohostView {
             let engine_menu = {
                 let (me, eleven, openrouter, language) =
                     (me.clone(), eleven.clone(), openrouter.clone(), e.language.clone());
-                Button::new(SharedString::from(format!("cohost-hearing-{key}"))).label(label).xsmall().outline().dropdown_caret(true).dropdown_menu(
+                Button::new(SharedString::from(format!("cohost-hearing-{key}"))).label(label).xsmall().outline().min_w_0().flex_shrink_1().dropdown_caret(true).dropdown_menu(
                     move |mut menu, _, _| {
                         let pick = |engine: &str, model: &str| {
                             let (me, engine, model, language) = (me.clone(), engine.to_string(), model.to_string(), language.clone());

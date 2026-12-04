@@ -1775,7 +1775,7 @@ impl EditSession {
         let me = cx.entity().downgrade();
         let (ws, current) = (self.workspace.clone(), self.project.as_ref().map(|p| p.id));
         let name = self.project.as_ref().map_or("No project".to_string(), |p| p.name.clone());
-        let picker = Button::new("ed-project").label(name).small().ghost().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+        let picker = Button::new("ed-project").label(name).small().ghost().max_w(px(280.)).min_w_0().flex_shrink_1().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
             for p in ws.as_ref().map(|w| Project::list(w)).unwrap_or_default() {
                 let (me, id) = (me.clone(), p.id);
                 // (a newer Lightair's: opens read-only)
@@ -1876,7 +1876,7 @@ impl EditSession {
                         ),
                 )
                 .child(div().text_size(px(11.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(title))
-                .child(div().text_size(px(10.)).text_color(tok::text_tertiary()).child(detail))
+                .child(div().text_size(px(10.)).text_color(tok::text_tertiary()).min_w_0().truncate().child(detail))
                 .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
                 .context_menu(move |m, _, cx| menus::media_menu(m, &ed, menu_source.clone(), cx))
         };
@@ -1979,7 +1979,7 @@ impl EditSession {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .when_some(bin, |d, b| d.child(div().flex().items_center().gap_1().pt_1().text_size(px(11.)).text_color(tok::text_secondary()).child(ui::icon("folder").size(px(12.))).child(b)))
+                    .when_some(bin, |d, b| d.child(div().flex().items_center().gap_1().pt_1().text_size(px(11.)).text_color(tok::text_secondary()).child(ui::icon("folder").flex_none().size(px(12.))).child(div().min_w_0().truncate().child(b))))
                     .child(cards),
             );
         }
@@ -2666,9 +2666,9 @@ impl EditSession {
                                 .gap_2()
                                 .whitespace_nowrap()
                                 .when(has_strip, |d| d.self_start().px_1().rounded(px(3.)).bg(rgba(0x000000a0)))
-                                .when(linked, |d| d.child(ui::icon("link").size(px(10.)).text_color(rgba(0xFFFFFFD0))))
-                                .child(div().when(linked, |d| d.underline()).child(title))
-                                .child(div().opacity(0.7).child(short(c.len_ms())))
+                                .when(linked, |d| d.child(ui::icon("link").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFD0))))
+                                .child(div().min_w_0().truncate().when(linked, |d| d.underline()).child(title))
+                                .child(div().flex_none().opacity(0.7).child(short(c.len_ms())))
                                 .when_some(slip, |d, ms| {
                                     d.child(
                                         div()

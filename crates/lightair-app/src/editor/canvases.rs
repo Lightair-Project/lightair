@@ -277,17 +277,20 @@ impl EditSession {
                         .icon(ui::icon("arrow-left"))
                         .xsmall()
                         .ghost()
+                        .min_w_0()
+                        .flex_shrink_1()
                         .on_click(cx.listener(|this, _, _, cx| this.close_compound(cx))),
                 )
-                .child(ui::icon("chevron-right").size(px(12.)).text_color(tok::text_tertiary()))
+                .child(ui::icon("chevron-right").flex_none().size(px(12.)).text_color(tok::text_tertiary()))
                 .child(
                     div()
                         .flex()
+                        .min_w_0()
                         .items_center()
                         .gap_1p5()
                         .text_size(px(12.))
-                        .child(ui::icon("layers-2").size(px(13.)).text_color(tok::text_secondary()))
-                        .child(here),
+                        .child(ui::icon("layers-2").flex_none().size(px(13.)).text_color(tok::text_secondary()))
+                        .child(div().min_w_0().truncate().child(here)),
                 )
                 .into_any_element();
         }
@@ -327,7 +330,7 @@ impl EditSession {
                     .child(glyph(size))
                     .map(|d| match naming {
                         Some(input) => d.child(div().w(px(140.)).child(TextInput::new(&input).xsmall())),
-                        None => d.child(c.name.clone()).child(
+                        None => d.child(div().max_w(px(180.)).min_w_0().truncate().child(c.name.clone())).child(
                             div()
                                 .font_family(crate::ui::MONO)
                                 .text_color(tok::text_tertiary())

@@ -776,8 +776,8 @@ impl StudioWindow {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .child(div().text_size(px(12.)).child(d.name.clone()))
-                                .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(what)),
+                                .child(div().min_w_0().truncate().text_size(px(12.)).child(d.name.clone()))
+                                .child(div().min_w_0().truncate().text_size(px(11.)).text_color(tok::text_tertiary()).child(what)),
                         )
                         .child(
                             Button::new(SharedString::from(format!("phone-camera-forget-{}", d.id)))
@@ -857,7 +857,7 @@ impl StudioWindow {
         let base = s.clone();
         let lens_menu = {
             let lenses = lenses.clone();
-            Button::new("phone-camera-lens").label(lens_shown).small().outline().dropdown_menu(move |mut menu, _, _| {
+            Button::new("phone-camera-lens").label(lens_shown).max_w(px(220.)).small().outline().dropdown_menu(move |mut menu, _, _| {
                 for (value, name) in &lenses {
                     let me = me.clone();
                     let cmd = Command::SetSourceSettings { source: id, settings: with(&base, "lens", json!(value)) };
@@ -986,7 +986,7 @@ impl StudioWindow {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(div().text_size(px(12.)).child(if on && took == Some(false) {
+                            .child(div().min_w_0().text_size(px(12.)).child(if on && took == Some(false) {
                                 "Lowest latency (this phone can't)"
                             } else {
                                 "Lowest latency (needs good light)"

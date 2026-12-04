@@ -69,7 +69,7 @@ impl PluginPanels {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().text_size(px(12.)).text_color(tok::text()).child(text))
+                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(tok::text()).child(text))
                     .child(
                         Switch::new(("plugin-ui-toggle", n))
                             .checked(on)
@@ -87,7 +87,7 @@ impl PluginPanels {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().text_size(px(12.)).text_color(tok::text()).child(text))
+                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(tok::text()).child(text))
                     .child(
                         Button::new(("plugin-ui-down", n))
                             .label("−")
@@ -136,10 +136,11 @@ impl PluginPanels {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().flex_1().text_size(px(12.)).text_color(tok::text()).child(text))
+                        .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(tok::text()).child(text))
                         .child(
                             Button::new(("plugin-ui-edit", n))
                                 .label(if shown.is_empty() { "—".to_string() } else { shown })
+                                .max_w(px(160.))
                                 .xsmall()
                                 .ghost()
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -212,6 +213,8 @@ impl Render for PluginPanels {
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(tok::text())
@@ -221,6 +224,8 @@ impl Render for PluginPanels {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_none()
+                                    .max_w(px(160.))
                                     .items_center()
                                     .gap_1()
                                     .px_1p5()
@@ -228,8 +233,8 @@ impl Render for PluginPanels {
                                     .bg(tok::bg_panel())
                                     .text_size(px(10.5))
                                     .text_color(tok::text_tertiary())
-                                    .child(ui::icon("puzzle").size(px(11.)))
-                                    .child(name.clone()),
+                                    .child(ui::icon("puzzle").flex_none().size(px(11.)))
+                                    .child(div().min_w_0().truncate().child(name.clone())),
                             ),
                     );
                 for el in panel.ui.as_array().into_iter().flatten() {

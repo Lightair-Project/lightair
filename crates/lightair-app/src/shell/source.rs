@@ -347,19 +347,19 @@ impl StudioWindow {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .child(div().overflow_hidden().text_ellipsis().text_size(px(12.)).child(value))
+                    .child(div().min_w_0().truncate().text_size(px(12.)).child(value))
                     .when(!detail.is_empty(), |d| {
                         d.child(
                             div()
-                                .overflow_hidden()
-                                .text_ellipsis()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(11.))
                                 .text_color(tok::text_tertiary())
                                 .child(detail),
                         )
                     }),
             )
-            .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(action))
+            .child(div().flex_none().text_size(px(11.)).text_color(tok::text_tertiary()).child(action))
     }
 
     /// The picker dialog: mode (screen capture), search, and the choices as cards or, for windows,
@@ -425,9 +425,9 @@ impl StudioWindow {
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().overflow_hidden().text_ellipsis().child(c.title.clone()))
+                        .child(div().min_w_0().truncate().child(c.title.clone()))
                         .when(!c.detail.is_empty() && key != "window", |d| {
-                            d.child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(c.detail.clone()))
+                            d.child(div().min_w_0().truncate().text_size(px(11.)).text_color(tok::text_tertiary()).child(c.detail.clone()))
                         }),
                 )
                 .when(selected, |d| d.child(ui::icon("check").size(px(14.)).text_color(tok::accent_primary())))

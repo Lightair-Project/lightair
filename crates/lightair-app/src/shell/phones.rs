@@ -690,6 +690,7 @@ pub(super) fn pairing_code(link: &str, offer: &Offer, camera: bool) -> Div {
             .flex_col()
             .gap_2()
             .flex_1()
+            .min_w_0()
             .child(div().text_size(px(13.)).child("Scan this with Lightair Live"))
             .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(if camera {
                 "On the phone: Camera, then scan this. Lightair asks you to allow the phone before it sends anything."

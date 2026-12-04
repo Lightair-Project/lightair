@@ -100,6 +100,7 @@ impl StudioWindow {
             let me = me.clone();
             Button::new("voices-default")
                 .label(default.name.clone())
+                .max_w(px(220.))
                 .xsmall()
                 .outline()
                 .dropdown_caret(true)
@@ -313,29 +314,32 @@ impl StudioWindow {
                 let id = p.id.clone();
                 let chosen = list.iter().find(|v| v.id == p.voice).cloned();
                 let menu_list = list.clone();
-                let pick =
-                    Button::new("voices-voice").label(current).xsmall().outline().dropdown_caret(true).dropdown_menu(
-                        move |mut menu, _, _| {
-                            for v in menu_list.iter().take(200) {
-                                let (me, id, v) = (me.clone(), id.clone(), v.clone());
-                                let label = if v.detail.is_empty() {
-                                    v.name.clone()
-                                } else {
-                                    format!("{} — {}", v.name, v.detail)
-                                };
-                                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                                    update_profile(&id, |p| {
-                                        p.voice = v.id.clone();
-                                        p.voice_name = v.name.clone();
-                                    });
-                                    if let Some(me) = me.upgrade() {
-                                        me.update(cx, |_, cx| cx.notify());
-                                    }
-                                }));
-                            }
-                            menu
-                        },
-                    );
+                let pick = Button::new("voices-voice")
+                    .label(current)
+                    .max_w(px(220.))
+                    .xsmall()
+                    .outline()
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for v in menu_list.iter().take(200) {
+                            let (me, id, v) = (me.clone(), id.clone(), v.clone());
+                            let label = if v.detail.is_empty() {
+                                v.name.clone()
+                            } else {
+                                format!("{} — {}", v.name, v.detail)
+                            };
+                            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                                update_profile(&id, |p| {
+                                    p.voice = v.id.clone();
+                                    p.voice_name = v.name.clone();
+                                });
+                                if let Some(me) = me.upgrade() {
+                                    me.update(cx, |_, cx| cx.notify());
+                                }
+                            }));
+                        }
+                        menu
+                    });
                 let busy = chosen.as_ref().is_some_and(|c| {
                     loading.as_deref() == Some(c.id.as_str()) || playing.as_deref() == Some(c.id.as_str())
                 });

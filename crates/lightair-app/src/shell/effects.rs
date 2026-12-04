@@ -543,7 +543,7 @@ impl StudioWindow {
             };
             let chosen = e.settings.get("source").and_then(Value::as_str).unwrap_or("").to_string();
             let workspace = self.studio.read(cx).workspace().clone();
-            let mut chips = div().flex().flex_wrap().gap_1().flex_1();
+            let mut chips = div().flex().flex_wrap().gap_1().flex_1().min_w_0();
             let mut any = false;
             for (n, src) in workspace.sources.values().enumerate() {
                 let audio_only = matches!(
@@ -564,17 +564,18 @@ impl StudioWindow {
                         .h(px(24.))
                         .flex()
                         .items_center()
+                        .min_w_0()
                         .rounded(px(5.))
                         .text_size(px(11.))
                         .cursor_pointer()
                         .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
                         .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
-                        .child(src.name.clone())
+                        .child(div().min_w_0().truncate().child(src.name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx))),
                 );
             }
             if !any {
-                chips = chips.child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("Add the object to mask with first"));
+                chips = chips.child(div().min_w_0().text_size(px(11.)).text_color(tok::text_tertiary()).child("Add the object to mask with first"));
             }
             col = col.child(control_row("Mask", chips));
         }
@@ -683,7 +684,7 @@ impl StudioWindow {
                         .collect();
                     // many options wrap as chips; a few sit in one segmented row
                     let control = if options.len() > 4 {
-                        let mut row = div().flex().flex_wrap().gap_1().flex_1();
+                        let mut row = div().flex().flex_wrap().gap_1().flex_1().min_w_0();
                         for (n, (l, cmd, on)) in opts.into_iter().enumerate() {
                             row = row.child(
                                 div()
@@ -709,6 +710,7 @@ impl StudioWindow {
                         Some(hint) => div()
                             .flex()
                             .flex_1()
+                            .min_w_0()
                             .items_center()
                             .gap_1p5()
                             .child(control)
@@ -766,7 +768,7 @@ impl StudioWindow {
                         .iter()
                         .map(|t| (t.id.0.to_string(), t.name.clone()))
                         .collect();
-                    let mut row = div().flex().flex_wrap().gap_1().flex_1();
+                    let mut row = div().flex().flex_wrap().gap_1().flex_1().min_w_0();
                     for (n, (id, name)) in tracks.into_iter().enumerate() {
                         let on = id == current;
                         let cmd = set(with(&e.settings, key, json!(id)));
@@ -777,12 +779,13 @@ impl StudioWindow {
                                 .h(px(24.))
                                 .flex()
                                 .items_center()
+                                .min_w_0()
                                 .rounded(px(5.))
                                 .text_size(px(11.))
                                 .cursor_pointer()
                                 .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
                                 .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
-                                .child(name)
+                                .child(div().min_w_0().truncate().child(name))
                                 .on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx))),
                         );
                     }
@@ -918,7 +921,7 @@ impl StudioWindow {
                         .hover(|d| d.border_color(tok::border_strong()))
                         .text_size(px(11.))
                         .text_color(if selected { tok::text() } else { tok::text_secondary() })
-                        .child(div().truncate().child(name.clone()))
+                        .child(div().min_w_0().truncate().child(name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let settings = settings.clone();
                             this.exec(iid.settings(eid, settings), cx)
@@ -976,7 +979,7 @@ impl StudioWindow {
             .items_center()
             .gap_2()
             .child(picker)
-            .child(div().flex_1().text_size(px(11.)).font_family(crate::ui::MONO).text_color(tok::text_secondary()).child(hex))
+            .child(div().flex_1().min_w_0().text_size(px(11.)).font_family(crate::ui::MONO).text_color(tok::text_secondary()).child(hex))
             .when(crate::eyedropper::AVAILABLE, |row| {
                 row.child(
                     ui::icon_button(SharedString::from(format!("fx-drop-{eid}-{key}")), "pipette", tok::text_secondary())
@@ -1518,7 +1521,7 @@ impl StudioWindow {
 
         // Tiles.
         let in_stack: HashMap<&str, bool> = owner_effects.iter().map(|e| (e.kind.as_str(), e.enabled)).collect();
-        let mut body = div().id("fx-sheet-body").flex().flex_col().gap_3().flex_1().min_h_0().overflow_y_scroll().pr_1();
+        let mut body = div().id("fx-sheet-body").flex().flex_col().gap_3().flex_1().min_w_0().min_h_0().overflow_y_scroll().pr_1();
         let q = query.trim().to_lowercase();
         let defs: Vec<&'static EffectDef> = list
             .iter()

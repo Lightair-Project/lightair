@@ -25,7 +25,7 @@ impl EditSession {
                 .gap_1()
                 .pt_2()
                 .child(ui::icon(def.icon).size(px(14.)).text_color(tok::text_secondary()))
-                .child(div().flex_1().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).when(!on, |d| d.text_color(tok::text_tertiary())).child(def.name))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).when(!on, |d| d.text_color(tok::text_tertiary())).child(def.name))
                 .child(ui::icon_button(("ed-fx-on", n), if on { "eye" } else { "eye-off" }, tok::text_secondary()).on_click(cx.listener(move |this, _, _, cx| {
                     this.set_effects(cid, |e| if let Some(x) = e.get_mut(n) { x.on = !x.on }, cx)
                 })))

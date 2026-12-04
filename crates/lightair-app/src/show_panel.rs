@@ -41,12 +41,13 @@ fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool) -> S
         .h(px(22.))
         .flex()
         .items_center()
+        .min_w_0()
         .rounded(px(5.))
         .text_size(px(11.))
         .cursor_pointer()
         .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
         .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
-        .child(label.into())
+        .child(div().min_w_0().truncate().child(label.into()))
 }
 
 fn empty(icon: &str, title: &str, about: &str) -> Div {
@@ -721,7 +722,7 @@ impl Render for RundownPanel {
                             .gap_2()
                             .child(div().w(px(18.)).text_size(px(11.)).font_family(ui::MONO).text_color(tok::text_tertiary()).child(format!("{}", i + 1)))
                             .child(match &editing {
-                                Some(input) => div().flex_1().child(TextInput::new(input).small()).into_any_element(),
+                                Some(input) => div().flex_1().min_w_0().child(TextInput::new(input).small()).into_any_element(),
                                 None => div()
                                     .id(("seg-title", i))
                                     .flex_1()
@@ -739,6 +740,7 @@ impl Render for RundownPanel {
                             })
                             .child(
                                 div()
+                                    .flex_none()
                                     .text_size(px(11.))
                                     .font_family(ui::MONO)
                                     .text_color(if over { tok::live() } else { tok::text_secondary() })

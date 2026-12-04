@@ -114,7 +114,7 @@ impl ActivityPanel {
             }
         }
         let text = if parts.is_empty() { "Nothing yet this stream".to_string() } else { parts.join(" · ") };
-        Some(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(text))
+        Some(div().flex_1().min_w_0().text_size(px(11.)).text_color(tok::text_tertiary()).child(text))
     }
 
     fn controls(&self, cx: &mut Context<Self>) -> Div {
@@ -128,7 +128,7 @@ impl ActivityPanel {
             .iter()
             .find_map(|d| d.platform.clone())
             .unwrap_or_else(|| "twitch".into());
-        let mut tests = div().flex().flex_wrap().gap_1();
+        let mut tests = div().flex_1().min_w_0().flex().flex_wrap().gap_1();
         for (i, (kind, name)) in lightair_widgets::test_events::KINDS.iter().filter(|(k, _)| *k != "message").enumerate() {
             let (w, platform) = (widgets.clone(), platform.clone());
             tests = tests.child(Button::new(("activity-test", i)).label(*name).xsmall().outline().on_click(move |_, _, _| {
@@ -156,6 +156,7 @@ impl ActivityPanel {
                     .children(self.totals(cx))
                     .child(
                         Button::new("activity-skip")
+                            .flex_none()
                             .label(if waiting > 0 { format!("Skip alert ({waiting} waiting)") } else { "Skip alert".into() })
                             .xsmall()
                             .ghost()
@@ -166,7 +167,7 @@ impl ActivityPanel {
                             }),
                     ),
             )
-            .child(div().flex().items_center().gap_2().child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("Test")).child(tests))
+            .child(div().flex().items_center().gap_2().child(div().flex_none().text_size(px(11.)).text_color(tok::text_tertiary()).child("Test")).child(tests))
     }
 
     fn row(&self, e: &ChatEvent, i: usize) -> Option<AnyElement> {
@@ -197,7 +198,7 @@ impl ActivityPanel {
                         .child(div().text_size(px(12.)).text_color(tok::text()).truncate().child(line(e, kind)))
                         .when(!e.text.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(tok::text_tertiary()).truncate().child(e.text.clone()))),
                 )
-                .child(div().text_size(px(10.)).text_color(tok::text_tertiary()).child(if e.test { "test".to_string() } else { ago(e.ts_ms) }))
+                .child(div().flex_none().text_size(px(10.)).text_color(tok::text_tertiary()).child(if e.test { "test".to_string() } else { ago(e.ts_ms) }))
                 .child(
                     ui::icon_button(("activity-replay", i), "rotate-ccw", tok::text_secondary())
                         .tooltip(ui::tip("Show its alert again"))

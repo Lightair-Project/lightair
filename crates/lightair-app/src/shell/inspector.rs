@@ -213,7 +213,7 @@ impl StudioWindow {
             .rounded(px(5.))
             .bg(tok::bg_raised())
             .when(!label.is_empty(), |d| d.child(div().flex_none().text_size(px(11.)).text_color(tok::text_tertiary()).child(label)))
-            .child(div().flex_1().min_w_0().text_size(px(12.)).font_family(crate::ui::MONO).child(value))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).font_family(crate::ui::MONO).child(value))
             .child(small(0, "minus", minus))
             .child(small(1, "plus", plus))
     }
@@ -250,12 +250,14 @@ impl StudioWindow {
         options: Vec<(&'static str, Command, bool)>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut row = div().flex().gap_0p5().p_0p5().rounded(px(6.)).bg(tok::bg_raised());
+        let mut row = div().flex().min_w_0().gap_0p5().p_0p5().rounded(px(6.)).bg(tok::bg_raised());
         for (i, (label, cmd, on)) in options.into_iter().enumerate() {
             row = row.child(
                 div()
                     .id((id, i))
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_center()
                     .py_1()
                     .rounded(px(4.))
@@ -360,8 +362,7 @@ impl StudioWindow {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(object.name.clone()),
             )

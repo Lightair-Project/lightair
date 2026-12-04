@@ -557,8 +557,8 @@ impl Library {
                 .when(on, |d| d.bg(tok::bg_selected()))
                 .hover(|d| d.bg(tok::bg_selected()))
                 .child(ui::icon(icon).size(px(14.)).text_color(tok::text_secondary()))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(label))
-                .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(n.to_string()))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(div().flex_none().text_size(px(11.)).text_color(tok::text_tertiary()).child(n.to_string()))
         };
         let total: u64 = self.sizes.values().sum();
         let mut list = div().flex().flex_col().gap_0p5().child(
@@ -1096,7 +1096,7 @@ impl Library {
                             div()
                                 .flex()
                                 .items_center()
-                                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(p.title.clone()))
+                                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(p.title.clone()))
                                 .child(ui::icon_button("lib-player-close", "x", tok::text_secondary()).on_click(cx.listener(
                                     |this, _, _, cx| this.close_player(cx),
                                 ))),
@@ -1245,7 +1245,7 @@ impl Render for Library {
                     .border_color(tok::border())
                     .text_size(px(12.))
                     .text_color(tok::text_secondary())
-                    .child(div().flex_1().child(note))
+                    .child(div().flex_1().min_w_0().truncate().child(note))
                     .child(ui::icon_button("lib-note-close", "x", tok::text_tertiary()).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.note = None;

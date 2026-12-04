@@ -167,6 +167,7 @@ impl PackagesPanel {
                     .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("No packages yet"))
                     .child(
                         div()
+                            .max_w_full()
                             .text_center()
                             .text_size(px(12.))
                             .text_color(tok::text_secondary())
@@ -801,7 +802,6 @@ impl PackagesPanel {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
                     .text_size(px(12.5))
                     .text_color(if dim { tok::text_secondary() } else { tok::text() })
                     .child(label),

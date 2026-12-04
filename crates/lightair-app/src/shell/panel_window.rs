@@ -357,8 +357,15 @@ impl StudioWindow {
                     .bg(tok::bg_raised())
                     .child(crate::ui::icon(icon).size(px(22.)).text_color(tok::text_secondary())),
             )
-            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().text_size(px(12.)).text_color(tok::text_tertiary()).child(crate::ui::keys_label(hint).into_owned()))
+            .child(div().max_w_full().text_center().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                div()
+                    .max_w_full()
+                    .text_center()
+                    .text_size(px(12.))
+                    .text_color(tok::text_tertiary())
+                    .child(crate::ui::keys_label(hint).into_owned()),
+            )
             .child(
                 div()
                     .flex()

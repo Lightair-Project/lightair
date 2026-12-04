@@ -3,7 +3,7 @@
 //! each state from a single running Lightair (no relaunching, no clicking). Each time the file's
 //! contents change, its last line runs, and "CHECK done <command>" is logged.
 //!
-//! Commands: `add-avatar <file>`, `select <object name>`, `library`, `close`, `keys-open`,
+//! Commands: `add-avatar <file>`, `select <object name>`, `library`, `close` (sheets and the first-run setup), `keys-open`,
 //! `press <keys>` (keys sent to the window, e.g. "ctrl-alt-1"), `capture-key <expression>`,
 //! `expression <i>` (as its global shortcut does), `set <json>` (merged into the selected
 //! object's source settings), `anchor-sheet`, `accessory <anchor key> <file>`, `pin <anchor key>`,
@@ -20,7 +20,7 @@
 //! `window <panel>` (Window › a panel), `float <panel>`, `dock <panel>` (back in the main window), `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `setup [step]`,
-//! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload`, `setup-apply`, `setup-log`
+//! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload [kbps]` (tested, or taken as measured), `setup-apply`, `setup-log`
 //! (first-run setup: `shell/onboarding.rs`), `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
 //! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `library-play <path>` (the Library playing a file), `library-take <folder>` (a Studio take, composed), `mixer-effect <n>` (the first track with one's nth effect, as a click on
 //! its mixer row opens it), `resize [main] <w>x<h>` (the panels in
@@ -367,6 +367,7 @@ impl StudioWindow {
                 self.library_sheet = None;
                 self.anchor_sheet = None;
                 self.settings_open = false;
+                self.close_setup(false, cx);
             }
             "keys-open" => self.expression_keys_open = true,
             "cohost-window" => {

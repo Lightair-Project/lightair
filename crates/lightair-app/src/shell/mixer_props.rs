@@ -21,12 +21,13 @@ fn choices(id: &'static str, options: Vec<(String, bool, Command)>, cx: &mut Con
                 .h(px(24.))
                 .flex()
                 .items_center()
+                .min_w_0()
                 .rounded(px(5.))
                 .text_size(px(11.))
                 .cursor_pointer()
                 .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
                 .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !on {
                         this.exec(cmd.clone(), cx)
@@ -53,8 +54,8 @@ fn header(icon: &'static str, name: String, kind: &'static str) -> Div {
         .gap_2()
         .py_2()
         .child(ui::icon(icon).size(px(16.)).text_color(tok::text_secondary()))
-        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(name))
-        .child(div().text_size(px(10.)).text_color(tok::text_tertiary()).child(kind))
+        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
+        .child(div().flex_none().text_size(px(10.)).text_color(tok::text_tertiary()).child(kind))
 }
 
 impl StudioWindow {
@@ -337,12 +338,13 @@ impl StudioWindow {
                                     .h(px(22.))
                                     .flex()
                                     .items_center()
+                                    .min_w_0()
                                     .rounded(px(5.))
                                     .text_size(px(11.))
                                     .cursor_pointer()
                                     .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
                                     .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
-                                    .child(name)
+                                    .child(div().min_w_0().truncate().child(name))
                                     .on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx))),
                             );
                         }

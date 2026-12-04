@@ -380,9 +380,15 @@ impl StudioWindow {
                     this.close_palette(window, cx);
                     this.run_palette_action(action.clone(), window, cx);
                 }))
-                .child(ui::icon(e.icon).size(px(15.)).text_color(tok::text_secondary()))
-                .child(div().flex_1().child(e.label))
-                .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(crate::ui::keys_label(e.hint).into_owned()))
+                .child(ui::icon(e.icon).flex_none().size(px(15.)).text_color(tok::text_secondary()))
+                .child(div().flex_1().min_w_0().truncate().child(e.label))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(tok::text_tertiary())
+                        .child(crate::ui::keys_label(e.hint).into_owned()),
+                )
         });
         let rows: Vec<_> = rows.collect();
         if moving {

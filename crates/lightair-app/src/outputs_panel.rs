@@ -234,7 +234,7 @@ fn canvas_note(icon: &str, text: String, fix: Option<Button>) -> Div {
         .p_2p5()
         .rounded(px(8.))
         .bg(tok::bg_app())
-        .child(ui::icon(icon).size(px(14.)).text_color(tok::warn()))
+        .child(ui::icon(icon).flex_none().size(px(14.)).text_color(tok::warn()))
         .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(tok::text_secondary()).child(text))
         .children(fix.map(|b| b.flex_none()))
 }
@@ -348,7 +348,7 @@ fn dimmed(id: &ElementId, opacity: f32) -> (f32, bool) {
 
 /// Choices side by side in one well (a segmented control)...
 fn segments() -> Div {
-    div().flex().flex_wrap().gap(px(2.)).p(px(2.)).rounded(px(7.)).bg(tok::bg_app())
+    div().min_w_0().flex().flex_wrap().gap(px(2.)).p(px(2.)).rounded(px(7.)).bg(tok::bg_app())
 }
 
 /// ...and one of them.
@@ -369,7 +369,8 @@ fn segment(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool, en
         .when(on, |d| d.font_weight(FontWeight::MEDIUM))
         .when(!on && enabled, |d| d.cursor_pointer().hover(|d| d.text_color(tok::text())))
         .when(!enabled, |d| d.opacity(0.4).text_color(tok::text_tertiary()))
-        .child(text.into())
+        .min_w_0()
+        .child(div().min_w_0().truncate().child(text.into()))
         .child(div().absolute().child(ui::motion::ticking(moving)))
 }
 
@@ -453,6 +454,7 @@ impl OutputsPanel {
         let p = platform.to_string();
         Some(
             Button::new("sign-in-import")
+                .flex_none()
                 .label("Use my browser's")
                 .small()
                 .ghost()
@@ -501,6 +503,8 @@ impl OutputsPanel {
         let open = self.sign_in.as_ref().is_some_and(|(p, _, _)| *p == key);
         let label = if open { "Finish in the window, then close it" } else if yes { "Sign in again" } else { "Sign in to send" };
         let status = div()
+            .flex_1()
+            .min_w_0()
             .text_size(px(12.))
             .text_color(if yes { tok::ok() } else { tok::text_tertiary() })
             .child(self.import_note.clone().unwrap_or_else(|| if yes { "Signed in".into() } else { "Not signed in".into() }));
@@ -511,11 +515,13 @@ impl OutputsPanel {
                 Some("Sign in on the platform's own page, in a Lightair window: chat commands, automations and replies then send as you.".into()),
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .child(status)
-                    .child(Button::new("sign-in").label(label).small().outline().disabled(open).on_click(cx.listener(move |this, _, _, cx| this.open_sign_in(&k, cx))))
+                    .child(Button::new("sign-in").flex_none().label(label).small().outline().disabled(open).on_click(cx.listener(move |this, _, _, cx| this.open_sign_in(&k, cx))))
                     .children(self.import_button(&key, cx))
                     .into_any_element(),
             )
@@ -964,7 +970,7 @@ impl OutputsPanel {
             let current = e.server.and_then(|i| p.servers.get(i)).map_or("Custom address", |(l, _)| *l);
             let selected = e.server;
             let me = cx.entity().downgrade();
-            row("Server", None, div().flex_1().child(Button::new("edit-server").label(current).small().outline().w_full().dropdown_caret(true).dropdown_menu(
+            row("Server", None, div().flex_1().min_w_0().child(Button::new("edit-server").label(current).small().outline().w_full().dropdown_caret(true).dropdown_menu(
                 move |mut menu, _, _| {
                     for (i, (l, _)) in p.servers.iter().enumerate() {
                         let me = me.clone();
@@ -984,9 +990,9 @@ impl OutputsPanel {
                 },
             )).into_any_element())
         } else if p.servers.len() == 1 && e.server.is_some() {
-            row("Server", None, div().text_size(px(12.)).text_color(tok::text_tertiary()).child(host_of(p.servers[0].1)).into_any_element())
+            row("Server", None, div().min_w_0().truncate().text_size(px(12.)).text_color(tok::text_tertiary()).child(host_of(p.servers[0].1)).into_any_element())
         } else {
-            row("Server URL", None, div().flex_1().child(Input::new(&e.server_input).small()).into_any_element())
+            row("Server URL", None, div().flex_1().min_w_0().child(Input::new(&e.server_input).small()).into_any_element())
         };
 
         // Shape.
@@ -1105,6 +1111,7 @@ impl OutputsPanel {
             }
             let max = p.max_kbps;
             let bitrate = div()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap_1()
@@ -1117,6 +1124,7 @@ impl OutputsPanel {
                 )
                 .child(
                     div()
+                        .flex_none()
                         .w(px(84.))
                         .text_center()
                         .text_size(px(12.))
@@ -1442,7 +1450,7 @@ impl OutputsPanel {
                 .child(row(
                     "Connection",
                     Some("Send over one connection, such as the Ethernet cable, whatever else is on. It's found again by name each time you go live."),
-                    div().flex_1().child(conn_menu).into_any_element(),
+                    div().flex_1().min_w_0().child(conn_menu).into_any_element(),
                 ))
                 .child(row("Address type", None, families.into_any_element()))
                 .when_some(note, |d, n| d.child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(n)))
@@ -1548,7 +1556,7 @@ impl OutputsPanel {
                 ))
             })
             .when(e.options.account_key == lightair_model::AccountKey::Pasted, |d| {
-                d.child(row("Stream key", None, div().flex_1().child(Input::new(&e.key).small().mask_toggle()).into_any_element()))
+                d.child(row("Stream key", None, div().flex_1().min_w_0().child(Input::new(&e.key).small().mask_toggle()).into_any_element()))
             })
             .when(
                 crate::keys::offers_account_key(e.platform.id) && !e.official_in,
@@ -1563,7 +1571,7 @@ impl OutputsPanel {
                 d.child(row(
                     "Chat",
                     Some("The channel whose chat shows in the Chat panel, read without logging in. Empty: the channel of the account signed in under Settings › Connections, if any."),
-                    div().flex_1().child(Input::new(&e.chat).small()).into_any_element(),
+                    div().flex_1().min_w_0().child(Input::new(&e.chat).small()).into_any_element(),
                 ))
             })
             .children(self.sending_row(e.platform.id, cx));
@@ -1586,13 +1594,13 @@ impl OutputsPanel {
             .child(row(
                 "Audio",
                 Some("What it hears: the master (everything on air), or a mix built from sends, such as one without the music."),
-                div().flex_1().child(audio_row).into_any_element(),
+                div().flex_1().min_w_0().child(audio_row).into_any_element(),
             ))
             .when_some(vod_row, |d, vod| {
                 d.child(row(
                     "VOD track",
                     Some("A second track Twitch keeps in your VODs and clips instead of the stream's sound: live viewers hear the stream, the VOD gets, say, a mix without copyrighted music."),
-                    div().flex_1().child(vod).into_any_element(),
+                    div().flex_1().min_w_0().child(vod).into_any_element(),
                 ))
             });
         div()
@@ -1606,7 +1614,7 @@ impl OutputsPanel {
                     .gap_3()
                     .pb_1()
                     .child(badge(p, 36.))
-                    .child(div().flex_1().child(Input::new(&e.name).small()))
+                    .child(div().flex_1().min_w_0().child(Input::new(&e.name).small()))
                     .child(
                         ui::icon_button("edit-remove", "trash", tok::text_secondary())
                             .tooltip(ui::tip("Remove this destination"))
@@ -1717,6 +1725,8 @@ impl OutputsPanel {
             .child(badge(custom, 30.))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .child(div().text_size(px(13.)).text_color(tok::text()).child("Custom server"))
@@ -1863,15 +1873,15 @@ impl OutputsPanel {
         let me = cx.entity().downgrade();
         // Server: a choice where the platform has a list, otherwise pasted.
         let server = match p.servers.len() {
-            0 => form_row("Server URL", None, div().flex_1().child(Input::new(&c.server_input).small())),
-            1 => form_row("Server", None, div().text_size(px(12.)).text_color(tok::text_tertiary()).child(host_of(p.servers[0].1))),
+            0 => form_row("Server URL", None, div().flex_1().min_w_0().child(Input::new(&c.server_input).small())),
+            1 => form_row("Server", None, div().min_w_0().truncate().text_size(px(12.)).text_color(tok::text_tertiary()).child(host_of(p.servers[0].1))),
             _ => {
                 let current = p.servers[c.server.min(p.servers.len() - 1)].0;
                 let selected = c.server;
                 form_row(
                     "Server",
                     None,
-                    div().flex_1().child(Button::new("server-choice").label(current).small().outline().w_full().dropdown_caret(true).dropdown_menu(
+                    div().flex_1().min_w_0().child(Button::new("server-choice").label(current).small().outline().w_full().dropdown_caret(true).dropdown_menu(
                         move |mut menu, _, _| {
                             for (i, (label, _)) in p.servers.iter().enumerate() {
                                 let me = me.clone();
@@ -1903,7 +1913,7 @@ impl OutputsPanel {
         let key = form_row(
             if p.id == "custom" { "Key or token" } else { "Stream key" },
             Some(format!("Kept in your {}, never in the workspace's files.", crate::ui::KEYCHAIN).into()),
-            div().flex_1().child(Input::new(&c.key).small().mask_toggle()),
+            div().flex_1().min_w_0().child(Input::new(&c.key).small().mask_toggle()),
         );
         // Twitch and YouTube, signed in: its own key from the account, or a pasted one
         let account_choice = crate::keys::offers_account_key(p.id).then(|| {
@@ -1990,7 +2000,7 @@ impl OutputsPanel {
                     .p_2p5()
                     .rounded(px(8.))
                     .bg(tok::bg_app())
-                    .child(ui::icon("smartphone").size(px(14.)).text_color(tok::warn()))
+                    .child(ui::icon("smartphone").flex_none().size(px(14.)).text_color(tok::warn()))
                     .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(tok::text_secondary()).child(format!(
                         "{} wants vertical video, and this workspace has no vertical canvas yet.",
                         p.name
@@ -2028,6 +2038,7 @@ impl OutputsPanel {
                     )
                     .child(
                         Button::new("change-platform")
+                            .flex_none()
                             .label("All platforms")
                             .icon(ui::icon("arrow-left"))
                             .xsmall()
@@ -2046,7 +2057,7 @@ impl OutputsPanel {
                         d.child(form_row(
                             "Chat",
                             Some("The channel whose chat shows in the Chat panel, read without logging in. Filled in from the account signed in under Settings › Connections; empty: that account's channel, or none.".into()),
-                            div().flex_1().child(Input::new(&c.chat).small()),
+                            div().flex_1().min_w_0().child(Input::new(&c.chat).small()),
                         ))
                     }),
             )
@@ -2110,7 +2121,7 @@ impl Render for OutputsPanel {
                 )
         };
         let status = |(text, color): (String, Hsla)| {
-            div().flex_none().text_size(px(11.)).font_family(crate::ui::MONO).text_color(color).child(text)
+            div().min_w_0().truncate().text_size(px(11.)).font_family(crate::ui::MONO).text_color(color).child(text)
         };
 
         // ---- Recording: each canvas, recorded or not (Record records all that are on).

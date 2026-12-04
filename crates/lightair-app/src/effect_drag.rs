@@ -61,9 +61,10 @@ impl Render for DraggedEffect {
             .border_color(tok::accent_primary())
             .text_size(px(12.))
             .text_color(tok::text())
+            .max_w(px(280.))
             .shadow_md()
-            .child(ui::icon("grip-vertical").size(px(13.)).text_color(tok::text_tertiary()))
-            .child(self.name.clone())
+            .child(ui::icon("grip-vertical").flex_none().size(px(13.)).text_color(tok::text_tertiary()))
+            .child(div().min_w_0().truncate().child(self.name.clone()))
     }
 }
 

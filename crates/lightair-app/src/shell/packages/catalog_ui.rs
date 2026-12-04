@@ -128,7 +128,7 @@ impl StudioWindow {
                 div()
                     .id(("permission-ask", i))
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap_2()
                     .p_2()
                     .rounded(px(6.))
@@ -142,12 +142,14 @@ impl StudioWindow {
                         }
                         cx.notify();
                     }))
-                    .child(ui::icon(if on { "square-check" } else { "square" }).size(px(15.)).text_color(if on {
-                        tok::interactive()
-                    } else {
-                        tok::text_tertiary()
-                    }))
-                    .child(div().flex_1().text_size(px(12.5)).child(words)),
+                    .child(
+                        ui::icon(if on { "square-check" } else { "square" })
+                            .flex_none()
+                            .mt(px(1.))
+                            .size(px(15.))
+                            .text_color(if on { tok::interactive() } else { tok::text_tertiary() }),
+                    )
+                    .child(div().flex_1().min_w_0().text_size(px(12.5)).child(words)),
             );
         }
         let any = ticks.iter().any(|t| *t);
@@ -290,9 +292,13 @@ impl StudioWindow {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(ui::icon("shield-alert").size(px(18.)).text_color(tok::warn()))
+                                .child(ui::icon("shield-alert").flex_none().size(px(18.)).text_color(tok::warn()))
                                 .child(
-                                    div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(ask.title.clone()),
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(16.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(ask.title.clone()),
                                 ),
                         )
                         .child(div().text_size(px(12.5)).text_color(tok::text_secondary()).child(ask.detail.clone()))
@@ -960,9 +966,23 @@ impl PackagesPanel {
                         .items_center()
                         .gap_1p5()
                         .p_6()
-                        .child(div().text_size(px(13.)).text_color(tok::text_secondary()).child(title))
+                        .child(
+                            div()
+                                .max_w_full()
+                                .text_center()
+                                .text_size(px(13.))
+                                .text_color(tok::text_secondary())
+                                .child(title),
+                        )
                         .when(!about.is_empty(), |d| {
-                            d.child(div().text_size(px(12.)).text_color(tok::text_tertiary()).child(about))
+                            d.child(
+                                div()
+                                    .max_w_full()
+                                    .text_center()
+                                    .text_size(px(12.))
+                                    .text_color(tok::text_tertiary())
+                                    .child(about),
+                            )
                         }),
                 )
                 .into_any_element(),
@@ -1134,7 +1154,7 @@ impl PackagesPanel {
         // the name, who publishes it, what it holds
         let mut line = div().flex().items_center().gap_1().text_size(px(12.)).text_color(tok::text_secondary());
         if !l.publisher.is_empty() {
-            line = line.child(l.publisher.clone());
+            line = line.child(div().flex_none().max_w(px(200.)).truncate().child(l.publisher.clone()));
             if o.lightair {
                 line = line.child(
                     div()
@@ -1145,7 +1165,11 @@ impl PackagesPanel {
             }
             line = line.child("·");
         }
-        line = line.child(if l.summary.is_empty() { o.catalog_name.clone() } else { l.summary.clone() });
+        line = line.child(div().flex_1().min_w_0().child(if l.summary.is_empty() {
+            o.catalog_name.clone()
+        } else {
+            l.summary.clone()
+        }));
         let title = div()
             .flex()
             .flex_col()
@@ -1240,10 +1264,10 @@ impl PackagesPanel {
             perms = perms.child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap_2()
-                    .child(ui::icon("shield-alert").size(px(14.)).text_color(tok::warn()))
-                    .child(a),
+                    .child(ui::icon("shield-alert").flex_none().mt(px(1.)).size(px(14.)).text_color(tok::warn()))
+                    .child(div().flex_1().min_w_0().child(a)),
             );
         }
         if let Some(Ok(a)) = &asked
@@ -1354,7 +1378,6 @@ impl PackagesPanel {
                             .child(div().truncate().text_size(px(12.5)).child(c.name.clone()))
                             .child(
                                 div()
-                                    .truncate()
                                     .text_size(px(11.))
                                     .text_color(if c.error.is_some() { tok::warn() } else { tok::text_tertiary() })
                                     .child(status),

@@ -253,22 +253,22 @@ impl StreamPanel {
                         .items_center()
                         .gap_2()
                         .child(badge(p, 16.))
-                        .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text()).child(p.name))
-                        .child(div().flex().items_center().gap_1().child(div().size(px(7.)).rounded_full().bg(colour)).child(div().text_size(px(11.)).text_color(colour).child(state)))
+                        .child(div().min_w_0().truncate().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text()).child(p.name))
+                        .child(div().flex_none().flex().items_center().gap_1().child(div().size(px(7.)).rounded_full().bg(colour)).child(div().text_size(px(11.)).text_color(colour).child(state)))
                         .child(div().flex_1())
                         .when(stream_info::can_edit(platform) && self.editing.is_none(), |d| {
                             let key = (platform.to_string(), channel.to_string());
-                            d.child(Button::new(("stream-edit", i)).label("Edit").xsmall().outline().on_click(cx.listener(move |this, _, window, cx| this.start_edit(key.clone(), window, cx))))
+                            d.child(Button::new(("stream-edit", i)).flex_none().label("Edit").xsmall().outline().on_click(cx.listener(move |this, _, window, cx| this.start_edit(key.clone(), window, cx))))
                         })
                         .when_some(dashboard, |d, url| {
-                            d.child(Button::new(("stream-dashboard", i)).label("Open dashboard").xsmall().outline().on_click(cx.listener(move |this, _, _, _| {
+                            d.child(Button::new(("stream-dashboard", i)).flex_none().label("Open dashboard").xsmall().outline().on_click(cx.listener(move |this, _, _, _| {
                                 this.open_dashboard(url.clone(), name.clone());
                             })))
                         }),
                 )
                 .child(div().text_size(px(13.)).text_color(tok::text()).truncate().child(title))
                 .children(self.health(platform, channel, cx).into_iter().map(|(text, colour)| {
-                    div().flex().items_center().gap_1().child(div().size(px(6.)).rounded_full().bg(colour)).child(div().text_size(px(11.)).text_color(colour).child(text))
+                    div().flex().items_start().gap_1().child(div().flex_none().mt(px(5.)).size(px(6.)).rounded_full().bg(colour)).child(div().flex_1().min_w_0().text_size(px(11.)).text_color(colour).child(text))
                 }))
                 .when(!category.is_empty() || !facts.is_empty(), |d| {
                     let line = std::iter::once(category).filter(|c| !c.is_empty()).chain(facts).collect::<Vec<_>>().join(" · ");

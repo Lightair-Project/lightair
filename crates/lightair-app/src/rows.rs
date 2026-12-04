@@ -94,9 +94,10 @@ impl Render for DraggedRow {
             .border_1()
             .border_color(tok::accent_primary())
             .text_color(tok::text())
+            .max_w(px(280.))
             .shadow_md()
-            .child(ui::icon(self.icon).size(px(15.)).text_color(tok::text_secondary()))
-            .child(self.name.clone())
+            .child(ui::icon(self.icon).flex_none().size(px(15.)).text_color(tok::text_secondary()))
+            .child(div().min_w_0().truncate().child(self.name.clone()))
     }
 }
 
@@ -120,8 +121,9 @@ impl Render for DraggedDestination {
             .border_1()
             .border_color(tok::accent_primary())
             .text_color(tok::text())
+            .max_w(px(280.))
             .shadow_md()
-            .child(ui::icon("radio").size(px(15.)).text_color(tok::text_secondary()))
-            .child(self.name.clone())
+            .child(ui::icon("radio").flex_none().size(px(15.)).text_color(tok::text_secondary()))
+            .child(div().min_w_0().truncate().child(self.name.clone()))
     }
 }

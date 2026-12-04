@@ -194,7 +194,7 @@ impl StudioWindow {
                 .mx_1()
                 .pl(px(6.0 + g.depth as f32 * INDENT + 14.0 + 6.0))
                 .child(ui::icon(g.icon).size(px(14.)).text_color(tok::text_secondary()))
-                .child(div().text_size(px(13.)).text_color(tok::text()).child(g.name.clone()))
+                .child(div().min_w_0().truncate().text_size(px(13.)).text_color(tok::text()).child(g.name.clone()))
                 .into_any_element()
         };
         items.extend(tm.ghosts.iter().filter(|g| g.after.is_none()).map(ghost));
@@ -526,8 +526,7 @@ impl StudioWindow {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
+                    .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(object.name.clone()),
             )

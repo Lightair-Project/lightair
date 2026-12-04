@@ -86,9 +86,10 @@ impl StudioWindow {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(ui::icon("triangle-alert").size(px(16.)).text_color(tok::warn()))
+                                .child(ui::icon("triangle-alert").flex_none().size(px(16.)).text_color(tok::warn()))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .text_size(px(16.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(format!("{name}: a note on Dual Format")),
@@ -241,10 +242,20 @@ impl StudioWindow {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_color(ui::motion::mix_color(tok::text_tertiary(), tok::text(), t))
                             .child(d.name.clone()),
                     )
-                    .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(canvas)),
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(px(160.))
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(tok::text_tertiary())
+                            .child(canvas),
+                    ),
             );
         }
 

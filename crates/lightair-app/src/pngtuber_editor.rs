@@ -949,20 +949,22 @@ impl Render for PngEditor {
         let tracks = self.tracks.clone();
         let current = self.mic;
         let menu_me = me.clone();
-        let mic_menu = Button::new("png-mic").label(mic_name).small().outline().dropdown_menu(move |mut m, _, _| {
-            for (id, name) in tracks.clone() {
-                let me = menu_me.clone();
-                m = m.item(PopupMenuItem::new(name).checked(Some(id) == current).on_click(move |_, _, cx| {
-                    if let Some(me) = me.upgrade() {
-                        me.update(cx, |this, cx| {
-                            this.mic = Some(id);
-                            cx.notify();
-                        });
-                    }
-                }));
-            }
-            m
-        });
+        let mic_menu = Button::new("png-mic").label(mic_name).max_w(px(220.)).small().outline().dropdown_menu(
+            move |mut m, _, _| {
+                for (id, name) in tracks.clone() {
+                    let me = menu_me.clone();
+                    m = m.item(PopupMenuItem::new(name).checked(Some(id) == current).on_click(move |_, _, cx| {
+                        if let Some(me) = me.upgrade() {
+                            me.update(cx, |this, cx| {
+                                this.mic = Some(id);
+                                cx.notify();
+                            });
+                        }
+                    }));
+                }
+                m
+            },
+        );
 
         // ---------------------------------------------------------------- the settings
         let sel = self.selected.and_then(|i| self.avatar.layers.get(i)).cloned();
@@ -993,7 +995,7 @@ impl Render for PngEditor {
             );
             div()
                 .child(heading("Layer"))
-                .child(row("Name", None, div().text_size(px(12.)).child(l.name.clone())))
+                .child(row("Name", None, div().min_w_0().truncate().text_size(px(12.)).child(l.name.clone())))
                 .child(row(
                     "Moves",
                     Some((
@@ -1052,8 +1054,8 @@ impl Render for PngEditor {
                     .cursor_pointer()
                     .when(on, |d| d.bg(tok::bg_selected()))
                     .hover(|d| d.bg(tok::bg_raised()))
-                    .child(div().flex_1().text_size(px(12.)).child(e.name.clone()))
-                    .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(if e.costume {
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(e.name.clone()))
+                    .child(div().flex_none().text_size(px(11.)).text_color(tok::text_tertiary()).child(if e.costume {
                         "Costume"
                     } else {
                         "Expression"
@@ -1203,8 +1205,8 @@ impl Render for PngEditor {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().text_size(px(12.)).child(a.name.clone()))
-                    .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(a.layer.clone().unwrap_or_else(|| "Whole avatar".into())))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(a.name.clone()))
+                    .child(div().min_w_0().truncate().text_size(px(11.)).text_color(tok::text_tertiary()).child(a.layer.clone().unwrap_or_else(|| "Whole avatar".into())))
                     .child(Button::new(("anchor-remove", i)).icon(ui::icon("x")).xsmall().ghost().on_click(cx.listener(move |this, _, _, cx| {
                         if i < this.avatar.anchors.len() {
                             this.avatar.anchors.remove(i);

@@ -445,7 +445,7 @@ impl StudioWindow {
             .bg(tok::bg_raised())
             .cursor_pointer()
             .hover(|d| d.bg(tok::bg_selected()))
-            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(px(12.)).child(face))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(face))
             .child(crate::ui::icon("chevrons-up-down").size(px(12.)).text_color(tok::text_tertiary()))
             .on_click(cx.listener(move |this, _, _, cx| this.exec(cycle_face.clone(), cx)));
         self.section("Text", None, cx)
@@ -538,8 +538,7 @@ impl StudioWindow {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
+                                    .truncate()
                                     .text_size(px(12.))
                                     .child(then),
                             )
@@ -624,6 +623,7 @@ impl StudioWindow {
             let current = device.clone();
             Button::new("track-device")
                 .label(shown)
+                .max_w(px(220.))
                 .small()
                 .outline()
                 .dropdown_menu(move |mut menu, _, _| {
@@ -1000,7 +1000,7 @@ impl StudioWindow {
         });
         let file = if link.is_some() { "From another computer".to_string() } else { file };
         self.section("Media", None, cx)
-            .child(div().text_color(tok::text_secondary()).overflow_hidden().text_ellipsis().child(file))
+            .child(div().min_w_0().truncate().text_color(tok::text_secondary()).child(file))
             .children(link.map(|l| div().text_size(px(11.)).text_color(tok::text_tertiary()).child(l)))
             .child(
                 div()
@@ -1068,7 +1068,7 @@ impl StudioWindow {
             .flex()
             .items_center()
             .gap_1()
-            .child(div().flex_1().text_size(px(12.)).text_color(tok::text_secondary()).child(if files.is_empty() {
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(tok::text_secondary()).child(if files.is_empty() {
                 "Playlist".to_string()
             } else {
                 format!("Playlist · {} files", files.len())

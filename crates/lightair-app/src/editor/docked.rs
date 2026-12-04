@@ -530,9 +530,15 @@ impl EditSession {
                             .flex()
                             .text_size(px(12.))
                             .child(
-                                div().flex_1().child(self.project.as_ref().map_or("Export".into(), |p| p.name.clone())),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(self.project.as_ref().map_or("Export".into(), |p| p.name.clone())),
                             )
-                            .child(div().text_color(tok::text_secondary()).child(format!("{:.0}%", p * 100.0))),
+                            .child(
+                                div().flex_none().text_color(tok::text_secondary()).child(format!("{:.0}%", p * 100.0)),
+                            ),
                     )
                     .child(
                         div().h(px(4.)).rounded_full().bg(tok::bg_raised()).child(
@@ -573,8 +579,8 @@ impl EditSession {
                     .min_h(px(28.))
                     .text_size(px(12.))
                     .text_color(tok::text_secondary())
-                    .child(ui::icon("triangle-alert").size(px(12.)))
-                    .child(div().flex_1().child(format!("Stopped: {e}"))),
+                    .child(ui::icon("triangle-alert").flex_none().size(px(12.)))
+                    .child(div().flex_1().min_w_0().child(format!("Stopped: {e}"))),
             });
         }
         if self.exporting.is_none() && self.exports_done.is_empty() {

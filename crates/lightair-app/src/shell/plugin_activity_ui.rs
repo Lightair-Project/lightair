@@ -80,10 +80,10 @@ impl StudioWindow {
                 chip = chip.child(ui::icon(kind_icon(*k)).size(px(12.)));
             }
         }
-        chip = chip.child(match &notice {
+        chip = chip.child(div().min_w_0().max_w(px(320.)).truncate().child(match &notice {
             Some(n) => n.text.clone(),
             None => "Plugins".to_string(),
-        });
+        }));
         // (it widens in with the first plugin's use, and narrows away when there's none)
         self.revealed(
             "plugin-chip",
@@ -117,7 +117,7 @@ impl StudioWindow {
                             tok::text_secondary()
                         }))
                         .child(div().w(px(110.)).text_color(tok::text()).child(kind.label()))
-                        .child(div().flex_1().text_color(tok::text_tertiary()).child(match t.last {
+                        .child(div().flex_1().min_w_0().text_color(tok::text_tertiary()).child(match t.last {
                             Some(_) if now => "in use now".to_string(),
                             Some(last) => format!(
                                 "{} · {}",

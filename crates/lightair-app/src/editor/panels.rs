@@ -153,10 +153,14 @@ impl Panel for EditorPane {
         let title = ui::panel_title(self.pane.icon(), self.pane.title());
         // the timeline names the canvas it shows ("Timeline · Landscape")
         let canvas = (self.pane == Pane::Timeline).then(|| self.session.read(cx).canvas_name()).flatten();
-        div().flex().items_center().gap_1().child(title).children(
-            canvas
-                .map(|c| div().text_size(px(12.)).text_color(crate::ui::tok::text_tertiary()).child(format!("· {c}"))),
-        )
+        div().flex().items_center().gap_1().min_w_0().child(div().flex_none().child(title)).children(canvas.map(|c| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .text_color(crate::ui::tok::text_tertiary())
+                .child(format!("· {c}"))
+        }))
     }
 
     fn title_style(&self, _: &App) -> Option<gpui_kit::component::dock::TitleStyle> {

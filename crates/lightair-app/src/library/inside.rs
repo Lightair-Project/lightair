@@ -110,7 +110,7 @@ impl Library {
                     .hover(|d| d.bg(tok::bg_raised()))
                     .child(ui::icon(part_icon(p)).size(px(13.)).text_color(tok::text_secondary()))
                     .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).child(p.name.clone()))
-                    .child(div().text_size(px(10.)).text_color(tok::text_tertiary()).child(p.what()))
+                    .child(div().flex_none().text_size(px(10.)).text_color(tok::text_tertiary()).child(p.what()))
                     .child(ui::icon_button(("lib-part-use", id), "scissors", tok::text_secondary()).tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Use in the Editor").build(w, cx)).on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.open_parts = Some(vec![send.clone()]);

@@ -1423,8 +1423,10 @@ fn empty_state(icon: &str, title: impl IntoElement, hint: &'static str) -> Div {
                 .bg(tok::bg_raised())
                 .child(ui::icon(icon).size(px(18.)).text_color(tok::text_tertiary())),
         )
-        .child(div().text_size(px(13.)).text_color(tok::text_secondary()).child(title))
-        .when(!hint.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(tok::text_tertiary()).child(hint)))
+        .child(div().max_w_full().text_center().text_size(px(13.)).text_color(tok::text_secondary()).child(title))
+        .when(!hint.is_empty(), |d| {
+            d.child(div().max_w_full().text_center().text_size(px(12.)).text_color(tok::text_tertiary()).child(hint))
+        })
 }
 
 /// `empty_state` with an ⓘ beside its title, for what to check when it stays empty.

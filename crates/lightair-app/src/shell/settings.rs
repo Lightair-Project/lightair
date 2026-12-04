@@ -640,7 +640,7 @@ impl StudioWindow {
         let current = prefs.headphones_device.clone().unwrap_or((crate::mixer::SYSTEM_DEFAULT.into(), "default".into()));
         let devices = self.headphones_devices.clone();
         let me = cx.entity().downgrade();
-        let device = Button::new("headphones-device").label(current.0.clone()).small().outline().dropdown_menu(
+        let device = Button::new("headphones-device").label(current.0.clone()).max_w(px(240.)).small().outline().dropdown_menu(
             move |mut menu, _, _| {
                 for (name, id) in devices.iter().cloned() {
                     let me = me.clone();
@@ -1176,7 +1176,7 @@ impl StudioWindow {
             .flex()
             .items_center()
             .gap_1()
-            .child(value(&shown))
+            .child(value(&shown).max_w(px(300.)).truncate())
             .child(Button::new("editor-folder").label("Change…").xsmall().outline().on_click(cx.listener(|this, _, window, cx| this.pick_editor_folder(window, cx))))
             .when(folder.is_some(), |d| {
                 d.child(
@@ -1547,7 +1547,7 @@ impl StudioWindow {
         for (i, map) in self.prefs.midi_maps.iter().enumerate() {
             let me = cx.entity().downgrade();
             let w = workspace.clone();
-            let picker = Button::new(("midi-target", i)).label(name_of(map.target)).small().outline().dropdown_menu(move |mut menu, _, _| {
+            let picker = Button::new(("midi-target", i)).label(name_of(map.target)).max_w(px(240.)).small().outline().dropdown_menu(move |mut menu, _, _| {
                 let set = |t: MidiTarget| {
                     let me = me.clone();
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -2337,10 +2337,10 @@ pub(super) fn row_status(label: &str, status: &str, tip: &str, control: impl Int
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(div().text_size(px(13.)).child(label.to_string()))
+                        .child(div().min_w_0().truncate().text_size(px(13.)).child(label.to_string()))
                         .child(ui::info(SharedString::from(format!("row-tip-{label}")), tip.to_string())),
                 )
-                .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).truncate().child(status.to_string())),
+                .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(status.to_string())),
         )
         .child(div().flex_none().child(control))
 }

@@ -68,7 +68,7 @@ impl PackagesPanel {
                         .child(if script { "Script" } else { "Helper" }),
                 )
                 .child(div().size(px(7.)).rounded_full().bg(colour))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(tok::text()).child(line))
+                .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(tok::text()).child(line))
                 .when(gave_up, |d| {
                     let id = id.clone();
                     d.child(Button::new(("helper-start", i)).label("Start again").xsmall().ghost().on_click(
@@ -120,6 +120,7 @@ impl PackagesPanel {
                     let options = s.options.clone();
                     Button::new(("helper-set-choice", i * 1000 + j))
                         .label(value.as_str().unwrap_or("Choose…").to_string())
+                        .max_w(px(200.))
                         .xsmall()
                         .outline()
                         .dropdown_menu(move |mut menu, _, _| {
@@ -171,6 +172,7 @@ impl PackagesPanel {
                         let start = shown.clone();
                         Button::new(("helper-set-edit", i * 1000 + j))
                             .label(shown)
+                            .max_w(px(200.))
                             .xsmall()
                             .ghost()
                             .on_click(cx.listener(move |this, _, window, cx| {

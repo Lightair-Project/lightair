@@ -596,6 +596,7 @@ impl StudioWindow {
                     .id(("widget-platform", i))
                     .flex()
                     .items_center()
+                    .min_w_0()
                     .gap_1p5()
                     .h(px(26.))
                     .pl_1()
@@ -609,8 +610,8 @@ impl StudioWindow {
                         Some(p) => d.child(crate::outputs_panel::badge(p, 18.)),
                         None => d.child(ui::icon("radio").size(px(14.))),
                     })
-                    .child(div().text_size(px(12.)).text_color(if on { tok::text() } else { tok::text_secondary() }).child(name))
-                    .child(div().size(px(6.)).rounded_full().bg(dot))
+                    .child(div().min_w_0().truncate().text_size(px(12.)).text_color(if on { tok::text() } else { tok::text_secondary() }).child(name))
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
                     .tooltip(ui::tip(tip))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_widget_platforms(id, next.clone(), cx))),
             );
@@ -855,8 +856,8 @@ impl StudioWindow {
                                 .items_center()
                                 .gap_2()
                                 .child(ui::icon("code").size(px(15.)).text_color(tok::text_secondary()))
-                                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(source.name.clone()))
-                                .child(div().text_size(px(12.)).text_color(tok::text_tertiary()).child("code")),
+                                .child(div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(source.name.clone()))
+                                .child(div().flex_none().text_size(px(12.)).text_color(tok::text_tertiary()).child("code")),
                         )
                         .child(self.code_bar(&source, &custom, builtin, true, cx)),
                 )

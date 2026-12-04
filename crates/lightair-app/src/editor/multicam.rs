@@ -217,7 +217,11 @@ impl EditSession {
         let cid = c.id;
         let mut row = div().flex().flex_wrap().gap_1();
         for (i, a) in mc.angles.iter().enumerate() {
-            let b = Button::new(("ed-cut-angle", i)).label(format!("{} {}", i + 1, a.name)).xsmall();
+            let b = Button::new(("ed-cut-angle", i))
+                .label(format!("{} {}", i + 1, a.name))
+                .xsmall()
+                .min_w_0()
+                .flex_shrink_1();
             let b = if r.angle == i { b.primary() } else { b.outline() };
             row = row.child(b.on_click(cx.listener(move |this, _, _, cx| {
                 this.change(
@@ -339,6 +343,7 @@ impl EditSession {
                     .id(("ed-angle", i))
                     .flex()
                     .flex_col()
+                    .w(px(w))
                     .gap_1()
                     .cursor_pointer()
                     .child(picture)
@@ -388,9 +393,17 @@ impl EditSession {
                     .gap_2()
                     .px_3()
                     .pt_2()
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(mc.name.clone()))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(mc.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
                             .text_size(px(11.))
                             .text_color(tok::text_tertiary())
                             .child(format!("{} angles", mc.angles.len())),

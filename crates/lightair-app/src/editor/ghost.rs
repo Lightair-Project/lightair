@@ -164,13 +164,14 @@ impl EditSession {
                     div()
                         .relative()
                         .flex()
+                        .min_w_0()
                         .gap_2()
                         .px_1()
                         .rounded(px(3.))
                         .bg(rgba(0x00000090))
-                        .child(g.label.clone())
-                        .child(div().opacity(0.8).child(short(g.len)))
-                        .when(fresh, |d| d.child(div().opacity(0.7).child("new track"))),
+                        .child(div().min_w_0().truncate().child(g.label.clone()))
+                        .child(div().flex_none().opacity(0.8).child(short(g.len)))
+                        .when(fresh, |d| d.child(div().flex_none().opacity(0.7).child("new track"))),
                 )
                 .into_any_element(),
         )

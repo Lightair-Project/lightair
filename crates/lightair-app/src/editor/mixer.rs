@@ -465,8 +465,7 @@ impl EditSession {
                     .border_color(tok::border())
                     .text_size(px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .truncate()
-                    .child(name),
+                    .child(div().min_w_0().truncate().child(name)),
             )
             .child(
                 div()

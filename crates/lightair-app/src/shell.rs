@@ -1195,13 +1195,14 @@ impl StudioWindow {
         match &self.renaming {
             Some(r) if r.target == target => div()
                 .flex_1()
+                .min_w_0()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(gpui_kit::component::input::Input::new(&r.input).small())
                 .into_any_element(),
             _ => div()
                 .flex_1()
-                .overflow_hidden()
-                .text_ellipsis()
+                .min_w_0()
+                .truncate()
                 .text_color(color)
                 .child(name.to_string())
                 .into_any_element(),
@@ -3552,7 +3553,7 @@ impl StudioWindow {
                     }))
             });
         // in a container like the switcher's
-        div().p_0p5().rounded(px(8.)).bg(tok::bg_panel()).border_1().border_color(tok::border()).child(button)
+        div().min_w_0().p_0p5().rounded(px(8.)).bg(tok::bg_panel()).border_1().border_color(tok::border()).child(button)
     }
 
     /// Library · Live · Editor.
@@ -3965,8 +3966,9 @@ impl StudioWindow {
                     .cursor_pointer()
                     .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
                     .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
-                    .when(has, |d| d.child(div().size(px(5.)).rounded_full().bg(tok::accent_primary())))
-                    .child(other.name.clone())
+                    .min_w_0()
+                    .when(has, |d| d.child(div().flex_none().size(px(5.)).rounded_full().bg(tok::accent_primary())))
+                    .child(div().min_w_0().truncate().child(other.name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if on {
                             this.transition_from = None;
@@ -4074,11 +4076,12 @@ impl StudioWindow {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .text_size(px(11.))
                             .text_color(tok::text_tertiary())
                             .child(format!("Switching here from {name}")),
                     )
-                    .child(Button::new("tr-from-remove").label("Remove").xsmall().ghost().on_click(cx.listener(
+                    .child(Button::new("tr-from-remove").flex_none().label("Remove").xsmall().ghost().on_click(cx.listener(
                         move |this, _, _, cx| {
                             this.exec(remove.clone(), cx);
                             this.transition_from = None;
@@ -4106,7 +4109,7 @@ impl StudioWindow {
         if current.kind == TransitionKind::Scene {
             let mine = own || from.is_some();
             let chosen = if mine { scene.transition_scene.or(workspace.show.transition_scene) } else { workspace.show.transition_scene };
-            let mut chips = div().flex().flex_wrap().gap_1();
+            let mut chips = div().min_w_0().flex().flex_wrap().gap_1();
             for (n, other) in workspace.scenes.iter().filter(|s| s.id != sid).enumerate() {
                 let oid = other.id;
                 let on = chosen == Some(oid);
@@ -4129,7 +4132,8 @@ impl StudioWindow {
                         .cursor_pointer()
                         .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
                         .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
-                        .child(other.name.clone())
+                        .min_w_0()
+                        .child(div().min_w_0().truncate().child(other.name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx))),
                 );
             }
@@ -4439,7 +4443,7 @@ impl StudioWindow {
                 .px_3()
                 .text_size(px(13.))
                 .text_color(tok::text())
-                .child(name.clone())
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                 .into_any_element()
         };
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -4647,8 +4651,9 @@ impl StudioWindow {
                     .text_size(px(12.))
                     .hover(|d| d.bg(tok::bg_raised()))
                     .bg(tok::bg_selected().opacity(sel.value(now)))
-                    .child(div().w(px(gw)).h(px(gh)).rounded(px(2.)).border_1().border_color(tok::text_secondary()))
-                    .child(format!("{} {}×{}", f.name, f.width, f.height))
+                    .min_w_0()
+                    .child(div().flex_none().w(px(gw)).h(px(gh)).rounded(px(2.)).border_1().border_color(tok::text_secondary()))
+                    .child(div().min_w_0().truncate().child(format!("{} {}×{}", f.name, f.width, f.height)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.active_canvas = Some(id);
                         this.side_by_side = false;
@@ -4657,6 +4662,7 @@ impl StudioWindow {
                     .when(i > 0, |d| {
                         d.child(
                             ui::icon_button(("canvas-remove", i), "x", tok::text_tertiary())
+                                .flex_none()
                                 .size(px(16.))
                                 .tooltip(|w, cx| Tooltip::new("Remove this canvas (undo brings it back)").build(w, cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -4674,6 +4680,7 @@ impl StudioWindow {
         let open = self.canvas_menu.is_some();
         bar = bar.child(
             ui::icon_button("add-canvas", "plus", if open { tok::text() } else { tok::text_secondary() })
+                .flex_none()
                 .when(open, |d| d.bg(tok::bg_selected()))
                 .tooltip(|w, cx| Tooltip::new("Add canvas (vertical, square, custom…)").build(w, cx))
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -4700,6 +4707,7 @@ impl StudioWindow {
         bar = bar.child(
             div()
                 .id("studio-mode")
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap_1p5()
@@ -5423,6 +5431,7 @@ impl StudioWindow {
                         if visible { "eye" } else { "eye-off" },
                         if visible { tok::text_secondary() } else { tok::text_tertiary() },
                     )
+                    .flex_none()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.exec(Command::SetObjectVisible { scene, object: lid, canvas: fid, visible: !visible }, cx)
                     })),
@@ -5430,6 +5439,8 @@ impl StudioWindow {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_color(if visible { tok::text() } else { tok::text_tertiary() })
                         .child(format!("{} {}×{}", f.name, f.width, f.height)),
                 );
@@ -5441,6 +5452,7 @@ impl StudioWindow {
                 let cmd = Command::SetLayout { scene, object: lid, canvas: active, layout };
                 row = row.child(
                     Button::new(("copy-layout", i))
+                        .flex_none()
                         .label("Use this layout")
                         .xsmall()
                         .ghost()
@@ -5606,14 +5618,14 @@ impl StudioWindow {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
+                            .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(scene.name.clone()),
                     )
                     .when(on_air, |d| {
                         d.child(
                             div()
+                                .flex_none()
                                 .text_size(px(10.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(tok::live())
@@ -5694,11 +5706,12 @@ impl StudioWindow {
             .text_color(tok::text_secondary())
             .children(self.console_chip(cx))
             .children(self.plugin_activity_chip(cx))
-            .children(issue.map(|i| div().child(i)))
+            // one line: what doesn't fit is on hover
+            .children(issue.map(|i| div().id("status-issue").min_w_0().truncate().tooltip(ui::tip(i.clone())).child(i)))
             .child(div().flex_1())
             // the frame rate and frame time (their details open upward)
-            .child(self.perf.clone())
-            .child(div().text_color(tok::text_tertiary()).child(concat!("Lightair ", env!("CARGO_PKG_VERSION"))))
+            .child(div().flex_none().child(self.perf.clone()))
+            .child(div().flex_none().text_color(tok::text_tertiary()).child(concat!("Lightair ", env!("CARGO_PKG_VERSION"))))
     }
 }
 

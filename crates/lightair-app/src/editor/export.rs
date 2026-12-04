@@ -507,7 +507,7 @@ impl EditSession {
     ) -> AnyElement {
         let me = cx.entity().downgrade();
         let shown = name.unwrap_or_else(|| options.iter().find(|(_, v)| *v == current).map_or("Custom".to_string(), |(n, _)| n.clone()));
-        Button::new(id).label(shown).small().outline().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+        Button::new(id).label(shown).small().outline().min_w_0().flex_shrink_1().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
             for (name, v) in options.iter().cloned() {
                 let me = me.clone();
                 menu = menu.item(PopupMenuItem::new(name).checked(v == current).on_click(move |_, _, cx| {
@@ -551,8 +551,8 @@ impl EditSession {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .children(self.text_field("exp-name").map(|i| div().flex_1().child(TextInput::new(&i))))
-                    .child(div().text_size(px(13.)).font_family(ui::MONO).text_color(tok::text_tertiary()).child(ext)),
+                    .children(self.text_field("exp-name").map(|i| div().flex_1().min_w_0().child(TextInput::new(&i))))
+                    .child(div().flex_none().text_size(px(13.)).font_family(ui::MONO).text_color(tok::text_tertiary()).child(ext)),
             )
             .child(
                 div()

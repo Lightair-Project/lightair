@@ -536,7 +536,7 @@ impl AutomationsPanel {
     fn trigger_menu(&self, a: &Automation, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity().downgrade();
         let base = a.clone();
-        Button::new("automation-trigger").label(a.trigger.summary()).small().outline().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+        Button::new("automation-trigger").label(a.trigger.summary()).max_w(px(240.)).small().outline().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
             let options: Vec<(&str, Trigger)> = vec![
                 ("Follows", Trigger::Event { kinds: vec!["follow".into()], platforms: vec![], min_amount: 0.0, tests: true }),
                 ("Subscriptions", Trigger::Event { kinds: vec!["sub".into()], platforms: vec![], min_amount: 0.0, tests: true }),
@@ -589,6 +589,7 @@ impl AutomationsPanel {
         Some(
             Button::new("automation-who")
                 .label(label)
+                .max_w(px(220.))
                 .small()
                 .outline()
                 .dropdown_caret(true)
@@ -709,7 +710,7 @@ impl AutomationsPanel {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(div().flex_1().child(self.step_list(a, c, &format!("{here}.choices.{k}"), cx)))
+                            .child(div().flex_1().min_w_0().child(self.step_list(a, c, &format!("{here}.choices.{k}"), cx)))
                             .when(choices.len() > 1, |d| {
                                 d.child(ui::icon_button(SharedString::from(format!("choice-del-{here}-{k}")), "x", tok::text_tertiary()).tooltip(ui::tip("Remove this choice")).on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -793,7 +794,7 @@ impl AutomationsPanel {
                 .child(Button::new(SharedString::from(format!("cond-add-{list}"))).label("Add condition").icon(ui::icon("plus")).xsmall().ghost().on_click(cx.listener(move |this, _, _, cx| {
                     this.change_list(&base, &l, |l| l.push(json!({"left": "{{ amount }}", "op": ">=", "right": "100"})), cx)
                 })))
-                .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("How: is, is not, >, >=, <, <=, contains, starts with, chance (left a percentage)")),
+                .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(tok::text_tertiary()).child("How: is, is not, >, >=, <, <=, contains, starts with, chance (left a percentage)")),
         )
     }
 
@@ -810,7 +811,7 @@ impl AutomationsPanel {
                     .gap_2()
                     .text_size(px(11.))
                     .child(div().text_color(if r.ok { tok::ok() } else { tok::error() }).child(if !r.done { "…" } else if r.ok { "✓" } else { "✗" }))
-                    .child(div().text_color(tok::text_secondary()).truncate().child(r.cause.clone())),
+                    .child(div().min_w_0().text_color(tok::text_secondary()).truncate().child(r.cause.clone())),
             );
             for s in r.steps {
                 row = row.child(
@@ -820,7 +821,7 @@ impl AutomationsPanel {
                         .pl_4()
                         .text_size(px(11.))
                         .child(div().text_color(if s.ok { tok::text_tertiary() } else { tok::error() }).child(if s.ok { "·" } else { "✗" }))
-                        .child(div().text_color(tok::text_tertiary()).truncate().child(if s.detail.is_empty() { s.step } else { format!("{} → {}", s.step.split(':').next().unwrap_or(""), s.detail) })),
+                        .child(div().min_w_0().text_color(tok::text_tertiary()).truncate().child(if s.detail.is_empty() { s.step } else { format!("{} → {}", s.step.split(':').next().unwrap_or(""), s.detail) })),
                 );
             }
             col = col.child(row);
@@ -863,7 +864,7 @@ impl AutomationsPanel {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().children(field(self, "name", "Name")))
+                    .child(div().flex_1().min_w_0().children(field(self, "name", "Name")))
                     .child(Button::new("automation-run").label("Run now").icon(ui::icon("play")).small().on_click(cx.listener(move |this, _, _, cx| {
                         if let Err(e) = this.automations.run(&run_id, None, &[]) {
                             this.error = Some(e);

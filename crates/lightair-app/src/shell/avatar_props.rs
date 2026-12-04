@@ -564,7 +564,7 @@ impl StudioWindow {
             workspace.tracks.iter().map(|t| (t.id.to_string(), t.name.clone())).collect();
         let shown = tracks.iter().find(|(t, _)| *t == current).map_or("None".to_string(), |(_, n)| n.clone());
         let me = cx.entity().downgrade();
-        let menu = Button::new("avatar-mic").label(shown).small().outline().dropdown_menu(move |mut m, _, _| {
+        let menu = Button::new("avatar-mic").label(shown).max_w(px(220.)).small().outline().dropdown_menu(move |mut m, _, _| {
             for (value, name) in tracks.clone() {
                 let me = me.clone();
                 let cmd = Command::SetSourceSettings { source: id, settings: with(&s, "mic", json!(value)) };
@@ -664,7 +664,7 @@ impl StudioWindow {
         let base = s.clone();
         let current = device.clone();
         let camera =
-            Button::new("avatar-camera").label(shown).small().outline().dropdown_menu(move |mut menu, _, _| {
+            Button::new("avatar-camera").label(shown).max_w(px(220.)).small().outline().dropdown_menu(move |mut menu, _, _| {
                 let mut choices = vec![(String::new(), "None (no face following)".to_string())];
                 choices.extend(cameras.iter().cloned());
                 for (value, name) in choices {
@@ -945,6 +945,7 @@ impl StudioWindow {
                     .id(("avatar-expression", i))
                     .flex()
                     .items_center()
+                    .min_w_0()
                     .gap_1()
                     .px_2()
                     .py_1()
@@ -957,8 +958,8 @@ impl StudioWindow {
                     })
                     // a costume (a PNGtuber's): a shirt before its name
                     .when(status.costumes.contains(value), |d| d.child(ui::icon("shirt").size(px(11.))))
-                    .child(expression_label(value))
-                    .children(key_of(value).map(|k| div().text_color(tok::text_tertiary()).child(k)))
+                    .child(div().min_w_0().truncate().child(expression_label(value)))
+                    .children(key_of(value).map(|k| div().flex_none().text_color(tok::text_tertiary()).child(k)))
                     // the model's own name for it, when it's shown otherwise
                     .when(
                         expression_label(value) != *value && !value.is_empty() && value.chars().any(char::is_uppercase),

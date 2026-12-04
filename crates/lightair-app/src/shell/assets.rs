@@ -118,6 +118,7 @@ impl Render for DraggedAsset {
             .items_center()
             .gap_2()
             .h(px(30.))
+            .max_w(px(280.))
             .px_3()
             .rounded(px(6.))
             .bg(tok::bg_raised())
@@ -126,7 +127,7 @@ impl Render for DraggedAsset {
             .text_color(tok::text())
             .shadow_md()
             .child(ui::icon(self.0.kind.icon()).size(px(14.)).text_color(tok::text_secondary()))
-            .child(self.0.name())
+            .child(div().min_w_0().truncate().child(self.0.name()))
     }
 }
 
@@ -316,7 +317,7 @@ impl StudioWindow {
                 .cursor_pointer()
                 .hover(|d| d.text_color(tok::text()))
                 .child(ui::icon("chevron-left").size(px(13.)))
-                .child(h.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                .child(div().min_w_0().truncate().child(h.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_asset_folder(up.clone(), cx)))
         });
         div()
@@ -700,9 +701,9 @@ impl StudioWindow {
                         .items_center()
                         .gap_1p5()
                         .child(ui::icon("package").size(px(14.)).text_color(tok::prefab()))
-                        .child(div().flex_1().text_size(px(12.)).child(format!("Prefab · {name}")))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(format!("Prefab · {name}")))
                         .when(missing, |d| {
-                            d.child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("file missing"))
+                            d.child(div().flex_none().text_size(px(11.)).text_color(tok::text_tertiary()).child("file missing"))
                         }),
                 )
                 .child(

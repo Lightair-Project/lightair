@@ -131,7 +131,8 @@ impl Render for Tooltip {
                 .refine_style(&self.style)
                 .map(|this| {
                     this.child(div().map(|this| match self.content {
-                        TooltipContext::Text(ref text) => this.child(text.clone()),
+                        // Lightair patch: a long text wraps at a readable width instead of one wide line.
+                        TooltipContext::Text(ref text) => this.max_w(px(280.)).child(text.clone()),
                         TooltipContext::Element(ref builder) => this.child(builder(window, cx)),
                     }))
                 })

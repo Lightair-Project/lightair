@@ -86,7 +86,7 @@ impl StudioWindow {
     }
 
     /// Closes it; `finished`: it won't show at launch again (until a newer setup).
-    fn close_setup(&mut self, finished: bool, cx: &mut Context<Self>) {
+    pub(super) fn close_setup(&mut self, finished: bool, cx: &mut Context<Self>) {
         if let Some(o) = self.onboarding.take()
             && finished
         {
@@ -174,7 +174,16 @@ impl StudioWindow {
                 }
                 cx.notify();
             }
-            "setup-upload" => self.test_upload(cx),
+            // `setup-upload <kbps>` takes that as the measured upload, without testing
+            "setup-upload" => match rest.trim().parse::<u32>() {
+                Ok(kbps) => {
+                    if let Some(o) = &mut self.onboarding {
+                        o.upload_kbps = Some(kbps);
+                    }
+                    cx.notify();
+                }
+                Err(_) => self.test_upload(cx),
+            },
             "setup-apply" => self.apply_setup(cx),
             _ => {
                 let o = self.onboarding.as_ref();
@@ -559,14 +568,9 @@ impl StudioWindow {
                     .child(caption("Testing"))
                     .into_any_element()
             }
-            (None, _, Some(e)) => div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.))
-                .text_color(tok::warn())
-                .child(e.clone())
-                .into_any_element(),
+            (None, _, Some(e)) => {
+                div().flex_1().min_w_0().text_size(px(12.)).text_color(tok::warn()).child(e.clone()).into_any_element()
+            }
             (None, Some(kbps), None) => {
                 div().flex_1().child(mono(format!("{:.1} Mbps", kbps as f64 / 1000.0), tok::text())).into_any_element()
             }
@@ -639,7 +643,7 @@ impl StudioWindow {
                     .text_size(px(12.))
                     .text_color(tok::warn())
                     .child(div().flex_none().mt(px(2.)).child(ui::icon("triangle-alert").size(px(13.))))
-                    .child(div().flex_1().child(line.clone())),
+                    .child(div().flex_1().min_w_0().child(line.clone())),
             );
         }
 
@@ -665,7 +669,7 @@ impl StudioWindow {
                             .gap_1()
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(label)
+                            .child(div().min_w_0().child(label))
                             .child(ui::info(("setup-why", i), item.why.clone())),
                     )
                     .child(
@@ -704,13 +708,13 @@ impl StudioWindow {
         let already = (!right.is_empty()).then(|| {
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap_2()
                 .px_0p5()
                 .text_size(px(13.))
                 .text_color(tok::text_secondary())
-                .child(ui::icon("check").size(px(14.)).text_color(tok::ok()))
-                .child(div().flex_1().min_w_0().truncate().child(format!("Already right: {}", right.join(", "))))
+                .child(div().flex_none().mt(px(2.)).child(ui::icon("check").size(px(14.)).text_color(tok::ok())))
+                .child(div().flex_1().min_w_0().child(format!("Already right: {}", right.join(", "))))
         });
         let nothing = advice.items.iter().all(|i| i.same);
 
