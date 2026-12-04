@@ -37,6 +37,10 @@ pub mod loudness;
 pub mod media;
 #[cfg(target_os = "macos")]
 pub mod media_player;
+#[cfg(any(target_os = "macos", windows))]
+mod media_pictures;
+#[cfg(any(target_os = "macos", windows))]
+pub mod media_source;
 pub mod meters;
 pub mod monitoring;
 pub mod ndi;

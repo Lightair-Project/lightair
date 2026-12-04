@@ -34,6 +34,10 @@ lightair-web.workspace = true
 lightair-render.workspace = true
 # live media sources and stingers read by Lightair's own reader
 lightair-media.workspace = true
+# live media's sound resampled as the reader resamples
+rubato = "5.1"
+# a stinger's software-decoded pictures converted on the renderer's GPU
+wgpu = "30"
 cpal = "0.18"
 base64 = "0.22"
 vst3 = "0.3"

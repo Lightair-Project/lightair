@@ -1,6 +1,6 @@
-//! Pictures a runtime makes for a source (a camera over USB, a media file FFmpeg decodes), by
-//! the source's id: the newest one, which the compositor draws (`lightair-preview`'s
-//! `provide_frames`).
+//! Pictures a runtime makes for a source (a camera over USB, a media file Lightair's reader
+//! decodes), by the source's id: the newest one, which the compositor draws
+//! (`lightair-preview`'s `provide_frames`).
 
 use std::collections::HashMap;
 

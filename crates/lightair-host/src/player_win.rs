@@ -1,5 +1,6 @@
 //! A media file played on its own (the Library's player) on Windows: a private
-//! [`FfmpegMedia`] (the `ffmpeg` tool), not in any scene. Media calls are safe from any thread.
+//! [`FfmpegMedia`] (Media Foundation, Lightair's reader, the `ffmpeg` tool behind them), not in
+//! any scene. Media calls are safe from any thread.
 //!
 //! Its picture is read from the frames it publishes ([`Player::frame`]); a preview shows none
 //! (`source_ref` gives none). Its sound plays on the monitoring device (`crate::monitoring`), on
@@ -23,12 +24,7 @@ pub struct Player {
 impl Player {
     /// Opens `path`, playing from the start.
     pub fn open(path: &Path) -> Option<Player> {
-        let settings = Settings {
-            input: path.to_string_lossy().into_owned(),
-            local: true,
-            looping: false,
-            restart_on_activate: true,
-        };
+        let settings = Settings { restart_on_activate: true, ..Settings::file(path.to_string_lossy(), false) };
         let rate = crate::audio_host::engine_rate();
         let id = Id::new();
         // its sound on the monitoring device: half a second of room
@@ -44,7 +40,7 @@ impl Player {
             }
         };
         let producer = parking_lot::Mutex::new(producer);
-        // (the tool decodes at the engine's rate, in real time: straight into the ring)
+        // (sound comes at the engine's rate, in real time: straight into the ring)
         let sound_to: crate::ffmpeg_media::SoundTo = Arc::new(move |interleaved: &[f32], _rate: u32| {
             let mut p = producer.lock();
             let room = p.slots().min(interleaved.len()) & !1;

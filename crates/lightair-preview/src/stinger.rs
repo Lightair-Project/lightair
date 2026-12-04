@@ -1,60 +1,86 @@
-//! A stinger transition's video for the compositor (macOS; on Windows read by the `ffmpeg` tool,
-//! [`lightair_host::ffmpeg_media::Frames`], into Lightair buffers).
+//! A stinger transition's video for the compositor.
 //!
-//! A [`Player`] decodes its file on a thread of its own with the desktop's hardware path
-//! (AVFoundation and VideoToolbox, `lightair_host::media_player::Frames`; FFmpeg for what they
-//! can't read): BGRA IOSurface-backed frames with the file's alpha, drawn by the renderer with no
-//! copy. It starts reading when it's made, so the first frames are ready when a switch starts;
-//! it keeps a few frames ahead and hands the one for a time. After a switch it's rewound for the
-//! next. A file neither can read is `failed`: the compositor steps aside for that switch and
-//! draws nothing, for the video's length when FFmpeg can tell it.
+//! A [`Player`] decodes its file on a thread of its own: Lightair's own reader first
+//! ([`lightair_host::media_source::FileFrames`]: WebM with VP9 alpha, HEVC with alpha and
+//! ProRes 4444 on macOS, everything the reader reads, alpha kept straight and exact), then
+//! (macOS) AVFoundation and VideoToolbox (`lightair_host::media_player::Frames`), then the
+//! `ffmpeg` tool ([`lightair_host::ffmpeg_media::Frames`]) for what neither reads. A hardware
+//! decoder's picture is drawn by the renderer with no copy; a software decoder's is converted on
+//! the GPU. It starts reading when it's made, so the first frames are ready when a switch
+//! starts; it keeps a few frames ahead and hands the one for a time. After a switch it's rewound
+//! for the next. A file nothing reads is `failed`: the compositor steps aside for that switch and
+//! draws nothing, for the video's length when it can be told, and
+//! `lightair_host::media_source::cant_read_input` says why.
 
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use lightair_host::media_source::{self, CantRead};
 use lightair_render::scene::Shot;
 use parking_lot::{Condvar, Mutex};
 
-/// A stinger's frame as decoded: a BGRA pixel buffer the renderer draws as it is (macOS).
-#[cfg(target_os = "macos")]
-pub(crate) type Frame = lightair_render::texture::PixelBuffer;
-/// A stinger's frame as decoded: one of Lightair's own pictures (Windows).
-#[cfg(windows)]
-pub(crate) type Frame = lightair_host::buffers::Buffer;
+/// A stinger's frame, as decoded.
+#[derive(Clone)]
+pub(crate) enum Frame {
+    /// Ready for the renderer (straight alpha).
+    Shot(Shot),
+    /// One of Lightair's own pictures (the `ffmpeg` tool's, Windows).
+    #[cfg(windows)]
+    Buffer(lightair_host::buffers::Buffer),
+}
 
 /// A stinger's frame as the renderer draws it.
-#[cfg(target_os = "macos")]
 pub(crate) fn shot(frame: Frame) -> Option<Shot> {
+    match frame {
+        Frame::Shot(s) => Some(s),
+        #[cfg(windows)]
+        Frame::Buffer(b) => crate::buffer_gpu::shot(&b, false),
+    }
+}
+
+/// A pixel buffer (AVFoundation's or the tool's frame) as a stinger's frame.
+#[cfg(target_os = "macos")]
+fn of_buffer(frame: lightair_render::texture::PixelBuffer) -> Frame {
     let size = frame.size();
-    Some(Shot { size, picture: lightair_render::media::Picture::Buffer(frame), premultiplied: false })
+    Frame::Shot(Shot { size, picture: lightair_render::media::Picture::Buffer(frame), premultiplied: false })
 }
 
-/// A stinger's frame as the renderer draws it.
-#[cfg(windows)]
-pub(crate) fn shot(frame: Frame) -> Option<Shot> {
-    crate::buffer_gpu::shot(&frame, false)
-}
-
-/// A stinger's frames: AVFoundation's, else (WebM with alpha, and what else it can't read)
-/// the `ffmpeg` tool's.
-#[cfg(target_os = "macos")]
+/// Where a stinger's frames come from.
 enum Reader {
+    /// Lightair's own reader.
+    Own(Box<media_source::FileFrames>),
+    #[cfg(target_os = "macos")]
     Av(lightair_host::media_player::Frames),
     Ff(lightair_host::ffmpeg_media::Frames),
 }
 
-#[cfg(target_os = "macos")]
 impl Reader {
-    fn open(path: &str) -> Option<Reader> {
-        lightair_host::media_player::Frames::open(path)
-            .map(Reader::Av)
-            .or_else(|| lightair_host::ffmpeg_media::Frames::open(path).map(Reader::Ff))
+    /// The first reader that reads `path`, or why Lightair's own can't (`None`: it says nothing
+    /// about the file).
+    fn open(path: &str) -> Result<Reader, Option<CantRead>> {
+        let why = match media_source::FileFrames::open(path) {
+            Ok(f) => return Ok(Reader::Own(Box::new(f))),
+            Err(e) => {
+                tracing::info!(path, "compositor: Lightair's reader can't read the stinger ({e}); trying the others");
+                CantRead::of(&e)
+            }
+        };
+        #[cfg(target_os = "macos")]
+        if let Some(f) = lightair_host::media_player::Frames::open(path) {
+            return Ok(Reader::Av(f));
+        }
+        match lightair_host::ffmpeg_media::Frames::open(path) {
+            Some(f) => Ok(Reader::Ff(f)),
+            None => Err(why),
+        }
     }
 
     fn duration_ms(&self) -> u32 {
         match self {
+            Reader::Own(f) => f.duration_ms(),
+            #[cfg(target_os = "macos")]
             Reader::Av(f) => f.duration_ms,
             Reader::Ff(f) => f.duration_ms,
         }
@@ -62,28 +88,20 @@ impl Reader {
 
     fn next_frame(&mut self) -> Option<(u32, Frame)> {
         match self {
-            Reader::Av(f) => f.next_frame(),
-            Reader::Ff(f) => f.next_frame(),
+            Reader::Own(f) => match f.next_shot() {
+                Ok(next) => next.map(|(at, s)| (at, Frame::Shot(s))),
+                Err(e) => {
+                    tracing::warn!("compositor: the stinger stopped reading: {e}");
+                    None
+                }
+            },
+            #[cfg(target_os = "macos")]
+            Reader::Av(f) => f.next_frame().map(|(at, b)| (at, of_buffer(b))),
+            #[cfg(target_os = "macos")]
+            Reader::Ff(f) => f.next_frame().map(|(at, b)| (at, of_buffer(b))),
+            #[cfg(windows)]
+            Reader::Ff(f) => f.next_frame().map(|(at, b)| (at, Frame::Buffer(b))),
         }
-    }
-}
-
-/// Windows: a stinger's frames from the `ffmpeg` tool (WebM's alpha kept).
-#[cfg(windows)]
-struct Reader(lightair_host::ffmpeg_media::Frames);
-
-#[cfg(windows)]
-impl Reader {
-    fn open(path: &str) -> Option<Reader> {
-        lightair_host::ffmpeg_media::Frames::open(path).map(Reader)
-    }
-
-    fn duration_ms(&self) -> u32 {
-        self.0.duration_ms
-    }
-
-    fn next_frame(&mut self) -> Option<(u32, Frame)> {
-        self.0.next_frame()
     }
 }
 
@@ -109,7 +127,7 @@ struct State {
     frames: VecDeque<(u32, Frame)>,
     /// The file's end was reached in `run`.
     ended: bool,
-    /// AVFoundation can't read the file.
+    /// Nothing here reads the file.
     failed: bool,
     /// The video's length, once known.
     duration_ms: Option<u32>,
@@ -134,13 +152,13 @@ impl Player {
         Player { shared, thread }
     }
 
-    /// AVFoundation can't read the file.
+    /// Nothing here reads the file.
     pub(crate) fn failed(&self) -> bool {
         self.shared.state.lock().failed
     }
 
-    /// The video's length, once the file is open (or, for one AVFoundation can't read, what
-    /// FFmpeg says it is).
+    /// The video's length, once the file is open (or, for one nothing reads, what a probe says
+    /// it is).
     pub(crate) fn duration_ms(&self) -> Option<u32> {
         self.shared.state.lock().duration_ms
     }
@@ -207,18 +225,19 @@ fn read(path: &str, shared: &Shared) {
             // the old reader goes first (on macOS, its decoder)
             #[allow(clippy::drop_non_drop)]
             drop(frames.take());
-            frames = Reader::open(path);
+            let opened = Reader::open(path);
+            let why = opened.as_ref().err().cloned().flatten();
+            frames = opened.ok();
             let mut s = shared.state.lock();
             match &frames {
                 Some(f) => {
                     s.failed = false;
                     s.duration_ms = Some(f.duration_ms());
+                    media_source::note(None, path, None);
                 }
                 None if !s.failed => {
-                    tracing::warn!(
-                        path,
-                        "compositor: neither AVFoundation nor ffmpeg reads the stinger; its switches aren't drawn"
-                    );
+                    tracing::warn!(path, ?why, "compositor: nothing here reads the stinger; its switches aren't drawn");
+                    media_source::note(None, path, why.or(Some(CantRead::Damaged { partly: false })));
                     s.failed = true;
                     s.ended = true;
                     drop(s);

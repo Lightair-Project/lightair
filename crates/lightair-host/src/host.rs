@@ -64,7 +64,8 @@ enum Need {
     Avatar,
     /// A camera over USB (libgphoto2's live view, macOS).
     Dslr,
-    /// A media file or stream AVFoundation doesn't play: FFmpeg decodes it (macOS).
+    /// A media file or stream the platform's player doesn't play: Lightair's own reader plays
+    /// it, the ffmpeg tool what it can't (`crate::ffmpeg_media`).
     Ffmpeg,
     /// An audio input the mixer opens itself: its device setting ("" or "default": the system's).
     Device(String),
@@ -111,11 +112,12 @@ fn need(source: &Source) -> Need {
         crate::soundboard::KIND => Need::Missing("soundboard"),
         "ffmpeg_source" if crate::show::link_received_by_compositor(source) => Need::Link,
         "ffmpeg_source" if mac && playlist(s) => Need::Media,
-        // Windows: a playlist's files through the ffmpeg tool, one after another
+        // Windows: a playlist's files one after another (`crate::ffmpeg_media`)
         "ffmpeg_source" if cfg!(windows) && playlist(s) => Need::Ffmpeg,
         "ffmpeg_source" if playlist(s) => Need::Missing("media playlist"),
         "ffmpeg_source" if mac && native_media(s) => Need::Media,
-        // the ffmpeg tool decodes what AVFoundation doesn't play (on Windows: every file)
+        // what AVFoundation doesn't play (on Windows: every file): Lightair's reader, the ffmpeg
+        // tool behind it
         "ffmpeg_source" if mac || cfg!(windows) => Need::Ffmpeg,
         "ffmpeg_source" => Need::Missing("media file"),
         "lightair_web" if cfg!(any(target_os = "macos", windows)) => Need::Web,
@@ -188,7 +190,8 @@ enum Runtime {
         player: crate::media_player::MediaPlayer,
         playing: parking_lot::Mutex<(String, bool)>,
     },
-    /// Windows: the soundboard's sounds through the ffmpeg tool.
+    /// Windows: the soundboard's sounds (`crate::ffmpeg_media`: Lightair's reader, the ffmpeg
+    /// tool behind it).
     #[cfg(windows)]
     SoundboardFf {
         media: crate::ffmpeg_media::FfmpegMedia,
@@ -248,16 +251,16 @@ fn playlist_file(file: &str) -> crate::media_player::Settings {
     }
 }
 
-/// The ffmpeg tool's settings for a soundboard pad's file (Windows).
+/// The settings for a soundboard pad's file (Windows).
 #[cfg(windows)]
 fn soundboard_ffmpeg(input: String, looping: bool) -> crate::ffmpeg_media::Settings {
-    crate::ffmpeg_media::Settings { input, local: true, looping, restart_on_activate: false }
+    crate::ffmpeg_media::Settings::file(input, looping)
 }
 
-/// The ffmpeg tool's settings for a playlist's file (never looping one file).
+/// The settings for a playlist's file (never looping one file).
 #[cfg(any(target_os = "macos", windows))]
 fn playlist_ffmpeg_file(file: &str) -> crate::ffmpeg_media::Settings {
-    crate::ffmpeg_media::Settings { input: file.to_string(), local: true, looping: false, restart_on_activate: false }
+    crate::ffmpeg_media::Settings::file(file, false)
 }
 
 /// A scene switch under way: the scenes it draws besides the program until it ends.

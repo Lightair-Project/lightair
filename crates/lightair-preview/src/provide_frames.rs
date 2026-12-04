@@ -1,5 +1,5 @@
-//! Pictures lightair-host's runtimes make for a source (a camera over USB, a media file FFmpeg
-//! decodes: `lightair_host::frames`), drawn as they're published.
+//! Pictures lightair-host's runtimes make for a source (a camera over USB, a media file
+//! Lightair's reader decodes: `lightair_host::frames`), drawn as they're published.
 
 use lightair_host::frames;
 use lightair_model::{Id, Source};

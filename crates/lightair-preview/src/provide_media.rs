@@ -6,9 +6,9 @@
 //! reads the file, keeps the clock (pause, seek, looping, restart on activate, the end and
 //! clearing), answers the media controls and the remote API, and hands its sound to the mixer.
 //! This provider only takes the frame it picked on the player's clock, so it never runs a clock
-//! of its own. Files that player can't play
-//! (WebM, MKV, streams, playlists, a changed speed) are played by ffmpeg instead. Either way a
-//! file with a rotation comes turned upright.
+//! of its own. Files that player can't play (WebM, MKV, streams, a changed speed) are played by
+//! Lightair's own reader instead (`lightair_host::media_source`, the `ffmpeg` tool behind it),
+//! drawn through `provide_frames`. Either way a file with a rotation comes turned upright.
 
 use lightair_model::{Id, Source};
 use lightair_host::media_player as media_source;
