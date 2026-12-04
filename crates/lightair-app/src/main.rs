@@ -149,6 +149,9 @@ fn main() {
     prefs::LOUDNESS_TARGET.store(prefs.loudness_target, std::sync::atomic::Ordering::Relaxed);
     let sample_rate = if prefs.sample_rate == 44_100 { 44_100 } else { 48_000 };
     prefs::RUNNING_SAMPLE_RATE.store(sample_rate, std::sync::atomic::Ordering::Relaxed);
+    // Windows: which interface drives the graphics card's encoder (the engine lists the encoders
+    // as it starts)
+    lightair_host::engine::set_media_foundation_encoders(prefs.media_foundation_encoders);
     // without it there's nothing to show: said in a system dialog, then Lightair exits
     let engine = Arc::new(Engine::start(EngineConfig { sample_rate }).unwrap_or_else(|e| crash::engine_failed(&e)));
     tracing::info!(version = engine.version, workspace = %workspace_dir.display(), "engine started");

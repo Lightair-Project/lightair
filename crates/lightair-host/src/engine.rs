@@ -270,8 +270,24 @@ fn encoders() -> Vec<String> {
     Vec::new()
 }
 
-/// Windows: the GPU encoders Media Foundation finds, by the ids the app's settings use for
-/// their maker (NVENC, Quick Sync, AMF), then AAC (Media Foundation's) and Opus.
+/// Windows: the GPU's encoders through their makers' own interfaces (NVENC, AMF, oneVPL: the
+/// default) or through Media Foundation alone (`media_foundation`), for encoders opened from
+/// now on: recordings, streams and the Editor's exports (Settings › Recording). Set before the
+/// engine starts, which lists the encoders. Elsewhere nothing.
+pub fn set_media_foundation_encoders(media_foundation: bool) {
+    #[cfg(windows)]
+    {
+        use lightair_encode::windows::{EncoderApi, set_encoder_api};
+        set_encoder_api(if media_foundation { EncoderApi::MediaFoundation } else { EncoderApi::VendorSdk });
+    }
+    #[cfg(not(windows))]
+    let _ = media_foundation;
+}
+
+/// Windows: the GPU encoders found (their makers' own interfaces', then Media Foundation's), by
+/// the ids the app's settings use for their maker (NVENC, Quick Sync, AMF), then AAC (Media
+/// Foundation's) and Opus. AV1 where the GPU has an AV1 encoder (through its maker's interface
+/// only).
 #[cfg(windows)]
 fn windows_encoders() -> Vec<String> {
     use lightair_encode::VideoCodec;
@@ -280,9 +296,10 @@ fn windows_encoders() -> Vec<String> {
     for (codec, ids_by_maker) in [
         (VideoCodec::H264, ["jim_nvenc", "obs_qsv11_v2", "h264_texture_amf"]),
         (VideoCodec::Hevc { main10: false }, ["jim_hevc_nvenc", "obs_qsv11_hevc", "h265_texture_amf"]),
+        (VideoCodec::Av1, ["jim_av1_nvenc", "obs_qsv11_av1", "av1_texture_amf"]),
     ] {
         let found = hardware_encoders(codec).unwrap_or_else(|e| {
-            tracing::warn!(%e, codec = codec.name(), "Media Foundation's encoders couldn't be listed");
+            tracing::warn!(%e, codec = codec.name(), "the GPU's encoders couldn't be listed");
             Vec::new()
         });
         for (vendor, id) in [Vendor::Nvidia, Vendor::Intel, Vendor::Amd].into_iter().zip(ids_by_maker) {

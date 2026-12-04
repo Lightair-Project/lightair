@@ -65,6 +65,10 @@ pub struct Preferences {
     pub setup: crate::setup::Remembered,
     /// Dark, light, or as the system is (Settings › General).
     pub appearance: Appearance,
+    /// Windows: the graphics card's encoder driven through Media Foundation instead of its
+    /// maker's own interface (NVENC, AMF, oneVPL), for recordings, streams and exports
+    /// (Settings › Recording). For a driver whose own interface misbehaves.
+    pub media_foundation_encoders: bool,
 }
 
 /// What a new Editor project starts with, and where exports go.
@@ -194,6 +198,7 @@ impl Default for Preferences {
             editor: EditorDefaults::default(),
             setup: crate::setup::Remembered::default(),
             appearance: Appearance::System,
+            media_foundation_encoders: false,
         }
     }
 }

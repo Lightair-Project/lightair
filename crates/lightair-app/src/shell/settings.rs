@@ -292,6 +292,13 @@ impl StudioWindow {
         self.set_pref(|p| p.preview_fps = fps, cx);
     }
 
+    /// Windows: the graphics card's encoder driven through Media Foundation, or through its
+    /// maker's own interface, for encoders started from now on; kept.
+    pub(super) fn set_media_foundation_encoders(&mut self, on: bool, cx: &mut Context<Self>) {
+        lightair_host::engine::set_media_foundation_encoders(on);
+        self.set_pref(|p| p.media_foundation_encoders = on, cx);
+    }
+
     /// Dark, light or the system's, now and from now on.
     fn set_appearance(&mut self, appearance: crate::prefs::Appearance, cx: &mut Context<Self>) {
         crate::ui::set_appearance(appearance, cx);
@@ -1287,6 +1294,15 @@ impl StudioWindow {
         let bitrate = |kbps: u32| Command::SetRecordingSettings {
             settings: RecordingSettings { bitrate_kbps: kbps.clamp(2_000, 150_000), ..rec.clone() },
         };
+        // Windows: which interface drives the graphics card's encoder
+        let mf = self.prefs.media_foundation_encoders;
+        let mut interfaces = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+        for (i, (on, label)) in [(false, "Graphics card's own"), (true, "Media Foundation")].into_iter().enumerate() {
+            interfaces = interfaces.child(
+                pref_chip(("rec-gpu-interface", i), label.into(), mf == on)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_media_foundation_encoders(on, cx))),
+            );
+        }
         pages()
             .child(canvases)
             .child(
@@ -1346,7 +1362,14 @@ impl StudioWindow {
                         "Resolution",
                         Some("Smaller than the canvas is scaled down."),
                         chips("rec-height", heights, cx),
-                    )),
+                    ))
+                    .when(cfg!(windows), |g| {
+                        g.child(row(
+                            "Hardware encoder",
+                            Some("How Lightair drives the graphics card's encoder, for recordings, streams and exports. Its own (NVIDIA NVENC, AMD AMF, Intel oneVPL) sets it up fully and adds AV1; Media Foundation, Windows' own way to the same chip, if recordings fail. From the next recording on."),
+                            interfaces,
+                        ))
+                    }),
             )
             .child(group("Audio").child(row("Quality", None, chips("rec-audio", audio, cx))))
             .child(self.multitrack_group(&rec, cx))

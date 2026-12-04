@@ -952,13 +952,16 @@ impl Drop for AudioPipe {
 // ---------------------------------------------------------------- settings
 
 /// The codec an encoder id (as workspaces store them) stands for (any H.264 encoder, x264
-/// included, is VideoToolbox's here).
+/// included, is VideoToolbox's here). AV1 (Windows, where the GPU has an AV1 encoder) is
+/// recorded only: no stream sends it yet (`can_stream`).
 fn video_codec(id: &str) -> VideoCodec {
     let id = id.to_ascii_lowercase();
     if id.contains("prores") {
         VideoCodec::ProRes(ProRes::Standard)
     } else if id.contains("hevc") || id.contains("h265") {
         VideoCodec::Hevc { main10: false }
+    } else if id.contains("av1") {
+        VideoCodec::Av1
     } else {
         VideoCodec::H264
     }
