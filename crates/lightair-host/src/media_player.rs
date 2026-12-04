@@ -156,6 +156,7 @@ unsafe extern "C" {
     static kCVPixelBufferWidthKey: *const AnyObject;
     static kCVPixelBufferHeightKey: *const AnyObject;
     fn CVPixelBufferGetIOSurface(buffer: *mut c_void) -> *mut c_void;
+    fn CVBufferRemoveAllAttachments(buffer: *mut c_void);
     fn CVPixelBufferGetWidth(buffer: *mut c_void) -> usize;
     fn CVPixelBufferGetHeight(buffer: *mut c_void) -> usize;
     fn CVPixelBufferLockBaseAddress(buffer: *mut c_void, flags: u64) -> i32;
@@ -478,6 +479,10 @@ impl Ring {
         if self.transfer.is_null() {
             return None;
         }
+        // a new picture in a slot shown before: nothing made from its last picture and kept on
+        // it may stay (a preview's NV12 copy, `lightair_preview::nv12`, would show that picture
+        // again); the transfer below sets the new one's colours
+        unsafe { CVBufferRemoveAllAttachments(slot.buffer) };
         if rotation == 0 {
             let rc = unsafe { VTPixelTransferSessionTransferImage(self.transfer, frame.buffer, slot.buffer) };
             return (rc == 0).then_some(slot);
