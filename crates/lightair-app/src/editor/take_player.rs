@@ -1,0 +1,262 @@
+//! A Studio take played as it'll look once edited, for the Library's player: its scene's layers
+//! where they were, the screen with its look, the automatic zooms made from its clicks and the
+//! drawn pointer, and its recorded sound. Made the way "Open in Editor" makes it (`media_of`, the
+//! sequence's `add_parts`, its zooms onto the zoom track) in a project of its own that's never
+//! saved, and played the way the Editor plays (`SequenceRenderer`, frames made ahead on one thread
+//! and shown in time with the sound on another).
+//!
+//! Nothing here runs at rest: the threads run while it plays, and a frame is made once for a
+//! seek. The Library asks it each frame it draws (`tick`) while its player is open.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::*;
+
+/// The most the player shows (the Library's player is 880 pt wide).
+const PREVIEW: (u32, u32) = (1280, 720);
+
+/// What the threads hand over.
+#[derive(Default)]
+struct Shared {
+    /// The take's sequence and its renderer, once read (on a thread: probing its files takes a
+    /// moment).
+    ready: Option<(Arc<Owned>, Arc<Mutex<Option<SequenceRenderer>>>)>,
+    /// It couldn't be read.
+    failed: bool,
+    /// The frame shown, and its time (ms).
+    picture: Option<Picture>,
+    time: u64,
+    /// Played to the end.
+    ended: bool,
+}
+
+pub(crate) struct TakePlayer {
+    shared: Arc<Mutex<Shared>>,
+    /// While it plays: set to stop its threads.
+    playing: Option<Arc<AtomicBool>>,
+    /// Its sound while it plays (made here: the output belongs to this thread).
+    speaker: Option<speaker::Speaker>,
+    /// Plays as soon as it's read.
+    autoplay: bool,
+    /// Where it is when it isn't playing (ms).
+    at: u64,
+    duration: u64,
+    /// A frame being made for a seek: the Library draws until then.
+    seeking_until: Option<std::time::Instant>,
+}
+
+impl TakePlayer {
+    /// Reads `item` (a Studio take) on a thread, its looks in `looks` (the workspace keeps them
+    /// under `recordings/edits`); it plays once it's read.
+    pub(crate) fn open(item: Item, looks: Option<PathBuf>) -> TakePlayer {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let into = shared.clone();
+        std::thread::spawn(move || {
+            let made = compose(&item, looks.as_deref()).and_then(|owned| {
+                let mut r = SequenceRenderer::new_with(owned.view(), Some(PREVIEW)).ok()?;
+                // macOS: the player shows what the GPU drew, with no read back
+                r.set_zero_copy(true);
+                let size = r.out_size();
+                let first = Picture::of(r.shown(0), size);
+                Some((Arc::new(owned), Arc::new(Mutex::new(Some(r))), first))
+            });
+            let mut s = into.lock().unwrap();
+            match made {
+                Some((owned, r, first)) => {
+                    s.ready = Some((owned, r));
+                    s.picture = first;
+                }
+                None => s.failed = true,
+            }
+        });
+        TakePlayer { shared, playing: None, speaker: None, autoplay: true, at: 0, duration: 0, seeking_until: None }
+    }
+
+    /// Each frame the Library draws: starts playing once it's read, and notices the end.
+    /// Whether it still changes (the Library keeps drawing while it does).
+    pub(crate) fn tick(&mut self) -> bool {
+        let (ready, ended) = {
+            let s = self.shared.lock().unwrap();
+            (s.ready.is_some(), s.ended)
+        };
+        if ready && self.duration == 0 {
+            self.duration = self.shared.lock().unwrap().ready.as_ref().map_or(0, |(o, _)| o.seq.duration_ms());
+        }
+        if ready && self.autoplay {
+            self.autoplay = false;
+            self.play_from(0);
+        }
+        if ended && self.playing.is_some() {
+            self.halt();
+            self.at = 0;
+            self.shared.lock().unwrap().ended = false;
+        }
+        let seeking = self.seeking_until.is_some_and(|t| std::time::Instant::now() < t);
+        if !seeking {
+            self.seeking_until = None;
+        }
+        self.playing.is_some() || seeking || !ready && !self.failed()
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.shared.lock().unwrap().failed
+    }
+
+    pub(crate) fn is_playing(&self) -> bool {
+        self.playing.is_some()
+    }
+
+    /// Where it is (ms), and how long it is (0 until it's read).
+    pub(crate) fn time(&self) -> (u64, u64) {
+        let t = if self.playing.is_some() { self.shared.lock().unwrap().time } else { self.at };
+        (t.min(self.duration), self.duration)
+    }
+
+    /// The frame shown, as the player draws it.
+    pub(crate) fn element(&self) -> Option<AnyElement> {
+        self.shared.lock().unwrap().picture.clone().map(Picture::element)
+    }
+
+    /// Plays, or pauses where it is.
+    pub(crate) fn toggle(&mut self) {
+        if self.playing.is_some() {
+            self.at = self.shared.lock().unwrap().time;
+            self.halt();
+        } else if self.shared.lock().unwrap().ready.is_some() {
+            let from = if self.at + 100 >= self.duration { 0 } else { self.at };
+            self.play_from(from);
+        } else {
+            self.autoplay = !self.autoplay;
+        }
+    }
+
+    /// Goes to `t` (ms): playing on from there if it was playing, else showing that frame.
+    pub(crate) fn seek(&mut self, t: u64) {
+        let Some((_, renderer)) = self.shared.lock().unwrap().ready.clone() else { return };
+        let t = t.min(self.duration);
+        if self.playing.is_some() {
+            self.halt();
+            self.play_from(t);
+            return;
+        }
+        self.at = t;
+        self.seeking_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let mut guard = renderer.lock().unwrap();
+            let Some(r) = guard.as_mut() else { return };
+            let picture = Picture::of(r.shown(t), r.out_size());
+            let mut s = shared.lock().unwrap();
+            s.picture = picture;
+            s.time = t;
+        });
+    }
+
+    /// Stops its threads and its sound.
+    fn halt(&mut self) {
+        if let Some(stop) = self.playing.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        self.speaker = None;
+    }
+
+    /// Plays from `from` (ms): frames made ahead on one thread, shown in time with the sound
+    /// (else the clock) on another, as the Editor's player does.
+    fn play_from(&mut self, from: u64) {
+        let Some((owned, renderer)) = self.shared.lock().unwrap().ready.clone() else { return };
+        self.halt();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.playing = Some(stop.clone());
+        self.speaker = speaker::Speaker::start(owned.view(), from);
+        let clock = self.speaker.as_ref().map(|s| s.clock());
+        let step = (1000.0 / owned.seq.fps.max(1.0)).round() as u64;
+        let (made, ready) = std::sync::mpsc::sync_channel::<(u64, Option<Picture>)>(4);
+        let render_stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut guard = renderer.lock().unwrap();
+            let Some(r) = guard.as_mut() else { return };
+            let size = r.out_size();
+            r.play_shown(from, |t, shown| {
+                made.send((t, Picture::of(shown, size))).is_ok() && !render_stop.load(Ordering::Relaxed)
+            });
+        });
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            let stopped = || stop.load(Ordering::Relaxed);
+            // the clock (and the sound) start with the first frame
+            let Ok(first) = ready.recv() else { return };
+            if let Some(c) = &clock {
+                c.start();
+            }
+            let start = std::time::Instant::now();
+            let now = || match clock.as_ref().and_then(|c| c.heard_ms()) {
+                Some(ms) => ms,
+                // the sound starting: a moment's wait for it
+                None if clock.is_some() && start.elapsed() < std::time::Duration::from_secs(1) => 0,
+                None => start.elapsed().as_millis() as u64,
+            };
+            let mut shown = std::time::Instant::now();
+            for (t, picture) in std::iter::once(first).chain(ready.iter()) {
+                let due = t.saturating_sub(from);
+                loop {
+                    let n = now();
+                    if n >= due || stopped() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis((due - n).min(10)));
+                }
+                if stopped() {
+                    return;
+                }
+                // more than two frames late: skipped (unless nothing has been shown lately)
+                if now() > due + 2 * step && shown.elapsed() < std::time::Duration::from_millis(100) {
+                    continue;
+                }
+                shown = std::time::Instant::now();
+                let mut s = shared.lock().unwrap();
+                if picture.is_some() {
+                    s.picture = picture;
+                }
+                s.time = t;
+            }
+            if !stopped() {
+                shared.lock().unwrap().ended = true;
+            }
+        });
+    }
+}
+
+impl Drop for TakePlayer {
+    fn drop(&mut self) {
+        self.halt();
+    }
+}
+
+/// The take as a project of its own: one canvas the size of its scene, its parts placed as
+/// "Open in Editor" places them, its zooms on the zoom track.
+fn compose(item: &Item, looks: Option<&Path>) -> Option<Owned> {
+    let parts = media_of(item);
+    if parts.is_empty() {
+        return None;
+    }
+    let size = studio_take_folder(item)
+        .and_then(|f| std::fs::read(f.join("scene.json")).ok())
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| Some((v["canvas"][0].as_u64()? as u32, v["canvas"][1].as_u64()? as u32)))
+        .filter(|(w, h)| *w > 0 && *h > 0)
+        .unwrap_or((1920, 1080));
+    let mut project = Project::new(&item.title, size, 60);
+    let canvas = project.canvases.first()?.id;
+    {
+        let mut s = project.seq_mut(canvas)?;
+        s.add_parts(parts, None, None, looks);
+        s.absorb_take_zooms();
+    }
+    let v = project.seq(canvas)?;
+    Some(Owned {
+        media: v.media.to_vec(),
+        seq: v.seq.clone(),
+        compounds: v.compounds.to_vec(),
+        multicams: v.multicams.to_vec(),
+    })
+}

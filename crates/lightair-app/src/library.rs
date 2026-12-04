@@ -39,13 +39,48 @@ pub(crate) struct WorkspaceEntry {
     pub dir: PathBuf,
 }
 
-/// The file playing in the player.
+/// What's playing in the player.
 struct Playing {
-    player: Arc<Player>,
-    preview: Preview,
+    source: Source,
     title: String,
     /// The seek bar's place on screen, for clicks.
     bar: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+}
+
+/// A file as it is, or a Studio take as it'll look once edited (its layers, zooms and pointer).
+enum Source {
+    File { player: Arc<Player>, preview: Preview },
+    Take(crate::editor::take_player::TakePlayer),
+}
+
+impl Playing {
+    /// Whether it plays, where it is and how long it is (ms).
+    fn status(&self) -> (bool, u64, u64) {
+        match &self.source {
+            Source::File { player, .. } => {
+                let s = player.status();
+                (s.state == lightair_host::media::MediaState::Playing, s.time_ms.max(0) as u64, s.duration_ms.max(0) as u64)
+            }
+            Source::Take(t) => {
+                let (time, duration) = t.time();
+                (t.is_playing(), time, duration)
+            }
+        }
+    }
+
+    fn toggle(&mut self) {
+        match &mut self.source {
+            Source::File { player, .. } => player.toggle(),
+            Source::Take(t) => t.toggle(),
+        }
+    }
+
+    fn seek(&mut self, ms: u64) {
+        match &mut self.source {
+            Source::File { player, .. } => player.seek(ms as i64),
+            Source::Take(t) => t.seek(ms),
+        }
+    }
 }
 
 pub struct Library {
@@ -262,12 +297,31 @@ impl Library {
 
     pub(crate) fn play(&mut self, workspace: &Path, id: Id, cx: &mut Context<Self>) {
         let Some(item) = self.indexes.get(workspace).and_then(|i| i.get(id)).cloned() else { return };
+        // a Studio take: as it'll look once edited (its looks are the workspace's)
+        if item.kind == lightair_store::recordings::Kind::StudioTake && item.files.iter().any(|f| f.path.exists()) {
+            self.play_take(item, Some(workspace.join("recordings").join("edits")), cx);
+            return;
+        }
         // the first file that's there: the program's video, or the first audio file
         let Some(path) = item.files.iter().map(|f| f.path.clone()).find(|p| p.exists() && !p.extension().is_some_and(|e| e == "json")) else {
             self.note = Some("Its files aren't where they were. Locate them first.".into());
             cx.notify();
             return;
         };
+        self.play_file(path, item.title, cx);
+    }
+
+    /// Plays a Studio take as it'll look once edited (its looks in `looks`).
+    pub(crate) fn play_take(&mut self, item: lightair_store::recordings::Item, looks: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.close_player(cx);
+        let title = item.title.clone();
+        let take = crate::editor::take_player::TakePlayer::open(item, looks);
+        self.playing = Some(Playing { source: Source::Take(take), title, bar: Default::default() });
+        cx.notify();
+    }
+
+    /// Plays `path` in the player (`title` over it).
+    pub(crate) fn play_file(&mut self, path: PathBuf, title: impl Into<String>, cx: &mut Context<Self>) {
         let opened = self.studio.read(cx).engine().call(move |_| Player::open(&path).map(Arc::new));
         let Some(player) = opened else {
             self.note = Some("Lightair couldn't open it.".into());
@@ -278,15 +332,16 @@ impl Library {
         preview.set_own_size(true);
         preview.set_size(Some((1280, 720)));
         preview.set_source(player.source_ref());
-        self.playing = Some(Playing { player, preview, title: item.title, bar: Default::default() });
+        self.playing = Some(Playing { source: Source::File { player, preview }, title: title.into(), bar: Default::default() });
         cx.notify();
     }
 
     fn close_player(&mut self, cx: &mut Context<Self>) {
-        if let Some(p) = self.playing.take() {
-            p.preview.set_source(None);
+        if let Some(p) = self.playing.take()
+            && let Source::File { player, preview } = p.source
+        {
+            preview.set_source(None);
             // the player goes on the engine thread, with the engine's other work
-            let player = p.player;
             self.studio.read(cx).engine().post(move |_| drop(player));
         }
         cx.notify();
@@ -983,27 +1038,37 @@ impl Library {
 
     fn player(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.playing.as_ref()?;
-        // the preview follows the picture's shape
-        let (w, h) = p.player.size();
-        if w > 0 && h > 0 {
-            let scale = (1280.0 / w as f32).min(720.0 / h as f32).min(1.0);
-            p.preview.set_size(Some(((w as f32 * scale) as u32, (h as f32 * scale) as u32)));
-        }
-        let status = p.player.status();
-        let playing = status.state == lightair_host::media::MediaState::Playing;
-        let fraction =
-            if status.duration_ms > 0 { (status.time_ms as f32 / status.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let (playing, time_ms, duration_ms) = p.status();
+        let fraction = if duration_ms > 0 { (time_ms as f32 / duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
         let bar = p.bar.clone();
-        // straight from the player
-        #[cfg(target_os = "macos")]
-        let frame = p.player.frame();
-        // (Windows: the player's picture read back for GPUI to draw)
-        #[cfg(windows)]
-        let frame = p.player.frame().and_then(|b| lightair_preview::frame_of_buffer(&b));
-        #[cfg(not(any(target_os = "macos", windows)))]
-        let frame = p.preview.latest_frame();
-
-        let sound_only = w == 0 || h == 0;
+        // the picture: a file's straight from its player; a take's as the Editor draws it
+        let (picture, sound_only, note): (Option<AnyElement>, bool, Option<&str>) = match &p.source {
+            Source::File { player, preview } => {
+                // the preview follows the picture's shape
+                let (w, h) = player.size();
+                if w > 0 && h > 0 {
+                    let scale = (1280.0 / w as f32).min(720.0 / h as f32).min(1.0);
+                    preview.set_size(Some(((w as f32 * scale) as u32, (h as f32 * scale) as u32)));
+                }
+                #[cfg(target_os = "macos")]
+                let frame = player.frame();
+                // (Windows: the player's picture read back for GPUI to draw)
+                #[cfg(windows)]
+                let frame = player.frame().and_then(|b| lightair_preview::frame_of_buffer(&b));
+                #[cfg(not(any(target_os = "macos", windows)))]
+                let frame = preview.latest_frame();
+                let sound_only = w == 0 || h == 0;
+                let picture = frame
+                    .filter(|_| !sound_only)
+                    .map(|f| crate::frame_view::frame(f).absolute().size_full().object_fit(ObjectFit::Contain).into_any_element());
+                (picture, sound_only, None)
+            }
+            Source::Take(t) => {
+                let note = if t.failed() { Some("Its files couldn't be read (moved? Locate them).") } else { None };
+                (t.element(), false, note)
+            }
+        };
+        let status = (time_ms, duration_ms);
         Some(
             div()
                 .absolute()
@@ -1048,9 +1113,8 @@ impl Library {
                                 .items_center()
                                 .justify_center()
                                 .when(sound_only, |d| d.child(ui::icon("audio-lines").size(px(40.)).text_color(tok::text_tertiary())))
-                                .when_some(frame.filter(|_| !sound_only), |d, f| {
-                                    d.child(crate::frame_view::frame(f).absolute().size_full().object_fit(ObjectFit::Contain))
-                                }),
+                                .children(picture)
+                                .when_some(note, |d, n| d.child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(n))),
                         )
                         .child(
                             div()
@@ -1060,8 +1124,8 @@ impl Library {
                                 .child(
                                     ui::icon_button("lib-player-play", if playing { "pause" } else { "play" }, tok::text())
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            if let Some(p) = &this.playing {
-                                                p.player.toggle();
+                                            if let Some(p) = &mut this.playing {
+                                                p.toggle();
                                             }
                                             cx.notify();
                                         })),
@@ -1101,11 +1165,11 @@ impl Library {
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                                let Some(p) = &this.playing else { return };
+                                                let Some(p) = &mut this.playing else { return };
                                                 let Some(b) = *p.bar.borrow() else { return };
                                                 let x = f32::from(ev.position.x - b.origin.x) / f32::from(b.size.width).max(1.0);
-                                                let d = p.player.status().duration_ms;
-                                                p.player.seek((x.clamp(0.0, 1.0) * d as f32) as i64);
+                                                let d = p.status().2;
+                                                p.seek((x.clamp(0.0, 1.0) * d as f32) as u64);
                                                 cx.notify();
                                             }),
                                         ),
@@ -1117,8 +1181,8 @@ impl Library {
                                         .text_color(tok::text_secondary())
                                         .child(format!(
                                             "{} / {}",
-                                            duration_label(status.time_ms.max(0) as u64),
-                                            duration_label(status.duration_ms.max(0) as u64)
+                                            duration_label(status.0),
+                                            duration_label(status.1)
                                         )),
                                 ),
                         ),
@@ -1140,7 +1204,14 @@ impl Render for Library {
         if self.seen_version != Some(self.studio.read(cx).library_version) {
             self.reload(cx);
         }
-        if self.playing.is_some() {
+        // a file's player draws on its own clock: drawn each frame while it's open; a take only
+        // while it loads, plays or seeks
+        let moving = match self.playing.as_mut().map(|p| &mut p.source) {
+            Some(Source::File { .. }) => true,
+            Some(Source::Take(t)) => t.tick(),
+            None => false,
+        };
+        if moving {
             window.request_animation_frame();
         }
         // the selection bar and the note bar reveal their height as they come and go
@@ -1233,9 +1304,9 @@ impl Render for Library {
                         cx.notify();
                     }
                 } else if ev.keystroke.key == "space"
-                    && let Some(p) = &this.playing
+                    && let Some(p) = &mut this.playing
                 {
-                    p.player.toggle();
+                    p.toggle();
                     cx.notify();
                 }
             }))

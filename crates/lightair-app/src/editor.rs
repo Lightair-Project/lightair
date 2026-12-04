@@ -53,6 +53,7 @@ mod speaker;
 mod speed;
 mod select;
 mod stage;
+pub(crate) mod take_player;
 mod tools;
 mod transport;
 mod trim;
@@ -2310,7 +2311,24 @@ impl EditSession {
                     InspectorTab::Screen => {
                         let look = self.look_of(&m);
                         let mid = m.id;
-                        let mut sw = div().flex().flex_wrap().gap_1p5();
+                        let none = look.look.backdrop < 0;
+                        // none first (the default): nothing behind the screen
+                        let mut sw = div().flex().flex_wrap().gap_1p5().child(
+                            div()
+                                .id("ed-bd-none")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(26.))
+                                .rounded(px(6.))
+                                .border_2()
+                                .border_color(if none { tok::accent_primary() } else { tok::border() })
+                                .bg(tok::bg_app())
+                                .cursor_pointer()
+                                .child(ui::icon("ban").size(px(13.)).text_color(tok::text_tertiary()))
+                                .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("No backdrop").build(w, cx))
+                                .on_click(cx.listener(move |this, _, _, cx| this.change_look(mid, |e| e.look.backdrop = -1, cx))),
+                        );
                         for (n, (colours, _)) in lightair_render::compose::BACKDROPS.iter().enumerate() {
                             let on = look.look.backdrop == n as i64;
                             sw = sw.child(

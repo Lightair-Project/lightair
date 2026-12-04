@@ -22,7 +22,8 @@
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload`, `setup-apply`, `setup-log`
 //! (first-run setup: `shell/onboarding.rs`), `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
-//! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `resize [main] <w>x<h>` (the panels in
+//! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `library-play <path>` (the Library playing a file), `library-take <folder>` (a Studio take, composed), `mixer-effect <n>` (the first track with one's nth effect, as a click on
+//! its mixer row opens it), `resize [main] <w>x<h>` (the panels in
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
 //! (this run only), `settings-general`.
 
@@ -104,6 +105,16 @@ impl StudioWindow {
                     for (handle, _) in self.dock_windows.clone().into_iter().filter(|_| !main) {
                         let _ = handle.update(cx, |_, window, _| window.resize(size(px(w), px(h))));
                     }
+                }
+            }
+            // the mixer's ask to see a track's effect (its row clicked): `mixer-effect <n>`, the
+            // first track's nth effect (from 0)
+            "mixer-effect" => {
+                let n = rest.trim().parse::<usize>().unwrap_or(0);
+                let ws = self.studio.read(cx).workspace().clone();
+                if let Some(t) = ws.tracks.iter().find(|t| t.effects.len() > n) {
+                    let req = crate::studio::UiRequest::OpenEffect(lightair_model::MixerStrip::Track(t.id), t.effects[n].id);
+                    self.take_ui_request(req, window, cx);
                 }
             }
             "cohost" => {
@@ -331,6 +342,22 @@ impl StudioWindow {
             "select" => {
                 let id = self.object_named(rest, cx);
                 self.select_object(id, cx);
+            }
+            // the Library, playing a file in its player: `library-play <path>`
+            "library-play" => {
+                self.show_place(super::Place::Library, cx);
+                let path = std::path::PathBuf::from(rest.trim());
+                self.library.update(cx, |l, cx| l.play_file(path, "Check", cx));
+            }
+            // the Library playing a Studio take's folder as composed: `library-take <folder>`
+            "library-take" => {
+                self.show_place(super::Place::Library, cx);
+                let folder = std::path::PathBuf::from(rest.trim());
+                let files: Vec<lightair_store::recordings::File> = std::fs::read_dir(&folder)
+                    .map(|d| d.flatten().map(|e| e.path()).filter(|p| p.is_file()).map(lightair_store::recordings::File::new).collect())
+                    .unwrap_or_default();
+                let item = lightair_store::recordings::Item::new(lightair_store::recordings::Kind::StudioTake, "Check take", files, 0);
+                self.library.update(cx, |l, cx| l.play_take(item, None, cx));
             }
             "library" => {
                 let source = selected_source();
