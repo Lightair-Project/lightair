@@ -15,12 +15,15 @@ use super::*;
 /// The most the player shows (the Library's player is 880 pt wide).
 const PREVIEW: (u32, u32) = (1280, 720);
 
+/// A take's sequence and the renderer drawing it.
+type Loaded = (Arc<Owned>, Arc<Mutex<Option<SequenceRenderer>>>);
+
 /// What the threads hand over.
 #[derive(Default)]
 struct Shared {
     /// The take's sequence and its renderer, once read (on a thread: probing its files takes a
     /// moment).
-    ready: Option<(Arc<Owned>, Arc<Mutex<Option<SequenceRenderer>>>)>,
+    ready: Option<Loaded>,
     /// It couldn't be read.
     failed: bool,
     /// The frame shown, and its time (ms).

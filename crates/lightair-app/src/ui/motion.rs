@@ -146,7 +146,7 @@ fn watch_system_reduce_motion(cx: &mut App) {
         while changes.next().await.is_some() {
             let reduce = system_reduces_motion();
             if reduce != REDUCE.swap(reduce, Ordering::Relaxed) {
-                let _ = cx.update(|cx| cx.set_reduce_motion(reduce));
+                cx.update(|cx| cx.set_reduce_motion(reduce));
             }
         }
     })
@@ -314,9 +314,12 @@ pub fn ticking(moving: bool) -> AnyElement {
     }
 }
 
+/// A revealed block's natural height and how much of it is shown.
+type Reveal = (Option<f32>, Option<Eased>);
+
 thread_local! {
     /// Each revealed block's natural height and how much of it is shown ([`reveal`]).
-    static REVEALS: std::cell::RefCell<HashMap<&'static str, (Option<f32>, Option<Eased>)>> = Default::default();
+    static REVEALS: std::cell::RefCell<HashMap<&'static str, Reveal>> = Default::default();
 }
 
 /// A block in a column whose gap is `gap` that grows open when `shown` and shrinks shut when it

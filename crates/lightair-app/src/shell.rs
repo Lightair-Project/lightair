@@ -508,8 +508,8 @@ pub struct StudioWindow {
     perf: Entity<PerformanceView>,
     /// Library · Live · Editor: each tab's place and width as last drawn, and where the chosen
     /// one's background is on its way.
-    place_tabs: Rc<RefCell<[Option<(f32, f32)>; 3]>>,
-    place_pill: RefCell<Option<(ui::motion::Eased, ui::motion::Eased)>>,
+    place_tabs: Rc<RefCell<PlaceTabs>>,
+    place_pill: RefCell<Option<PillEase>>,
     /// The devices connected now (looked at every few seconds) and whether the console is open.
     connected: Option<crate::console::Connected>,
     console_open: bool,
@@ -6015,6 +6015,19 @@ fn window_controls(maximized: bool) -> impl IntoElement {
         .child(button("window-close", '\u{E8BB}', WindowControlArea::Close, true))
 }
 
+/// Where the place tabs' pill is on its way: its left edge and its width.
+type PillEase = (ui::motion::Eased, ui::motion::Eased);
+
+/// The Library, Live and Editor tabs' left edge and width, as last drawn.
+type PlaceTabs = [Option<(f32, f32)>; 3];
+
+/// geometry::place for a stage's bounds: zoomed about `centre`, or about the stage's own middle.
+fn place_in(cell: Bounds<Pixels>, canvas: (f32, f32), zoom: f32, pan: (f32, f32), centre: Option<(f32, f32)>) -> (f32, f32, f32) {
+    let (x, y) = (f32::from(cell.origin.x), f32::from(cell.origin.y));
+    let (w, h) = (f32::from(cell.size.width), f32::from(cell.size.height));
+    geo::place((x, y, w, h), canvas, zoom, pan, centre.unwrap_or((x + w / 2.0, y + h / 2.0)))
+}
+
 #[cfg(test)]
 mod keys {
     /// Every shortcut needs a modifier or a key that types nothing: a plain letter, digit or
@@ -6030,11 +6043,4 @@ mod keys {
             }
         }
     }
-}
-
-/// geometry::place for a stage's bounds: zoomed about `centre`, or about the stage's own middle.
-fn place_in(cell: Bounds<Pixels>, canvas: (f32, f32), zoom: f32, pan: (f32, f32), centre: Option<(f32, f32)>) -> (f32, f32, f32) {
-    let (x, y) = (f32::from(cell.origin.x), f32::from(cell.origin.y));
-    let (w, h) = (f32::from(cell.size.width), f32::from(cell.size.height));
-    geo::place((x, y, w, h), canvas, zoom, pan, centre.unwrap_or((x + w / 2.0, y + h / 2.0)))
 }

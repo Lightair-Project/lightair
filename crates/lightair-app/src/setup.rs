@@ -618,11 +618,12 @@ pub fn recommend(
         change: Change::PreviewFps(preview),
     });
     if f.cameras.iter().any(|c| !c.virtual_camera && !c.desk_view) {
-        let height = Some(if size.height <= 720 { 720 } else { 1080 });
+        let h = if size.height <= 720 { 720 } else { 1080 };
+        let height = Some(h);
         out.items.push(Item {
             title: "New cameras",
             now: prefs.camera.height.map_or("The camera's best".into(), |h| format!("{h}p")),
-            then: format!("{}p", height.unwrap_or(1080)),
+            then: format!("{h}p"),
             why: "Cameras at the canvas's height: sharp, without sending more than the canvas shows.".into(),
             same: prefs.camera.height == height,
             change: Change::CameraHeight(height),
@@ -642,7 +643,11 @@ pub fn recommend(
 }
 
 fn mbps(kbps: u32) -> String {
-    if kbps % 1000 == 0 { format!("{} Mbps", kbps / 1000) } else { format!("{:.1} Mbps", kbps as f64 / 1000.0) }
+    if kbps.is_multiple_of(1000) {
+        format!("{} Mbps", kbps / 1000)
+    } else {
+        format!("{:.1} Mbps", kbps as f64 / 1000.0)
+    }
 }
 
 /// "HEVC 22 Mbps", and the container when it isn't MP4 ("ProRes 422 MOV").

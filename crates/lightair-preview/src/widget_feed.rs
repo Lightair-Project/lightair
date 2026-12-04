@@ -96,11 +96,14 @@ pub(crate) struct Live {
     emotes: Arc<Emotes>,
 }
 
+/// Emote pictures decoded so far, by address and height (`None`: couldn't be read).
+type Decoded = HashMap<(String, u32), Option<Arc<Raster>>>;
+
 /// Emote pictures for the chat box: each decoded once at each height, from the emote cache's
 /// files (fetched there the first time) or a `data:` address.
 struct Emotes {
     images: Option<Images>,
-    decoded: Mutex<HashMap<(String, u32), Option<Arc<Raster>>>>,
+    decoded: Mutex<Decoded>,
     /// Changes when a picture arrives in the cache.
     serial: Arc<AtomicU64>,
 }
@@ -144,7 +147,7 @@ fn decode_emote(bytes: &[u8], height: u32) -> Option<Raster> {
     }
     let width = ((w as f32 * height as f32 / h as f32).round() as u32).clamp(1, height * 4);
     let mut rgba = image::imageops::resize(&img, width, height, image::imageops::FilterType::Triangle).into_raw();
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         for c in &mut p[..3] {
             *c = (*c as u32 * a / 255) as u8;

@@ -652,6 +652,7 @@ impl MixerPanel {
 
     /// A rotary knob: its name, the knob (an arc from its centre or left end to the value, and
     /// a pointer), and the value. Drag up or down to turn; double-click resets.
+    #[allow(clippy::too_many_arguments)]
     fn rotary(&self, id: usize, knob: Knob, value: f32, name: &'static str, text: String, dial_w: f32, cx: &mut Context<Self>) -> Div {
         let (lo, hi) = knob.range();
         let frac = ((value - lo) / (hi - lo)).clamp(0.0, 1.0);
