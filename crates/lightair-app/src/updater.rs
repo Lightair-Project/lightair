@@ -24,8 +24,13 @@ pub const PUBLIC_KEY: &str = "8cf309e5f6db29b3a0446f45d2512157486cf586a82e828d4f
 
 /// The newest finished release's manifest (GitHub's "latest" is never a pre-release).
 const MANIFEST: &str = "https://github.com/Lightair-Project/lightair/releases/latest/download/latest.json";
-/// The releases, newest first, betas (pre-releases) included: where the beta channel looks.
-const RELEASES: &str = "https://api.github.com/repos/Lightair-Project/lightair/releases?per_page=20";
+/// The repository's releases feed, newest first, betas (pre-releases) included: where the beta
+/// channel looks. Not GitHub's API, whose unauthenticated limit (60 an hour) is per address, and
+/// many people share one; the feed also lists tags whose release isn't out yet, so the newest
+/// few are tried in turn.
+const FEED: &str = "https://github.com/Lightair-Project/lightair/releases.atom";
+const FEED_ENTRIES: usize = 6;
+const DOWNLOADS: &str = "https://github.com/Lightair-Project/lightair/releases/download";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
@@ -93,24 +98,29 @@ pub fn beta() -> bool {
     BETA.load(Ordering::Acquire)
 }
 
-/// Where the newest release's manifest is: the newest release with one, betas included, on the
-/// beta channel; the newest finished release's otherwise.
-fn manifest_url() -> Result<String, String> {
+/// The newest release's manifest and where it came from: the newest release with one, betas
+/// included, on the beta channel; the newest finished release's otherwise.
+fn newest_manifest() -> Result<(String, Vec<u8>), String> {
     if !beta() {
-        return Ok(MANIFEST.to_string());
+        return lightair_live::download(MANIFEST, 1 << 20).map(|b| (MANIFEST.to_string(), b));
     }
-    let bytes = lightair_live::download(RELEASES, 4 << 20)?;
-    let releases: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    releases
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
-        .find_map(|r| {
-            let asset = r["assets"].as_array()?.iter().find(|a| a["name"] == "latest.json")?;
-            asset["browser_download_url"].as_str().map(String::from)
-        })
-        .ok_or_else(|| "no release has an update manifest".to_string())
+    let feed = String::from_utf8_lossy(&lightair_live::download(FEED, 4 << 20)?).into_owned();
+    let mut tags: Vec<&str> = Vec::new();
+    for part in feed.split("/releases/tag/").skip(1) {
+        let tag = part.split(['"', '<', ' ']).next().unwrap_or("");
+        if !tag.is_empty() && !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    let mut last = "the releases feed lists no release".to_string();
+    for tag in tags.into_iter().take(FEED_ENTRIES) {
+        let url = format!("{DOWNLOADS}/{tag}/latest.json");
+        match lightair_live::download(&url, 1 << 20) {
+            Ok(bytes) => return Ok((url, bytes)),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 fn platform() -> &'static str {
@@ -120,8 +130,7 @@ fn platform() -> &'static str {
 /// The manifest, once its signature checks out: the release for this platform, if newer.
 fn newest() -> Result<Option<Release>, String> {
     let key: [u8; 32] = (0..32).filter_map(|i| u8::from_str_radix(PUBLIC_KEY.get(i * 2..i * 2 + 2)?, 16).ok()).collect::<Vec<u8>>().try_into().map_err(|_| "no update key in this build".to_string())?;
-    let manifest = manifest_url()?;
-    let bytes = lightair_live::download(&manifest, 1 << 20)?;
+    let (manifest, bytes) = newest_manifest()?;
     let sig = lightair_live::download(&format!("{manifest}.sig"), 4096)?;
     if !lightair_live::rules::verify(&key, &bytes, &String::from_utf8_lossy(&sig)) {
         return Err("the update's manifest isn't signed by Lightair's key".into());
