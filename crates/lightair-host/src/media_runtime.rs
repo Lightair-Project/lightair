@@ -6,7 +6,7 @@
 //! 1. Lightair's own reader ([`crate::media_source`]): local files of every container it reads,
 //!    HTTP(S), HLS and live inputs (SRT, UDP and RTP, RTMP, RTSP), in real time, at any speed,
 //!    decoded on the GPU.
-//! 2. Windows: Media Foundation's source reader (`ffmpeg_media_mf.rs`) for a local file at
+//! 2. Windows: Media Foundation's source reader (`media_runtime_mf.rs`) for a local file at
 //!    normal speed the reader refuses, until the reader's Direct3D 11 path has been checked on
 //!    Windows machines (then it goes, as macOS's AVFoundation player went).
 //!
@@ -34,7 +34,7 @@ use crate::media::{MediaStateCode, state};
 use crate::media_source::{self, CantRead};
 
 #[cfg(windows)]
-#[path = "ffmpeg_media_mf.rs"]
+#[path = "media_runtime_mf.rs"]
 mod mf;
 
 /// What the source plays, from its settings.
@@ -106,7 +106,7 @@ struct Control {
 }
 
 /// One media source played through Lightair's reader.
-pub struct FfmpegMedia {
+pub struct MediaRuntime {
     id: Id,
     rate: u32,
     control: Arc<Mutex<Control>>,
@@ -118,19 +118,19 @@ pub struct FfmpegMedia {
 /// real time.
 pub type SoundTo = Arc<dyn Fn(&[f32], u32) + Send + Sync>;
 
-impl FfmpegMedia {
-    pub fn new(id: Id, settings: Settings, rate: u32) -> FfmpegMedia {
+impl MediaRuntime {
+    pub fn new(id: Id, settings: Settings, rate: u32) -> MediaRuntime {
         // its sound into a track of the mixer
         crate::audio_host::feed_slot(id);
-        FfmpegMedia::make(id, settings, rate, None)
+        MediaRuntime::make(id, settings, rate, None)
     }
 
     /// A player whose sound goes to `sound_to`, not into the mixer (not a document's source).
-    pub fn with_sound_to(id: Id, settings: Settings, rate: u32, sound_to: SoundTo) -> FfmpegMedia {
-        FfmpegMedia::make(id, settings, rate, Some(sound_to))
+    pub fn with_sound_to(id: Id, settings: Settings, rate: u32, sound_to: SoundTo) -> MediaRuntime {
+        MediaRuntime::make(id, settings, rate, Some(sound_to))
     }
 
-    fn make(id: Id, settings: Settings, rate: u32, sound_to: Option<SoundTo>) -> FfmpegMedia {
+    fn make(id: Id, settings: Settings, rate: u32, sound_to: Option<SoundTo>) -> MediaRuntime {
         let control = Control {
             settings,
             run: None,
@@ -142,7 +142,7 @@ impl FfmpegMedia {
             duration_ms: 0,
             cant: None,
         };
-        FfmpegMedia { id, rate, control: Arc::new(Mutex::new(control)), sound_to }
+        MediaRuntime { id, rate, control: Arc::new(Mutex::new(control)), sound_to }
     }
 
     /// New settings: a new file or stream plays from the start (when it's playing).
@@ -334,7 +334,7 @@ impl FfmpegMedia {
     }
 }
 
-impl Drop for FfmpegMedia {
+impl Drop for MediaRuntime {
     fn drop(&mut self) {
         self.control.lock().run = None;
         crate::frames::forget(self.id);

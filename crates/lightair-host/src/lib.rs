@@ -27,7 +27,7 @@ pub mod dslr;
 pub mod engine;
 pub mod face_drive;
 #[cfg(any(target_os = "macos", windows))]
-pub mod ffmpeg_media;
+pub mod media_runtime;
 #[cfg(any(target_os = "macos", windows))]
 pub mod frames;
 
@@ -35,8 +35,6 @@ pub mod host;
 pub mod kinds;
 pub mod loudness;
 pub mod media;
-#[cfg(target_os = "macos")]
-pub mod media_player;
 #[cfg(any(target_os = "macos", windows))]
 mod media_pictures;
 #[cfg(any(target_os = "macos", windows))]

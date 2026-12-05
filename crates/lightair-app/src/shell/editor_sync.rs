@@ -965,20 +965,51 @@ mod round_trip {
         (sync, transfers)
     }
 
+    /// Two seconds of one blue (0x2060C0) at 640×360 and 30 fps, VP9 in an MP4, written by
+    /// Lightair's own encoder and recorder; `false` without a VP9 encoder in this build.
+    fn blue_screen(path: &Path) -> bool {
+        use lightair_encode::encoder::{EncodedVideo, VideoOutput, VideoSettings};
+        use lightair_encode::software::vp9;
+        use lightair_encode::{Container, Recorder, RecorderOptions, TrackFormat, TrackSpec, VideoCodec};
+        let (w, h) = (640u32, 360u32);
+        let got: Arc<std::sync::Mutex<Vec<EncodedVideo>>> = Arc::default();
+        let sink = got.clone();
+        let settings = VideoSettings::streaming(VideoCodec::Vp9, w, h, 30, 2000);
+        let options = vp9::Options { cpu_used: 8, threads: 0, tile_columns: 0, lag_in_frames: 0, pass: Default::default() };
+        let Ok(enc) = vp9::Encoder::new(settings, options, Box::new(move |o| {
+            if let VideoOutput::Packet(p) = o {
+                sink.lock().unwrap().push(p);
+            }
+        }), None) else {
+            return false;
+        };
+        // BT.601 limited range for 0x2060C0
+        let (y, u, v) = (vec![91u8; (w * h) as usize], vec![180u8; (w * h / 4) as usize], vec![93u8; (w * h / 4) as usize]);
+        for i in 0..60i64 {
+            let frame = vp9::Frame::I420 { y: &y, u: &u, v: &v, y_stride: w as usize, uv_stride: (w / 2) as usize };
+            enc.encode(frame, i * 1_000_000_000 / 30, false).unwrap();
+        }
+        enc.finish().unwrap();
+        let packets = got.lock().unwrap().clone();
+        let format = packets[0].format.clone().expect("the first picture carries the format");
+        let spec = TrackSpec::new(TrackFormat::Video((*format).clone()));
+        let mut rec = Recorder::create(path, Container::Mp4, vec![spec], RecorderOptions::default()).unwrap();
+        for p in &packets {
+            rec.write(0, p.packet()).unwrap();
+        }
+        rec.finish().unwrap();
+        true
+    }
+
     #[test]
     fn a_take_copied_in_gets_a_thumbnail() {
-        let Ok(ff) = lightair_render::media::ffmpeg() else {
-            eprintln!("FFmpeg isn't installed; skipping");
-            return;
-        };
         let (ws, take, _, _) = workspace();
         let screen = ws.join("recordings/Studio take 10.32.lightair-take/screen.mp4");
-        let made = std::process::Command::new(ff)
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x2060C0:s=640x360:r=30:d=2", "-pix_fmt", "yuv420p"])
-            .arg(&screen)
-            .status()
-            .is_ok_and(|s| s.success());
-        assert!(made);
+        if !blue_screen(&screen) {
+            eprintln!("no VP9 encoder in this build; skipping");
+            let _ = std::fs::remove_dir_all(&ws);
+            return;
+        }
         let (sync, _) = sync_for(&ws);
         let list = call(&sync, "takes.list", json!({})).unwrap();
         let t = list["items"].as_array().unwrap().iter().find(|i| i["id"] == json!(take)).unwrap().clone();

@@ -1,5 +1,5 @@
-//! A media file played on its own (the Library's player): a private [`FfmpegMedia`]
-//! (Lightair's reader, the `ffmpeg` tool behind it), not in any scene. Media calls are safe from
+//! A media file played on its own (the Library's player): a private [`MediaRuntime`]
+//! (Lightair's reader), not in any scene. Media calls are safe from
 //! any thread.
 //!
 //! Its picture is read from the frames it publishes ([`Player::frame`]); a preview shows none
@@ -11,11 +11,11 @@ use std::sync::Arc;
 
 use lightair_model::Id;
 
-use crate::ffmpeg_media::{FfmpegMedia, Settings};
+use crate::media_runtime::{MediaRuntime, Settings};
 use crate::media::{MediaState, MediaStatus};
 
 pub struct Player {
-    media: FfmpegMedia,
+    media: MediaRuntime,
     id: Id,
     /// The output its sound plays on (closed as it drops).
     _speaker: Option<crate::devices::Devices>,
@@ -46,14 +46,14 @@ impl Player {
         };
         let producer = parking_lot::Mutex::new(producer);
         // (sound comes at the engine's rate, in real time: straight into the ring)
-        let sound_to: crate::ffmpeg_media::SoundTo = Arc::new(move |interleaved: &[f32], _rate: u32| {
+        let sound_to: crate::media_runtime::SoundTo = Arc::new(move |interleaved: &[f32], _rate: u32| {
             let mut p = producer.lock();
             let room = p.slots().min(interleaved.len()) & !1;
             if let Ok(chunk) = p.write_chunk_uninit(room) {
                 chunk.fill_from_iter(interleaved[..room].iter().copied());
             }
         });
-        let media = FfmpegMedia::with_sound_to(id, settings, rate, sound_to);
+        let media = MediaRuntime::with_sound_to(id, settings, rate, sound_to);
         media.activate();
         Some(Player { media, id, _speaker: speaker })
     }

@@ -1,7 +1,7 @@
 //! Live media played by Lightair's own reader (`lightair_media`) in real time: every media
 //! source (`ffmpeg_source`, the OBS-compatible id), a playlist's files, the soundboard's pads
-//! and the Library's player, on macOS and Windows alike ([`crate::ffmpeg_media::FfmpegMedia`]
-//! runs it first and keeps the `ffmpeg` tool behind it for what it refuses).
+//! and the Library's player, on macOS and Windows alike ([`crate::media_runtime::MediaRuntime`]
+//! runs it; on Windows Media Foundation's reader comes after it for a file it refuses).
 //!
 //! - **A local file**: its pictures through the reader's real-time cursor
 //!   ([`reader::RealTime`] over a streaming cursor, [`reader::Media::video_streaming`]: the frame
@@ -34,7 +34,7 @@ use lightair_media::{Demuxer, Error, SeekMode, Timebase, Track, TrackKind};
 use lightair_model::Id;
 use parking_lot::Mutex;
 
-use crate::ffmpeg_media::SoundTo;
+use crate::media_runtime::SoundTo;
 use crate::media_pictures::{Look, Pictures};
 
 // ---------------------------------------------------------------------------------------------

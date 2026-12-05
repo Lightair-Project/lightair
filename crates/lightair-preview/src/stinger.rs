@@ -1,9 +1,8 @@
 //! A stinger transition's video for the compositor.
 //!
-//! A [`Player`] decodes its file on a thread of its own: Lightair's own reader first
+//! A [`Player`] decodes its file on a thread of its own through Lightair's own reader
 //! ([`lightair_host::media_source::FileFrames`]: WebM with VP9 alpha, HEVC with alpha and
-//! ProRes 4444 on macOS, everything the reader reads, alpha kept straight and exact), then
-//! (macOS) AVFoundation and VideoToolbox (`lightair_host::media_player::Frames`). A hardware
+//! ProRes 4444 on macOS, everything the reader reads, alpha kept straight and exact). A hardware
 //! decoder's picture is drawn by the renderer with no copy; a software decoder's is converted on
 //! the GPU. It starts reading when it's made, so the first frames are ready when a switch
 //! starts; it keeps a few frames ahead and hands the one for a time. After a switch it's rewound
@@ -34,44 +33,28 @@ pub(crate) fn shot(frame: Frame) -> Option<Shot> {
     }
 }
 
-/// A pixel buffer (AVFoundation's frame) as a stinger's frame.
-#[cfg(target_os = "macos")]
-fn of_buffer(frame: lightair_render::texture::PixelBuffer) -> Frame {
-    let size = frame.size();
-    Frame::Shot(Shot { size, picture: lightair_render::media::Picture::Buffer(frame), premultiplied: false })
-}
-
 /// Where a stinger's frames come from.
 enum Reader {
     /// Lightair's own reader.
     Own(Box<media_source::FileFrames>),
-    #[cfg(target_os = "macos")]
-    Av(lightair_host::media_player::Frames),
 }
 
 impl Reader {
-    /// The first reader that reads `path`, or why Lightair's own can't (`None`: it says nothing
+    /// The reader for `path`, or why Lightair's reader can't read it (`None`: it says nothing
     /// about the file).
     fn open(path: &str) -> Result<Reader, Option<CantRead>> {
-        let why = match media_source::FileFrames::open(path) {
-            Ok(f) => return Ok(Reader::Own(Box::new(f))),
+        match media_source::FileFrames::open(path) {
+            Ok(f) => Ok(Reader::Own(Box::new(f))),
             Err(e) => {
-                tracing::info!(path, "compositor: Lightair's reader can't read the stinger ({e}); trying the others");
-                CantRead::of(&e)
+                tracing::info!(path, "compositor: Lightair's reader can't read the stinger ({e})");
+                Err(CantRead::of(&e))
             }
-        };
-        #[cfg(target_os = "macos")]
-        if let Some(f) = lightair_host::media_player::Frames::open(path) {
-            return Ok(Reader::Av(f));
         }
-        Err(why)
     }
 
     fn duration_ms(&self) -> u32 {
         match self {
             Reader::Own(f) => f.duration_ms(),
-            #[cfg(target_os = "macos")]
-            Reader::Av(f) => f.duration_ms,
         }
     }
 
@@ -84,8 +67,6 @@ impl Reader {
                     None
                 }
             },
-            #[cfg(target_os = "macos")]
-            Reader::Av(f) => f.next_frame().map(|(at, b)| (at, of_buffer(b))),
         }
     }
 }

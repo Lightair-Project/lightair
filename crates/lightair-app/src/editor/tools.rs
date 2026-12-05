@@ -238,8 +238,8 @@ impl EditSession {
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let ext = if media.kind == MediaKind::Audio { "wav" } else { "mp4" };
                 let out = dir.join(format!("{} {}-{} reversed.{ext}", media.name.replace(['/', ':', '\\'], "-"), clip.in_ms, clip.out_ms));
-                // its pictures read from the end and its sound read backwards, here (FFmpeg
-                // behind it for what Lightair can't read or encode yet); a sound file: a WAV
+                // its pictures read from the end and its sound read backwards by Lightair's
+                // reader and encoders; a sound file: a WAV
                 let sound = media.kind == MediaKind::Audio || !media.audio.is_empty();
                 lightair_render::proxy::reverse(&media.path, clip.stream, sound, (clip.in_ms, clip.out_ms), &out).map_err(|e| e.to_string())?;
                 let mut m = Media::from_file(&out).map_err(|e| e.to_string())?;

@@ -6,8 +6,8 @@
 //!
 //! A source plays in real time on threads of its own, so these tests watch it (a poll of a
 //! couple of milliseconds, with a deadline that only a hang reaches) and check what came out,
-//! never how fast. The `ffmpeg` tool the source falls back on is told apart by its log line:
-//! a test fails if the reader gave up on a file it should play.
+//! never how fast. The reader giving up on a file is told apart by its log line: a test fails
+//! if the reader gave up on a file it should play.
 #![cfg(target_os = "macos")]
 
 mod support;
@@ -16,7 +16,7 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lightair_host::ffmpeg_media::{FfmpegMedia, Settings};
+use lightair_host::media_runtime::{MediaRuntime, Settings};
 use lightair_host::frames;
 use lightair_host::media::state;
 use lightair_host::media_source::{self, CantRead, FileFrames};
@@ -47,7 +47,7 @@ impl Write for Log {
 /// it gives collected.
 struct Source {
     id: Id,
-    media: FfmpegMedia,
+    media: MediaRuntime,
     sound: Arc<Mutex<Vec<f32>>>,
     log: Log,
     /// The frame numbers shown so far, each change of picture once.
@@ -59,11 +59,11 @@ fn start(settings: serde_json::Value) -> Source {
     let id = Id::new();
     let sound: Arc<Mutex<Vec<f32>>> = Arc::default();
     let into = sound.clone();
-    let to: lightair_host::ffmpeg_media::SoundTo = Arc::new(move |s: &[f32], rate: u32| {
+    let to: lightair_host::media_runtime::SoundTo = Arc::new(move |s: &[f32], rate: u32| {
         assert_eq!(rate, RATE, "sound comes at the engine's rate");
         into.lock().extend_from_slice(s);
     });
-    let media = FfmpegMedia::with_sound_to(id, Settings::from_json(&settings), RATE, to);
+    let media = MediaRuntime::with_sound_to(id, Settings::from_json(&settings), RATE, to);
     let log = Log::default();
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -185,7 +185,6 @@ fn at_200_percent_a_media_source_plays_its_sound_in_half_the_length() {
     let mut s = start(json!({ "local_file": path.to_str().unwrap(), "speed_percent": 200 }));
     s.watch("the source ends", |s| s.media.state() == state::ENDED);
     s.assert_the_reader_played_it();
-    // (the ffmpeg tool plays at normal speed only: it would give the whole second)
     let got = s.sound_frames();
     let want = RATE as usize / 2;
     assert!(got.abs_diff(want) <= want / 10, "{got} frames of sound for a second played twice as fast");

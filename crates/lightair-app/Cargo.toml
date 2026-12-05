@@ -135,3 +135,7 @@ backtrace = "0.3"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(lightair_cross_check)'] }
+
+[dev-dependencies]
+# the tests' own video files, written by Lightair's encoders and recorder
+lightair-encode.workspace = true

@@ -502,7 +502,7 @@ pub fn first_available(available: &[String], ids: &[&str]) -> Option<String> {
     ids.iter().find(|id| available.iter().any(|e| e == *id)).map(|id| id.to_string())
 }
 
-/// The AAC encoder: Apple's on macOS, FFmpeg's elsewhere.
+/// The AAC encoder: Apple's on macOS; elsewhere Lightair's own, under its OBS-compatible id.
 pub fn aac_encoder(available: &[String]) -> String {
     first_available(available, &["CoreAudio_AAC"]).unwrap_or_else(|| "ffmpeg_aac".into())
 }

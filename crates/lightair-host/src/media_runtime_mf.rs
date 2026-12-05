@@ -7,8 +7,8 @@
 //! One thread per run, reading the file's samples in order and handing each over when it's due
 //! by the wall clock from where the run started. It's tried after Lightair's own reader, for a
 //! file at normal speed the reader refuses; a file Media Foundation can't open, or one with a
-//! stream it can't decode (VP9 or AV1 without Windows' extensions, say), is left to the
-//! `ffmpeg` tool ([`super::FfmpegMedia`]).
+//! stream it can't decode (VP9 or AV1 without Windows' extensions, say), puts the source in its
+//! error state with the reader's reason ([`super::MediaRuntime`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,7 +26,7 @@ use super::{Control, SoundTo, ended};
 use crate::buffers::Copier;
 use crate::phone_decode::{Gpu, Mf, aperture, in_memory, on_gpu};
 
-/// How long opening a file may take before the `ffmpeg` tool is tried instead.
+/// How long opening a file may take before Media Foundation is given up on.
 const OPENING: Duration = Duration::from_secs(3);
 
 /// A late picture further behind than this is skipped (its sound plays on).
