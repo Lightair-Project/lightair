@@ -464,6 +464,11 @@ impl EditSession {
                     let _ = Index::add_to(&ws, item);
                     Ok(written)
                 })();
+                // in the log too, not only on the panel (a check run or a report reads the log)
+                match &result {
+                    Ok(path) => tracing::info!(path = %path.display(), "export done"),
+                    Err(e) => tracing::warn!(error = %e, file = %out.display(), "export failed"),
+                }
                 let failed = result.is_err();
                 // (each but the last listed as it's done; the last ends the export)
                 if let Some(prev) = std::mem::replace(&mut last, result).ok().filter(|_| i > 0) {
