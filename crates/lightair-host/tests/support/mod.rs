@@ -1,7 +1,7 @@
 //! Media files the host tests make for themselves: VP9 clips whose frames carry their own
 //! number, with a sine for sound, and clips of four coloured quarters (H.264 from VideoToolbox,
 //! VP9 in software) with a rotation stored in them as a phone does. Written by Lightair's own
-//! recorder; nothing here runs FFmpeg.
+//! recorder.
 
 #![allow(dead_code)]
 #![cfg(target_os = "macos")]
