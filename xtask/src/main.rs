@@ -663,28 +663,20 @@ fn chromium_runtime(dir: &Path) -> anyhow::Result<()> {
         eprintln!("no Chromium in target/cef (build lightair-web once): web pages won't paint");
         return Ok(());
     };
-    fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            let (src, dst) = (entry.path(), to.join(entry.file_name()));
-            if entry.file_type()?.is_dir() {
-                copy_tree(&src, &dst)?;
-            } else {
-                let same = std::fs::metadata(&dst).ok().zip(entry.metadata().ok()).is_some_and(|(d, s)| d.len() == s.len() && d.modified().ok() >= s.modified().ok());
-                if !same {
-                    std::fs::copy(&src, &dst)?;
-                }
-            }
-        }
-        Ok(())
-    }
     for entry in std::fs::read_dir(&cef)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let wanted = name.ends_with(".dll") || name.ends_with(".pak") || name.ends_with(".dat") || name.ends_with(".bin") || name.ends_with(".json");
         if entry.file_type()?.is_dir() && name == "locales" {
-            copy_tree(&entry.path(), &dir.join("locales"))?;
+            // Lightair 1.0 is English: only its language packs (sites get the system's languages
+            // from Accept-Language, set where Chromium starts)
+            std::fs::create_dir_all(dir.join("locales"))?;
+            for pack in ["en-US.pak", "en-GB.pak"] {
+                let src = entry.path().join(pack);
+                if src.exists() {
+                    std::fs::copy(&src, dir.join("locales").join(pack))?;
+                }
+            }
         } else if wanted && name != "archive.json" {
             let dst = dir.join(&name);
             let same = std::fs::metadata(&dst).ok().zip(entry.metadata().ok()).is_some_and(|(d, s)| d.len() == s.len());

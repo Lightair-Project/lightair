@@ -272,6 +272,8 @@ fn write_crash(info: &std::panic::PanicHookInfo) {
     let _ = writeln!(text, "At: {location}");
     let _ = writeln!(text, "Log: {}", LOG.get().map_or_else(|| "none".to_string(), |l| l.path.display().to_string()));
     let _ = writeln!(text, "\nBacktrace:\n{}", std::backtrace::Backtrace::force_capture());
+    #[cfg(target_os = "macos")]
+    text.push_str(&frames_for_symbolication());
 
     let _ = std::fs::create_dir_all(&dir);
     // a second panic in the same second gets a file of its own
@@ -291,6 +293,48 @@ fn write_crash(info: &std::panic::PanicHookInfo) {
         let crash = written.as_ref().map_or_else(|| "not written".to_string(), |p| p.display().to_string());
         let _ = writeln!(file, "PANIC on thread {thread} at {location}: {message} (crash log: {crash})");
     }
+}
+
+/// macOS: the shipped program has no symbol names (they're in `Lightair.dSYM`, kept beside the
+/// disk image of the release), so the names above can be empty. This is what turns the
+/// addresses into names later: the program's UUID (to pick its dSYM), where it was loaded and
+/// the address of every frame; then
+/// `atos -arch arm64 -o Lightair.dSYM/Contents/Resources/DWARF/lightair -l <load address> <frames>`.
+#[cfg(target_os = "macos")]
+fn frames_for_symbolication() -> String {
+    unsafe extern "C" {
+        fn _dyld_get_image_header(index: u32) -> *const libc::c_void;
+        fn _dyld_get_image_vmaddr_slide(index: u32) -> isize;
+        fn backtrace(buffer: *mut *mut libc::c_void, size: libc::c_int) -> libc::c_int;
+    }
+    let mut out = String::from("\nFor symbolication (see Lightair.dSYM):\n");
+    // the main program is image 0; its load commands hold the UUID (LC_UUID, 0x1b)
+    let header = unsafe { _dyld_get_image_header(0) } as *const u8;
+    let slide = unsafe { _dyld_get_image_vmaddr_slide(0) };
+    if !header.is_null() {
+        // mach_header_64: 32 bytes, then ncmds load commands (cmd, cmdsize, ...)
+        let ncmds = unsafe { *(header.add(16) as *const u32) };
+        let mut at = unsafe { header.add(32) };
+        for _ in 0..ncmds.min(512) {
+            let (cmd, size) = unsafe { (*(at as *const u32), *(at.add(4) as *const u32)) };
+            if cmd == 0x1b {
+                let uuid = unsafe { std::slice::from_raw_parts(at.add(8), 16) };
+                let hex: Vec<String> = uuid.iter().map(|b| format!("{b:02X}")).collect();
+                let _ = writeln!(out, "UUID: {}", hex.join(""));
+            }
+            if size < 8 {
+                break;
+            }
+            at = unsafe { at.add(size as usize) };
+        }
+    }
+    // the program is linked at 0x100000000; ASLR adds the slide
+    let _ = writeln!(out, "Load address: 0x{:x}", 0x1_0000_0000isize.wrapping_add(slide));
+    let mut frames = [std::ptr::null_mut::<libc::c_void>(); 128];
+    let n = unsafe { backtrace(frames.as_mut_ptr(), frames.len() as libc::c_int) }.max(0) as usize;
+    let list: Vec<String> = frames[..n].iter().map(|f| format!("0x{:x}", *f as usize)).collect();
+    let _ = writeln!(out, "Frames: {}", list.join(" "));
+    out
 }
 
 /// `prefix<stamp>.log` files in `dir`, oldest first, as (stamp, path).

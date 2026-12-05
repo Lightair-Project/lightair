@@ -129,8 +129,10 @@ fn build() -> anyhow::Result<()> {
     std::fs::copy(modules.join("liblightair-tracker.dylib"), c.join("Frameworks/liblightair-tracker.dylib"))?;
     ditto(&modules.join("tracker-models"), &c.join("Resources/tracker-models"))?;
 
-    // Chromium
+    // Chromium, in English only (its own interface strings: pages get the system's languages
+    // from `Accept-Language`, set where Chromium starts)
     bundle_chromium(&root, &c, "release", true, ID)?;
+    trim_chromium_languages(&c)?;
 
     // the tools, from wherever they're installed (Homebrew)
     let mut origins = std::collections::HashMap::new();
@@ -156,6 +158,9 @@ fn build() -> anyhow::Result<()> {
     let identity = std::env::var("LIGHTAIR_DIST_IDENTITY").ok().filter(|s| !s.is_empty()).or_else(developer_id).ok_or_else(|| {
         anyhow::anyhow!("no \"Developer ID Application\" identity in the keychain (or set LIGHTAIR_DIST_IDENTITY)")
     })?;
+    // Lightair's own programs lose their symbol names (about 27 MB in the main one) after
+    // `dsymutil` keeps them in target/dist/Lightair.dSYM, and before anything is signed
+    strip_own(&c, &out)?;
     // the virtual camera, put in last: nothing above looks inside it
     let camera = crate::camera::embed(&c, ID, &identity)?;
     sign_all(&app, &identity, &out, camera.as_ref())?;
@@ -186,6 +191,72 @@ fn build() -> anyhow::Result<()> {
         ),
     }
     eprintln!("built {}\n      {}", app.display(), dmg.display());
+    Ok(())
+}
+
+/// Chromium's interface strings come in about 55 languages (and a feminine, masculine and
+/// neuter form of each): `*.lproj/locale.pak`, 50 MB. Lightair 1.0 is English, so only the
+/// English folders stay (`en`, `en_GB`, and their gender forms).
+fn trim_chromium_languages(contents: &Path) -> anyhow::Result<()> {
+    let resources = contents.join("Frameworks/Chromium Embedded Framework.framework/Resources");
+    let mut kept = 0;
+    for entry in std::fs::read_dir(&resources)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(language) = name.strip_suffix(".lproj") else { continue };
+        if language.split('_').next() == Some("en") {
+            kept += 1;
+        } else {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    anyhow::ensure!(resources.join("en.lproj/locale.pak").exists(), "Chromium's English strings are missing");
+    eprintln!("Chromium: {kept} English language folders kept, the rest removed");
+    Ok(())
+}
+
+/// Removes the symbol names from what Lightair builds (the app, its sandbox launcher, the speech
+/// helper, the trackers' library and the four Chromium helpers, which are one program), not
+/// from Chromium's or the tools' own files. Each one's symbols are first written to a dSYM in
+/// `target/dist/Lightair.dSYM/` (kept beside the disk image, never inside the app): the crash
+/// log lists addresses, and `atos -o <dSYM>/Contents/Resources/DWARF/<name> -l <load address>`
+/// turns them into names. `-x` keeps the exported symbols a library needs.
+fn strip_own(contents: &Path, out: &Path) -> anyhow::Result<()> {
+    let symbols = out.join("Lightair.dSYM");
+    std::fs::create_dir_all(&symbols)?;
+    let dsym = |binary: &Path, name: &str| -> anyhow::Result<()> {
+        // dsymutil warns that there's no debug info (the release build has none): the dSYM
+        // still carries every symbol, which is what the addresses need
+        let output = Command::new("dsymutil").arg(binary).arg("-o").arg(symbols.join(format!("{name}.dSYM"))).output()?;
+        anyhow::ensure!(output.status.success(), "dsymutil {}: {}", binary.display(), String::from_utf8_lossy(&output.stderr));
+        Ok(())
+    };
+    let strip = |binary: &Path| -> anyhow::Result<()> {
+        let output = Command::new("strip").arg("-x").arg(binary).output()?;
+        anyhow::ensure!(output.status.success(), "strip {}: {}", binary.display(), String::from_utf8_lossy(&output.stderr));
+        Ok(())
+    };
+    let helpers: Vec<PathBuf> = ["", " (GPU)", " (Renderer)", " (Plugin)"]
+        .iter()
+        .map(|suffix| {
+            let name = format!("Lightair Helper{suffix}");
+            contents.join("Frameworks").join(format!("{name}.app/Contents/MacOS")).join(name)
+        })
+        .collect();
+    for (binary, name) in [
+        (contents.join("MacOS/lightair"), "lightair"),
+        (contents.join("MacOS/lightair-sandbox"), "lightair-sandbox"),
+        (contents.join("MacOS/lightair-speech"), "lightair-speech"),
+        (contents.join("Frameworks/liblightair-tracker.dylib"), "liblightair-tracker"),
+        (helpers[0].clone(), "lightair-web-helper"),
+    ] {
+        anyhow::ensure!(binary.exists(), "{} isn't in the app", binary.display());
+        dsym(&binary, name)?;
+        strip(&binary)?;
+    }
+    for helper in &helpers[1..] {
+        strip(helper)?;
+    }
+    eprintln!("symbols of Lightair's own programs are in {}", symbols.display());
     Ok(())
 }
 

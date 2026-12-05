@@ -711,8 +711,14 @@ mod imp {
             log_severity: LogSeverity::WARNING,
             // transparent where a page doesn't paint (overlays)
             background_color: 0x0000_0000,
+            // Chromium's own interface is English (the one language pack the app carries);
+            // what sites are told comes from the system's preferred languages
+            locale: CefString::from("en-US"),
             ..Default::default()
         };
+        if let Some(languages) = languages::accept_list() {
+            settings.accept_language_list = CefString::from(languages.as_str());
+        }
         #[cfg(target_os = "macos")]
         {
             let exe = std::env::current_exe().unwrap_or_default();
@@ -1369,6 +1375,85 @@ mod imp {
                     }
                 }),
                 Request::Close { id } => close(id),
+            }
+        }
+    }
+
+    /// The languages people set in the system, in order, as Chromium's `Accept-Language` list
+    /// (`en-US,id-ID`): sites and sign-in windows answer in them although Chromium's own
+    /// interface is English.
+    mod languages {
+        /// `zh-Hans-CN` becomes `zh-CN` (Chromium's form: no script subtag), `en_US` becomes `en-US`.
+        fn chromium_tag(tag: &str) -> String {
+            tag.replace('_', "-")
+                .split('-')
+                .filter(|part| !(part.len() == 4 && part.chars().all(|c| c.is_ascii_alphabetic())))
+                .collect::<Vec<_>>()
+                .join("-")
+        }
+
+        pub fn accept_list() -> Option<String> {
+            let mut list: Vec<String> = Vec::new();
+            for tag in system_languages() {
+                let tag = chromium_tag(&tag);
+                if !tag.is_empty() && !list.contains(&tag) {
+                    list.push(tag);
+                }
+            }
+            // a country's variant is followed by its bare language, as browsers send it
+            let mut out: Vec<String> = Vec::new();
+            for tag in &list {
+                out.push(tag.clone());
+                if let Some((lang, _)) = tag.split_once('-')
+                    && !list.iter().any(|t| t == lang)
+                    && !out.iter().any(|t| t == lang)
+                {
+                    out.push(lang.to_string());
+                }
+            }
+            (!out.is_empty()).then(|| out.join(","))
+        }
+
+        #[cfg(target_os = "macos")]
+        fn system_languages() -> Vec<String> {
+            use objc2::msg_send;
+            use objc2::runtime::{AnyClass, AnyObject};
+            let Some(class) = AnyClass::get(c"NSLocale") else { return Vec::new() };
+            let array: *mut AnyObject = unsafe { msg_send![class, preferredLanguages] };
+            if array.is_null() {
+                return Vec::new();
+            }
+            let count: usize = unsafe { msg_send![array, count] };
+            (0..count)
+                .filter_map(|i| {
+                    let string: *mut AnyObject = unsafe { msg_send![array, objectAtIndex: i] };
+                    if string.is_null() {
+                        return None;
+                    }
+                    let utf8: *const std::ffi::c_char = unsafe { msg_send![string, UTF8String] };
+                    (!utf8.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(utf8) }.to_string_lossy().into_owned())
+                })
+                .collect()
+        }
+
+        #[cfg(windows)]
+        fn system_languages() -> Vec<String> {
+            const MUI_LANGUAGE_NAME: u32 = 0x8;
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, buffer: *mut u16, len: *mut u32) -> i32;
+            }
+            let (mut count, mut len) = (0u32, 0u32);
+            unsafe {
+                if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, std::ptr::null_mut(), &mut len) == 0 || len == 0 {
+                    return Vec::new();
+                }
+                let mut buffer = vec![0u16; len as usize];
+                if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buffer.as_mut_ptr(), &mut len) == 0 {
+                    return Vec::new();
+                }
+                // a list of NUL-terminated names, ended by an empty one
+                buffer.split(|&c| c == 0).take_while(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
             }
         }
     }
