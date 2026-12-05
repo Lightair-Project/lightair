@@ -2069,7 +2069,10 @@ impl State {
             fps_num: num,
             fps_den: den.saturating_mul(key.divisor),
             bitrate_kbps: key.kbps,
-            max_bitrate_kbps: if key.cbr { Some(key.kbps) } else { key.peak.map(|p| p.max(key.kbps)) },
+            // constant bitrate: the encoder's own mode, held at the bitrate (a ceiling equal to the
+            // average kept VideoToolbox at about 70 % of it)
+            max_bitrate_kbps: if key.cbr { None } else { key.peak.map(|p| p.max(key.kbps)) },
+            constant_bitrate: key.cbr,
             keyframe_interval_s,
             realtime: true,
             allow_reordering: key.reorder,
@@ -3668,7 +3671,8 @@ mod pictures {
         0
     }
 
-    /// A VideoToolbox encoder (its rate control follows the settings' ceiling).
+    /// A VideoToolbox encoder (its rate control follows the settings: `constant_bitrate`, else the
+    /// average under the ceiling).
     pub fn open_encoder(
         settings: VideoSettings,
         _cbr: bool,
