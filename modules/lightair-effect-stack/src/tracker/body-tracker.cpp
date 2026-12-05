@@ -9,6 +9,7 @@
 
 #include "body-mediapipe.hpp"
 #include "body-tracker.h"
+#include "tracker-util.hpp"
 
 using namespace beauty;
 
@@ -28,7 +29,10 @@ struct body_tracker {
 
 	void run(std::string models)
 	{
-		BodyPipeline pipeline(create_body_nets(models));
+		/* a pipeline that throws (logged once) is dropped: no more bodies from this tracker */
+		std::unique_ptr<BodyPipeline> pipeline;
+		guarded("loading the body models",
+			[&] { pipeline = std::make_unique<BodyPipeline>(create_body_nets(models)); });
 		std::vector<uint8_t> work;
 		for (;;) {
 			uint32_t fw, fh;
@@ -44,7 +48,11 @@ struct body_tracker {
 				id = frame_id;
 			}
 			bt_body out{};
-			pipeline.track(work.data(), (int)fw, (int)fh, (int)fw * 4, out);
+			if (pipeline &&
+			    !guarded("body tracking", [&] { pipeline->track(work.data(), (int)fw, (int)fh, (int)fw * 4, out); })) {
+				pipeline.reset();
+				out = bt_body{};
+			}
 			out.frame_id = id;
 			std::lock_guard<std::mutex> g(m);
 			latest = out;
@@ -59,7 +67,7 @@ extern "C" body_tracker_t *body_tracker_create(const char *models_dir)
 	auto *bt = new body_tracker;
 	std::string dir = models_dir ? models_dir : "";
 	/* (the models load on the worker, so this returns at once) */
-	bt->worker = std::thread([bt, dir] { bt->run(dir); });
+	bt->worker = std::thread([bt, dir] { guarded("the body tracker", [bt, &dir] { bt->run(dir); }); });
 	return bt;
 }
 

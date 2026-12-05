@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 
 namespace beauty {
 
@@ -12,6 +13,22 @@ void tracker_log(const char *fmt, ...)
 	__attribute__((format(printf, 1, 2)))
 #endif
 	;
+
+/* Runs f, catching whatever it throws (C++ exceptions, and Objective-C ones, which the runtime
+ * throws as C++ exceptions), so nothing escapes a worker thread into the app: false, logged,
+ * when it threw. */
+template <class F> bool guarded(const char *what, F &&f) noexcept
+{
+	try {
+		f();
+		return true;
+	} catch (const std::exception &e) {
+		tracker_log("%s failed: %s", what, e.what());
+	} catch (...) {
+		tracker_log("%s failed: an exception", what);
+	}
+	return false;
+}
 
 /* Bilinear BGRA sample (pixel-centre coordinates), returns B, G, R in 0..255. */
 inline void sample_bgra(const uint8_t *bgra, int w, int h, int stride, float x, float y, float out[3])

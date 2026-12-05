@@ -59,6 +59,9 @@ add_library(lightair-tracker SHARED
 target_compile_definitions(lightair-tracker PRIVATE BEAUTY_TRACKER_COREML)
 target_include_directories(lightair-tracker PRIVATE src src/tracker)
 target_compile_options(lightair-tracker PRIVATE -Wall -Wno-unused-parameter -Wno-missing-field-initializers)
+# The Objective-C++ sources keep their Core ML and Vision objects under ARC: without it the models
+# are freed as soon as they load (coreml-common.hpp refuses to build without it).
+target_compile_options(lightair-tracker PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
 target_link_libraries(lightair-tracker PRIVATE "-framework Foundation" "-framework CoreVideo" "-framework CoreGraphics"
   "-framework Vision" "-framework CoreML" "-framework Accelerate" "-framework CoreMedia")
 set_target_properties(lightair-tracker PROPERTIES INSTALL_NAME_DIR "@rpath")

@@ -16,9 +16,11 @@ class CoreMLBodyNets : public BodyNets {
 public:
 	explicit CoreMLBodyNets(const std::string &dir)
 	{
-		bool d = det.open(dir + "/person_detection_mediapipe_2023mar.mlmodelc", DET, DET);
-		bool p = pose.open(dir + "/pose_estimation_mediapipe_2023mar.mlmodelc", POSE, POSE);
-		bool h = hand_net.open(dir + "/handpose_estimation_mediapipe_2023feb.mlmodelc", HAND, HAND);
+		bool d = det.open(dir + "/person_detection_mediapipe_2023mar.mlmodelc", DET, DET, {"scores", "boxes"});
+		bool p = pose.open(dir + "/pose_estimation_mediapipe_2023mar.mlmodelc", POSE, POSE,
+				   {"landmarks", "presence", "world"});
+		bool h = hand_net.open(dir + "/handpose_estimation_mediapipe_2023feb.mlmodelc", HAND, HAND,
+				       {"landmarks", "presence", "world"});
 		ok = d && p && h;
 		tracker_log(ok ? "body: MediaPipe BlazePose and hands (Core ML)" : "body models failed to load");
 	}

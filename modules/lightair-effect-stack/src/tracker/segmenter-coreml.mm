@@ -23,7 +23,7 @@ static const int S = 256;
 
 SkinSegmenter::SkinSegmenter(const std::string &dir) : impl(std::make_unique<Impl>())
 {
-	if (impl->net.open(dir + "/selfie_multiclass_256.mlmodelc", S, S))
+	if (impl->net.open(dir + "/selfie_multiclass_256.mlmodelc", S, S, {"mask"}))
 		tracker_log("skin segmentation: %s", describe());
 }
 
@@ -45,6 +45,8 @@ bool SkinSegmenter::run(const uint8_t *bgra, int w, int h, int stride, std::vect
 		return false;
 	size_t ds;
 	uint8_t *dst = impl->net.lock_input(ds);
+	if (!dst)
+		return false;
 	vImage_Buffer src_b = {(void *)bgra, (vImagePixelCount)h, (vImagePixelCount)w, (size_t)stride};
 	vImage_Buffer dst_b = {dst, (vImagePixelCount)S, (vImagePixelCount)S, ds};
 	vImage_Error e = vImageScale_ARGB8888(&src_b, &dst_b, nullptr, kvImageNoFlags);

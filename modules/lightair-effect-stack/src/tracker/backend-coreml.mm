@@ -28,8 +28,10 @@ class CoreMLBackend : public MediaPipeBackend {
 public:
 	explicit CoreMLBackend(const std::string &dir)
 	{
-		bool d = det.open(dir + "/face_detection_yunet.mlmodelc", DET_SIZE, DET_SIZE);
-		bool l = lmk.open(dir + "/face_landmarks_478.mlmodelc", LMK_SIZE, LMK_SIZE);
+		bool d = det.open(dir + "/face_detection_yunet.mlmodelc", DET_SIZE, DET_SIZE,
+				  {"cls_8", "cls_16", "cls_32", "obj_8", "obj_16", "obj_32", "bbox_8", "bbox_16", "bbox_32",
+				   "kps_8", "kps_16", "kps_32"});
+		bool l = lmk.open(dir + "/face_landmarks_478.mlmodelc", LMK_SIZE, LMK_SIZE, {"landmarks", "presence"});
 		ready = d && l;
 		tracker_log(ready ? "face landmarks: MediaPipe Face Landmarker v2 (Core ML)" : "face models failed to load");
 	}
@@ -43,6 +45,8 @@ protected:
 		int nw = std::min(S, (int)(w * sc)), nh = std::min(S, (int)(h * sc));
 		size_t ds;
 		uint8_t *dst = det.lock_input(ds);
+		if (!dst)
+			return false;
 		float px[3];
 		for (int y = 0; y < S; y++) {
 			uint8_t *o = dst + (size_t)y * ds;
@@ -78,6 +82,8 @@ protected:
 		crop_affine(c, m);
 		size_t ds;
 		uint8_t *dst = lmk.lock_input(ds);
+		if (!dst)
+			return false;
 		for (int v = 0; v < S; v++) {
 			uint8_t *o = dst + (size_t)v * ds;
 			for (int u = 0; u < S; u++, o += 4) {

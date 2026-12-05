@@ -10,12 +10,20 @@
 
 #include <cstring>
 
+#include "tracker-util.hpp"
+
+/* The request and sequence below are strong references (see coreml-common.hpp). */
+#if !__has_feature(objc_arc)
+#error "the trackers' Objective-C++ needs ARC (-fobjc-arc)"
+#endif
+
 struct PersonVision::Impl {
 	VNGeneratePersonSegmentationRequest *request = nil;
 	VNSequenceRequestHandler *sequence = nil;
 	CVPixelBufferPoolRef pool = nullptr;
 	int pool_w = 0, pool_h = 0;
 	int quality = -1;
+	bool failed = false; /* Vision threw: no more person masks from this tracker */
 
 	void configure(int q)
 	{
@@ -85,15 +93,24 @@ PersonVision::~PersonVision()
 
 bool PersonVision::run(const uint8_t *bgra, int w, int h, int stride, std::vector<uint8_t> &mask, int &mw, int &mh)
 {
+	if (impl->failed || !impl->request || !impl->sequence)
+		return false;
 	@autoreleasepool {
 		CVPixelBufferRef buf = impl->wrap(bgra, w, h, stride);
 		if (!buf)
 			return false;
 		NSError *err = nil;
-		BOOL ok = [impl->sequence performRequests:@[impl->request] onCVPixelBuffer:buf error:&err];
+		BOOL ok = NO;
+		VNPixelBufferObservation *obs = nil;
+		@try {
+			ok = [impl->sequence performRequests:@[impl->request] onCVPixelBuffer:buf error:&err];
+			obs = ok ? impl->request.results.firstObject : nil;
+		} @catch (NSException *e) {
+			beauty::tracker_log("Vision person segmentation failed, and stays off: %s", e.reason.UTF8String);
+			impl->failed = true;
+		}
 		CVPixelBufferRelease(buf);
-		VNPixelBufferObservation *obs = ok ? impl->request.results.firstObject : nil;
-		if (!obs)
+		if (!obs || !obs.pixelBuffer)
 			return false;
 		CVPixelBufferRef m = obs.pixelBuffer;
 		CVPixelBufferLockBaseAddress(m, kCVPixelBufferLock_ReadOnly);

@@ -322,11 +322,12 @@ void face_tracker::smooth(ft_face &f, uint64_t ts)
 void face_tracker::run_landmarks()
 {
 #if defined(BEAUTY_TRACKER_COREML)
-	backend = create_coreml_backend(models_dir);
+	guarded("loading the face models", [this] { backend = create_coreml_backend(models_dir); });
 #elif !defined(BEAUTY_TRACKER_VISION)
-	backend = create_onnx_backend(models_dir);
+	guarded("loading the face models", [this] { backend = create_onnx_backend(models_dir); });
 #endif
 	backend_ready = true;
+	bool off = false; /* tracking threw once: no more faces from this tracker */
 	lm.busy = false;
 	for (;;) {
 		std::unique_lock<std::mutex> lk(lm.m);
@@ -342,8 +343,10 @@ void face_tracker::run_landmarks()
 		ft_face f;
 		memset(&f, 0, sizeof(f));
 		bool full = false;
-		bool ok = backend && backend->detect(buf, w, h, w * 4, f, full) && f.num_points > 10 &&
-			  f.region_count[FT_LEFT_EYE] && f.region_count[FT_RIGHT_EYE];
+		bool ok = false;
+		if (backend && !off && !guarded("face tracking", [&] { ok = backend->detect(buf, w, h, w * 4, f, full); }))
+			off = true, ok = false;
+		ok = ok && f.num_points > 10 && f.region_count[FT_LEFT_EYE] && f.region_count[FT_RIGHT_EYE];
 		if (ok)
 			f.skin_valid = sample_skin(f, buf, w * 4, w, h, f.skin_cbcr);
 
@@ -469,8 +472,11 @@ static void smooth_person(std::vector<uint8_t> &mask, const std::vector<uint8_t>
 void face_tracker::run_segmentation()
 {
 	if (!models_dir.empty())
-		segmenter = std::make_unique<SkinSegmenter>(models_dir);
+		guarded("loading the segmentation model",
+			[this] { segmenter = std::make_unique<SkinSegmenter>(models_dir); });
 	seg.busy = false;
+	/* an analysis that threw stays off (logged once); the others go on */
+	bool seg_off = false, person_off = false;
 	for (;;) {
 		std::unique_lock<std::mutex> lk(seg.m);
 		seg.cv.wait(lk, [this] { return seg.has_job || seg.quit; });
@@ -482,11 +488,15 @@ void face_tracker::run_segmentation()
 		std::vector<uint8_t> m;
 		int mw = 0, mh = 0;
 		bool ok = false;
-		if (segmenter && segmenter->ready()) {
-			ok = segmenter->run(seg.buf.data(), seg.w, seg.h, seg.w * 4, m, mw, mh);
-		} else if (backend_ready && backend) { /* person-only fallback (Apple Vision) -> alpha */
+		if (segmenter && segmenter->ready() && !seg_off) {
+			if (!guarded("skin segmentation",
+				     [&] { ok = segmenter->run(seg.buf.data(), seg.w, seg.h, seg.w * 4, m, mw, mh); }))
+				seg_off = true, ok = false;
+		} else if (backend_ready && backend && !seg_off) { /* person-only fallback (Apple Vision) -> alpha */
 			std::vector<uint8_t> p;
-			ok = backend->segment(seg.buf.data(), seg.w, seg.h, seg.w * 4, p, mw, mh);
+			if (!guarded("person segmentation",
+				     [&] { ok = backend->segment(seg.buf.data(), seg.w, seg.h, seg.w * 4, p, mw, mh); }))
+				seg_off = true, ok = false;
 			if (ok) {
 				m.assign(p.size() * 4, 0);
 				for (size_t i = 0; i < p.size(); i++)
@@ -520,13 +530,18 @@ void face_tracker::run_segmentation()
 			mask_serial++;
 		}
 #if defined(__APPLE__)
-		if (person_enabled.load()) {
-			if (!person_vision)
-				person_vision = std::make_unique<PersonVision>();
-			person_vision->set_quality(person_quality.load());
+		if (person_enabled.load() && !person_off) {
 			std::vector<uint8_t> p;
 			int pw = 0, ph = 0;
-			if (person_vision->run(seg.buf.data(), seg.w, seg.h, seg.w * 4, p, pw, ph)) {
+			bool got = false;
+			if (!guarded("Vision person segmentation", [&] {
+				    if (!person_vision)
+					    person_vision = std::make_unique<PersonVision>();
+				    person_vision->set_quality(person_quality.load());
+				    got = person_vision->run(seg.buf.data(), seg.w, seg.h, seg.w * 4, p, pw, ph);
+			    }))
+				person_off = true, got = false;
+			if (got) {
 				person_motion = tile_motion(seg.buf.data(), seg.w, seg.h, pw, ph, person_luma);
 				std::lock_guard<std::mutex> g(mask_m);
 				if (person_w == (uint32_t)pw && person_h == (uint32_t)ph && person.size() == p.size()) {
@@ -569,8 +584,10 @@ extern "C" face_tracker_t *face_tracker_create(const char *models_dir)
 #endif
 	t->lm.busy = true; /* until the worker has loaded its models */
 	t->seg.busy = true;
-	t->lm.thread = std::thread([t] { t->run_landmarks(); });
-	t->seg.thread = std::thread([t] { t->run_segmentation(); });
+	/* whatever still escapes a worker ends only that worker: it stays busy, so its frames are
+	 * dropped, and the app goes on */
+	t->lm.thread = std::thread([t] { guarded("the face tracker", [t] { t->run_landmarks(); }); });
+	t->seg.thread = std::thread([t] { guarded("the segmentation", [t] { t->run_segmentation(); }); });
 	return t;
 }
 
