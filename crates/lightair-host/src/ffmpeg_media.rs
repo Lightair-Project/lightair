@@ -1,16 +1,19 @@
-//! A media source's runtime (`ffmpeg_source`, the OBS-compatible id) for what the platform's own
-//! player doesn't play (on macOS: WebM, MKV, streams, another speed; on Windows: every file),
-//! a playlist's files and the soundboard's pads on Windows, and the Library's player there.
+//! A media source's runtime (`ffmpeg_source`, the OBS-compatible id): every media file and
+//! stream a source plays, a playlist's files one after another, the soundboard's pads, and the
+//! Library's player, on macOS and Windows alike.
 //!
 //! In order, while the source is on air:
-//! 1. Windows: a local file at normal speed goes to Media Foundation first
-//!    (`ffmpeg_media_mf.rs`: decoded on the GPU).
-//! 2. Lightair's own reader ([`crate::media_source`]): local files, HTTP(S) and HLS, in real
-//!    time, at any speed.
+//! 1. Lightair's own reader ([`crate::media_source`]): local files of every container it reads,
+//!    HTTP(S), HLS and live inputs (SRT, UDP and RTP, RTMP, RTSP), in real time, at any speed,
+//!    decoded on the GPU.
+//! 2. Windows: Media Foundation's source reader (`ffmpeg_media_mf.rs`) for a local file at
+//!    normal speed the reader refuses, until the reader's Direct3D 11 path has been checked on
+//!    Windows machines (then it goes, as macOS's AVFoundation player went).
 //! 3. The `ffmpeg` tool Lightair ships (`lightair_render::media::ffmpeg`), for what the reader
-//!    refuses (said in the log) and other URLs (RTMP, RTSP, SRT): two processes per run, the
-//!    pictures (raw RGBA, published by the source's id for the compositor: [`crate::frames`])
-//!    and the sound (float PCM at the mixer's rate, into its feed by id), at normal speed.
+//!    refuses (said in the log), other URLs and a live input that doesn't open within 5 s: two
+//!    processes per run, the pictures (raw RGBA, published by the source's id for the
+//!    compositor: [`crate::frames`]) and the sound (float PCM at the mixer's rate, into its feed
+//!    by id), at normal speed.
 //!
 //! When neither reads the file, the source's state is an error and
 //! [`crate::media_source::cant_read`] says why, for the UI.
@@ -18,12 +21,12 @@
 //! Settings, as the media source keeps them: `local_file` (with `is_local_file`, on by default)
 //! or `input` (a URL), `looping`, `restart_on_activate` (on by default: off air it stops, on air
 //! it plays from the start; off: it carries on from where it was), `speed_percent` (100 by
-//! default).
+//! default), `clear_on_media_end` (on by default: at the end, or stopped, it shows nothing;
+//! off: its last picture stays).
 //!
 //! A rotation stored in the file (a phone's portrait video) is turned upright, and the size
-//! reported is the turned one, so the pictures match it.
-//!
-//! Not yet: `clear_on_media_end`.
+//! reported is the turned one, so the pictures match it. Moved while paused, it shows the
+//! picture at the new place.
 
 use std::io::Read;
 use std::path::Path;
@@ -65,6 +68,8 @@ pub struct Settings {
     pub restart_on_activate: bool,
     /// 1.0 is normal speed (`speed_percent` / 100).
     pub speed: f64,
+    /// At the end (and when stopped) it shows nothing; else its last picture stays.
+    pub clear_on_end: bool,
 }
 
 impl Settings {
@@ -77,13 +82,21 @@ impl Settings {
             looping: s["looping"].as_bool().unwrap_or(false),
             restart_on_activate: s["restart_on_activate"].as_bool().unwrap_or(true),
             speed: (s["speed_percent"].as_f64().unwrap_or(100.0) / 100.0).clamp(0.01, 10.0),
+            clear_on_end: s["clear_on_media_end"].as_bool().unwrap_or(true),
         }
     }
 
-    /// A local file at normal speed, not restarted on activation (a playlist's file, a
+    /// A local file at normal speed, not restarted on activation, clearing at its end (a
     /// soundboard pad, the Library's player).
     pub fn file(input: impl Into<String>, looping: bool) -> Settings {
-        Settings { input: input.into(), local: true, looping, restart_on_activate: false, speed: 1.0 }
+        Settings {
+            input: input.into(),
+            local: true,
+            looping,
+            restart_on_activate: false,
+            speed: 1.0,
+            clear_on_end: true,
+        }
     }
 }
 
@@ -214,16 +227,24 @@ impl FfmpegMedia {
         c.since = None;
         c.from_ms = 0;
         c.state = state::STOPPED;
+        let clear = c.settings.clear_on_end;
         drop(c);
-        crate::frames::forget(self.id);
+        if clear {
+            crate::frames::forget(self.id);
+        }
     }
 
     pub fn set_time_ms(&self, ms: i64) {
-        let playing = self.control.lock().run.is_some();
-        if playing {
+        let mut c = self.control.lock();
+        if c.run.is_some() {
+            drop(c);
             self.play_from(ms.max(0));
-        } else {
-            self.control.lock().from_ms = ms.max(0);
+            return;
+        }
+        c.from_ms = ms.max(0);
+        // paused: the picture at the new place
+        if c.state == state::PAUSED && c.settings.local {
+            media_source::show_still(self.id, &c.settings.input, c.from_ms);
         }
     }
 
@@ -253,32 +274,6 @@ impl FfmpegMedia {
         if settings.input.is_empty() {
             return;
         }
-        // Windows: a local file Media Foundation plays decodes on the GPU
-        #[cfg(windows)]
-        if settings.local && settings.speed == 1.0 {
-            let stop = Arc::new(AtomicBool::new(false));
-            let job = mf::Job {
-                id: self.id,
-                path: settings.input.clone(),
-                from_ms,
-                looping: settings.looping,
-                rate: self.rate,
-                stop: stop.clone(),
-                control: self.control.clone(),
-                sound_to: self.sound_to.clone(),
-            };
-            if let Some((size, duration_ms)) = mf::play(job) {
-                c.size = size;
-                c.duration_ms = duration_ms;
-                c.run = Some(Run { children: Vec::new(), stop });
-                c.from_ms = from_ms;
-                c.since = Some(Instant::now());
-                c.speed = 1.0;
-                c.state = state::PLAYING;
-                media_source::note(Some(self.id), &settings.input, None);
-                return;
-            }
-        }
         // Lightair's own reader
         let stop = Arc::new(AtomicBool::new(false));
         let weak = Arc::downgrade(&self.control);
@@ -301,10 +296,10 @@ impl FfmpegMedia {
                 }
             }),
             ended: Arc::new({
-                let stop = stop.clone();
+                let (id, stop) = (self.id, stop.clone());
                 move || {
                     if let Some(control) = weak.upgrade() {
-                        ended(&stop, &control);
+                        ended(id, &stop, &control);
                     }
                 }
             }),
@@ -330,6 +325,34 @@ impl FfmpegMedia {
                 c.cant = CantRead::of(&e);
             }
             Err(None) => c.cant = None,
+        }
+        // Windows: a local file Media Foundation plays at normal speed (until the reader's
+        // Direct3D 11 path has been checked on Windows machines)
+        #[cfg(windows)]
+        if settings.local && settings.speed == 1.0 {
+            let stop = Arc::new(AtomicBool::new(false));
+            let job = mf::Job {
+                id: self.id,
+                path: settings.input.clone(),
+                from_ms,
+                looping: settings.looping,
+                rate: self.rate,
+                stop: stop.clone(),
+                control: self.control.clone(),
+                sound_to: self.sound_to.clone(),
+            };
+            if let Some((size, duration_ms)) = mf::play(job) {
+                c.size = size;
+                c.duration_ms = duration_ms;
+                c.run = Some(Run { children: Vec::new(), stop });
+                c.from_ms = from_ms;
+                c.since = Some(Instant::now());
+                c.speed = 1.0;
+                c.state = state::PLAYING;
+                c.cant = None;
+                media_source::note(Some(self.id), &settings.input, None);
+                return;
+            }
         }
         // the tool
         let Ok(ffmpeg) = lightair_render::media::ffmpeg() else {
@@ -488,7 +511,7 @@ fn tool_ended(id: Id, stop: &AtomicBool, got: &AtomicBool, control: &Mutex<Contr
         return;
     }
     if got.load(Ordering::Relaxed) {
-        ended(stop, control);
+        ended(id, stop, control);
         return;
     }
     let mut c = control.lock();
@@ -502,8 +525,9 @@ fn tool_ended(id: Id, stop: &AtomicBool, got: &AtomicBool, control: &Mutex<Contr
     media_source::note(Some(id), &input, why);
 }
 
-/// A run's output ended by itself (not stopped): the file played to its end.
-fn ended(stop: &AtomicBool, control: &Mutex<Control>) {
+/// A run's output ended by itself (not stopped): the file played to its end (and shows nothing
+/// more when it clears at its end).
+fn ended(id: Id, stop: &AtomicBool, control: &Mutex<Control>) {
     if stop.load(Ordering::Relaxed) {
         return;
     }
@@ -511,6 +535,11 @@ fn ended(stop: &AtomicBool, control: &Mutex<Control>) {
     c.state = state::ENDED;
     c.from_ms = 0;
     c.since = None;
+    let clear = c.settings.clear_on_end;
+    drop(c);
+    if clear {
+        crate::frames::forget(id);
+    }
 }
 
 /// A file's frames in order, as fast as they're read (a stinger that AVFoundation can't read:

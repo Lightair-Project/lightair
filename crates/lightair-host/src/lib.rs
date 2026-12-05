@@ -59,10 +59,7 @@ pub mod piair_voice;
 #[cfg(any(target_os = "macos", windows))]
 pub mod own_outputs;
 pub mod program;
-#[cfg(target_os = "macos")]
-pub mod player;
-#[cfg(windows)]
-#[path = "player_win.rs"]
+#[cfg(any(target_os = "macos", windows))]
 pub mod player;
 #[cfg(not(any(target_os = "macos", windows)))]
 #[path = "player_elsewhere.rs"]

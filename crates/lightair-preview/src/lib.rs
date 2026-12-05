@@ -36,8 +36,6 @@ mod provide_syphon;
 mod post;
 #[cfg(any(target_os = "macos", windows))]
 mod provide_frames;
-#[cfg(target_os = "macos")]
-mod provide_media;
 #[cfg(any(target_os = "macos", windows))]
 mod provide_srt;
 #[cfg(any(target_os = "macos", windows))]

@@ -5,8 +5,9 @@
 //! a rotation stored in the file) into a Lightair buffer, published by the source's id.
 //!
 //! One thread per run, reading the file's samples in order and handing each over when it's due
-//! by the wall clock from where the run started. A file Media Foundation can't open, or one with
-//! a stream it can't decode (VP9 or AV1 without Windows' extensions, say), is left to the
+//! by the wall clock from where the run started. It's tried after Lightair's own reader, for a
+//! file at normal speed the reader refuses; a file Media Foundation can't open, or one with a
+//! stream it can't decode (VP9 or AV1 without Windows' extensions, say), is left to the
 //! `ffmpeg` tool ([`super::FfmpegMedia`]).
 
 use std::sync::Arc;
@@ -158,9 +159,9 @@ impl Reader {
         if !r.video && !r.audio {
             return None;
         }
-        if let Ok(p) = unsafe {
-            r.reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)
-        } {
+        if let Ok(p) =
+            unsafe { r.reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION) }
+        {
             // SAFETY: the union is read as the type its tag says
             let v = unsafe { &p.Anonymous.Anonymous };
             if v.vt == VT_UI8 {
@@ -277,7 +278,11 @@ fn run(job: Job, opened: mpsc::Sender<Option<Opened>>) {
             let _ = r.video_type();
         }
         if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-            if video { video_done = true } else { audio_done = true }
+            if video {
+                video_done = true
+            } else {
+                audio_done = true
+            }
             if video_done && audio_done {
                 if !job.looping {
                     break;
@@ -336,5 +341,5 @@ fn run(job: Job, opened: mpsc::Sender<Option<Opened>>) {
             }
         }
     }
-    ended(&job.stop, &job.control);
+    ended(job.id, &job.stop, &job.control);
 }

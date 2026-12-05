@@ -3,44 +3,58 @@
 //! publishes for the compositor is (`crate::frames`), so the source's keys and looks take them
 //! like any other.
 //!
-//! - **macOS**: a hardware decoder's picture (an IOSurface in its own format: NV12, P010, BGRA
-//!   with alpha…) is converted into a BGRA IOSurface of a pool on the GPU (VideoToolbox's pixel
-//!   transfer), and turned there when the file stores a rotation. Nothing passes through memory.
-//! - **Both**: a software decoder's picture (VP9, AV1, Motion JPEG; planar Y'CbCr at any depth,
-//!   with or without alpha) is converted to BGRA in one pass over its planes (BT.601, BT.709 or
-//!   BT.2020 matrix, limited or full range), then handed to the buffers' device.
-//! - **Alpha** comes from the decoders straight (VP9 with alpha, HEVC with alpha, ProRes 4444)
-//!   and is premultiplied here: the compositor takes provided pictures premultiplied, so edges are
-//!   exact.
+//! - **macOS**: every picture is converted on the GPU by the renderer's converter
+//!   (`lightair_render::convert`, the shader that draws the Editor's clips) straight into a BGRA
+//!   IOSurface of a pool: a hardware decoder's (an IOSurface in its own format: NV12, P010,
+//!   4:4:4 with alpha, BGRA) read where it is, a software decoder's (VP9, VP9 with alpha, AV1,
+//!   Motion JPEG: planar Y'CbCr at any depth) uploaded as it is. The track's matrix, range and
+//!   rotation are applied there; with alpha, the picture goes through a float texture and is
+//!   premultiplied by a second pass. Nothing is converted on the CPU.
+//! - **Windows**: a hardware decoder's Direct3D 11 texture goes through the GPU's video
+//!   processor into a buffer, as Media Foundation's and the phone camera's pictures do
+//!   (`crate::phone_decode::texture_on_gpu`); a software decoder's picture is converted to BGRA
+//!   in one pass over its planes, premultiplied, then handed to the buffers' device.
 
 use lightair_media::Colour;
-use lightair_media::decode::{CpuImage, PixelFormat, Pixels, VideoFrame};
+#[cfg(windows)]
+use lightair_media::decode::{CpuImage, PixelFormat};
+use lightair_media::decode::{Pixels, VideoFrame};
 
 use crate::buffers::Buffer;
 
-/// How a track's pictures are shown: quarter turns clockwise, and whether they carry alpha.
+/// How a track's pictures are shown: quarter turns clockwise, mirrored, whether they carry
+/// alpha, and the track's colour (for pictures that don't say theirs).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Look {
     pub turns: u8,
+    pub flip: bool,
     pub alpha: bool,
+    pub colour: Colour,
 }
 
 impl Look {
     pub(crate) fn of(track: &lightair_media::Track) -> Look {
         let v = track.video.as_ref();
-        Look { turns: v.map_or(0, |v| ((v.rotation.degrees() / 90) % 4) as u8), alpha: v.is_some_and(|v| v.alpha) }
+        Look {
+            turns: v.map_or(0, |v| ((v.rotation.degrees() / 90) % 4) as u8),
+            flip: v.is_some_and(|v| v.flip),
+            alpha: v.is_some_and(|v| v.alpha),
+            colour: v.map_or(Colour::UNSPECIFIED, |v| v.colour),
+        }
     }
 }
 
 /// A picture of `size` turned `turns` quarter turns: width and height swap for an odd number.
-pub(crate) fn turned(size: (u32, u32), turns: u8) -> (u32, u32) {
+#[cfg(windows)]
+fn turned(size: (u32, u32), turns: u8) -> (u32, u32) {
     if turns % 2 == 1 { (size.1, size.0) } else { size }
 }
 
 // ---------------------------------------------------------------------------------------------
-// Software decoders' pictures: planar Y'CbCr to BGRA
+// Software decoders' pictures on Windows: planar Y'CbCr to BGRA
 
 /// Fixed-point (14 fractional bits) Y'CbCr to R'G'B' for one matrix and range.
+#[cfg(windows)]
 #[derive(Clone, Copy)]
 struct Matrix {
     /// Luma's scale and offset (8-bit samples).
@@ -52,8 +66,10 @@ struct Matrix {
     bu: i32,
 }
 
+#[cfg(windows)]
 const FRAC: i32 = 14;
 
+#[cfg(windows)]
 impl Matrix {
     fn new(colour: Colour, size: (u32, u32)) -> Matrix {
         let c = colour.or_default_for(size.0, size.1);
@@ -88,31 +104,16 @@ impl Matrix {
 }
 
 /// `c × a / 255`, rounded (exact for 8-bit values).
+#[cfg(windows)]
 #[inline(always)]
 fn premul(c: u8, a: u8) -> u8 {
     let t = c as u32 * a as u32 + 128;
     ((t + (t >> 8)) >> 8) as u8
 }
 
-/// Premultiplies BGRA rows in place (straight alpha in, premultiplied out).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn premultiply(data: &mut [u8], stride: usize, size: (u32, u32)) {
-    let w = size.0 as usize * 4;
-    for row in data.chunks_mut(stride).take(size.1 as usize) {
-        let n = w.min(row.len());
-        for px in row[..n].as_chunks_mut::<4>().0 {
-            let a = px[3];
-            if a != 255 {
-                px[0] = premul(px[0], a);
-                px[1] = premul(px[1], a);
-                px[2] = premul(px[2], a);
-            }
-        }
-    }
-}
-
 /// One plane's sample at (x, y), as 8 bits: `bytes` 1 (8-bit) or 2 (little-endian, the value in
 /// the low `depth` bits, or the high bits when `high`).
+#[cfg(windows)]
 #[derive(Clone, Copy)]
 struct Plane<'a> {
     data: &'a [u8],
@@ -121,6 +122,7 @@ struct Plane<'a> {
     shift: u32,
 }
 
+#[cfg(windows)]
 impl<'a> Plane<'a> {
     fn new(p: &'a lightair_media::decode::Plane, depth: u8, high: bool) -> Plane<'a> {
         let bytes = if depth > 8 { 2 } else { 1 };
@@ -154,7 +156,8 @@ impl<'a> Plane<'a> {
 
 /// `image` (a software decoder's picture) as premultiplied BGRA into `out`, rows `stride` bytes
 /// apart; `false` for a layout this doesn't convert.
-pub(crate) fn cpu_to_bgra(image: &CpuImage, colour: Colour, out: &mut [u8], stride: usize) -> bool {
+#[cfg(windows)]
+fn cpu_to_bgra(image: &CpuImage, colour: Colour, out: &mut [u8], stride: usize) -> bool {
     let (w, h) = (image.width as usize, image.height as usize);
     if out.len() < stride * h.saturating_sub(1) + w * 4 || stride < w * 4 {
         return false;
@@ -233,6 +236,7 @@ pub(crate) fn cpu_to_bgra(image: &CpuImage, colour: Colour, out: &mut [u8], stri
     }
 }
 
+#[cfg(windows)]
 fn chroma_shift_of(format: PixelFormat) -> (u8, u8) {
     match format {
         PixelFormat::Yuv { chroma_shift, .. } | PixelFormat::YuvaPlanar { chroma_shift, .. } => chroma_shift,
@@ -265,20 +269,21 @@ fn turn_bgra(src: &[u8], stride: usize, size: (u32, u32), turns: u8, dst: &mut V
 }
 
 // ---------------------------------------------------------------------------------------------
-// macOS: into BGRA IOSurfaces of a pool
+// macOS: converted on the GPU into BGRA IOSurfaces of a pool
 
 #[cfg(target_os = "macos")]
 mod mac {
     use std::ptr::NonNull;
 
+    use objc2::rc::Retained;
+    use objc2::runtime::ProtocolObject;
     use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
     use objc2_core_video::{
-        CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetDataSize,
-        CVPixelBufferGetHeight, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-        CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVPixelBufferHeightKey,
+        CVPixelBuffer, CVPixelBufferGetIOSurface, CVPixelBufferPool, kCVPixelBufferHeightKey,
         kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey,
         kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA,
     };
+    use objc2_metal::{MTLDevice, MTLPixelFormat, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage};
     use objc2_video_toolbox::{
         VTPixelRotationSession, VTPixelTransferSession, VTSessionSetProperty, kVTPixelRotationPropertyKey_Rotation,
         kVTRotation_180, kVTRotation_CCW90, kVTRotation_CW90,
@@ -293,7 +298,8 @@ mod mac {
         pub size: (u32, u32),
     }
 
-    // SAFETY: CoreVideo's pools are thread-safe and reference counted.
+    // SAFETY: CoreVideo's pools are thread-safe and reference counted; the textures are only
+    // used by the thread that owns the pool.
     unsafe impl Send for Pool {}
 
     impl Pool {
@@ -322,37 +328,27 @@ mod mac {
             Some(Pool { pool: unsafe { CFRetained::from_raw(pool) }, size })
         }
 
+        /// A buffer nobody else holds (made when none is free), and a texture over it to draw
+        /// into on `device`. The texture is let go once drawn: while a texture is over its
+        /// IOSurface, the pool takes the buffer for in use and makes another.
+        pub fn take_drawn(&self, device: &wgpu::Device) -> Option<(Buffer, wgpu::Texture)> {
+            let b = self.take()?;
+            let texture = target(device, &b, self.size)?;
+            Some((b, texture))
+        }
+
         /// A buffer nobody else holds (made when none is free).
         pub fn take(&self) -> Option<Buffer> {
             let mut out: *mut CVPixelBuffer = std::ptr::null_mut();
             // SAFETY: `out` is a valid place for the buffer, one reference to which is ours.
             let rc = unsafe { CVPixelBufferPool::create_pixel_buffer(None, &self.pool, NonNull::from(&mut out)) };
             let b = NonNull::new(out).filter(|_| rc == 0)?;
+            // SAFETY: just made (or recycled) for us, with one reference.
             let b = unsafe { CFRetained::from_raw(b) };
             // a recycled buffer: nothing made from its last picture and kept on it may stay
             b.remove_all_attachments();
             Some(b)
         }
-    }
-
-    /// Writes into `buffer`'s pixels (locked meanwhile): `write(bytes, stride)`.
-    pub(super) fn with_pixels(buffer: &CVPixelBuffer, write: impl FnOnce(&mut [u8], usize) -> bool) -> bool {
-        // SAFETY: the buffer is locked while its bytes are written, unlocked after
-        unsafe {
-            if CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags(0)) != 0 {
-                return false;
-            }
-            let base = CVPixelBufferGetBaseAddress(buffer) as *mut u8;
-            let stride = CVPixelBufferGetBytesPerRow(buffer);
-            let len = CVPixelBufferGetDataSize(buffer).max(stride * CVPixelBufferGetHeight(buffer));
-            let done = !base.is_null() && write(std::slice::from_raw_parts_mut(base, len), stride);
-            CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags(0));
-            done
-        }
-    }
-
-    pub(super) fn size_of(buffer: &CVPixelBuffer) -> (u32, u32) {
-        (CVPixelBufferGetWidth(buffer) as u32, CVPixelBufferGetHeight(buffer) as u32)
     }
 
     /// VideoToolbox's pixel transfer: any decoder format to BGRA, on the GPU.
@@ -438,22 +434,210 @@ mod mac {
             unsafe { self.session.invalidate() };
         }
     }
+
+    /// A Metal texture over `buffer`'s IOSurface (BGRA, `size`), as a wgpu texture the GPU draws
+    /// into.
+    fn target(device: &wgpu::Device, buffer: &CVPixelBuffer, size: (u32, u32)) -> Option<wgpu::Texture> {
+        let (w, h) = size;
+        let surface = CVPixelBufferGetIOSurface(Some(buffer))?;
+        let raw: Retained<ProtocolObject<dyn MTLTexture>> = {
+            // SAFETY: the device is the renderer's; its Metal device is only used to make the
+            // texture
+            let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }?;
+            // SAFETY: a plain 2D texture description
+            let desc = unsafe {
+                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    MTLPixelFormat::BGRA8Unorm,
+                    w as usize,
+                    h as usize,
+                    false,
+                )
+            };
+            desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+            hal.raw_device().newTextureWithDescriptor_iosurface_plane(&desc, &surface, 0)?
+        };
+        // SAFETY: `raw` is a 2D BGRA texture of this size, one level, one layer
+        let hal_texture = unsafe {
+            wgpu::hal::metal::Device::texture_from_raw(
+                raw,
+                wgpu::TextureFormat::Bgra8Unorm,
+                MTLTextureType::Type2D,
+                1,
+                1,
+                wgpu::hal::CopyExtent { width: w, height: h, depth: 1 },
+                None,
+            )
+        };
+        // SAFETY: the description matches the texture just made on this device
+        Some(unsafe {
+            device.create_texture_from_hal::<wgpu::hal::api::Metal>(
+                hal_texture,
+                &wgpu::TextureDescriptor {
+                    label: Some("lightair-media-picture"),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Bgra8Unorm,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                },
+                wgpu::TextureUses::UNINITIALIZED,
+            )
+        })
+    }
+
+    /// Straight alpha to premultiplied: a float picture drawn into an 8-bit one, each colour
+    /// multiplied by its alpha (alpha itself kept to the level).
+    pub(super) struct Premultiply {
+        layout: wgpu::BindGroupLayout,
+        pipeline: wgpu::RenderPipeline,
+    }
+
+    const SHADER: &str = r#"
+@group(0) @binding(0) var src: texture_2d<f32>;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((i << 1u) & 2u);
+    let y = f32(i & 2u);
+    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = textureLoad(src, vec2<i32>(p.xy), 0);
+    let a = clamp(c.a, 0.0, 1.0);
+    return vec4<f32>(clamp(c.rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * a, a);
+}
+"#;
+
+    impl Premultiply {
+        pub fn new(device: &wgpu::Device) -> Premultiply {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("lightair-media-premultiply"),
+                source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            });
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("lightair-media-premultiply"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                }],
+            });
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("lightair-media-premultiply"),
+                bind_group_layouts: &[Some(&layout)],
+                immediate_size: 0,
+            });
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("lightair-media-premultiply"),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Bgra8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            Premultiply { layout, pipeline }
+        }
+
+        /// `from` (straight alpha, float) premultiplied into `to` (BGRA, the same size).
+        pub fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, from: &wgpu::Texture, to: &wgpu::Texture) {
+            let src = from.create_view(&Default::default());
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("lightair-media-premultiply"),
+                layout: &self.layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src) }],
+            });
+            let view = to.create_view(&Default::default());
+            let mut enc = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("lightair-media-premultiply"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            queue.submit([enc.finish()]);
+        }
+    }
+}
+
+/// What a software decoder's picture is laid out as.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Upload {
+    format: lightair_media::decode::PixelFormat,
+    size: (u32, u32),
 }
 
 /// Turns one stream's decoded pictures into Lightair buffers (one per stream: it keeps its
-/// pools and sessions).
+/// pool, textures and conversions).
 pub(crate) struct Pictures {
+    /// VideoToolbox's transfer and turn (a hardware decoder's opaque pictures), the pictures
+    /// as stored and turned upright.
     #[cfg(target_os = "macos")]
     transfer: Option<mac::Transfer>,
     #[cfg(target_os = "macos")]
     turn: Option<mac::Turn>,
-    /// Pictures as stored, and turned upright.
     #[cfg(target_os = "macos")]
     stored: Option<mac::Pool>,
     #[cfg(target_os = "macos")]
     upright: Option<mac::Pool>,
+    /// The renderer's conversion's output (the rest).
+    #[cfg(target_os = "macos")]
+    pool: Option<mac::Pool>,
+    /// The straight-alpha picture before it's premultiplied (pictures with alpha).
+    #[cfg(target_os = "macos")]
+    straight: Option<wgpu::Texture>,
+    #[cfg(target_os = "macos")]
+    premultiply: Option<mac::Premultiply>,
+    /// A software decoder's last picture's textures, written again by the next of the same
+    /// layout (new textures each picture leave the GPU's memory growing).
+    #[cfg(target_os = "macos")]
+    uploaded: Option<(Upload, lightair_render::convert::Planes)>,
     #[cfg(windows)]
     copier: crate::buffers::Copier,
+    /// The video processor's conversion (`None` inside: none on this computer).
+    #[cfg(windows)]
+    gpu: Option<Option<crate::phone_decode::Gpu>>,
     #[cfg(windows)]
     scratch: Vec<u8>,
     #[cfg(windows)]
@@ -472,8 +656,18 @@ impl Pictures {
             stored: None,
             #[cfg(target_os = "macos")]
             upright: None,
+            #[cfg(target_os = "macos")]
+            pool: None,
+            #[cfg(target_os = "macos")]
+            straight: None,
+            #[cfg(target_os = "macos")]
+            premultiply: None,
+            #[cfg(target_os = "macos")]
+            uploaded: None,
             #[cfg(windows)]
             copier: crate::buffers::Copier::new(),
+            #[cfg(windows)]
+            gpu: None,
             #[cfg(windows)]
             scratch: Vec::new(),
             #[cfg(windows)]
@@ -495,65 +689,176 @@ impl Pictures {
 
     #[cfg(target_os = "macos")]
     fn make(&mut self, frame: &VideoFrame, look: Look) -> Option<Buffer> {
+        use lightair_render::convert::{self, Kind, Siting, Spec};
         let image = &frame.image;
-        let stored = (image.width, image.height);
+        if let Pixels::PixelBuffer(b) = &image.pixels
+            && !look.alpha
+            && !look.flip
+        {
+            return self.transferred(b.buffer(), look.turns);
+        }
+        let gpu = lightair_render::shared_gpu().ok()?;
+        // the picture's planes on the GPU: a decoder's IOSurface where it is, memory uploaded
+        let (planes, _decoded) = match &image.pixels {
+            Pixels::PixelBuffer(b) => {
+                // SAFETY: one reference given over to the renderer's buffer, released as it drops
+                let pb = unsafe { lightair_render::texture::PixelBuffer::from_raw(b.clone().into_raw()) }?;
+                (pb.planes(&gpu.device)?, Some(pb))
+            }
+            Pixels::Cpu(cpu) => (self.upload(&gpu.device, &gpu.queue, cpu)?, None),
+        };
+        let colour = if image.colour == Colour::UNSPECIFIED { look.colour } else { image.colour };
+        let spec = Spec {
+            colour: colour.or_default_for(planes.size.0, planes.size.1),
+            siting: Siting::Left,
+            turns: look.turns,
+            flip: look.flip,
+            out: None,
+            peak_nits: 1000.0,
+        };
+        let size = spec.shown(planes.size);
+        if self.pool.as_ref().is_none_or(|p| p.size != size) {
+            self.pool = mac::Pool::new(size);
+            self.straight = None;
+        }
+        let (out, target) = self.pool.as_ref()?.take_drawn(&gpu.device)?;
+        let alpha = look.alpha || matches!(planes.kind, Kind::Planar { alpha: true, .. });
+        if alpha {
+            // straight in a float picture, then premultiplied into the buffer
+            let straight = convert::convert(
+                &gpu.device,
+                &gpu.queue,
+                &planes,
+                &spec,
+                wgpu::TextureFormat::Rgba16Float,
+                self.straight.as_ref(),
+            )?;
+            self.premultiply.get_or_insert_with(|| mac::Premultiply::new(&gpu.device)).run(
+                &gpu.device,
+                &gpu.queue,
+                &straight,
+                &target,
+            );
+            self.straight = Some(straight);
+        } else {
+            convert::convert(&gpu.device, &gpu.queue, &planes, &spec, wgpu::TextureFormat::Bgra8Unorm, Some(&target))?;
+        }
+        // finished before it's published (and before the decoder may use its surface again)
+        let done = gpu.queue.submit([]);
+        let _ = gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(done),
+            timeout: Some(std::time::Duration::from_secs(1)),
+        });
+        Some(out)
+    }
+
+    /// A hardware decoder's opaque picture through VideoToolbox's pixel transfer into BGRA, and
+    /// its rotation when the file has one (on the GPU, the matrix and range from the buffer's
+    /// own attachments). Lighter than the renderer's conversion for these: it reads the
+    /// decoder's surfaces without mapping them into this process's GPU memory.
+    #[cfg(target_os = "macos")]
+    fn transferred(&mut self, from: &objc2_core_video::CVPixelBuffer, turns: u8) -> Option<Buffer> {
+        use objc2_core_video::{CVPixelBufferGetHeight, CVPixelBufferGetWidth};
         let pool = |slot: &mut Option<mac::Pool>, size: (u32, u32)| -> Option<Buffer> {
             if slot.as_ref().is_none_or(|p| p.size != size) {
                 *slot = mac::Pool::new(size);
             }
             slot.as_ref()?.take()
         };
-        // as stored, in BGRA
-        let first = match &image.pixels {
-            Pixels::PixelBuffer(b) => {
-                let size = mac::size_of(b.buffer());
-                let to = pool(&mut self.stored, size)?;
-                if self.transfer.is_none() {
-                    self.transfer = mac::Transfer::new();
-                }
-                if !self.transfer.as_ref()?.run(b.buffer(), &to) {
-                    return None;
-                }
-                if look.alpha {
-                    mac::with_pixels(&to, |bytes, stride| {
-                        premultiply(bytes, stride, size);
-                        true
-                    });
-                }
-                to
-            }
-            Pixels::Cpu(cpu) => {
-                let to = pool(&mut self.stored, stored)?;
-                let colour = image.colour;
-                if !mac::with_pixels(&to, |bytes, stride| cpu_to_bgra(cpu, colour, bytes, stride)) {
-                    return None;
-                }
-                to
-            }
-        };
-        if look.turns.is_multiple_of(4) {
-            return Some(first);
+        let size = (CVPixelBufferGetWidth(from) as u32, CVPixelBufferGetHeight(from) as u32);
+        let to = pool(&mut self.stored, size)?;
+        if self.transfer.is_none() {
+            self.transfer = mac::Transfer::new();
         }
-        // turned upright into a buffer of the turned size
-        let size = turned(mac::size_of(&first), look.turns);
-        let to = pool(&mut self.upright, size)?;
+        if !self.transfer.as_ref()?.run(from, &to) {
+            return None;
+        }
+        if turns.is_multiple_of(4) {
+            return Some(to);
+        }
+        let turned = if turns % 2 == 1 { (size.1, size.0) } else { size };
+        let upright = pool(&mut self.upright, turned)?;
         if self.turn.is_none() {
             self.turn = mac::Turn::new();
         }
-        self.turn.as_mut()?.run(&first, &to, look.turns).then_some(to)
+        self.turn.as_mut()?.run(&to, &upright, turns).then_some(upright)
+    }
+
+    /// `cpu`'s planes on the GPU, in the textures of the last picture when it's laid out the
+    /// same (the GPU has finished with them: each picture is waited for).
+    #[cfg(target_os = "macos")]
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        cpu: &lightair_media::decode::CpuImage,
+    ) -> Option<lightair_render::convert::Planes> {
+        use lightair_render::convert::{self, Planes};
+        let key = Upload { format: cpu.format, size: (cpu.width, cpu.height) };
+        let copy = |p: &Planes| Planes {
+            kind: p.kind,
+            size: p.size,
+            textures: p.textures.clone(),
+            aspects: p.aspects.clone(),
+        };
+        if let Some((k, planes)) = &self.uploaded
+            && *k == key
+            && planes.textures.len() == cpu.planes.len()
+        {
+            for (t, plane) in planes.textures.iter().zip(&cpu.planes) {
+                let rows = t.height();
+                let bpp = t.format().block_copy_size(None)? as usize;
+                if plane.stride < t.width() as usize * bpp || plane.data.len() < plane.stride * rows as usize {
+                    // (an odd plane: uploaded afresh)
+                    self.uploaded = None;
+                    return self.upload(device, queue, cpu);
+                }
+                queue.write_texture(
+                    t.as_image_copy(),
+                    &plane.data,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(plane.stride as u32),
+                        rows_per_image: Some(rows),
+                    },
+                    t.size(),
+                );
+            }
+            return Some(copy(planes));
+        }
+        let planes = convert::upload(device, queue, cpu)?;
+        self.uploaded = Some((key, copy(&planes)));
+        Some(planes)
     }
 
     #[cfg(windows)]
     fn make(&mut self, frame: &VideoFrame, look: Look) -> Option<Buffer> {
         let image = &frame.image;
-        let Pixels::Cpu(cpu) = &image.pixels else {
-            // (asked for in memory on Windows: see `media_source::video_options`)
-            return None;
+        let cpu = match &image.pixels {
+            Pixels::Cpu(cpu) => cpu,
+            Pixels::D3d11(t) => {
+                // through the GPU's video processor, straight into a buffer (on the buffers'
+                // device, which the reader decodes on)
+                if !crate::phone_decode::converts_on(t.device()) {
+                    return None;
+                }
+                let gpu = self.gpu.get_or_insert_with(crate::phone_decode::Gpu::new).as_mut()?;
+                let (_, _, w, h) = t.visible();
+                return crate::phone_decode::texture_on_gpu(
+                    t.texture(),
+                    t.array_slice(),
+                    gpu,
+                    (w, h),
+                    look.turns as u32 * 90,
+                    &mut self.copier,
+                );
+            }
         };
         let size = (image.width, image.height);
         let stride = size.0 as usize * 4;
         self.scratch.resize(stride * size.1 as usize, 0);
-        if !cpu_to_bgra(cpu, image.colour, &mut self.scratch, stride) {
+        let colour = if image.colour == Colour::UNSPECIFIED { look.colour } else { image.colour };
+        if !cpu_to_bgra(cpu, colour, &mut self.scratch, stride) {
             return None;
         }
         if look.turns.is_multiple_of(4) {

@@ -566,13 +566,33 @@ pub(crate) fn on_gpu(sample: &IMFSample, gpu: &mut Gpu, shown: (u32, u32), rotat
     // SAFETY: GetResource added a reference to the texture for us
     let texture = unsafe { ID3D11Texture2D::from_raw(raw) };
     let slice = unsafe { dxgi.GetSubresourceIndex() }.ok()?;
+    texture_on_gpu(&texture, slice, gpu, shown, rotation, copier)
+}
+
+/// A decoded picture in slice `slice` of a Direct3D texture on `gpu`'s device (NV12 or P010:
+/// a media decoder's, Lightair's reader's), `shown` of it turned by `rotation`, as a Lightair
+/// buffer.
+pub(crate) fn texture_on_gpu(
+    texture: &ID3D11Texture2D,
+    slice: u32,
+    gpu: &mut Gpu,
+    shown: (u32, u32),
+    rotation: u32,
+    copier: &mut Copier,
+) -> Option<Buffer> {
     // on the buffers' own device: converted straight into one of them
     if gpu.shares_buffers() {
-        let out = gpu.out_size(&texture, shown, rotation)?;
-        return copier.draw(out, |_, target| gpu.bgra_into(&texture, slice, shown, rotation, target));
+        let out = gpu.out_size(texture, shown, rotation)?;
+        return copier.draw(out, |_, target| gpu.bgra_into(texture, slice, shown, rotation, target));
     }
-    let (handle, size) = gpu.bgra_of(&texture, slice, shown, rotation)?;
+    let (handle, size) = gpu.bgra_of(texture, slice, shown, rotation)?;
     copier.copy(handle, size, None)
+}
+
+/// Whether `device` is the one [`Gpu`]s convert on (a texture on another can't be converted
+/// by them).
+pub(crate) fn converts_on(device: &ID3D11Device) -> bool {
+    shared_video_device().is_some_and(|d| d.as_raw() == device.as_raw())
 }
 
 /// A decoded picture in memory (NV12), as a Lightair buffer.

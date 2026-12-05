@@ -46,9 +46,7 @@ enum Need {
     /// it's nothing that runs.
     Nothing,
     Timer,
-    /// A media file AVFoundation plays (macOS).
-    Media,
-    /// The soundboard: a media player whose file the pads set (macOS).
+    /// The soundboard: a media player whose file the pads set (`crate::ffmpeg_media`).
     Soundboard,
     Web,
     /// An NDI source, by its name.
@@ -64,8 +62,8 @@ enum Need {
     Avatar,
     /// A camera over USB (libgphoto2's live view, macOS).
     Dslr,
-    /// A media file or stream the platform's player doesn't play: Lightair's own reader plays
-    /// it, the ffmpeg tool what it can't (`crate::ffmpeg_media`).
+    /// A media file or stream, or a playlist of files: Lightair's own reader plays it, the ffmpeg
+    /// tool what it can't (`crate::ffmpeg_media`).
     Ffmpeg,
     /// An audio input the mixer opens itself: its device setting ("" or "default": the system's).
     Device(String),
@@ -75,21 +73,6 @@ enum Need {
 
 fn text(settings: &serde_json::Value, key: &str) -> String {
     settings[key].as_str().unwrap_or_default().to_string()
-}
-
-/// Whether a media source's file plays through AVFoundation: a local MP4 or QuickTime file, or a
-/// sound file AVFoundation reads (MP3, AAC, WAV, AIFF, CAF, FLAC), at normal speed.
-fn native_media(settings: &serde_json::Value) -> bool {
-    let local = settings.get("is_local_file").and_then(serde_json::Value::as_bool) != Some(false);
-    let speed = settings.get("speed_percent").and_then(serde_json::Value::as_i64).unwrap_or(100);
-    let file = settings.get("local_file").and_then(serde_json::Value::as_str).unwrap_or("");
-    let ext = std::path::Path::new(file).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    local
-        && speed == 100
-        && matches!(
-            ext.as_deref(),
-            Some("mp4" | "m4v" | "mov" | "mp3" | "m4a" | "aac" | "wav" | "aif" | "aiff" | "caf" | "flac")
-        )
 }
 
 /// Whether a media source plays a playlist (several files one after another).
@@ -111,14 +94,10 @@ fn need(source: &Source) -> Need {
         crate::soundboard::KIND if mac || cfg!(windows) => Need::Soundboard,
         crate::soundboard::KIND => Need::Missing("soundboard"),
         "ffmpeg_source" if crate::show::link_received_by_compositor(source) => Need::Link,
-        "ffmpeg_source" if mac && playlist(s) => Need::Media,
-        // Windows: a playlist's files one after another (`crate::ffmpeg_media`)
-        "ffmpeg_source" if cfg!(windows) && playlist(s) => Need::Ffmpeg,
-        "ffmpeg_source" if playlist(s) => Need::Missing("media playlist"),
-        "ffmpeg_source" if mac && native_media(s) => Need::Media,
-        // what AVFoundation doesn't play (on Windows: every file): Lightair's reader, the ffmpeg
+        // a file, a stream, a playlist's files one after another: Lightair's reader, the ffmpeg
         // tool behind it
         "ffmpeg_source" if mac || cfg!(windows) => Need::Ffmpeg,
+        "ffmpeg_source" if playlist(s) => Need::Missing("media playlist"),
         "ffmpeg_source" => Need::Missing("media file"),
         "lightair_web" if cfg!(any(target_os = "macos", windows)) => Need::Web,
         crate::ndi::KIND => Need::Ndi(text(s, "ndi_name")),
@@ -178,21 +157,9 @@ impl TimerOut for TimerOnAir {
 enum Runtime {
     /// The timer lives in [`Host::timers`]; this says whether it's on air.
     Timer(Arc<AtomicBool>),
-    #[cfg(target_os = "macos")]
-    Media {
-        player: crate::media_player::MediaPlayer,
-        active: bool,
-        /// Its files played in turn, when it has a playlist.
-        playlist: Option<Playlist>,
-    },
-    #[cfg(target_os = "macos")]
-    Soundboard {
-        player: crate::media_player::MediaPlayer,
-        playing: parking_lot::Mutex<(String, bool)>,
-    },
-    /// Windows: the soundboard's sounds (`crate::ffmpeg_media`: Lightair's reader, the ffmpeg
-    /// tool behind it).
-    #[cfg(windows)]
+    /// The soundboard's sounds (`crate::ffmpeg_media`: Lightair's reader, the ffmpeg tool
+    /// behind it).
+    #[cfg(any(target_os = "macos", windows))]
     SoundboardFf {
         media: crate::ffmpeg_media::FfmpegMedia,
     },
@@ -222,7 +189,7 @@ enum Runtime {
     Ffmpeg {
         media: crate::ffmpeg_media::FfmpegMedia,
         active: bool,
-        /// Its files played in turn, when it has a playlist (Windows).
+        /// Its files played in turn, when it has a playlist.
         playlist: Option<Playlist>,
     },
     /// Held for its thread (it stops as it drops).
@@ -240,27 +207,17 @@ struct Playlist {
     started: Instant,
 }
 
-/// The player's settings for a playlist's file (never looping one file).
-#[cfg(target_os = "macos")]
-fn playlist_file(file: &str) -> crate::media_player::Settings {
-    crate::media_player::Settings {
-        path: file.to_string(),
-        looping: false,
-        restart_on_activate: false,
-        clear_on_end: false,
-    }
-}
-
-/// The settings for a soundboard pad's file (Windows).
-#[cfg(windows)]
+/// The settings for a soundboard pad's file.
+#[cfg(any(target_os = "macos", windows))]
 fn soundboard_ffmpeg(input: String, looping: bool) -> crate::ffmpeg_media::Settings {
     crate::ffmpeg_media::Settings::file(input, looping)
 }
 
-/// The settings for a playlist's file (never looping one file).
+/// The settings for a playlist's file (never looping one file; its last picture stays until the
+/// next file's first).
 #[cfg(any(target_os = "macos", windows))]
 fn playlist_ffmpeg_file(file: &str) -> crate::ffmpeg_media::Settings {
-    crate::ffmpeg_media::Settings::file(file, false)
+    crate::ffmpeg_media::Settings { clear_on_end: false, ..crate::ffmpeg_media::Settings::file(file, false) }
 }
 
 /// A scene switch under way: the scenes it draws besides the program until it ends.
@@ -454,18 +411,6 @@ impl Host {
                 #[cfg(any(target_os = "macos", windows))]
                 Runtime::Phone(phone) => phone.tick(),
                 // a playlist's file ended: the next one
-                #[cfg(target_os = "macos")]
-                Runtime::Media { player, active, playlist: Some(p) } => {
-                    if p.started.elapsed() >= Duration::from_millis(800)
-                        && player.state() == crate::media_player::state::ENDED
-                        && p.order.ended()
-                        && let Some(file) = p.order.file()
-                    {
-                        player.update(playlist_file(file), *active);
-                        player.restart();
-                        p.started = Instant::now();
-                    }
-                }
                 #[cfg(any(target_os = "macos", windows))]
                 Runtime::Ffmpeg { media, playlist: Some(p), .. } => {
                     if p.started.elapsed() >= Duration::from_millis(800)
@@ -598,18 +543,6 @@ impl Host {
         for (id, rt) in self.runtimes.iter_mut() {
             match rt {
                 Runtime::Timer(on_air) => on_air.store(active.contains(id), Ordering::Relaxed),
-                #[cfg(target_os = "macos")]
-                Runtime::Media { player, active: was, .. } => {
-                    let now = active.contains(id);
-                    if now != *was {
-                        if now {
-                            player.activate();
-                        } else {
-                            player.deactivate();
-                        }
-                        *was = now;
-                    }
-                }
                 #[cfg(any(target_os = "macos", windows))]
                 Runtime::Avatar(avatar) => avatar.set_shown(showing.contains(id)),
                 #[cfg(any(target_os = "macos", windows))]
@@ -662,18 +595,6 @@ impl Host {
         let s = &source.settings;
         match self.runtimes.get_mut(&source.id) {
             Some(Runtime::Timer(_)) => self.timers.configure(source.id, s),
-            #[cfg(target_os = "macos")]
-            Some(Runtime::Media { player, active, playlist }) => match playlist {
-                Some(p) => {
-                    if p.order.follow(s)
-                        && let Some(file) = p.order.file()
-                    {
-                        player.update(playlist_file(file), *active);
-                        p.started = Instant::now();
-                    }
-                }
-                None => player.update(crate::media_player::Settings::from_json(s), *active),
-            },
             #[cfg(any(target_os = "macos", windows))]
             Some(Runtime::Web { page, .. }) => page.set_options(page_options(s)),
             #[cfg(any(target_os = "macos", windows))]
@@ -739,33 +660,7 @@ impl Host {
                 self.timers.add(id, s, Some(Box::new(TimerOnAir(on_air.clone()))));
                 Runtime::Timer(on_air)
             }
-            #[cfg(target_os = "macos")]
-            Need::Media => {
-                let playlist = crate::playlists::Order::of(s).map(|order| Playlist { order, started: Instant::now() });
-                let settings = match playlist.as_ref().and_then(|p| p.order.file()) {
-                    Some(file) => playlist_file(file),
-                    None => crate::media_player::Settings::from_json(s),
-                };
-                Runtime::Media {
-                    player: crate::media_player::MediaPlayer::new(Some(id), settings, self.sample_rate, false, None),
-                    active: false,
-                    playlist,
-                }
-            }
-            #[cfg(target_os = "macos")]
-            Need::Soundboard => {
-                let settings = crate::media_player::Settings {
-                    path: String::new(),
-                    looping: false,
-                    restart_on_activate: false,
-                    clear_on_end: true,
-                };
-                Runtime::Soundboard {
-                    player: crate::media_player::MediaPlayer::new(Some(id), settings, self.sample_rate, false, None),
-                    playing: parking_lot::Mutex::new((String::new(), false)),
-                }
-            }
-            #[cfg(windows)]
+            #[cfg(any(target_os = "macos", windows))]
             Need::Soundboard => Runtime::SoundboardFf {
                 media: crate::ffmpeg_media::FfmpegMedia::new(id, soundboard_ffmpeg(String::new(), false), self.sample_rate),
             },
@@ -1021,15 +916,7 @@ impl Host {
 
     /// Playback status of a media source (or the soundboard), or `None` if it isn't one.
     pub fn media_status(&self, source: Id) -> Option<MediaStatus> {
-        #[cfg(target_os = "macos")]
-        if let Some(Runtime::Media { player, .. } | Runtime::Soundboard { player, .. }) = self.runtimes.get(&source) {
-            return Some(MediaStatus {
-                state: crate::media::MediaState::from_code(player.state()),
-                time_ms: player.time_ms(),
-                duration_ms: player.duration_ms(),
-            });
-        }
-        #[cfg(windows)]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(Runtime::SoundboardFf { media }) = self.runtimes.get(&source) {
             return Some(MediaStatus {
                 state: crate::media::MediaState::from_code(media.state()),
@@ -1050,23 +937,11 @@ impl Host {
     }
 
     pub fn media_action(&self, source: Id, action: MediaAction) {
-        #[cfg(target_os = "macos")]
-        if let Some(Runtime::Media { player, .. } | Runtime::Soundboard { player, .. }) = self.runtimes.get(&source) {
-            match action {
-                MediaAction::Play => player.play_pause(false),
-                MediaAction::Pause => player.play_pause(true),
-                MediaAction::Restart => player.restart(),
-                MediaAction::Stop => player.stop(),
-                MediaAction::Seek(ms) => player.set_time_ms(ms),
-            }
-        }
-        #[cfg(windows)]
+        #[cfg(any(target_os = "macos", windows))]
         let soundboard = match self.runtimes.get(&source) {
             Some(Runtime::SoundboardFf { media }) => Some(media),
             _ => None,
         };
-        #[cfg(target_os = "macos")]
-        let soundboard: Option<&crate::ffmpeg_media::FfmpegMedia> = None;
         #[cfg(any(target_os = "macos", windows))]
         if let Some(media) = soundboard.or(match self.runtimes.get(&source) {
             Some(Runtime::Ffmpeg { media, .. }) => Some(media),
@@ -1123,32 +998,7 @@ impl Host {
     /// Plays `file` on the soundboard `source` from the start (`looped`: over and over); `None`
     /// stops it. The pad's `volume` (0..1) isn't applied yet: the track's fader is.
     pub fn soundboard_play(&self, source: Id, file: Option<(&str, bool, f32)>) {
-        #[cfg(target_os = "macos")]
-        if let Some(Runtime::Soundboard { player, playing }) = self.runtimes.get(&source) {
-            match file {
-                Some((path, looped, _volume)) => {
-                    let mut now = playing.lock();
-                    let new_file = now.0 != path;
-                    if new_file || now.1 != looped {
-                        *now = (path.to_string(), looped);
-                        let settings = crate::media_player::Settings {
-                            path: path.to_string(),
-                            looping: looped,
-                            restart_on_activate: false,
-                            clear_on_end: true,
-                        };
-                        // a new file plays from the start at once
-                        player.update(settings, true);
-                    }
-                    if !new_file {
-                        player.restart();
-                    }
-                }
-                None => player.stop(),
-            }
-            return;
-        }
-        #[cfg(windows)]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(Runtime::SoundboardFf { media }) = self.runtimes.get(&source) {
             match file {
                 Some((path, looped, _volume)) => {
@@ -1165,11 +1015,7 @@ impl Host {
 
     /// Whether the soundboard `source` is playing now.
     pub fn soundboard_playing(&self, source: Id) -> bool {
-        #[cfg(target_os = "macos")]
-        if let Some(Runtime::Soundboard { player, .. }) = self.runtimes.get(&source) {
-            return player.state() == crate::media_player::state::PLAYING;
-        }
-        #[cfg(windows)]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(Runtime::SoundboardFf { media }) = self.runtimes.get(&source) {
             return media.state() == crate::media::state::PLAYING;
         }
@@ -1179,15 +1025,6 @@ impl Host {
 
     /// Moves a playlist `by` files and plays from there.
     pub fn playlist_skip(&mut self, source: Id, by: i64) {
-        #[cfg(target_os = "macos")]
-        if let Some(Runtime::Media { player, active, playlist: Some(p) }) = self.runtimes.get_mut(&source) {
-            p.order.skip(by);
-            if let Some(file) = p.order.file() {
-                player.update(playlist_file(file), *active);
-                player.restart();
-                p.started = Instant::now();
-            }
-        }
         #[cfg(any(target_os = "macos", windows))]
         if let Some(Runtime::Ffmpeg { media, playlist: Some(p), .. }) = self.runtimes.get_mut(&source) {
             p.order.skip(by);
@@ -1202,10 +1039,6 @@ impl Host {
 
     /// A playlist's place: (from 1, how many, the file playing).
     pub fn playlist_now(&self, source: Id) -> Option<(usize, usize, String)> {
-        #[cfg(target_os = "macos")]
-        if let Some(Runtime::Media { playlist: Some(p), .. }) = self.runtimes.get(&source) {
-            return p.order.now();
-        }
         #[cfg(any(target_os = "macos", windows))]
         if let Some(Runtime::Ffmpeg { playlist: Some(p), .. }) = self.runtimes.get(&source) {
             return p.order.now();
@@ -1357,12 +1190,6 @@ impl Host {
     /// page's size. `None` for anything else.
     pub fn source_size(&self, source: Id) -> Option<(u32, u32)> {
         match self.runtimes.get(&source)? {
-            #[cfg(target_os = "macos")]
-            Runtime::Media { player, .. } => {
-                let ((w, h), rotation) = player.natural();
-                let (w, h) = if rotation % 180 == 90 { (h, w) } else { (w, h) };
-                (w > 0 && h > 0).then_some((w, h))
-            }
             #[cfg(any(target_os = "macos", windows))]
             Runtime::Ffmpeg { media, .. } => {
                 let (w, h) = media.size();

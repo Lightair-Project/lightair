@@ -1,13 +1,14 @@
-//! Live media played by Lightair's own reader (`lightair_media`) in real time: what a media
-//! source (`ffmpeg_source`, the OBS-compatible id), a playlist's file, a soundboard pad and the
-//! Library's player on Windows play when the platform's own player doesn't
-//! ([`crate::ffmpeg_media::FfmpegMedia`] runs it first and keeps the `ffmpeg` tool behind it
-//! for what it refuses).
+//! Live media played by Lightair's own reader (`lightair_media`) in real time: every media
+//! source (`ffmpeg_source`, the OBS-compatible id), a playlist's files, the soundboard's pads
+//! and the Library's player, on macOS and Windows alike ([`crate::ffmpeg_media::FfmpegMedia`]
+//! runs it first and keeps the `ffmpeg` tool behind it for what it refuses).
 //!
 //! - **A local file**: its pictures through the reader's real-time cursor
-//!   ([`reader::RealTime`]: the frame shown on a clock, looping, at a speed), decoded by the
-//!   platform's decoder (VideoToolbox; Media Foundation) or a software one (VP9, AV1, Motion
-//!   JPEG); its sound decoded on a thread of its own and pushed as it comes due.
+//!   ([`reader::RealTime`] over a streaming cursor, [`reader::Media::video_streaming`]: the frame
+//!   shown on the run's clock, looping seamlessly, at a speed; only the two pictures decoded
+//!   ahead and the one shown are held), decoded on the GPU by the platform's decoder
+//!   (VideoToolbox; Direct3D 11) or in software (VP9, VP9 with alpha, AV1, Motion JPEG); its
+//!   sound decoded on a thread of its own and pushed as it comes due.
 //! - **An HTTP(S) file, an HLS stream or a live input** (`input`: SRT, UDP and RTP, RTMP and
 //!   RTMPS, RTSP): one demuxer over the network (`lightair_media::net`; a live input connects
 //!   again by itself when its source comes back), both streams decoded on one thread, each
@@ -17,6 +18,7 @@
 //!   source at the engine's rate (resampled as the reader resamples, an FFT resampler), or to
 //!   the player's own output. A speed other than 100% plays the sound faster or slower with its
 //!   pitch, as OBS's media source does.
+//! - **A stinger's frames** ([`FileFrames`]): a streaming cursor read in order, as fast as asked.
 //!
 //! When a file can't be read at all, [`cant_read`] says why ([`CantRead`]), for the UI.
 
@@ -160,10 +162,10 @@ pub(crate) struct Opened {
     pub damaged: bool,
 }
 
-/// How pictures are decoded for a live source: on the GPU on macOS (converted there into its
-/// buffers); in memory on Windows until the reader hands its Direct3D textures out.
+/// How pictures are decoded for a live source: on the GPU (an IOSurface on macOS, a Direct3D 11
+/// texture on Windows), converted there into its buffers; 8-bit is enough for them.
 fn video_options() -> VideoOptions {
-    VideoOptions { gpu: cfg!(target_os = "macos"), keep_depth: false }
+    VideoOptions { gpu: true, keep_depth: false }
 }
 
 /// Whether the reader plays `input` (a network input other than HTTP(S), HLS and the live
@@ -262,28 +264,26 @@ fn play_file(job: Job) -> Result<Opened, Error> {
     if video_track.is_none() && audio_track.is_none() {
         return Err(Error::Invalid("nothing to play".into()));
     }
-    if let Some(t) = &video_track {
-        not_yet(t)?;
-    }
-    // the decoders made now: a codec this computer can't decode is said before anything starts
-    let video = match &video_track {
-        Some(t) => Some(VideoIn::open(lightair_media::demux::open(path)?, t, video_options())?),
-        None => None,
-    };
     let from_ns = job.from_ms.max(0) * 1_000_000;
     let shown = video_track.as_ref().or(audio_track.as_ref());
     let length = length_ns(shown, media.info().duration_ns);
     let from_ns = if job.looping && length > 0 { from_ns % length } else { from_ns };
+    // the pictures' cursor (nothing kept behind the one shown), decoding from where it plays: a
+    // codec this computer can't decode is said before anything starts
+    let video = match &video_track {
+        Some(_) => {
+            let mut v = media.video_streaming(video_options())?;
+            v.prepare_ns(from_ns)?;
+            Some(v)
+        }
+        None => None,
+    };
     let mut audio = match &audio_track {
         Some(t) => Some(AudioIn::open(lightair_media::demux::open(path)?, t)?),
         None => None,
     };
     if let Some(a) = audio.as_mut() {
         a.seek(from_ns)?;
-    }
-    let mut video = video;
-    if let Some(v) = video.as_mut() {
-        v.seek(from_ns)?;
     }
     let size = video_track.as_ref().and_then(|t| t.video.as_ref()).map_or((0, 0), |v| v.shown_size());
     let opened = Opened {
@@ -301,18 +301,15 @@ fn play_file(job: Job) -> Result<Opened, Error> {
         job.stop.store(true, Ordering::Relaxed);
         Error::Io(e)
     };
-    if let Some(v) = video {
-        let look = video_track.as_ref().map(Look::of).unwrap_or_default();
-        let (tx, rx) = std::sync::mpsc::sync_channel(AHEAD);
-        let (looping, stop) = (job.looping, job.stop.clone());
-        std::thread::Builder::new()
-            .name("lightair-media-decode".into())
-            .spawn(move || decode_pictures(v, looping, length, &stop, tx))
-            .map_err(fail)?;
+    if let (Some(v), Some(track)) = (video, video_track.as_ref()) {
+        // the reader's real-time cursor on the run's clock: media time `from_ns` at its start
+        let mut rt = reader::RealTime::new(v, 0, job.speed, job.looping);
+        rt.start_at(from_ns, 0);
+        let (look, tb) = (Look::of(track), track.timebase);
         let (id, stop, parts, size) = (job.id, job.stop.clone(), parts.clone(), job.size.clone());
         std::thread::Builder::new()
             .name("lightair-media-video".into())
-            .spawn(move || show_pictures(id, rx, look, clock, &stop, size.as_ref(), &parts))
+            .spawn(move || show_pictures(id, rt, tb, look, clock.origin, &stop, size.as_ref(), &parts))
             .map_err(fail)?;
     }
     if let Some(a) = audio {
@@ -326,164 +323,74 @@ fn play_file(job: Job) -> Result<Opened, Error> {
     Ok(opened)
 }
 
-/// What's left to the `ffmpeg` tool for now though the reader reads it: VP9 with alpha, whose
-/// software decoder repacks each picture to 4:4:4 (about 16 ms for a 1080p picture, measured on
-/// an M4 Pro, where the tool takes 2): a 60 fps overlay or stinger would drop frames. Remove once
-/// the decoder hands its planes out as they are (`PixelFormat::YuvaPlanar`). The error says
-/// nothing about the file (no "can't read" for it).
-fn not_yet(track: &Track) -> Result<(), Error> {
-    if track.codec == lightair_media::Codec::Vp9 && track.video.as_ref().is_some_and(|v| v.alpha) {
-        return Err(Error::Platform { what: "VP9 with alpha is played by the ffmpeg tool for now", status: 0 });
-    }
-    Ok(())
-}
-
-/// Pictures decoded ahead of the one shown. Only these are held (and the one shown): a live
-/// source needs nothing behind it, unlike the reader's cursors, whose shared cache keeps what
-/// they decoded for scrubbing (up to 48 decoder surfaces, about 600 MB at 4K).
-const AHEAD: usize = 3;
-
-/// One video track decoded in order from a demuxer.
-struct VideoIn {
-    demux: Box<dyn Demuxer>,
-    dec: Box<dyn VideoDecoder>,
-    track: usize,
-    tb: Timebase,
-    flushed: bool,
-    /// Pictures that stop showing before this media time (ns) are dropped (a seek decodes from
-    /// the sync sample before it).
-    from_ns: i64,
-}
-
-impl VideoIn {
-    fn open(mut demux: Box<dyn Demuxer>, track: &Track, options: VideoOptions) -> Result<VideoIn, Error> {
-        demux.select(&[track.index]);
-        let dec = decode::video_decoder(track, options)?;
-        Ok(VideoIn { demux, dec, track: track.index, tb: track.timebase, flushed: false, from_ns: 0 })
-    }
-
-    fn seek(&mut self, ns: i64) -> Result<(), Error> {
-        let _ = self.dec.reset();
-        self.flushed = false;
-        self.from_ns = ns;
-        self.demux.seek(self.track, self.tb.from_ns(ns.max(0)), SeekMode::SyncBefore)?;
-        Ok(())
-    }
-
-    /// The next picture and its media time (ns); `None` at the end.
-    fn next(&mut self) -> Result<Option<(i64, VideoFrame)>, Error> {
-        let mut errors = 0;
-        loop {
-            match self.dec.receive() {
-                Ok(Some(f)) => {
-                    let ns = self.tb.to_ns(f.pts);
-                    if self.tb.to_ns(f.pts + f.duration.max(1)) <= self.from_ns || f.pts < 0 {
-                        continue;
-                    }
-                    return Ok(Some((ns, f)));
-                }
-                Ok(None) => {}
-                Err(e) => tracing::debug!("media: a decoded picture was lost: {e}"),
-            }
-            if self.flushed {
-                return Ok(None);
-            }
-            match self.demux.read() {
-                Ok(Some(p)) if p.track == self.track => {
-                    errors = 0;
-                    if let Err(e) = self.dec.send(&p) {
-                        tracing::debug!("media: a picture at {} didn't decode (skipped): {e}", p.pts);
-                    }
-                }
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    let _ = self.dec.flush();
-                    self.flushed = true;
-                }
-                Err(e) => {
-                    errors += 1;
-                    tracing::warn!("media: damaged data skipped: {e}");
-                    if errors > 32 {
-                        let _ = self.dec.flush();
-                        self.flushed = true;
-                    }
-                }
-            }
+/// Shows the picture of the local file `input` at `ms` for `id` (a paused source moved), on a
+/// thread of its own; nothing when it can't be read.
+pub(crate) fn show_still(id: Id, input: &str, ms: i64) {
+    let input = input.to_string();
+    let _ = std::thread::Builder::new().name("lightair-media-still".into()).spawn(move || {
+        let still = || -> Result<Option<crate::buffers::Buffer>, Error> {
+            let media = reader::open(Path::new(&input))?;
+            let Some(track) = media.video_track().cloned() else { return Ok(None) };
+            let mut video = media.video_streaming(video_options())?;
+            let Some(f) = video.frame_at_ns(ms.max(0) * 1_000_000)? else { return Ok(None) };
+            Ok(Pictures::new().buffer(&f, Look::of(&track)))
+        };
+        match still() {
+            Ok(Some(b)) => crate::frames::publish(id, b),
+            Ok(None) => {}
+            Err(e) => tracing::debug!("media: no picture at {ms} ms: {e}"),
         }
-    }
+    });
 }
 
-/// A file's pictures decoded ahead (round again when looping), each with its media time on the
-/// run's clock; `None` once it has ended.
-fn decode_pictures(
-    mut v: VideoIn,
-    looping: bool,
-    length: i64,
-    stop: &AtomicBool,
-    tx: std::sync::mpsc::SyncSender<Option<(i64, VideoFrame)>>,
-) {
-    let mut base = 0i64;
-    while !stop.load(Ordering::Relaxed) {
-        match v.next() {
-            Ok(Some((ns, f))) => {
-                if tx.send(Some((base + ns, f))).is_err() {
-                    return;
-                }
-            }
-            Ok(None) if looping && length > 0 => {
-                base += length;
-                if let Err(e) = v.seek(0) {
-                    tracing::warn!("media: can't go round again: {e}");
-                    break;
-                }
-            }
-            Ok(None) => break,
-            Err(e) => {
-                tracing::warn!("media: the pictures stopped: {e}");
-                break;
-            }
-        }
-    }
-    let _ = tx.send(None);
-}
-
-/// A file's pictures shown: each made a buffer ahead, published when it's due.
+/// A file's pictures shown on the run's clock (ns since `origin`): each one the cursor gives
+/// for a time made a buffer, then published when it's due; then on to the time the next is due
+/// (or to now, when it fell behind: the frames between are skipped).
+#[allow(clippy::too_many_arguments)]
 fn show_pictures(
     id: Id,
-    rx: std::sync::mpsc::Receiver<Option<(i64, VideoFrame)>>,
+    mut rt: reader::RealTime,
+    tb: Timebase,
     look: Look,
-    clock: Clock,
+    origin: Instant,
     stop: &AtomicBool,
     size: &(dyn Fn((u32, u32)) + Send + Sync),
     parts: &Parts,
 ) {
     let mut pictures = Pictures::new();
     let mut known = (0, 0);
-    let mut last = Instant::now();
+    let mut shown: Option<i64> = None;
+    let mut at = 0i64;
     loop {
-        let Ok(item) = rx.recv() else { return };
-        let Some((ns, f)) = item else { break };
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        let due = clock.due(ns);
-        // too late: skipped, unless nothing has been shown for a while (it can't keep up)
-        let now = Instant::now();
-        if now > due + LATE && now - last < Duration::from_millis(100) {
-            continue;
+        let f = match rt.frame(at) {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(e) => {
+                tracing::warn!("media: the pictures stopped: {e}");
+                break;
+            }
+        };
+        if shown != Some(f.pts) {
+            shown = Some(f.pts);
+            if let Some(b) = pictures.buffer(&f, look) {
+                if !wait_until(origin + Duration::from_nanos(at.max(0) as u64), stop) {
+                    return;
+                }
+                publish(id, b, &mut known, size);
+            }
         }
-        let Some(b) = pictures.buffer(&f, look) else { continue };
+        // on to when the next frame is due: its own time when it's decoded, else this one's end
+        // (in nanoseconds rounded up, so the cursor finds it there and not the one before)
+        let end = rt.next_ns().unwrap_or_else(|| tb.to_ns(f.pts + f.duration.max(1))) + 1;
         drop(f);
-        if !wait_until(due, stop) {
-            return;
-        }
-        last = Instant::now();
-        let s = b_size(&b);
-        if s != known {
-            known = s;
-            size(s);
-        }
-        crate::frames::publish(id, b);
+        let now = origin.elapsed().as_nanos() as i64;
+        let next = rt.clock_at(end, at);
+        // (a frame with no length of its own: looked at again shortly)
+        let next = if next > at { next } else { at + 5_000_000 };
+        at = next.max(now);
     }
     parts.done();
 }
@@ -1125,24 +1032,23 @@ fn publish(id: Id, b: crate::buffers::Buffer, known: &mut (u32, u32), size: &(dy
 /// the GPU; the decoder's precision and alpha kept (straight, as the renderer takes a stinger),
 /// turned upright. Nothing is kept behind the frame handed out.
 pub struct FileFrames {
-    v: VideoIn,
+    video: reader::Video,
     track: Track,
     duration_ms: u32,
+    started: bool,
 }
 
 impl FileFrames {
     pub fn open(path: &str) -> Result<FileFrames, Error> {
-        let path = Path::new(path);
-        let media = reader::open(path)?;
+        let media = reader::open(Path::new(path))?;
         let track = media.video_track().cloned().ok_or_else(|| Error::Invalid("no pictures".into()))?;
-        not_yet(&track)?;
-        // (Windows: in memory until the reader hands its Direct3D textures out)
-        let options = VideoOptions { gpu: cfg!(target_os = "macos"), keep_depth: true };
-        let mut v = VideoIn::open(lightair_media::demux::open(path)?, &track, options)?;
-        v.seek(0)?;
+        let options = VideoOptions { gpu: true, keep_depth: true };
+        let mut video = media.video_streaming(options)?;
+        // decoding from the start now: a codec this computer can't decode is said here
+        video.prepare_ns(0)?;
         let duration_ms =
             (length_ns(Some(&track), media.info().duration_ns) / 1_000_000).clamp(0, u32::MAX as i64) as u32;
-        Ok(FileFrames { v, track, duration_ms })
+        Ok(FileFrames { video, track, duration_ms, started: false })
     }
 
     /// The video's length.
@@ -1153,7 +1059,14 @@ impl FileFrames {
     /// The next frame and its time (ms from the file's start); `None` at the end.
     pub fn next_shot(&mut self) -> Result<Option<(u32, lightair_render::scene::Shot)>, Error> {
         loop {
-            let Some((ns, f)) = self.v.next()? else { return Ok(None) };
+            let f = if self.started {
+                self.video.next_frame()?
+            } else {
+                self.started = true;
+                self.video.frame_at_ns(0)?
+            };
+            let Some(f) = f else { return Ok(None) };
+            let ns = self.track.timebase.to_ns(f.pts);
             let at = (ns / 1_000_000).clamp(0, u32::MAX as i64) as u32;
             match shot_of(&f, &self.track) {
                 Some(shot) => return Ok(Some((at, shot))),
@@ -1190,6 +1103,17 @@ fn shot_of(frame: &VideoFrame, track: &Track) -> Option<lightair_render::scene::
             // SAFETY: one reference given over to the renderer's buffer
             let pb = unsafe { lightair_render::texture::PixelBuffer::from_raw(b.clone().into_raw()) }?;
             Picture::Buffer(pb.with_spec(spec))
+        }
+        #[cfg(windows)]
+        Pixels::D3d11(t) => {
+            // read where the decoder wrote it, converted on the renderer's device; the decoder
+            // reuses its texture once the frame goes, so the GPU finishes first
+            let gpu = lightair_render::shared_gpu().ok()?;
+            let planes = lightair_render::texture_win::planes(&gpu.device, t)?;
+            let texture =
+                convert::convert(&gpu.device, &gpu.queue, &planes, &spec, wgpu::TextureFormat::Rgba16Float, None)?;
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            Picture::Texture(texture)
         }
         Pixels::Cpu(image) => {
             let gpu = lightair_render::shared_gpu().ok()?;
