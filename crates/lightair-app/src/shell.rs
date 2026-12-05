@@ -1690,13 +1690,13 @@ impl StudioWindow {
         let Some(scene) = workspace.scene(scene_id) else { return };
 
         // A handle of the selected object? (See `handle_at`.)
+        // (the source's size first: the frame hugs the picture by it)
+        let size = studio.selected_object.and_then(|id| scene.object(id)?.source).and_then(|i| self.source_px(i, cx));
         if let Some(sel) = studio.selected_object.and_then(|id| scene.object(id))
             && let Some(frame) = self.frame_of(scene, sel, canvas).filter(|_| !scene.locked(sel.id) && !sel.is_empty())
         {
             // The frame hugs the picture: handles sit on it, and a drag snaps the box to it.
             let l = &frame;
-            let size =
-                sel.source.and_then(|i| self.sizes.borrow().1.get(&i).copied()).map(|(w, h)| (w as f32, h as f32));
             let handle = self.handle_at(l, (x, y), s, ev.modifiers.alt, size.is_some());
             if handle == Some(Handle::Tilt) && ev.click_count == 2 {
                 // Double-click the 3D knob: flat again.
@@ -3857,6 +3857,18 @@ impl StudioWindow {
         .detach();
     }
 
+    /// `source`'s pixel size for a press on the canvas: the last sizes asked for, else asked now
+    /// (nothing redraws at rest, so the last ask can predate the picture) and kept.
+    fn source_px(&self, source: Id, cx: &App) -> Option<(f32, f32)> {
+        let known = self.sizes.borrow().1.get(&source).copied();
+        let size = known.or_else(|| {
+            let asked = self.studio.read(cx).engine().call(move |s| s.reconciler.source_size(source))?;
+            self.sizes.borrow_mut().1.insert(source, asked);
+            Some(asked)
+        });
+        size.map(|(w, h)| (w as f32, h as f32))
+    }
+
     /// Where a object's picture actually is in a canvas: its box, narrowed to the picture in Fit
     /// mode. The frame, handles and dragging use this, so they stick to the source.
     /// In canvas terms (a child's layout is in its parent's space). An empty's frame is the box
@@ -4977,7 +4989,7 @@ impl StudioWindow {
                         .and_then(|sc| sc.object(lid))
                         .and_then(|object| object.source);
                     let size = source.and_then(|i| studio.engine().call(move |s| s.reconciler.source_size(i)));
-                    let full = size.map(|(w, h)| geo::outline(&l.uncropped((w as f32, h as f32))).map(to_stage));
+                    let full = size.map(|(w, h)| geo::outline(&geo::uncropped(&l, (w as f32, h as f32))).map(to_stage));
                     let shape: Vec<(f32, f32)> = geo::shape_outline(&l).into_iter().map(to_stage).collect();
                     let (corners, edges) = geo::crop_handles(&l);
                     let handles: Vec<((f32, f32), Handle)> = corners
@@ -5030,8 +5042,14 @@ impl StudioWindow {
                 } else {
                     Vec::new()
                 };
-                // Crop bars at the middle of each side (on the shape), along the side.
-                let crop_bars: Vec<CropBar> = if knob.is_some() {
+                // Crop bars at the middle of each side (on the shape), along the side; only once
+                // the picture's size is known (a crop counts its pixels), so none that can't crop.
+                let croppable = studio
+                    .selected_scene
+                    .and_then(|id| workspace.scene(id))
+                    .and_then(|sc| sc.object(lid)?.source)
+                    .is_some_and(|i| self.sizes.borrow().1.contains_key(&i));
+                let crop_bars: Vec<CropBar> = if knob.is_some() && croppable {
                     let (_, edges) = geo::crop_handles(&l);
                     let (sin, cos) = l.rotation.to_radians().sin_cos();
                     edges

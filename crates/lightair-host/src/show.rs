@@ -171,6 +171,7 @@ pub fn set_shown(canvas: Id, sources: &std::collections::HashSet<Id>) {
     }
     if sources.is_empty() {
         all.remove(&canvas);
+        SIZES.lock().remove(&canvas);
     } else {
         all.insert(canvas, sources.clone());
     }
@@ -185,4 +186,41 @@ pub fn shown() -> std::collections::HashSet<Id> {
 /// Counts the changes of what's shown: a different value, something to look at again.
 pub fn shown_changes() -> u64 {
     SHOWN_CHANGES.load(Ordering::Relaxed)
+}
+
+/// Pictures' sizes in pixels, by source.
+type Sizes = HashMap<Id, (u32, u32)>;
+
+/// Each drawn source's picture size in pixels, by the canvas whose compositor drew it: the
+/// pixels an object's crop counts in, whatever made the picture (a capture, a camera, an
+/// image, text, a provider).
+static SIZES: LazyLock<Mutex<HashMap<Id, Sizes>>> = LazyLock::new(Default::default);
+
+/// The compositor of `canvas` drew these sources' pictures at these sizes this frame. The
+/// compositor's thread; the map is replaced only when a size changes.
+pub fn set_picture_sizes(canvas: Id, sizes: impl IntoIterator<Item = (Id, (u32, u32))>) {
+    let sizes: Sizes = sizes.into_iter().filter(|(_, (w, h))| *w > 0 && *h > 0).collect();
+    let mut all = SIZES.lock();
+    if all.get(&canvas).map_or(sizes.is_empty(), |s| *s == sizes) {
+        return;
+    }
+    if sizes.is_empty() {
+        all.remove(&canvas);
+    } else {
+        all.insert(canvas, sizes);
+    }
+}
+
+/// `source`'s picture size as a compositor last drew it, if one draws it now. Any thread.
+pub fn picture_size(source: Id) -> Option<(u32, u32)> {
+    SIZES.lock().values().find_map(|s| s.get(&source).copied())
+}
+
+/// Every drawn source's picture size. Any thread.
+pub fn picture_sizes() -> Sizes {
+    let mut out = Sizes::new();
+    for sizes in SIZES.lock().values() {
+        out.extend(sizes.iter().map(|(k, v)| (*k, *v)));
+    }
+    out
 }

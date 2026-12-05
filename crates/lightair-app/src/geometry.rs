@@ -111,7 +111,8 @@ pub fn resize(l: &Layout, c: Corner, delta: (f32, f32), keep_aspect: bool) -> La
 pub fn crop(l: &Layout, c: Corner, size: (f32, f32), delta: (f32, f32)) -> Layout {
     let (dx, dy) = rotate(delta, -l.rotation);
     let (sw, sh) = size;
-    let k = l.crop;
+    // (the crop as seen: a flipped picture's left is on the right)
+    let k = seen_crop(l, l.crop);
     // Source pixels per canvas pixel in the visible (already cropped) region.
     let sx = (sw - (k.left + k.right) as f32).max(1.0) / l.width.max(1.0);
     let sy = (sh - (k.top + k.bottom) as f32).max(1.0) / l.height.max(1.0);
@@ -132,10 +133,23 @@ pub fn crop(l: &Layout, c: Corner, size: (f32, f32), delta: (f32, f32)) -> Layou
         y: l.y + dt,
         width: l.width - dl - dr,
         height: l.height - dt - db,
-        crop: Crop { left, top, right, bottom },
+        crop: seen_crop(l, Crop { left, top, right, bottom }),
         ..*l
     };
     reanchor(l, edited)
+}
+
+/// `c` as it shows on screen for `l` (or back again: it's its own inverse): a picture flipped
+/// sideways shows its left crop on the right, one flipped upside down its top crop at the bottom.
+pub fn seen_crop(l: &Layout, c: Crop) -> Crop {
+    let (left, right) = if l.flip_h { (c.right, c.left) } else { (c.left, c.right) };
+    let (top, bottom) = if l.flip_v { (c.bottom, c.top) } else { (c.top, c.bottom) };
+    Crop { left, top, right, bottom }
+}
+
+/// Where `l`'s whole picture sits, uncropped (`size` in source pixels), flipped or not.
+pub fn uncropped(l: &Layout, size: (f32, f32)) -> Layout {
+    Layout { crop: seen_crop(l, l.crop), ..*l }.uncropped(size)
 }
 
 /// The axis-aligned bounds of a (possibly rotated) box: (left, top, right, bottom).
@@ -279,14 +293,17 @@ pub fn content_rect(l: &Layout, source: Option<(f32, f32)>) -> Layout {
 /// window moves the other way), within the source's edges.
 pub fn crop_pan(l: &Layout, size: (f32, f32), delta: (f32, f32)) -> Layout {
     let (dx, dy) = rotate(delta, -l.rotation);
-    let k = l.crop;
+    let k = seen_crop(l, l.crop);
     let sx = (size.0 - (k.left + k.right) as f32).max(1.0) / l.width.max(1.0);
     let sy = (size.1 - (k.top + k.bottom) as f32).max(1.0) / l.height.max(1.0);
     let (span_x, span_y) = ((k.left + k.right) as f32, (k.top + k.bottom) as f32);
     let left = (k.left as f32 - dx * sx).clamp(0.0, span_x).round();
     let top = (k.top as f32 - dy * sy).clamp(0.0, span_y).round();
     Layout {
-        crop: Crop { left: left as u32, right: (span_x - left) as u32, top: top as u32, bottom: (span_y - top) as u32 },
+        crop: seen_crop(
+            l,
+            Crop { left: left as u32, right: (span_x - left) as u32, top: top as u32, bottom: (span_y - top) as u32 },
+        ),
         ..*l
     }
 }

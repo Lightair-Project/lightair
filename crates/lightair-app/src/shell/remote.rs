@@ -1443,7 +1443,7 @@ impl StudioWindow {
     }
 
     /// Answers `screenshot` once the preview has drawn the scene asked for.
-    async fn screenshot(this: WeakEntity<Self>, p: Value, cx: &mut AsyncWindowContext) -> Reply {
+    pub(super) async fn screenshot(this: WeakEntity<Self>, p: Value, cx: &mut AsyncWindowContext) -> Reply {
         let width = p.get("width").and_then(Value::as_u64).unwrap_or(960).clamp(16, 7680) as usize;
         // the preview, showing the scene asked for; frames counted from when it changed
         let start = this

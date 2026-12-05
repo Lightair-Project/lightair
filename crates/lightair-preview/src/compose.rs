@@ -695,6 +695,9 @@ impl State {
                 buffer_gpu::not_yet(&format!("{} sources in the compositor", source.kind));
             }
         }
+        // each picture's size as drawn (before its crop, the pixels a crop counts in), for the
+        // canvas's handles: crop needs it whatever made the picture
+        lightair_host::show::set_picture_sizes(canvas.id, shots.iter().map(|(id, shot)| (*id, shot.size)));
         if let Some(native) = self.native.as_mut() {
             native.end_frame();
         }

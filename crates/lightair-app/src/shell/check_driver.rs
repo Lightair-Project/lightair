@@ -20,7 +20,7 @@
 //! `grants <package id>`, `editor`, `editor-add <paths…>`, `layout <name>`, `reset-layout`,
 //! `window <panel>` (Window › a panel), `float <panel>`, `dock <panel>` (back in the main window), `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
-//! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `setup [step]`,
+//! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `handles` (the selected object's handles in window points, its layout and source size, logged), `program-shot <file>` (the program as composed, a PNG), `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload [kbps]` (tested, or taken as measured), `setup-apply`, `setup-log`
 //! (first-run setup: `shell/onboarding.rs`), `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
 //! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `library-play <path>` (the Library playing a file), `library-take <folder>` (a Studio take, composed), `mixer-effect <n>` (the first track with one's nth effect, as a click on
@@ -34,9 +34,10 @@ use std::time::Duration;
 use gpui_kit::*;
 use lightair_model::{Command, Id};
 
-use super::StudioWindow;
 use super::file_drop::DropTo;
 use super::hierarchy::TreeDrop;
+use super::{ROTATE_OFFSET, StudioWindow};
+use crate::geometry::{self as geo, CORNERS};
 
 impl StudioWindow {
     pub(super) fn start_check_driver(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -152,8 +153,22 @@ impl StudioWindow {
                 let (method, params) = rest.split_once(' ').unwrap_or((rest, "{}"));
                 let params = serde_json::from_str(params).unwrap_or(serde_json::json!({}));
                 let call = lightair_remote::Call::new("check", method, params);
-                let result = self.live_call(&call, cx);
+                let result = self.remote_call(&call, cx);
                 tracing::info!(method, ?result, "CHECK api");
+            }
+            // the program as Lightair's compositor draws it, written to a PNG: `program-shot <file>`
+            "program-shot" => {
+                let path = PathBuf::from(rest.trim());
+                cx.spawn_in(window, async move |this, cx| {
+                    let reply = Self::screenshot(this, serde_json::json!({"width": 1920}), cx).await;
+                    let png = reply.ok().and_then(|r| {
+                        use base64::Engine as _;
+                        base64::engine::general_purpose::STANDARD.decode(r["data"].as_str()?).ok()
+                    });
+                    let written = png.is_some_and(|png| std::fs::write(&path, png).is_ok());
+                    tracing::info!(path = %path.display(), written, "CHECK program-shot");
+                })
+                .detach();
             }
             "grants" => {
                 for i in crate::packages::installed().iter().filter(|i| i.id().as_str() == rest.trim()) {
@@ -344,6 +359,8 @@ impl StudioWindow {
                 let id = self.object_named(rest, cx);
                 self.select_object(id, cx);
             }
+            // the selected object's handles in window points, its layout and its source's size
+            "handles" => self.log_handles(cx),
             // the Library, playing a file in its player: `library-play <path>`
             "library-play" => {
                 self.show_place(super::Place::Library, cx);
@@ -624,6 +641,42 @@ impl StudioWindow {
             _ => tracing::warn!(line, "CHECK unknown command"),
         }
         cx.notify();
+    }
+
+    /// Logs where the selected object's handles are on screen (window points), its layout on
+    /// the canvas shown, and its source's pixel size as the canvas knows it, so a check can drag
+    /// a handle with `mouse-drag` and read what changed.
+    fn log_handles(&self, cx: &App) {
+        let studio = self.studio.read(cx);
+        let workspace = studio.workspace().clone();
+        let canvas = self.canvas_id(&workspace);
+        let Some(scene) = studio.selected_scene.and_then(|s| workspace.scene(s)) else { return };
+        let Some(object) = studio.selected_object.and_then(|o| scene.object(o)) else {
+            tracing::info!("CHECK handles: nothing selected");
+            return;
+        };
+        let (Some(frame), Some((ox, oy, s))) = (self.frame_of(scene, object, canvas), self.mapping(&workspace, canvas))
+        else {
+            return;
+        };
+        let at = |(x, y): (f32, f32)| format!("{:.0},{:.0}", ox + x * s, oy + y * s);
+        let corners: Vec<String> = CORNERS.iter().map(|c| format!("{c:?}={}", at(geo::corner(&frame, *c)))).collect();
+        let (_, edges) = geo::crop_handles(&frame);
+        let edges: Vec<String> = edges.iter().map(|(e, p)| format!("{e:?}={}", at(*p))).collect();
+        let size = object.source.and_then(|i| self.sizes.borrow().1.get(&i).copied());
+        let kind = object.source.and_then(|i| workspace.sources.get(&i)).map(|i| i.kind.clone()).unwrap_or_default();
+        tracing::info!(
+            object = %object.name,
+            %kind,
+            centre = %at(geo::centre(&frame)),
+            corners = %corners.join(" "),
+            edges = %edges.join(" "),
+            rotate = %at(geo::rotate_handle(&frame, ROTATE_OFFSET / s)),
+            tilt = %at(geo::tilt_handle(&frame, ROTATE_OFFSET / s)),
+            ?size,
+            layout = ?object.layouts.get(&canvas),
+            "CHECK handles"
+        );
     }
 }
 

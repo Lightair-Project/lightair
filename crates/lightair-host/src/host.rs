@@ -1180,14 +1180,24 @@ impl Host {
         }
     }
 
-    /// Every source's pixel size that's known (media files once open, web pages).
+    /// Every source's pixel size that's known: each picture a compositor draws now (captures,
+    /// cameras, images, text, pages, media…), and media files and web pages once open.
     pub fn source_sizes(&self) -> HashMap<Id, (u32, u32)> {
-        self.runtimes.keys().filter_map(|id| self.source_size(*id).map(|s| (*id, s))).collect()
+        let mut sizes: HashMap<Id, (u32, u32)> =
+            self.runtimes.keys().filter_map(|id| self.runtime_size(*id).map(|s| (*id, s))).collect();
+        sizes.extend(crate::show::picture_sizes());
+        sizes
     }
 
-    /// A source's pixel size, once it has one: a media file's picture (turned upright), a web
-    /// page's size. `None` for anything else.
+    /// A source's pixel size, once it has one: its picture as a compositor draws it (the pixels
+    /// its objects' crops count in), else a media file's picture (turned upright) or a web
+    /// page's size before it's drawn. `None` for a source nothing draws.
     pub fn source_size(&self, source: Id) -> Option<(u32, u32)> {
+        crate::show::picture_size(source).or_else(|| self.runtime_size(source))
+    }
+
+    /// A runtime's own idea of its source's size: a media file's picture, a web page's size.
+    fn runtime_size(&self, source: Id) -> Option<(u32, u32)> {
         match self.runtimes.get(&source)? {
             #[cfg(any(target_os = "macos", windows))]
             Runtime::Media { media, .. } => {
