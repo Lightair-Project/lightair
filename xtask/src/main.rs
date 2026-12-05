@@ -402,6 +402,8 @@ fn dist_windows() -> anyhow::Result<()> {
     for file in ["lightair.exe", "lightair-web-helper.exe", "lightair_camera.dll"] {
         std::fs::copy(release.join(file), out.join(file)).with_context(|| file.to_string())?;
     }
+    // the brand icon the first-run setup and the starter workspace's logo show (starter.rs)
+    std::fs::copy(root.join("branding/final/icon/lightair-icon-512.png"), out.join("lightair-icon-512.png"))?;
     chromium_runtime(&out)?;
     // the MSVC runtime the binaries link
     let crt = msvc_runtime().ok_or_else(|| anyhow::anyhow!("no MSVC runtime (Visual Studio's redistributable)"))?;

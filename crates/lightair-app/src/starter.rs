@@ -115,17 +115,20 @@ pub fn plain_workspace() -> Workspace {
     p
 }
 
-/// The brand icon: the app's own (Contents/Resources), or the repository's, found from the
-/// running executable whether it runs from `target/debug` or inside the development app bundle.
+/// The brand icon: the app's own (macOS: Contents/Resources; Windows: beside lightair.exe), or
+/// the repository's, found from the running executable whether it runs from `target/debug` or
+/// inside the development app bundle.
 pub(crate) fn brand_icon() -> std::path::PathBuf {
+    const ICON: &str = "lightair-icon-512.png";
     std::env::current_exe()
         .ok()
         .and_then(|exe| {
-            let own = exe.parent()?.parent()?.join("Resources/lightair-icon-512.png");
-            if own.exists() {
+            let dir = exe.parent()?;
+            let own = [dir.join(ICON), dir.parent()?.join("Resources").join(ICON)];
+            if let Some(own) = own.into_iter().find(|p| p.exists()) {
                 return Some(own);
             }
-            exe.ancestors().map(|a| a.join("branding/final/icon/lightair-icon-512.png")).find(|p| p.exists())
+            exe.ancestors().map(|a| a.join("branding/final/icon").join(ICON)).find(|p| p.exists())
         })
         .unwrap_or_default()
 }

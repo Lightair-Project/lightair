@@ -368,14 +368,10 @@ impl StudioWindow {
             .flex()
             .flex_col()
             .gap_5()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.))
-                    .child(img(mark).size(px(44.)).rounded(px(10.)))
-                    .child(title("Set up Lightair for this Mac", 20.)),
-            )
+            .child(div().flex().flex_col().gap(px(14.)).child(img(mark).size(px(44.)).rounded(px(10.))).child(title(
+                if cfg!(windows) { "Set up Lightair for this PC" } else { "Set up Lightair for this Mac" },
+                20.,
+            )))
             .child(question("What will you do?", purposes))
             .child(question("What's on screen most?", motions))
             .into_any_element()
@@ -600,7 +596,11 @@ impl StudioWindow {
             .child(row("Access", None, access.into_any_element(), None, true))
             .child(row(
                 "Upload",
-                Some("Sends random data to Cloudflare's speed test for about eight seconds. Nothing about you or this Mac is sent. Streams use three quarters of what it measures."),
+                Some(if cfg!(windows) {
+                    "Sends random data to Cloudflare's speed test for about eight seconds. Nothing about you or this PC is sent. Streams use three quarters of what it measures."
+                } else {
+                    "Sends random data to Cloudflare's speed test for about eight seconds. Nothing about you or this Mac is sent. Streams use three quarters of what it measures."
+                }),
                 upload,
                 test_button.map(|b| b.into_any_element()),
                 false,
@@ -621,7 +621,7 @@ impl StudioWindow {
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .child(title("Recommended for this Mac", 17.))
+                .child(title(if cfg!(windows) { "Recommended for this PC" } else { "Recommended for this Mac" }, 17.))
                 .children(notes.map(|n| ui::info("setup-notes", n)))
         };
         let Some(advice) = advice else {
