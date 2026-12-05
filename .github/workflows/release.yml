@@ -56,9 +56,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      # the tools dist bundles, and the Effect Stack's trackers' build tools
+      # the tool dist bundles, the Effect Stack's trackers' build tools, and CMake for SVT-AV1
+      # (dist builds libvpx and SVT-AV1 from their pinned release sources)
       - name: Tools
-        run: brew install ffmpeg whisper-cpp ninja
+        run: brew install whisper-cpp ninja cmake
 
       # the Developer ID certificate into a keychain of this run's own, and the notary's login
       - name: Signing and notarization
@@ -117,9 +118,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      # the installer's compiler, and the tools dist puts beside lightair.exe
+      # the installer's compiler
       - name: Tools
-        run: choco install innosetup ffmpeg -y --no-progress
+        run: choco install innosetup -y --no-progress
+
+      # the codec libraries Lightair links (libvpx for VP9, SVT-AV1 for AV1: vcpkg's static builds
+      # against the dynamic C runtime, as Rust links), and NASM for the AV1 decoder's assembly;
+      # LIGHTAIR_REQUIRE_CODECS makes a missing one fail the build instead of leaving it out
+      - name: Codecs
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          "C:\Program Files\NASM" >> $env:GITHUB_PATH
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install libvpx:x64-windows-static-md svt-av1:x64-windows-static-md
+          $lib = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md\lib"
+          "LIGHTAIR_VPX_LIB_DIR=$lib" >> $env:GITHUB_ENV
+          "LIGHTAIR_SVTAV1_LIB_DIR=$lib" >> $env:GITHUB_ENV
+          "LIGHTAIR_REQUIRE_CODECS=1" >> $env:GITHUB_ENV
 
       # the code-signing certificate into this user's store; dist signs with it (its thumbprint)
       - name: Signing

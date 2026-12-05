@@ -118,6 +118,27 @@ pub(crate) fn release_env() {
     }
 }
 
+/// The codec libraries a shipped build links (libvpx for VP9, SVT-AV1 for AV1): required, so a
+/// build without one fails instead of shipping without that codec; `from_source` (macOS) builds
+/// each from its pinned release source unless its `*_LIB_DIR` names a built one (Windows: the
+/// libraries vcpkg built, named by `LIGHTAIR_VPX_LIB_DIR` and `LIGHTAIR_SVTAV1_LIB_DIR`).
+pub(crate) fn codec_env(from_source: bool) {
+    let set = |k: &str, v: &str| {
+        if std::env::var_os(k).is_none() {
+            // SAFETY: set before any thread starts
+            unsafe { std::env::set_var(k, v) };
+        }
+    };
+    set("LIGHTAIR_REQUIRE_CODECS", "1");
+    if from_source {
+        for (dir, source) in [("LIGHTAIR_VPX_LIB_DIR", "LIGHTAIR_VPX_SOURCE"), ("LIGHTAIR_SVTAV1_LIB_DIR", "LIGHTAIR_SVTAV1_SOURCE")] {
+            if std::env::var_os(dir).is_none() {
+                set(source, "build");
+            }
+        }
+    }
+}
+
 /// The speech helper for voice-phrase automations (tools/speech, Swift: Apple's speech
 /// recognition), built once into target/ and copied to `dest`. macOS only; without Swift it's
 /// left out (voice phrases then say so).
@@ -349,16 +370,16 @@ fn dev(release: bool) -> anyhow::Result<()> {
 /// Everything Lightair runs sits beside `lightair.exe`: Chromium for web sources, the MSVC
 /// runtime, the Effect Stack's trackers (`lightair-tracker.dll` with ONNX Runtime and their
 /// models; DirectML is the system's), the virtual camera's `lightair_camera.dll`, the
-/// command-line tools some features run (FFmpeg; whisper.cpp when it's installed), and the
-/// licences (`Licences`, xtask/src/licences.rs). PiAir isn't in it: it's a plugin, installed from
+/// command-line tool transcription runs (whisper.cpp, when it's installed), and the licences (`Licences`, xtask/src/licences.rs). PiAir isn't in it: it's a plugin, installed from
 /// the catalog. Nothing of libobs or OBS is in it.
 ///
 /// Signed with Authenticode (`signtool`) when `LIGHTAIR_SIGN_CERT` names a certificate's SHA-1
 /// thumbprint in the user's store: every .exe and .dll in it that isn't validly signed already
-/// (Lightair's own, Chromium's, FFmpeg's), then the installer and its uninstaller; unsigned
+/// (Lightair's own, Chromium's, whisper.cpp's), then the installer and its uninstaller; unsigned
 /// otherwise (SmartScreen warns on first run).
 #[cfg(windows)]
 fn dist_windows() -> anyhow::Result<()> {
+    codec_env(false);
     let root = root();
     // the shipped build leaves out the test hooks (the `test-hooks` feature, on by default)
     run(Command::new("cargo").current_dir(&root).args([
@@ -402,17 +423,14 @@ fn dist_windows() -> anyhow::Result<()> {
         std::fs::copy(modules.join(file), out.join(file)).with_context(|| file.to_string())?;
     }
     copy_dir(&modules.join("tracker-models"), &out.join("tracker-models"))?;
-    // the tools features run (found beside the app first)
+    // the tool transcription runs (found beside the app first)
     let mut tools = Vec::new();
-    for (tool, needed) in [("ffmpeg", true), ("ffprobe", true), ("whisper-cli", false)] {
-        match installed_tool(tool) {
-            Some(found) => {
-                std::fs::copy(&found, out.join(format!("{tool}.exe")))?;
-                tools.push(found);
-            }
-            None if needed => anyhow::bail!("{tool} isn't installed (scoop install ffmpeg, or choco install ffmpeg)"),
-            None => eprintln!("{tool} isn't installed: transcription won't be in the app"),
+    match installed_tool("whisper-cli") {
+        Some(found) => {
+            std::fs::copy(&found, out.join("whisper-cli.exe"))?;
+            tools.push(found);
         }
+        None => eprintln!("whisper-cli isn't installed: transcription won't be in the app"),
     }
     licences::write_windows(&out, &tools)?;
     let iscc = inno_setup().ok_or_else(|| {
@@ -558,7 +576,7 @@ fn installed_tool(tool: &str) -> Option<PathBuf> {
         .filter(|c| c.file_name().is_some_and(|n| n.eq_ignore_ascii_case("chocolatey")));
     if let Some(chocolatey) = chocolatey {
         let lib = chocolatey.join("lib");
-        // the tool's own package first (ffprobe comes in ffmpeg's)
+        // the tool's own package first
         return find_file(&lib.join(tool), &exe, 6).or_else(|| find_file(&lib, &exe, 7));
     }
     Some(found)

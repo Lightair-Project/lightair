@@ -2,8 +2,10 @@
 //!
 //! Everything Lightair runs is copied into the app: the Effect Stack's trackers
 //! (`liblightair-tracker.dylib`) and their models, Chromium for web sources, and the
-//! command-line tools some features run (FFmpeg, whisper.cpp) with their libraries. Nothing in it
-//! points outside it, and nothing of libobs or OBS is in it.
+//! command-line tool transcription runs (whisper.cpp) with its libraries. Media are read and
+//! encoded by Lightair itself; libvpx and SVT-AV1 are built from their release sources and linked
+//! in (`LIGHTAIR_VPX_SOURCE`, `LIGHTAIR_SVTAV1_SOURCE`; a missing one fails the build). Nothing in
+//! it points outside it, and nothing of libobs or OBS is in it.
 //!
 //! The virtual camera's extension goes in `Contents/Library/SystemExtensions` with the Developer
 //! ID provisioning profile that lets the app install it (xtask/src/camera.rs); without that
@@ -52,9 +54,9 @@ const HELPER_ENTITLEMENTS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 "#;
 
-/// The command-line tools features run (found next to the executable first): exports and sound
-/// tools (FFmpeg), transcription (whisper.cpp).
-const TOOLS: &[&str] = &["ffmpeg", "ffprobe", "whisper-cli"];
+/// The command-line tools features run (found next to the executable first): transcription
+/// (whisper.cpp).
+const TOOLS: &[&str] = &["whisper-cli"];
 
 /// Builds the app; a run that fails part way (a timestamp the network didn't give, a codesign
 /// refusal) leaves no `Lightair.app` behind to install by mistake: what it built is moved to
@@ -63,6 +65,7 @@ const TOOLS: &[&str] = &["ffmpeg", "ffprobe", "whisper-cli"];
 /// then installed and checked.
 pub fn dist() -> anyhow::Result<()> {
     crate::release_env();
+    crate::codec_env(true);
     crate::hide_builds_from_spotlight();
     let result = build();
     if result.is_err() {
@@ -132,7 +135,7 @@ fn build() -> anyhow::Result<()> {
     // the tools, from wherever they're installed (Homebrew)
     let mut origins = std::collections::HashMap::new();
     for tool in TOOLS {
-        let found = which(tool).ok_or_else(|| anyhow::anyhow!("{tool} isn't installed (brew install ffmpeg whisper-cpp)"))?;
+        let found = which(tool).ok_or_else(|| anyhow::anyhow!("{tool} isn't installed (brew install whisper-cpp)"))?;
         let found = std::fs::canonicalize(found)?;
         std::fs::copy(&found, c.join("MacOS").join(tool))?;
         origins.insert(c.join("MacOS").join(tool), found);

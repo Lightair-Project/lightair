@@ -962,8 +962,9 @@ mod tests {
     }
 }
 
-/// Adds the camera for this session (registered for this user only, HKCU) and has ffmpeg open
-/// it: whether the Frame Server takes a per-user registration. Needs the DLL built
+/// Adds the camera for this session (registered for this user only, HKCU) and starts it:
+/// whether the Frame Server takes a per-user registration (while it runs, the Camera app or any
+/// DirectShow or Media Foundation client lists it). Needs the DLL built
 /// (`cargo build -p lightair-camera-win`). Run by hand.
 #[cfg(test)]
 mod frame_server {
@@ -971,7 +972,7 @@ mod frame_server {
 
     #[test]
     #[ignore]
-    fn ffmpeg_opens_the_camera() {
+    fn the_camera_starts_registered_for_this_user() {
         let dll = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\target\debug\lightair_camera.dll");
         let dll = dll.canonicalize().expect("the DLL, built");
         let key = format!(r"HKCU\Software\Classes\CLSID\{}\InprocServer32", p::CLSID_STRING);
@@ -991,14 +992,6 @@ mod frame_server {
         };
         let result = camera.as_ref().map_err(|e| e.clone()).and_then(|c| unsafe { c.Start(None) });
         eprintln!("added and started: {result:?}");
-        if result.is_ok() {
-            let out = std::process::Command::new("ffmpeg")
-                .args(["-hide_banner", "-f", "dshow", "-i", &format!("video={}", p::NAME), "-frames:v", "5", "-f", "null", "-"])
-                .output()
-                .unwrap();
-            let err = String::from_utf8_lossy(&out.stderr);
-            eprintln!("ffmpeg: {}\n{}", out.status, err.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
-        }
         if let Ok(c) = &camera {
             let _ = unsafe { c.Remove() };
         }

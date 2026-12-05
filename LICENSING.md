@@ -51,5 +51,9 @@ accepted from people who agree that their work may be licensed both ways. See `C
 | The streaming platforms' logos (YouTube, Twitch, …), shown to identify destinations | `crates/lightair-app/assets/icons/platforms` | The SVG drawings are Simple Icons' (CC0 1.0); the logos stay their owners' trademarks, used under each brand's guidelines (`SOURCE.md`) |
 
 Dependencies are listed by `cargo metadata` and keep their own licences; none is GPL-, LGPL- or
-AGPL-only. The programs shipped beside the app (FFmpeg, whisper.cpp and their libraries) and
-Chromium keep their own licences; the app lists them all in Settings › About › Licences.
+AGPL-only. The codec libraries linked into the app, built from their release sources by
+lightair-core's `lightair-vpx` and `lightair-svtav1` (libvpx: BSD-3-Clause with the WebM Project's
+patent grant; SVT-AV1: BSD-3-Clause-Clear with the Alliance for Open Media Patent License 1.0), the
+program shipped beside the app (whisper.cpp and its libraries) and Chromium keep their own
+licences; the app lists them all in Settings › About › Licences. Media are read and encoded by
+Lightair itself.

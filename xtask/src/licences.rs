@@ -2,8 +2,9 @@
 //! `Contents/Resources/Licences` by `bundle` and `dist` on macOS, into `Licences` beside
 //! lightair.exe by `dist` on Windows, and listed in Settings › About › Licences. One text file per part: Lightair's own licence, where its source is (with the exact
 //! sources, patches and build recipes of the copyleft parts it ships), every third-party Rust crate
-//! compiled in, Chromium's credits, the command-line tools and their libraries, the trackers'
-//! models, and the third-party code inside Lightair's own crates. (PiAir is a plugin, installed
+//! compiled in, the codec libraries linked in (libvpx, SVT-AV1), Chromium's credits, the
+//! command-line tool and its libraries, the trackers' models, and the third-party code inside
+//! Lightair's own crates. (PiAir is a plugin, installed
 //! separately: its own package carries its licences.) What's written depends on what the bundle
 //! holds, so a development bundle without the tools lists fewer.
 
@@ -43,9 +44,12 @@ pub(crate) fn write(contents: &Path, dir: &Path) -> anyhow::Result<()> {
         std::fs::copy(chromium_credits("macos")?, dir.join("Chromium.html"))?;
     }
 
-    // the command-line tools and the libraries that came with them (Homebrew's builds)
+    // the codec libraries linked into Lightair
+    codecs(dir)?;
+
+    // the command-line tool and the libraries that came with it (Homebrew's builds)
     if let Some((text, gpl_parts)) = homebrew_parts(contents)? {
-        std::fs::write(dir.join("FFmpeg, whisper.cpp and their libraries.txt"), text)?;
+        std::fs::write(dir.join("whisper.cpp and its libraries.txt"), text)?;
         copyleft.extend(gpl_parts);
     }
 
@@ -68,10 +72,13 @@ pub(crate) fn write_windows(out: &Path, tools: &[PathBuf]) -> anyhow::Result<()>
         std::fs::copy(chromium_credits("windows")?, dir.join("Chromium.html"))?;
     }
 
-    // the command-line tools (FFmpeg's static build, as Scoop or Chocolatey installed it)
+    // the codec libraries linked into Lightair
+    codecs(&dir)?;
+
+    // the command-line tool (whisper.cpp, as Scoop or Chocolatey installed it)
     let mut sources = String::new();
     if let Some((text, source)) = windows_tools(tools)? {
-        std::fs::write(dir.join("FFmpeg and the other tools.txt"), text)?;
+        std::fs::write(dir.join("whisper.cpp.txt"), text)?;
         sources = source;
     }
 
@@ -138,17 +145,13 @@ fn windows_tools(tools: &[PathBuf]) -> anyhow::Result<Option<(String, String)>> 
         return Ok(None);
     }
     let mut text = String::from(
-        "Lightair runs FFmpeg (exports and sound tools), and whisper.cpp (transcription) when it's in this\n\
-         build, as separate programs beside lightair.exe. They are third-party builds, unmodified, as the\n\
-         Scoop or Chocolatey package manager installs them; FFmpeg's is a static build, with the libraries\n\
-         it uses inside ffmpeg.exe and ffprobe.exe. Each is listed with its build's own README, which names\n\
-         its version, licence, configuration and the libraries built in, and its licence files.\n",
+        "Lightair runs whisper.cpp (transcription) as a separate program beside lightair.exe. It is a\n\
+         third-party build, unmodified, as the Scoop or Chocolatey package manager installs it, listed\n\
+         with its build's own README (its version, licence and configuration) and its licence files.\n",
     );
     let mut source = String::from(
-        "\nThe command-line tools beside lightair.exe are third-party builds, unmodified (\"FFmpeg and the\n\
-         other tools\" has each build's README). FFmpeg's is under the GPL as built; its source is\n\
-         FFmpeg's (https://ffmpeg.org, https://github.com/FFmpeg/FFmpeg) at the revision its README\n\
-         names, with the libraries at the versions it lists, built by the configuration it gives.\n",
+        "\nThe command-line tool beside lightair.exe is a third-party build, unmodified (\"whisper.cpp\"\n\
+         has its README); its source is the project's at the version that README names.\n",
     );
     for (build, from) in &builds {
         // the folder's name and its parent's (a package's name and version), not the whole path
@@ -430,13 +433,82 @@ NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FO
 OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN\n\
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n";
 
+// ---- the codec libraries ----
+
+/// The C codec libraries Lightair links (built from their release sources by lightair-vpx and
+/// lightair-svtav1): what each is for, its crate, and the licence files in its source.
+const CODECS: &[(&str, &str, &str, &[&str])] = &[
+    (
+        "libvpx",
+        "lightair-vpx",
+        "Lightair encodes and decodes VP9 (WebM, VP9 with alpha) with libvpx, the WebM Project's codec\n\
+         library, built from its release source unmodified and linked into Lightair. It is under the\n\
+         BSD 3-clause licence (LICENSE), with the WebM Project's patent grant (PATENTS).\n",
+        &["LICENSE", "PATENTS", "AUTHORS"],
+    ),
+    (
+        "SVT-AV1",
+        "lightair-svtav1",
+        "Lightair encodes AV1 in software with SVT-AV1 (the Alliance for Open Media's encoder), built\n\
+         from its release source unmodified and linked into Lightair. It is under the BSD 3-Clause Clear\n\
+         licence (LICENSE.md), with the Alliance for Open Media Patent License 1.0 (PATENTS.md).\n",
+        &["LICENSE.md", "PATENTS.md", "LICENSE-BSD2.md"],
+    ),
+];
+
+/// Each codec library's licence files: from the source the build extracted
+/// (`target/*/build/<crate>-*/out/src`), else (Windows, libraries vcpkg built) its
+/// `share/<port>/copyright` beside the folder `LIGHTAIR_VPX_LIB_DIR` or `LIGHTAIR_SVTAV1_LIB_DIR`
+/// names.
+fn codecs(dir: &Path) -> anyhow::Result<()> {
+    for (name, krate, about, files) in CODECS {
+        let mut sources: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        for profile in ["release", "debug"] {
+            let built = root().join("target").join(profile).join("build");
+            for e in std::fs::read_dir(built).into_iter().flatten().flatten() {
+                let src = e.path().join("out/src");
+                if e.file_name().to_string_lossy().starts_with(&format!("{krate}-")) && src.join(files[0]).is_file() {
+                    let at = std::fs::metadata(&src).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                    sources.push((at, src));
+                }
+            }
+        }
+        sources.sort();
+        let mut text = String::from(*about);
+        match sources.last() {
+            Some((_, src)) => {
+                for f in *files {
+                    if let Ok(body) = std::fs::read_to_string(src.join(f)) {
+                        text.push_str(&format!("\n--- {f} ---\n\n{}\n", body.trim_end()));
+                    }
+                }
+            }
+            None => {
+                let env = if *krate == "lightair-vpx" { "LIGHTAIR_VPX_LIB_DIR" } else { "LIGHTAIR_SVTAV1_LIB_DIR" };
+                let port = if *krate == "lightair-vpx" { "libvpx" } else { "svt-av1" };
+                let copyright = std::env::var_os(env)
+                    .map(PathBuf::from)
+                    .and_then(|lib| lib.parent().map(|p| p.join("share").join(port).join("copyright")))
+                    .and_then(|p| std::fs::read_to_string(p).ok());
+                match copyright {
+                    Some(body) => text.push_str(&format!("\n--- copyright ---\n\n{}\n", body.trim_end())),
+                    // a development build without this codec
+                    None => continue,
+                }
+            }
+        }
+        std::fs::write(dir.join(format!("{name}.txt")), text)?;
+    }
+    Ok(())
+}
+
 // ---- the tools and their libraries ----
 
 /// The bundle's command-line tools and the libraries in its Frameworks that came from Homebrew:
 /// each formula's version, licence, home page and licence files. Also the copyleft ones, with the
 /// recipe Homebrew built each from (kept in the keg), for the source page.
 fn homebrew_parts(contents: &Path) -> anyhow::Result<Option<(String, Vec<Copyleft>)>> {
-    let mut files: Vec<String> = ["ffmpeg", "ffprobe", "whisper-cli"]
+    let mut files: Vec<String> = ["whisper-cli"]
         .iter()
         .filter(|t| contents.join("MacOS").join(t).exists())
         .map(|t| format!("bin/{t}"))
@@ -480,9 +552,9 @@ fn homebrew_parts(contents: &Path) -> anyhow::Result<Option<(String, Vec<Copylef
         })
         .collect();
     let mut text = String::from(
-        "Lightair runs FFmpeg (exports and sound tools) and whisper.cpp (transcription) as separate\n\
-         programs, inside the app with the libraries they use. They are Homebrew's builds, unmodified;\n\
-         each is listed with its version, licence, home page and licence files.\n",
+        "Lightair runs whisper.cpp (transcription) as a separate program, inside the app with the\n\
+         libraries it uses. They are Homebrew's builds, unmodified; each is listed with its version,\n\
+         licence, home page and licence files.\n",
     );
     let mut copyleft = Vec::new();
     for (formula, (version, from)) in &kegs {

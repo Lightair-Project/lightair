@@ -30,8 +30,19 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
 
-      - name: ffmpeg (the recording tests read files back with ffprobe)
-        run: choco install ffmpeg -y --no-progress
+      # the codec libraries Lightair links (libvpx for VP9, SVT-AV1 for AV1: vcpkg's static builds
+      # against the dynamic C runtime, as Rust links), and NASM for the AV1 decoder's assembly;
+      # LIGHTAIR_REQUIRE_CODECS makes a missing one fail the build instead of leaving it out
+      - name: Codecs
+        shell: pwsh
+        run: |
+          choco install nasm -y --no-progress
+          "C:\Program Files\NASM" >> $env:GITHUB_PATH
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install libvpx:x64-windows-static-md svt-av1:x64-windows-static-md
+          $lib = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md\lib"
+          "LIGHTAIR_VPX_LIB_DIR=$lib" >> $env:GITHUB_ENV
+          "LIGHTAIR_SVTAV1_LIB_DIR=$lib" >> $env:GITHUB_ENV
+          "LIGHTAIR_REQUIRE_CODECS=1" >> $env:GITHUB_ENV
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -58,8 +69,12 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: ffmpeg (the recording tests read files back with ffprobe)
-        run: brew install ffmpeg
+      # the codec libraries Lightair links (libvpx for VP9, SVT-AV1 for AV1), found through
+      # pkg-config; LIGHTAIR_REQUIRE_CODECS makes a missing one fail the build
+      - name: Codecs
+        run: |
+          brew install libvpx svt-av1 pkg-config
+          echo "LIGHTAIR_REQUIRE_CODECS=1" >> "$GITHUB_ENV"
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
