@@ -7,18 +7,19 @@
 //! A source plays in real time on threads of its own, so these tests watch it (a poll of a
 //! couple of milliseconds, with a deadline that only a hang reaches) and check what came out,
 //! never how fast. The reader giving up on a file is told apart by its log line: a test fails
-//! if the reader gave up on a file it should play.
+//! if the reader gave up on a file it should play. A test that looks at the pictures shown
+//! first lets one picture through a source (see [`pictures_are_published`]).
 #![cfg(target_os = "macos")]
 
 mod support;
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use lightair_host::media_runtime::{MediaRuntime, Settings};
 use lightair_host::frames;
 use lightair_host::media::state;
+use lightair_host::media_runtime::{MediaRuntime, Settings};
 use lightair_host::media_source::{self, CantRead, FileFrames};
 use lightair_model::Id;
 use parking_lot::Mutex;
@@ -118,8 +119,40 @@ impl Source {
     }
 }
 
+/// Whether this machine publishes a source's pictures, with the way there made ready: `false`,
+/// and the test skipped, on a machine without a GPU, where the clips' software-decoded pictures
+/// can't be converted, as the compositor can't draw.
+///
+/// The first picture a process converts waits for the GPU device and the converter's pipelines
+/// (past a clip's length on CI's virtual machines), and a source playing in real time
+/// skips the frames that fell due meanwhile: a test would see a few or none of them. So one
+/// source plays here until its first picture is shown, once for every test, as the app's GPU is
+/// up before any source plays.
+fn pictures_are_published() -> bool {
+    static READY: OnceLock<bool> = OnceLock::new();
+    let ready = *READY.get_or_init(|| {
+        if lightair_render::shared_gpu().is_err() {
+            return false;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // without an encoder the tests skip themselves
+        if let Some(path) = support::numbered_clip(dir.path(), "first.mp4", 10, false) {
+            let mut s = start(json!({ "local_file": path.to_str().unwrap(), "looping": true }));
+            s.watch("a first picture", |s| !s.shown.is_empty());
+        }
+        true
+    });
+    if !ready {
+        eprintln!("no GPU here: pictures aren't published; skipped");
+    }
+    ready
+}
+
 /// Plays a 24-frame clip (0.8 s) with sound to its end under `settings` and says how it went.
 fn play_to_the_end(extra: serde_json::Value) -> Option<Source> {
+    if !pictures_are_published() {
+        return None;
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = support::numbered_clip(dir.path(), "play.mp4", 24, true)?;
     let mut settings = json!({ "local_file": path.to_str().unwrap() });
@@ -164,6 +197,9 @@ fn with_clear_on_media_end_off_the_last_picture_stays_after_the_end() {
 
 #[test]
 fn a_looping_media_source_goes_round_again_with_its_pictures_and_its_sound() {
+    if !pictures_are_published() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let Some(path) = support::numbered_clip(dir.path(), "loop.mp4", 20, true) else { return };
     let mut s = start(json!({ "local_file": path.to_str().unwrap(), "looping": true }));
@@ -275,12 +311,16 @@ fn a_file_with_damage_in_it_plays_what_could_be_read_and_says_it_is_damaged() {
     bytes.extend_from_slice(&[0xFF; 64]);
     let damaged = dir.path().join("damaged.mp4");
     std::fs::write(&damaged, bytes).unwrap();
+    let shows = pictures_are_published();
     let mut s = start(json!({ "local_file": damaged.to_str().unwrap() }));
     let partly = Some(CantRead::Damaged { partly: true });
     assert_eq!(media_source::cant_read(s.id), partly);
     assert_eq!(media_source::cant_read_input(damaged.to_str().unwrap()), partly);
     assert!(partly.as_ref().is_some_and(CantRead::plays));
     assert_eq!(s.media.state(), state::PLAYING, "it plays what is there");
+    if !shows {
+        return;
+    }
     s.watch("some of it plays", |s| s.shown.len() >= 3);
     assert!(s.shown.windows(2).all(|w| w[0] < w[1]), "{:?}", s.shown);
 }

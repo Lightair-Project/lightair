@@ -130,8 +130,14 @@ jobs:
         run: |
           choco install nasm -y --no-progress
           "C:\Program Files\NASM" >> $env:GITHUB_PATH
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install libvpx:x64-windows-static-md svt-av1:x64-windows-static-md
-          $lib = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md\lib"
+          # the versions .github/vcpkg/vcpkg.json pins (SVT-AV1 3.x); the image's vcpkg fetches
+          # the baseline it names
+          git -C "$env:VCPKG_INSTALLATION_ROOT" fetch --quiet origin
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-windows-static-md `
+            --x-manifest-root="${{ github.workspace }}\.github\vcpkg" `
+            --x-install-root="${{ runner.temp }}\vcpkg-installed"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $lib = "${{ runner.temp }}\vcpkg-installed\x64-windows-static-md\lib"
           "LIGHTAIR_VPX_LIB_DIR=$lib" >> $env:GITHUB_ENV
           "LIGHTAIR_SVTAV1_LIB_DIR=$lib" >> $env:GITHUB_ENV
           "LIGHTAIR_REQUIRE_CODECS=1" >> $env:GITHUB_ENV
