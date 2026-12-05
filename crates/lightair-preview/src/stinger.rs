@@ -3,8 +3,7 @@
 //! A [`Player`] decodes its file on a thread of its own: Lightair's own reader first
 //! ([`lightair_host::media_source::FileFrames`]: WebM with VP9 alpha, HEVC with alpha and
 //! ProRes 4444 on macOS, everything the reader reads, alpha kept straight and exact), then
-//! (macOS) AVFoundation and VideoToolbox (`lightair_host::media_player::Frames`), then the
-//! `ffmpeg` tool ([`lightair_host::ffmpeg_media::Frames`]) for what neither reads. A hardware
+//! (macOS) AVFoundation and VideoToolbox (`lightair_host::media_player::Frames`). A hardware
 //! decoder's picture is drawn by the renderer with no copy; a software decoder's is converted on
 //! the GPU. It starts reading when it's made, so the first frames are ready when a switch
 //! starts; it keeps a few frames ahead and hands the one for a time. After a switch it's rewound
@@ -26,21 +25,16 @@ use parking_lot::{Condvar, Mutex};
 pub(crate) enum Frame {
     /// Ready for the renderer (straight alpha).
     Shot(Shot),
-    /// One of Lightair's own pictures (the `ffmpeg` tool's, Windows).
-    #[cfg(windows)]
-    Buffer(lightair_host::buffers::Buffer),
 }
 
 /// A stinger's frame as the renderer draws it.
 pub(crate) fn shot(frame: Frame) -> Option<Shot> {
     match frame {
         Frame::Shot(s) => Some(s),
-        #[cfg(windows)]
-        Frame::Buffer(b) => crate::buffer_gpu::shot(&b, false),
     }
 }
 
-/// A pixel buffer (AVFoundation's or the tool's frame) as a stinger's frame.
+/// A pixel buffer (AVFoundation's frame) as a stinger's frame.
 #[cfg(target_os = "macos")]
 fn of_buffer(frame: lightair_render::texture::PixelBuffer) -> Frame {
     let size = frame.size();
@@ -53,7 +47,6 @@ enum Reader {
     Own(Box<media_source::FileFrames>),
     #[cfg(target_os = "macos")]
     Av(lightair_host::media_player::Frames),
-    Ff(lightair_host::ffmpeg_media::Frames),
 }
 
 impl Reader {
@@ -71,10 +64,7 @@ impl Reader {
         if let Some(f) = lightair_host::media_player::Frames::open(path) {
             return Ok(Reader::Av(f));
         }
-        match lightair_host::ffmpeg_media::Frames::open(path) {
-            Some(f) => Ok(Reader::Ff(f)),
-            None => Err(why),
-        }
+        Err(why)
     }
 
     fn duration_ms(&self) -> u32 {
@@ -82,7 +72,6 @@ impl Reader {
             Reader::Own(f) => f.duration_ms(),
             #[cfg(target_os = "macos")]
             Reader::Av(f) => f.duration_ms,
-            Reader::Ff(f) => f.duration_ms,
         }
     }
 
@@ -97,10 +86,6 @@ impl Reader {
             },
             #[cfg(target_os = "macos")]
             Reader::Av(f) => f.next_frame().map(|(at, b)| (at, of_buffer(b))),
-            #[cfg(target_os = "macos")]
-            Reader::Ff(f) => f.next_frame().map(|(at, b)| (at, of_buffer(b))),
-            #[cfg(windows)]
-            Reader::Ff(f) => f.next_frame().map(|(at, b)| (at, Frame::Buffer(b))),
         }
     }
 }
