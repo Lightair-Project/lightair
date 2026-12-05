@@ -367,7 +367,18 @@ fn show_pictures(
         }
         let f = match rt.frame(at) {
             Ok(Some(f)) => f,
-            Ok(None) => break,
+            Ok(None) => {
+                // the clock passed the end while the pictures were behind it (a busy machine): the
+                // file's last picture is the one left, not one skipped short of it
+                let last = (rt.duration_ns() > 0).then(|| rt.frame(rt.clock_at(rt.duration_ns() - 1, at)));
+                if let Some(Ok(Some(f))) = last
+                    && shown != Some(f.pts)
+                    && let Some(b) = pictures.buffer(&f, look)
+                {
+                    publish(id, b, &mut known, size);
+                }
+                break;
+            }
             Err(e) => {
                 tracing::warn!("media: the pictures stopped: {e}");
                 break;

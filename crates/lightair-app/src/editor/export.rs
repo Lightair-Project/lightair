@@ -973,16 +973,18 @@ mod tests {
     use super::{FORMATS, offered_here};
     use lightair_render::exporter::{Container, PRESETS, VideoCodec};
 
-    /// HEVC with transparency (Apple's encoder) is offered on macOS only; every other format,
-    /// transparent ones included, everywhere, and whatever's offered keeps the transparency it
-    /// asks for.
+    /// HEVC with transparency (Apple's encoder) is offered on macOS only, ProRes (both presets)
+    /// everywhere but Windows, which has no ProRes encoder; every other format, transparent ones
+    /// included, everywhere, and whatever's offered keeps the transparency it asks for.
     #[test]
-    fn hevc_with_transparency_is_offered_only_on_macos() {
+    fn hevc_with_transparency_is_offered_only_on_macos_and_prores_not_on_windows() {
         let mac = cfg!(target_os = "macos");
+        let windows = cfg!(windows);
         for (name, i) in FORMATS {
             let preset = &PRESETS[*i].2;
             let apple_alpha = preset.alpha && (preset.container, preset.video) == (Container::Mov, VideoCodec::Hevc);
-            assert_eq!(offered_here(preset), !apple_alpha || mac, "{name}");
+            let prores = preset.video == VideoCodec::ProRes;
+            assert_eq!(offered_here(preset), (!apple_alpha || mac) && !(prores && windows), "{name}");
             if offered_here(preset) {
                 assert_eq!(preset.keeps_alpha(), preset.alpha, "{name} keeps the transparency it asks for");
             }
