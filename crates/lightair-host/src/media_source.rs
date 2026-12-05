@@ -8,9 +8,10 @@
 //!   ([`reader::RealTime`]: the frame shown on a clock, looping, at a speed), decoded by the
 //!   platform's decoder (VideoToolbox; Media Foundation) or a software one (VP9, AV1, Motion
 //!   JPEG); its sound decoded on a thread of its own and pushed as it comes due.
-//! - **An HTTP(S) file or an HLS stream** (`input`): one demuxer over the network
-//!   (`lightair_media::net`), both streams decoded on one thread, each picture and each part of
-//!   the sound handed over when it's due. Other URLs (RTMP, RTSP, SRT, UDP) are the tool's.
+//! - **An HTTP(S) file, an HLS stream or a live input** (`input`: SRT, UDP and RTP, RTMP and
+//!   RTMPS, RTSP): one demuxer over the network (`lightair_media::net`; a live input connects
+//!   again by itself when its source comes back), both streams decoded on one thread, each
+//!   picture and each part of the sound handed over when it's due. Other URLs are the tool's.
 //! - **Pictures** become Lightair buffers published by the source's id
 //!   ([`crate::media_pictures`], [`crate::frames`]); **sound** goes into the mixer's feed for the
 //!   source at the engine's rate (resampled as the reader resamples, an FFT resampler), or to
@@ -165,13 +166,17 @@ fn video_options() -> VideoOptions {
     VideoOptions { gpu: cfg!(target_os = "macos"), keep_depth: false }
 }
 
-/// Whether the reader plays `input` (a network input other than HTTP(S) and HLS is the tool's).
+/// Whether the reader plays `input` (a network input other than HTTP(S), HLS and the live
+/// inputs `lightair_media::net` pulls is the tool's).
 fn reads(input: &str, local: bool) -> bool {
     if local {
         return true;
     }
     let lower = input.to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://") || Path::new(&lower).is_absolute()
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lightair_media::net::is_live(&lower)
+        || Path::new(&lower).is_absolute()
 }
 
 /// Starts playing `job` on threads of its own. `Err(Some(e))`: the reader can't play it (why);
@@ -181,7 +186,11 @@ pub(crate) fn play(job: Job) -> Result<Opened, Option<Error>> {
         return Err(None);
     }
     let lower = job.input.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || is_playlist(&lower) {
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || is_playlist(&lower)
+        || lightair_media::net::is_live(&lower)
+    {
         play_stream(job)
     } else {
         play_file(job).map_err(Some)
@@ -898,8 +907,9 @@ struct Stream {
 }
 
 impl Stream {
-    fn open(input: &str) -> Result<Stream, Error> {
-        let mut demux = lightair_media::net::open(input)?;
+    /// Opens `input`; a live input waits for its source, and connects again, until `stop`.
+    fn open(input: &str, stop: Arc<AtomicBool>) -> Result<Stream, Error> {
+        let mut demux = lightair_media::net::open_with(input, stop)?;
         let tracks = demux.tracks().to_vec();
         let video = match pick(&tracks, TrackKind::Video) {
             Some(t) => {
@@ -925,7 +935,7 @@ impl Stream {
 /// A network input on one thread: both streams decoded in the order they come, each picture
 /// and each part of the sound handed over when it's due.
 fn stream(job: Job, opened: std::sync::mpsc::Sender<Result<Opened, Error>>) {
-    let mut s = match Stream::open(&job.input) {
+    let mut s = match Stream::open(&job.input, job.stop.clone()) {
         Ok(s) => s,
         Err(e) => {
             let _ = opened.send(Err(e));
