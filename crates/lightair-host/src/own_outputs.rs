@@ -2077,7 +2077,8 @@ impl State {
             realtime: true,
             allow_reordering: key.reorder,
             input: InputFormat::Bgra,
-            color: Color::BT709,
+            // the canvas's own colour (sRGB-encoded): players show the recording as drawn
+            color: Color::SRGB,
             hardware: Hardware::Prefer,
             h264_profile: key.profile,
             quality: key.quality.map(|q| f32::from(q) / 100.0),
