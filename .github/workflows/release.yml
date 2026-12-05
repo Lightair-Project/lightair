@@ -32,9 +32,11 @@ jobs:
           fi
           echo "version=$tag" >> "$GITHUB_OUTPUT"
 
+  # the newest macOS image: its Xcode has the macOS 26 SDK the speech helper's translation
+  # needs (the app still runs from macOS 14; CI tests on macos-15)
   macos:
     needs: version
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     env:
       CEF_PATH: ${{ github.workspace }}/cef
