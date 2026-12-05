@@ -75,11 +75,14 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      # the codec libraries Lightair links (libvpx for VP9, SVT-AV1 for AV1), found through
-      # pkg-config; LIGHTAIR_REQUIRE_CODECS makes a missing one fail the build
+      # the codec libraries Lightair links: libvpx (VP9) through pkg-config, and SVT-AV1 (AV1)
+      # built from its 3.1 release source as shipped builds are (Homebrew's is 4.x, which
+      # lightair-svtav1 refuses at run time); LIGHTAIR_REQUIRE_CODECS makes a missing one fail
+      # the build
       - name: Codecs
         run: |
-          brew install libvpx svt-av1 pkg-config
+          brew install libvpx pkg-config cmake
+          echo "LIGHTAIR_SVTAV1_SOURCE=build" >> "$GITHUB_ENV"
           echo "LIGHTAIR_REQUIRE_CODECS=1" >> "$GITHUB_ENV"
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
