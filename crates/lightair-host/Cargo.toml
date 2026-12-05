@@ -71,3 +71,8 @@ lightair-capture.workspace = true
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Foundation_Collections", "Graphics_Imaging", "Media_FaceAnalysis", "Security_Cryptography", "Storage_Streams"] }
 
+[dev-dependencies]
+# scratch folders for the media the tests make
+tempfile = "3"
+# the log a test reads to see which reader played a file
+tracing-subscriber.workspace = true
