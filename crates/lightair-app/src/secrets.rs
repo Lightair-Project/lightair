@@ -30,29 +30,41 @@ pub(crate) fn open_hook() -> Option<String> {
 
 /// `LIGHTAIR_NO_KEYCHAIN=1`, for runs nobody is watching (the benchmark, unattended checks): the
 /// app reads and writes nothing in the Keychain, so it never asks for it. Saved secrets act as
-/// absent and new ones aren't kept; the remote API's password is `LIGHTAIR_REMOTE_PASSWORD` (else
-/// one made for this run). Debug builds' phone pairing (`LIGHTAIR_DEV_PAIRING`) does the same.
+/// absent; stream keys given during the run (the go-live hook's `LIGHTAIR_TEST_KEY`) are held in
+/// memory until it ends, never written; the remote API's password is `LIGHTAIR_REMOTE_PASSWORD`
+/// (else one made for this run). Debug builds' phone pairing (`LIGHTAIR_DEV_PAIRING`) does the same.
 /// Test hooks, so never in the shipped app.
 pub fn keychain_off() -> bool {
     dev_pairing() || hook_var("LIGHTAIR_NO_KEYCHAIN").is_some_and(|v| v == "1")
 }
 
+/// Stream keys given while the Keychain is off: this run's only.
+static RUN_KEYS: std::sync::Mutex<Vec<(Id, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn run_keys() -> std::sync::MutexGuard<'static, Vec<(Id, String)>> {
+    RUN_KEYS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn set_stream_key(destination: Id, key: &str) -> Result<(), String> {
     if keychain_off() {
-        return Err("the Keychain is off for this run (LIGHTAIR_NO_KEYCHAIN)".into());
+        let mut keys = run_keys();
+        keys.retain(|(d, _)| *d != destination);
+        keys.push((destination, key.to_string()));
+        return Ok(());
     }
     entry(destination).ok_or("credential store unavailable")?.set_password(key).map_err(|e| e.to_string())
 }
 
 pub fn stream_key(destination: Id) -> Option<String> {
     if keychain_off() {
-        return None;
+        return run_keys().iter().find(|(d, _)| *d == destination).map(|(_, k)| k.clone());
     }
     entry(destination)?.get_password().ok()
 }
 
 pub fn delete_stream_key(destination: Id) {
     if keychain_off() {
+        run_keys().retain(|(d, _)| *d != destination);
         return;
     }
     if let Some(e) = entry(destination) {
