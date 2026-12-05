@@ -58,6 +58,10 @@ pub struct Platform {
     pub shape: Shape,
     /// Highest video bitrate the platform takes, kbps.
     pub max_kbps: Option<u32>,
+    /// B-frames by default (over RTMP; the other protocols never carry them): false where the
+    /// platform's own encoder settings leave them out. Kick's use x264's zerolatency tune, which
+    /// makes none; Twitch's and YouTube's recommend two.
+    pub bframes: bool,
 }
 
 /// A Twitch destination's server when it is left to Lightair: the nearest ingest, found when
@@ -103,6 +107,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://www.youtube.com/live_dashboard"),
         shape: Shape::Landscape,
         max_kbps: Some(51_000),
+        bframes: true,
     },
     Platform {
         id: "youtube-shorts",
@@ -121,6 +126,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://www.youtube.com/live_dashboard"),
         shape: Shape::Vertical,
         max_kbps: Some(51_000),
+        bframes: true,
     },
     Platform {
         id: "twitch",
@@ -136,6 +142,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://dashboard.twitch.tv/settings/stream"),
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
+        bframes: true,
     },
     Platform {
         id: "facebook",
@@ -151,6 +158,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://www.facebook.com/live/producer"),
         shape: Shape::Landscape,
         max_kbps: Some(9_000),
+        bframes: true,
     },
     Platform {
         id: "kick",
@@ -166,6 +174,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: None,
         shape: Shape::Landscape,
         max_kbps: Some(8_000),
+        bframes: false,
     },
     Platform {
         id: "tiktok",
@@ -181,6 +190,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: None,
         shape: Shape::Vertical,
         max_kbps: Some(6_000),
+        bframes: true,
     },
     Platform {
         id: "instagram",
@@ -196,6 +206,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: None,
         shape: Shape::Vertical,
         max_kbps: Some(4_000),
+        bframes: true,
     },
     Platform {
         id: "x",
@@ -224,6 +235,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://studio.twitter.com/producer/sources"),
         shape: Shape::Landscape,
         max_kbps: Some(12_000),
+        bframes: true,
     },
     Platform {
         id: "linkedin",
@@ -239,6 +251,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: None,
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
+        bframes: true,
     },
     // Korea (Twitch left in February 2024)
     Platform {
@@ -255,6 +268,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://studio.chzzk.naver.com"),
         shape: Shape::Landscape,
         max_kbps: Some(8_000),
+        bframes: true,
     },
     Platform {
         id: "soop",
@@ -270,6 +284,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://dashboard.sooplive.co.kr"),
         shape: Shape::Landscape,
         max_kbps: Some(8_000),
+        bframes: true,
     },
     Platform {
         id: "pandatv",
@@ -285,6 +300,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: None,
         shape: Shape::Landscape,
         max_kbps: Some(7_500),
+        bframes: true,
     },
     Platform {
         id: "cime",
@@ -300,6 +316,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: None,
         shape: Shape::Landscape,
         max_kbps: None,
+        bframes: true,
     },
     // Japan
     Platform {
@@ -316,6 +333,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://live.nicovideo.jp/create"),
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
+        bframes: true,
     },
     Platform {
         id: "twitcasting",
@@ -331,6 +349,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://twitcasting.tv/"),
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
+        bframes: true,
     },
     Platform {
         id: "showroom",
@@ -346,6 +365,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://www.showroom-live.com/"),
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
+        bframes: true,
     },
     Platform {
         id: "17live",
@@ -361,6 +381,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://jp.17.live"),
         shape: Shape::Vertical,
         max_kbps: Some(6_000),
+        bframes: true,
     },
     Platform {
         id: "mirrativ",
@@ -376,6 +397,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://www.mirrativ.com"),
         shape: Shape::Vertical,
         max_kbps: Some(1_500),
+        bframes: true,
     },
     Platform {
         id: "whowatch",
@@ -394,6 +416,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://whowatch.tv"),
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
+        bframes: true,
     },
     // China
     Platform {
@@ -415,6 +438,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://link.bilibili.com/p/center/index#/my-room/start-live"),
         shape: Shape::Landscape,
         max_kbps: None,
+        bframes: true,
     },
     Platform {
         id: "huya",
@@ -430,6 +454,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://i.huya.com"),
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
+        bframes: true,
     },
     Platform {
         id: "douyu",
@@ -445,6 +470,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://www.douyu.com/creator"),
         shape: Shape::Landscape,
         max_kbps: None,
+        bframes: true,
     },
     Platform {
         id: "wechat-channels",
@@ -460,6 +486,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://channels.weixin.qq.com"),
         shape: Shape::Vertical,
         max_kbps: Some(3_000),
+        bframes: true,
     },
     Platform {
         id: "xiaohongshu",
@@ -475,6 +502,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: None,
         shape: Shape::Vertical,
         max_kbps: None,
+        bframes: true,
     },
     Platform {
         id: "rumble",
@@ -490,6 +518,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://rumble.com/live"),
         shape: Shape::Landscape,
         max_kbps: None,
+        bframes: true,
     },
     Platform {
         id: "restream",
@@ -505,6 +534,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: Some("https://restream.io/settings/streaming-setup"),
         shape: Shape::Landscape,
         max_kbps: None,
+        bframes: true,
     },
     Platform {
         id: "custom",
@@ -520,6 +550,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: None,
         shape: Shape::Landscape,
         max_kbps: None,
+        bframes: true,
     },
 ];
 
@@ -549,6 +580,7 @@ const fn service(id: &'static str, name: &'static str, color: u32, mark: &'stati
         key_link: None,
         shape: Shape::Landscape,
         max_kbps: None,
+        bframes: true,
     }
 }
 

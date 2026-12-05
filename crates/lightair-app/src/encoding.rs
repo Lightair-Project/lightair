@@ -59,9 +59,14 @@ pub fn fps_divisor_label(asked: u32, fps: f64) -> u32 {
 /// What Automatic means for a destination: the shared bitrate, capped at what its platform
 /// takes; H.264, 2-second keyframes, the canvas's size.
 pub fn automatic(workspace: &Workspace, d: &Destination) -> Encoding {
-    let platform = d.platform.as_deref().and_then(platforms::by_id).or_else(|| platforms::guess(&d.server));
-    let cap = platform.and_then(|p| p.max_kbps).unwrap_or(u32::MAX);
+    let cap = platform_of(d).and_then(|p| p.max_kbps).unwrap_or(u32::MAX);
     Encoding { bitrate_kbps: workspace.outputs.stream_bitrate_kbps.min(cap), ..Encoding::default() }
+}
+
+/// The platform a destination streams to: the one it was set up for, else the one its server
+/// belongs to.
+fn platform_of(d: &Destination) -> Option<&'static platforms::Platform> {
+    d.platform.as_deref().and_then(platforms::by_id).or_else(|| platforms::guess(&d.server))
 }
 
 /// A destination's encoders.
@@ -74,7 +79,8 @@ pub fn for_stream(caps: &[String], workspace: &Workspace, d: &Destination) -> En
         audio_encoder: audio_id(caps),
         audio_bitrate_kbps: e.audio_kbps,
         constant_bitrate: true,
-        bframes: true,
+        // as the platform's own settings have them (Kick's none)
+        bframes: platform_of(d).is_none_or(|p| p.bframes),
         keyint_sec: e.keyframe_s.max(1),
         scaled: scaled(canvas, e.height),
         // its sound: a mix, or the master
