@@ -9,6 +9,14 @@
 //! each crate's libraries and of each binary, with their `.fingerprint` and `build` entries.
 //! A copy that was still in use only costs a rebuild of that crate. Only `target/` is touched.
 //!
+//! Two layouts: the older one keeps every unit's files in `<profile>/deps` (with `.fingerprint`
+//! and `build` beside it); the newer one (Cargo's build-dir layout, Rust 1.100 here) keeps each
+//! unit in a directory of its own, `<profile>/build/<crate>/<hash>/` (`fingerprint`, `out`, `run`).
+//! There a unit's kind is its fingerprint's name (`lib-<name>`, `build-script-build-script-build`,
+//! `run-build-script-build-script-build`, `test-lib-<name>`, …), and the newest [`KEEP`] of each
+//! kind of each crate stay. A profile directory is known by Cargo's lock files, so Xcode's derived
+//! data (its own `Build` folders) under `target/` is never taken for one.
+//!
 //! On macOS it also deletes the loose object files no program refers to ([`prune_objects`]),
 //! which `cargo xtask prune` does alone.
 
@@ -53,11 +61,11 @@ pub fn tidy(root: &Path, dry_run: bool) -> Result {
     let mut groups: Vec<(String, Vec<PathBuf>)> = Vec::new();
     for entry in subdirs(&target) {
         let name = file_name(&entry);
-        if entry.join("deps").is_dir() {
+        if is_profile(&entry) {
             add(&mut groups, "host", entry);
         } else {
             for profile in subdirs(&entry) {
-                if profile.join("deps").is_dir() {
+                if is_profile(&profile) {
                     add(&mut groups, &name, profile);
                 }
             }
@@ -76,7 +84,11 @@ pub fn tidy(root: &Path, dry_run: bool) -> Result {
             if i.is_dir() {
                 inc.push(Item { label: rel(&target, &i), paths: vec![i] });
             }
-            stale.extend(stale_in(p, &target));
+            if p.join("deps").is_dir() {
+                stale.extend(stale_in(p, &target));
+            } else {
+                stale.extend(stale_units(p, &target));
+            }
         }
         let (mut inc_bytes, mut stale_bytes) = (0, 0);
         for item in inc.iter().chain(&stale) {
@@ -211,6 +223,41 @@ pub fn prune_objects(deps: &Path, dry_run: bool) -> (usize, u64) {
     (files, bytes)
 }
 
+/// Cargo's lock files: `.cargo-lock` in the older layout, the build and artifact locks in the newer.
+const LOCKS: [&str; 3] = [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+
+/// A Cargo profile directory: `deps` in the older layout, `build` beside Cargo's lock in the newer.
+fn is_profile(dir: &Path) -> bool {
+    dir.join("deps").is_dir() || (dir.join("build").is_dir() && LOCKS.iter().any(|l| dir.join(l).is_file()))
+}
+
+/// The stale units of a profile directory in the newer layout: in `build/<crate>/`, all but the
+/// newest [`KEEP`] unit directories of each kind.
+fn stale_units(profile: &Path, target: &Path) -> Vec<Item> {
+    let mut items = Vec::new();
+    for krate in subdirs(&profile.join("build")) {
+        let mut by_kind: HashMap<String, Vec<(SystemTime, PathBuf)>> = HashMap::new();
+        for unit in subdirs(&krate) {
+            let fingerprint = unit.join("fingerprint");
+            let kind = read(&fingerprint)
+                .iter()
+                .map(|p| file_name(p))
+                .find_map(|n| n.strip_suffix(".json").map(str::to_string))
+                .unwrap_or_default();
+            // `invoked.timestamp` and the fingerprint's files are rewritten on every build of the unit
+            by_kind.entry(kind).or_default().push((newest_inside(&fingerprint).max(newest_inside(&unit)), unit));
+        }
+        for (_, mut units) in by_kind {
+            units.sort_by_key(|u| std::cmp::Reverse(u.0));
+            for (_, unit) in units.into_iter().skip(KEEP) {
+                items.push(Item { label: rel(target, &unit), paths: vec![unit] });
+            }
+        }
+    }
+    items.sort_by(|a, b| a.label.cmp(&b.label));
+    items
+}
+
 fn add(groups: &mut Vec<(String, Vec<PathBuf>)>, name: &str, dir: PathBuf) {
     match groups.iter_mut().find(|g| g.0 == name) {
         Some(g) => g.1.push(dir),
@@ -226,11 +273,10 @@ fn locked(target: &Path) -> bool {
         dirs.extend(subdirs(&d));
     }
     dirs.iter().any(|d| {
-        let lock = d.join(".cargo-lock");
-        match File::options().read(true).write(true).open(&lock) {
+        LOCKS.iter().any(|name| match File::options().read(true).write(true).open(d.join(name)) {
             Ok(f) => matches!(f.try_lock(), Err(TryLockError::WouldBlock)),
             Err(_) => false,
-        }
+        })
     })
 }
 
@@ -338,19 +384,6 @@ fn rel(target: &Path, p: &Path) -> String {
     p.strip_prefix(target).unwrap_or(p).display().to_string()
 }
 
-/// The disk a file takes, and (on Unix) its device and inode, so hard links count once.
-#[cfg(unix)]
-fn disk(m: &fs::Metadata) -> (u64, Option<(u64, u64)>) {
-    use std::os::unix::fs::MetadataExt;
-    (m.blocks() * 512, Some((m.dev(), m.ino())))
-}
-
-/// The disk a file takes: its length (no inodes to tell hard links apart).
-#[cfg(not(unix))]
-fn disk(m: &fs::Metadata) -> (u64, Option<(u64, u64)>) {
-    (m.len(), None)
-}
-
 /// Disk used by a file or tree, counting each hard-linked inode once per run.
 fn size(p: &Path, seen: &mut HashSet<(u64, u64)>) -> u64 {
     let Ok(m) = fs::symlink_metadata(p) else { return 0 };
@@ -384,4 +417,17 @@ fn human(bytes: u64) -> String {
     } else {
         format!("{:.0} KB", b / 1e3)
     }
+}
+
+/// The disk a file takes, and (on Unix) its device and inode, so hard links count once.
+#[cfg(unix)]
+fn disk(m: &fs::Metadata) -> (u64, Option<(u64, u64)>) {
+    use std::os::unix::fs::MetadataExt;
+    (m.blocks() * 512, Some((m.dev(), m.ino())))
+}
+
+/// The disk a file takes: its length (no inodes to tell hard links apart).
+#[cfg(not(unix))]
+fn disk(m: &fs::Metadata) -> (u64, Option<(u64, u64)>) {
+    (m.len(), None)
 }
