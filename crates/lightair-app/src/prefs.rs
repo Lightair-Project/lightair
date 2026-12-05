@@ -47,6 +47,9 @@ pub struct Preferences {
     pub remote: RemoteApi,
     /// Look for a new Lightair at launch and every few hours (Settings › About).
     pub check_updates: bool,
+    /// Which releases updates come from: betas too (`true`) or finished ones only; `None`: as
+    /// this copy is (a beta follows betas) (Settings › About).
+    pub beta_updates: Option<bool>,
     /// MIDI controls and what they drive (Settings › MIDI).
     pub midi_maps: Vec<crate::midi_map::MidiMap>,
     /// The program sent over NDI under this name; empty: not sent (Settings › Streaming).
@@ -190,6 +193,7 @@ impl Default for Preferences {
             macos_background_before: None,
             remote: RemoteApi::default(),
             check_updates: true,
+            beta_updates: None,
             midi_maps: Vec::new(),
             ndi_output: String::new(),
             rtsp_output: false,

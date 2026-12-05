@@ -458,6 +458,7 @@ fn dist_windows() -> anyhow::Result<()> {
     iscc.current_dir(root.join("packaging/windows"))
         .arg("/Q")
         .arg(format!("/DVersion={version}"))
+        .arg(format!("/DFileVersion={}", numeric_version(&version)))
         .arg(format!("/DSource={}", out.display()))
         .arg(format!("/DOutput={}", dist.display()));
     if let Some(thumbprint) = &signing {
@@ -595,6 +596,12 @@ fn find_file(dir: &Path, name: &str, depth: usize) -> Option<PathBuf> {
         return None;
     }
     entries.iter().filter(|p| p.is_dir()).find_map(|d| find_file(d, name, depth - 1))
+}
+
+/// The numbers of a version, without a pre-release part: "1.0.0-beta.1" → "1.0.0" (macOS's
+/// marketing version and Windows' file version take numbers only).
+fn numeric_version(version: &str) -> &str {
+    version.split(['-', '+']).next().unwrap_or(version)
 }
 
 /// The app's version (lightair-app's, from the workspace).

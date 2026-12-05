@@ -79,7 +79,7 @@ pub fn embed(contents: &Path, app_id: &str, identity: &str) -> anyhow::Result<Op
         format!("DEVELOPMENT_TEAM={team}"),
         // (set by Xcode only when it signs: the extension's mach service name starts with it)
         format!("TeamIdentifierPrefix={team}."),
-        format!("MARKETING_VERSION={}", env!("CARGO_PKG_VERSION")),
+        format!("MARKETING_VERSION={}", crate::numeric_version(env!("CARGO_PKG_VERSION"))),
         format!("CURRENT_PROJECT_VERSION={}", build_number()),
         format!("LIGHTAIR_VC_SRC={}", src.display()),
     ];

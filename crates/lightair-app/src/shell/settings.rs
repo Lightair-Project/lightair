@@ -2341,6 +2341,22 @@ impl StudioWindow {
                 Some("At launch and every few hours, from Lightair's releases on GitHub."),
                 switch("update-auto", auto).on_click(cx.listener(move |this, _, _, cx| this.set_pref(|p| p.check_updates = !auto, cx))),
             ))
+            .child(row("Updates from", Some("Beta gets each new version first; Stable only finished ones."), {
+                let beta = updater::beta();
+                let mut channels = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+                for (i, (on, label)) in [(false, "Stable"), (true, "Beta")].into_iter().enumerate() {
+                    channels = channels.child(pref_chip(("update-channel", i), label.into(), beta == on).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if updater::beta() != on {
+                                updater::set_beta(on);
+                                this.set_pref(|p| p.beta_updates = Some(on), cx);
+                                updater::check();
+                            }
+                        }),
+                    ));
+                }
+                channels
+            }))
     }
 }
 

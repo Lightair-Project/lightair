@@ -22,7 +22,10 @@ use sha2::Digest;
 /// doesn't update itself.
 pub const PUBLIC_KEY: &str = "8cf309e5f6db29b3a0446f45d2512157486cf586a82e828d4fe0f8e3b6021ef7";
 
+/// The newest finished release's manifest (GitHub's "latest" is never a pre-release).
 const MANIFEST: &str = "https://github.com/Lightair-Project/lightair/releases/latest/download/latest.json";
+/// The releases, newest first, betas (pre-releases) included: where the beta channel looks.
+const RELEASES: &str = "https://api.github.com/repos/Lightair-Project/lightair/releases?per_page=20";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
@@ -49,6 +52,8 @@ pub struct Release {
 
 static STATE: Mutex<State> = Mutex::new(State::Idle);
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// Updates from betas too, not only from finished releases (`set_beta`).
+static BETA: AtomicBool = AtomicBool::new(false);
 /// The staged update's folder, where `restart_after` leaves its mark.
 static STAGED: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// In the staged update's folder: Lightair quit to install it, so it opens again afterwards.
@@ -67,10 +72,45 @@ pub fn enabled() -> bool {
     PUBLIC_KEY.len() == 64
 }
 
-/// "1.2.3" → (1, 2, 3); a newer one compares greater.
-fn version(v: &str) -> (u32, u32, u32) {
-    let mut it = v.trim().trim_start_matches('v').split(['.', '-']).map(|p| p.parse::<u32>().unwrap_or(0));
-    (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+/// A version as semantic versioning orders it ("v" or not): 1.0.0-beta.1 < 1.0.0-beta.2 <
+/// 1.0.0 < 1.0.1; `None` when it isn't one (never newer than anything).
+fn version(v: &str) -> Option<semver::Version> {
+    semver::Version::parse(v.trim().trim_start_matches('v')).ok()
+}
+
+/// This copy is a beta (its version has a pre-release part: 1.0.0-beta.1).
+pub fn running_beta() -> bool {
+    version(env!("CARGO_PKG_VERSION")).is_some_and(|v| !v.pre.is_empty())
+}
+
+/// Updates from betas too (`true`), or from finished releases only. A copy that leaves the
+/// betas isn't taken back to an older finished release: it waits for one newer than itself.
+pub fn set_beta(on: bool) {
+    BETA.store(on, Ordering::Release);
+}
+
+pub fn beta() -> bool {
+    BETA.load(Ordering::Acquire)
+}
+
+/// Where the newest release's manifest is: the newest release with one, betas included, on the
+/// beta channel; the newest finished release's otherwise.
+fn manifest_url() -> Result<String, String> {
+    if !beta() {
+        return Ok(MANIFEST.to_string());
+    }
+    let bytes = lightair_live::download(RELEASES, 4 << 20)?;
+    let releases: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    releases
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
+        .find_map(|r| {
+            let asset = r["assets"].as_array()?.iter().find(|a| a["name"] == "latest.json")?;
+            asset["browser_download_url"].as_str().map(String::from)
+        })
+        .ok_or_else(|| "no release has an update manifest".to_string())
 }
 
 fn platform() -> &'static str {
@@ -80,8 +120,9 @@ fn platform() -> &'static str {
 /// The manifest, once its signature checks out: the release for this platform, if newer.
 fn newest() -> Result<Option<Release>, String> {
     let key: [u8; 32] = (0..32).filter_map(|i| u8::from_str_radix(PUBLIC_KEY.get(i * 2..i * 2 + 2)?, 16).ok()).collect::<Vec<u8>>().try_into().map_err(|_| "no update key in this build".to_string())?;
-    let bytes = lightair_live::download(MANIFEST, 1 << 20)?;
-    let sig = lightair_live::download(&format!("{MANIFEST}.sig"), 4096)?;
+    let manifest = manifest_url()?;
+    let bytes = lightair_live::download(&manifest, 1 << 20)?;
+    let sig = lightair_live::download(&format!("{manifest}.sig"), 4096)?;
     if !lightair_live::rules::verify(&key, &bytes, &String::from_utf8_lossy(&sig)) {
         return Err("the update's manifest isn't signed by Lightair's key".into());
     }

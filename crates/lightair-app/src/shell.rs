@@ -674,6 +674,7 @@ impl StudioWindow {
         let saved = crate::prefs::load_from(&crate::prefs::path());
         crate::shortcuts::register_all(&saved.global_shortcuts.iter().map(|h| (h.action, h.keys.clone())).collect::<Vec<_>>());
         // a newer Lightair: looked for at launch and every few hours (Settings › About)
+        crate::updater::set_beta(saved.beta_updates.unwrap_or_else(crate::updater::running_beta));
         crate::updater::start(|| crate::prefs::load_from(&crate::prefs::path()).check_updates);
         // Face effects' "no face in view" hints.
         cx.spawn(async move |this, cx| {

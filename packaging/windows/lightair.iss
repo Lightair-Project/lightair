@@ -57,7 +57,12 @@ CloseApplications=yes
 ; stops the Frame Server under a call
 CloseApplicationsFilter=*.exe
 RestartApplications=no
-VersionInfoVersion={#Version}
+; numbers only (a beta's "-beta.1" is in AppVersion, not here)
+#ifndef FileVersion
+  #define FileVersion Version
+#endif
+VersionInfoVersion={#FileVersion}
+VersionInfoProductTextVersion={#Version}
 VersionInfoProductName=Lightair
 #ifdef Sign
 SignTool=lightair

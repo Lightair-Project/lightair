@@ -111,7 +111,9 @@ fn build() -> anyhow::Result<()> {
     // CFBundleVersion rises with every release (the commit count): macOS compares it
     let plist = INFO_PLIST
         .replace("app.lightair.dev", ID)
-        .replace("<string>1.0.0</string>", &format!("<string>{version}</string>"))
+        // (macOS wants numbers only: a beta's "-beta.1" isn't part of it; CFBundleVersion still
+        // rises with every build)
+        .replace("<string>1.0.0</string>", &format!("<string>{}</string>", crate::numeric_version(version)))
         .replace(
             "<key>CFBundleVersion</key><string>1</string>",
             &format!("<key>CFBundleVersion</key><string>{}</string>", crate::camera::build_number()),
