@@ -46,6 +46,9 @@ exceptions = [
   { name = "lightair-overlay",      allow = ["GPL-3.0-or-later"] },
   { name = "lightair-voice",        allow = ["GPL-3.0-or-later"] },
   { name = "lightair-script",       allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-media",        allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-vpx",          allow = ["GPL-3.0-or-later"] },
+  { name = "lightair-svtav1",       allow = ["GPL-3.0-or-later"] },
 ]
 
 [licenses.private]
@@ -63,7 +66,8 @@ deny = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-allow-git = ["https://github.com/Lightair-Project/lightair-core"]
+# rav1d (BSD-2-Clause), lightair-media's AV1 decoder, from its repository at a pinned commit
+allow-git = ["https://github.com/Lightair-Project/lightair-core", "https://github.com/memorysafety/rav1d"]
 
 [advisories]
 unmaintained = "workspace"
