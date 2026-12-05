@@ -14,6 +14,12 @@ use parking_lot::Mutex;
 use srt_protocol::options::KeySize;
 use srt_protocol::settings::{KeySettings, Passphrase};
 use srt_tokio::SrtListener;
+
+/// The largest SRT payload this side announces in its handshake: 1456 bytes (a 1500-byte MTU
+/// less IP, UDP and SRT headers). srt-tokio's default announces 1316, which libsrt senders take
+/// as their whole packet size, leaving 1272 bytes for data, and drop every 1316-byte message
+/// (seven TS packets, what OBS and most senders send): about a sixth of the stream was lost.
+const PAYLOAD: srt_tokio::options::PacketSize = srt_tokio::options::PacketSize(1456);
 use srt_tokio::access::RejectReason;
 use tokio::sync::oneshot;
 
@@ -54,7 +60,12 @@ impl Receiver {
                         return;
                     }
                 };
-                let bound = SrtListener::builder().latency(latency).socket(socket).bind(port).await;
+                let bound = SrtListener::builder()
+                    .set(|o| o.sender.max_payload_size = PAYLOAD)
+                    .latency(latency)
+                    .socket(socket)
+                    .bind(port)
+                    .await;
                 let (mut listener, mut incoming) = match bound {
                     Ok(l) => l,
                     Err(e) => {
@@ -65,7 +76,13 @@ impl Receiver {
                 let mut v6 = match socket6.map(tokio::net::UdpSocket::from_std) {
                     Some(Ok(s)) => {
                         let addr = std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port));
-                        SrtListener::builder().latency(latency).socket(s).bind(addr).await.ok()
+                        SrtListener::builder()
+                            .set(|o| o.sender.max_payload_size = PAYLOAD)
+                            .latency(latency)
+                            .socket(s)
+                            .bind(addr)
+                            .await
+                            .ok()
                     }
                     _ => None,
                 };
