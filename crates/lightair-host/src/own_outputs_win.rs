@@ -163,6 +163,7 @@ pub fn open_encoder(
         rate_control: Some(if cbr { RateControl::Cbr } else { RateControl::Vbr }),
         pool_size: ENCODER_SLOTS,
         vendor: (maker != 0).then(|| Vendor::from_id(maker)),
+        quick: false,
     };
     VideoEncoder::with_options(settings, options, sink)
 }
