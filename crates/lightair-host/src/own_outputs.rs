@@ -188,6 +188,10 @@ struct VideoPipe {
     /// Otherwise its own beat: the next keyframe is due at this time, a whole number of keyframe
     /// intervals after its first.
     next_key_ns: AtomicI64,
+    /// The time of the last picture given to the encoder as a keyframe.
+    key_fed_ns: AtomicI64,
+    /// The latest time of the pictures handed to the outputs (set under `subs`' lock).
+    out_ns: Arc<AtomicI64>,
 }
 
 /// Where a multitrack stream's pictures stand on a canvas frame: not yet sent, a keyframe, or
@@ -327,7 +331,8 @@ impl VideoPipe {
         let subs: Subs = Arc::default();
         let skipped = Arc::new(AtomicU32::new(0));
         let format: Arc<Mutex<Option<Arc<VideoFormat>>>> = Arc::default();
-        let (s, k) = (subs.clone(), skipped.clone());
+        let out_ns = Arc::new(AtomicI64::new(i64::MIN));
+        let (s, k, o) = (subs.clone(), skipped.clone(), out_ns.clone());
         let sink = Box::new(move |out: VideoOutput| match out {
             VideoOutput::Packet(p) => {
                 let fmt = match p.format {
@@ -341,7 +346,9 @@ impl VideoPipe {
                     },
                 };
                 let pkt = Arc::new(Pkt { data: p.data, pts: p.pts_ns, dts: p.dts_ns, key: p.keyframe });
-                for (_, sink) in s.lock().iter() {
+                let subs = s.lock();
+                o.fetch_max(p.pts_ns, Ordering::AcqRel);
+                for (_, sink) in subs.iter() {
                     sink.video(&pkt, &fmt);
                 }
             }
@@ -365,6 +372,8 @@ impl VideoPipe {
             fed: AtomicU64::new(0),
             gop,
             next_key_ns: AtomicI64::new(i64::MIN),
+            key_fed_ns: AtomicI64::new(i64::MIN),
+            out_ns,
         }))
     }
 
@@ -384,6 +393,9 @@ impl VideoPipe {
             // encoder's own count: the first interval as long as the others (a platform checking
             // the interval sees the same one throughout)
             None => {
+                // decided under the outputs' lock, as an output joining asks for one: either it
+                // sees this keyframe coming, or this keyframe answers its asking
+                let _subs = self.subs.lock();
                 let every = self.key.keyint.max(1) as i64 * 1_000_000_000;
                 let was = self.next_key_ns.load(Ordering::Acquire);
                 match own_key(was, pts, every) {
@@ -393,6 +405,9 @@ impl VideoPipe {
                         if self.next_key_ns.compare_exchange(was, next, Ordering::AcqRel, Ordering::Acquire).is_err() {
                             self.next_key_ns.store(pts + every, Ordering::Release);
                         }
+                        // marked before it's fed: an output joining meanwhile gets this one (a
+                        // picture that isn't encoded asks the encoder for a keyframe with the next)
+                        self.key_fed_ns.fetch_max(pts, Ordering::AcqRel);
                         true
                     }
                     None => false,
@@ -428,10 +443,17 @@ impl VideoPipe {
         id
     }
 
-    /// [`VideoPipe::subscribe`] under the output's id `id` (an output on several encoders).
+    /// [`VideoPipe::subscribe`] under the output's id `id` (an output on several encoders). A
+    /// keyframe already in the encoder (an output joining as the pipe starts) reaches it first:
+    /// none is asked for then, or the output would start with two a frame apart.
     fn subscribe_as(&self, id: u64, sink: Arc<dyn Sink>) {
-        self.subs.lock().push((id, sink));
-        self.ask_keyframe();
+        let mut subs = self.subs.lock();
+        subs.push((id, sink));
+        let coming =
+            self.gop.is_none() && self.key_fed_ns.load(Ordering::Acquire) > self.out_ns.load(Ordering::Acquire);
+        if !coming {
+            self.ask_keyframe();
+        }
     }
 
     fn unsubscribe(&self, id: u64) {
