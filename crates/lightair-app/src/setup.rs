@@ -573,7 +573,7 @@ pub fn recommend(
         };
         let why = match encoder {
             VideoEncoder::Hevc => {
-                "HEVC on the media engine: the same quality as H.264 in about half the space. MP4 that survives a crash; full-quality sound."
+                "HEVC on the hardware encoder: the same quality as H.264 in about half the space. MP4 that survives a crash; full-quality sound."
             }
             VideoEncoder::H264 => {
                 "H.264 on the hardware encoder, at a bitrate that looks like the original. MP4 that survives a crash; full-quality sound."
