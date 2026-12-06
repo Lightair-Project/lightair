@@ -1063,6 +1063,8 @@ struct Writer {
     split_ns: Option<i64>,
     video: Weak<VideoPipe>,
     bytes: Arc<AtomicU64>,
+    /// Pictures written, over every file.
+    frames: Arc<AtomicU64>,
     recorder: Option<Recorder>,
     /// Sound waiting for the first picture.
     held: VecDeque<(usize, Arc<Pkt>)>,
@@ -1141,6 +1143,9 @@ impl Writer {
         match r.write(track, packet) {
             Ok(()) => {
                 self.bytes.fetch_add(p.data.len() as u64, Ordering::Relaxed);
+                if track == 0 {
+                    self.frames.fetch_add(1, Ordering::Relaxed);
+                }
             }
             Err(e) => {
                 let why = match &e {
@@ -1296,6 +1301,7 @@ struct RecordingOut {
     tx: Sender<RecMsg>,
     thread: Option<JoinHandle<()>>,
     bytes: Arc<AtomicU64>,
+    frames: Arc<AtomicU64>,
     stopping: bool,
     /// The canvas's dropped and the encoder's skipped frames when it began.
     skipped_base: u32,
@@ -2270,6 +2276,7 @@ pub fn start_recording(cfg: &RecordingConfig, canvas: Id) -> Result<(), String> 
         let (tx, rx) = unbounded();
         let sink: Arc<dyn Sink> = Arc::new(RecordingSink { tx: tx.clone() });
         let bytes = Arc::new(AtomicU64::new(0));
+        let frames = Arc::new(AtomicU64::new(0));
         let folder = cfg.path.parent().map(Path::to_path_buf).unwrap_or_default();
         let writer = Writer {
             key,
@@ -2281,6 +2288,7 @@ pub fn start_recording(cfg: &RecordingConfig, canvas: Id) -> Result<(), String> 
             split_ns: cfg.split_minutes.filter(|m| *m > 0).map(|m| m as i64 * 60_000_000_000),
             video: Arc::downgrade(&video),
             bytes: bytes.clone(),
+            frames: frames.clone(),
             recorder: None,
             held: VecDeque::new(),
             markers: Vec::new(),
@@ -2321,7 +2329,7 @@ pub fn start_recording(cfg: &RecordingConfig, canvas: Id) -> Result<(), String> 
         let skipped_base = dropped_of(canvas) + video.skipped.load(Ordering::Relaxed);
         st.recordings.insert(
             cfg.canvas,
-            RecordingOut { video, audio, sub, tx, thread: Some(thread), bytes, stopping: false, skipped_base },
+            RecordingOut { video, audio, sub, tx, thread: Some(thread), bytes, frames, stopping: false, skipped_base },
         );
         tracing::info!(path = %cfg.path.display(), "own outputs: recording");
         Ok(())
@@ -3284,11 +3292,13 @@ pub fn sample() {
             let skipped = (dropped_of(*r.video.canvas.lock()) + r.video.skipped.load(Ordering::Relaxed))
                 .saturating_sub(r.skipped_base);
             let bytes = r.bytes.load(Ordering::Relaxed);
+            let frames = r.frames.load(Ordering::Relaxed);
             let stopping = r.stopping;
             runtime().update(OutputKey::Recording(*canvas), |s| {
                 if !stopping {
                     s.bytes = bytes;
                 }
+                s.total_frames = frames.min(i32::MAX as u64) as i32;
                 s.encoder_skipped = skipped;
             });
         }
