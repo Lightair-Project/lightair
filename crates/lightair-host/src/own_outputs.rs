@@ -606,12 +606,19 @@ fn run_canvas(rx: Receiver<(Frame, i64)>, pipes: Consumers, fps: (u32, u32), dro
     let mut fresh = Instant::now();
     // frames that took the encoders longer than a frame, said every few seconds
     let (mut slow, mut slowest, mut said, mut said_dropped) = (0u32, Duration::ZERO, Instant::now(), 0u32);
+    // frames handed over late, put in the slot they missed
+    let mut late = 0u32;
     loop {
         match rx.recv_timeout(period) {
             Ok((frame, t)) => {
                 let o = *origin.get_or_insert_with(|| (t as i128 * num).div_euclid(den * 1_000_000_000));
                 let mut slot = slot_of(o, t);
-                if slot <= last {
+                if slot == last + 2 && last >= 0 {
+                    // handed over more than half a frame late (a hitch in the compositor): the
+                    // slot it missed, not a hole in the file a frame long
+                    late += 1;
+                    slot = last + 1;
+                } else if slot <= last {
                     // two frames in one slot (a faster canvas): the next slot, unless
                     // that runs ahead of the frame's time
                     if grid(o, last + 1) - t > frame_ns * 3 / 2 {
@@ -636,16 +643,17 @@ fn run_canvas(rx: Receiver<(Frame, i64)>, pipes: Consumers, fps: (u32, u32), dro
                 }
                 if said.elapsed() >= Duration::from_secs(5) {
                     let d = dropped.load(Ordering::Relaxed);
-                    if slow > 0 || d != said_dropped {
+                    if slow > 0 || d != said_dropped || late > 0 {
                         tracing::info!(
                             slow,
                             slowest_ms = slowest.as_secs_f64() * 1000.0,
                             dropped = d - said_dropped,
+                            late,
                             encoders = pipes.len(),
                             "own outputs: a canvas's encoders fell behind"
                         );
                     }
-                    (slow, slowest, said, said_dropped) = (0, Duration::ZERO, Instant::now(), d);
+                    (slow, slowest, said, said_dropped, late) = (0, Duration::ZERO, Instant::now(), d, 0);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
