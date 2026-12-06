@@ -369,11 +369,24 @@ impl EditSession {
         }
     }
 
-    /// For the check driver: every canvas exported with the standard settings.
-    pub fn check_export_all(&mut self, cx: &mut Context<Self>) {
+    /// For the check driver: every canvas exported with the sequence's settings, or a preset's
+    /// (by name, `<preset> 10` at 10 bits) when one is given.
+    pub fn check_export_all(&mut self, preset: &str, cx: &mut Context<Self>) {
         self.open_export(cx);
+        let find = |n: &str| PRESETS.iter().find(|(name, _, _)| *name == n).map(|p| p.2);
+        let chosen = match (find(preset), preset.strip_suffix(" 10").and_then(find)) {
+            (Some(s), _) => Some(s),
+            (None, Some(s)) => Some(ExportSettings { ten_bit: true, ..s }),
+            _ => None,
+        };
+        if !preset.is_empty() && chosen.is_none() {
+            tracing::warn!(preset, "check driver: no such export preset");
+        }
         if let Some(p) = &mut self.export_panel {
             p.all = true;
+            if let Some(s) = chosen {
+                p.settings = s;
+            }
         }
         self.run_export(cx);
     }

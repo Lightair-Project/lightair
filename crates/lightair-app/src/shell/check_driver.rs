@@ -17,7 +17,7 @@
 //! `full-access-ask` (the full-access question with sample text; nothing installs),
 //! `streamer-policy <json>` (AI streamer mode's policy), `streamer-log` (the action log, logged),
 //! `permission-allow` / `permission-deny` (answer the optional-permission sheet), `api <method> <json>`,
-//! `grants <package id>`, `editor`, `editor-add <paths…>`, `layout <name>`, `reset-layout`,
+//! `grants <package id>`, `editor`, `editor-add <paths…>`, `export-all [preset]`, `layout <name>`, `reset-layout`,
 //! `window <panel>` (Window › a panel), `float <panel>`, `dock <panel>` (back in the main window), `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `handles` (the selected object's handles in window points, its layout and source size, logged), `program-shot <file>` (the program as composed, a PNG), `setup [step]`,
@@ -329,7 +329,7 @@ impl StudioWindow {
                     .detach();
                 }
             }
-            "export-all" => self.editor.update(cx, |e, cx| e.check_export_all(cx)),
+            "export-all" => self.editor.update(cx, |e, cx| e.check_export_all(rest.trim(), cx)),
             "settings-editor" => self.open_settings(super::settings::Page::Editor, cx),
             "settings-general" => self.open_settings(super::settings::Page::General, cx),
             // for this run only: the preferences keep their choice
