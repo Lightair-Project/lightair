@@ -16,9 +16,10 @@ including commercial ones.
 Without that agreement, a contribution can't be used on both sets of terms, so it can't be
 merged, however good it is.
 
-You sign it once, on your first pull request to Lightair or Lightair Core: the CLA check asks
-you to, and you sign by posting the comment it gives. The one signature covers both repositories
-and every later contribution. Issues, ideas and bug reports need no signature.
+You sign it on your first pull request to each repository (Lightair and Lightair Core keep their
+own records): the CLA check asks you to, and you sign by posting the comment it gives. The
+signature covers every later contribution to that repository. Issues, ideas and bug reports need
+no signature.
 
 ## What a good change looks like
 

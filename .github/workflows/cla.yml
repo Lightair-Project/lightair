@@ -1,7 +1,6 @@
 # The contributor licence agreement (Lightair Core's docs/CLA.md): a pull request's authors sign
-# it once, by a comment, for Lightair and Lightair Core both. Signatures are kept in Lightair
-# Core's cla-signatures branch, written with the CLA_TOKEN secret (a token that can write
-# Lightair-Project/lightair-core's contents).
+# it once in this repository, by a comment. Signatures are kept in this repository's
+# cla-signatures branch, written with the workflow's own token (Lightair Core keeps its own).
 # GitHub blocks pull_request_target on public repositories unless an Actions policy allows it:
 # this repository's policy "CLA bot: pull_request_target for cla.yml only" (Settings › Actions ›
 # Policies) allows it, and issue_comment, for this workflow alone. The action runs no code from
@@ -28,11 +27,8 @@ jobs:
       - uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PERSONAL_ACCESS_TOKEN: ${{ secrets.CLA_TOKEN }}
         with:
           path-to-document: https://github.com/Lightair-Project/lightair-core/blob/main/docs/CLA.md
-          remote-organization-name: Lightair-Project
-          remote-repository-name: lightair-core
           path-to-signatures: signatures/cla.json
           branch: cla-signatures
           allowlist: MoonGoblinDev,dependabot[bot],github-actions[bot]
