@@ -2,7 +2,7 @@
   "name": "lightair-codecs",
   "version-string": "1",
   "description": "The codec libraries the Windows build links: libvpx (VP9) and SVT-AV1 (AV1), static against the dynamic C runtime. SVT-AV1 stays on 3.x, the version lightair-svtav1's declarations are for (it refuses any other at run time).",
-  "dependencies": ["libvpx", "svt-av1"],
+  "dependencies": [{ "name": "libvpx", "features": ["highbitdepth"] }, "svt-av1"],
   "builtin-baseline": "486a3d0c50d99d9a58d1bbe479a846f62d831c6f",
   "overrides": [{ "name": "svt-av1", "version": "3.1.2", "port-version": 1 }]
 }
