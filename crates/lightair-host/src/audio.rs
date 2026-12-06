@@ -2,10 +2,10 @@
 //! buses, mixes and the master, with each effect's settings read through the catalog (missing
 //! values take the catalog's defaults).
 
-use lightair_audio as la;
 use la::dsp::*;
+use lightair_audio as la;
 use lightair_model::catalog::{self, EffectDef};
-use lightair_model::{Effect, Id, Workspace, Route, TrackChannels};
+use lightair_model::{Effect, Id, Route, TrackChannels, Workspace};
 use serde_json::Value;
 
 /// The engine's id for a document id.
@@ -30,7 +30,11 @@ impl Reader<'_> {
             as f32
     }
     fn flag(&self, key: &str) -> bool {
-        self.s.get(key).and_then(Value::as_bool).or_else(|| self.default(key).and_then(|v| v.as_bool())).unwrap_or(false)
+        self.s
+            .get(key)
+            .and_then(Value::as_bool)
+            .or_else(|| self.default(key).and_then(|v| v.as_bool()))
+            .unwrap_or(false)
     }
     fn text(&self, key: &str) -> String {
         self.s
@@ -119,7 +123,10 @@ pub fn params(e: &Effect) -> Option<Params> {
         "audio.noise" => Params::Noise(NoiseParams {
             strength: r.num("strength"),
             vad_threshold: r.num("vad_threshold"),
-            model: if r.num("model") as i64 == lightair_model::catalog::NOISE_ISOLATION {
+            // Voice isolation runs on Apple's GPUs only; elsewhere (a Mac's workspace opened on
+            // Windows) Light suppresses the noise rather than the sound passing through untouched
+            model: if r.num("model") as i64 == lightair_model::catalog::NOISE_ISOLATION && cfg!(target_vendor = "apple")
+            {
                 lightair_audio::dsp::NoiseModel::Isolation
             } else {
                 lightair_audio::dsp::NoiseModel::Light
@@ -139,7 +146,9 @@ pub fn params(e: &Effect) -> Option<Params> {
             ping_pong: r.flag("ping_pong"),
             mix: r.num("mix"),
         }),
-        "audio.channel" => Params::Channel(ChannelParams { width: r.num("width"), bass_mono_hz: r.num("bass_mono_hz") }),
+        "audio.channel" => {
+            Params::Channel(ChannelParams { width: r.num("width"), bass_mono_hz: r.num("bass_mono_hz") })
+        }
         "audio.voice" => Params::Voice(VoiceParams {
             amount: r.num("amount"),
             noise: r.flag("noise"),
@@ -150,7 +159,11 @@ pub fn params(e: &Effect) -> Option<Params> {
             limit: r.flag("limit"),
             podcast: r.num("character") >= 0.5,
         }),
-        "audio.pitch" => Params::Pitch(la::dsp::PitchParams { semitones: r.num("semitones"), robot: r.flag("robot"), mix: r.num("mix") }),
+        "audio.pitch" => Params::Pitch(la::dsp::PitchParams {
+            semitones: r.num("semitones"),
+            robot: r.flag("robot"),
+            mix: r.num("mix"),
+        }),
         lightair_model::catalog::PLUGIN_KIND => Params::Plugin(PluginParams { plugin: crate::plugins::instance(e) }),
         _ => return None,
     })
@@ -272,7 +285,7 @@ pub fn spec(workspace: &Workspace) -> la::GraphSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lightair_model::{AudioMix, Bus, Source, Send, Track};
+    use lightair_model::{AudioMix, Bus, Send, Source, Track};
     use serde_json::json;
 
     #[test]

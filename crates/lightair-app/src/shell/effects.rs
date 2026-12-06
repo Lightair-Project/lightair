@@ -629,6 +629,11 @@ impl StudioWindow {
             if cfg!(windows) && key == Some("bg_model") {
                 continue;
             }
+            // Voice isolation runs on Apple's GPUs only (elsewhere it would pass the sound
+            // through untouched): Light is the one model
+            if d.kind == "audio.noise" && key == Some("model") && !crate::isolation::supported() {
+                continue;
+            }
             if key == Some("bg_quality") && model != 0 {
                 continue;
             }
