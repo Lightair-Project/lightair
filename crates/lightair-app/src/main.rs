@@ -67,6 +67,7 @@ mod ptz;
 mod keys;
 mod secrets;
 mod shell;
+mod sign_in;
 mod starter;
 mod storage;
 mod stream_panel;

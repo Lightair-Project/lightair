@@ -2027,12 +2027,14 @@ impl StudioWindow {
         ] {
             let account = lightair_live::oauth::account(provider);
             let available = lightair_live::oauth::available(provider);
-            let busy = self.oauth_notes.get(provider).is_some_and(|n| n.ends_with('…') || n.contains("code"));
-            let status = match (self.oauth_notes.get(provider), &account, available) {
-                (Some(n), _, _) => n.clone(),
-                (None, Some((_, who)), _) => format!("Signed in as {who}"),
-                (None, None, true) => "Not signed in".to_string(),
-                (None, None, false) => "Not in this copy of Lightair".to_string(),
+            let note = self.sign_ins.read(cx).note(provider).cloned();
+            let busy = matches!(note, Some(crate::sign_in::Note::Waiting(_)));
+            let status = match (note, &account, available) {
+                (Some(crate::sign_in::Note::Waiting(n)), _, _) => n,
+                (Some(crate::sign_in::Note::Failed(e)), None, _) => crate::sign_in::reason(&e),
+                (_, Some((_, who)), _) => format!("Signed in as {who}"),
+                (_, None, true) => "Not signed in".to_string(),
+                (_, None, false) => "Not in this copy of Lightair".to_string(),
             };
             let tip = if available {
                 format!("Signed in, as with OBS, Lightair uses {name}'s own API for {does}.")
@@ -2049,12 +2051,12 @@ impl StudioWindow {
                     .gap_1()
                     .when(account.is_none(), |d| {
                         d.child(Button::new(SharedString::from(format!("oauth-in-{provider}"))).label("Sign in").xsmall().outline().disabled(!available || busy).on_click(cx.listener(
-                            move |this, _, _, cx| this.official_sign_in(provider, cx),
+                            move |this, _, _, cx| this.sign_ins.update(cx, |s, cx| s.start(provider, cx)),
                         )))
                     })
                     .when(account.is_some(), |d| {
                         d.child(Button::new(SharedString::from(format!("oauth-out-{provider}"))).label("Sign out").xsmall().ghost().on_click(cx.listener(
-                            move |this, _, _, cx| this.official_sign_out(provider, cx),
+                            move |this, _, _, cx| this.sign_ins.update(cx, |s, cx| s.sign_out(provider, cx)),
                         )))
                     }),
             ));

@@ -54,6 +54,8 @@ struct Edit {
     options: StreamOptions,
     /// Signed in officially on its platform (its own key can be fetched).
     official_in: bool,
+    /// Signing in was started here: once signed in, the key is the account's.
+    asked_sign_in: bool,
     error: Option<String>,
 }
 
@@ -74,6 +76,8 @@ struct Configure {
     account_key: lightair_model::AccountKey,
     /// Signed in officially on its platform.
     official_in: bool,
+    /// Signing in was started here: once signed in, the key is the account's.
+    asked_sign_in: bool,
     error: Option<String>,
     /// A vertical canvas was asked for: pick it once it exists.
     want_vertical: bool,
@@ -104,6 +108,10 @@ pub struct OutputsPanel {
     dual_more: bool,
     /// The destination dialog's scrolling (a screenshot hook scrolls it to the end).
     dialog_scroll: ScrollHandle,
+    /// Official sign-ins, shared with Settings › Connections.
+    sign_ins: Entity<crate::sign_in::SignIns>,
+    /// The window the dialog is in (to show the account's chat channel once signed in).
+    window: Option<AnyWindowHandle>,
 }
 
 pub fn elapsed(since: Instant) -> String {
@@ -278,11 +286,30 @@ fn section_label(text: &'static str) -> Div {
 /// the right (segmented controls hug their choices; inputs and dropdowns fill the row).
 /// The chat channel field: what to type for the platform, filled with `value`. Signed in
 /// officially, an empty field reads the account's own channel, which its placeholder names.
-fn chat_input(platform: &Platform, value: Option<&str>, window: &mut Window, cx: &mut Context<OutputsPanel>) -> Entity<InputState> {
-    let hint: SharedString = match platforms::own_chat_channel(platform.id) {
+/// The chat field's hint: the signed-in account's channel, or what to type.
+fn chat_hint(platform: &Platform) -> SharedString {
+    match platforms::own_chat_channel(platform.id) {
         Some(own) => format!("{own} (your account)").into(),
         None => lightair_live::channel_hint(platform.id).unwrap_or("Channel").into(),
-    };
+    }
+}
+
+/// Whether the platform's key can come from an account signed in here (this copy has its app).
+fn can_sign_in(platform: &str) -> bool {
+    crate::keys::offers_account_key(platform) && lightair_live::oauth::available(crate::sign_in::provider(platform))
+}
+
+/// The name its sign-in goes by (YouTube Shorts signs in to YouTube).
+fn provider_name(p: &Platform) -> &'static str {
+    match crate::sign_in::provider(p.id) {
+        "youtube" => "YouTube",
+        "twitch" => "Twitch",
+        _ => p.name,
+    }
+}
+
+fn chat_input(platform: &Platform, value: Option<&str>, window: &mut Window, cx: &mut Context<OutputsPanel>) -> Entity<InputState> {
+    let hint = chat_hint(platform);
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
     if let Some(v) = value {
         let v = v.to_string();
@@ -529,8 +556,9 @@ impl OutputsPanel {
         )
     }
 
-    pub fn new(studio: Entity<Studio>, cx: &mut Context<Self>) -> Self {
+    pub fn new(studio: Entity<Studio>, sign_ins: Entity<crate::sign_in::SignIns>, cx: &mut Context<Self>) -> Self {
         cx.observe(&studio, |_, _, cx| cx.notify()).detach();
+        cx.observe(&sign_ins, |this, _, cx| this.sign_ins_changed(cx)).detach();
         // a Twitch destination on Automatic: measure the ingests now, so going live doesn't wait
         if studio.read(cx).workspace().outputs.destinations.iter().any(|d| platforms::is_auto(&d.server)) {
             platforms::warm_twitch_auto();
@@ -547,7 +575,137 @@ impl OutputsPanel {
             }
         })
         .detach();
-        Self { studio, setup: None, focus: cx.focus_handle(), disk: Default::default(), signed_in: Default::default(), asked: Default::default(), sign_in: None, import_note: None, encoders_open: false, dual_more: false, dialog_scroll: ScrollHandle::new() }
+        Self { studio, setup: None, focus: cx.focus_handle(), disk: Default::default(), signed_in: Default::default(), asked: Default::default(), sign_in: None, import_note: None, encoders_open: false, dual_more: false, dialog_scroll: ScrollHandle::new(), sign_ins, window: None }
+    }
+
+    /// Signs in to the dialog's platform, from the dialog (the flow Settings › Connections uses).
+    pub(crate) fn sign_in_here(&mut self, cx: &mut Context<Self>) {
+        let platform = match &mut self.setup {
+            Some(Setup::Configure(c)) => {
+                c.asked_sign_in = true;
+                c.error = None;
+                c.platform
+            }
+            Some(Setup::Edit(e)) => {
+                e.asked_sign_in = true;
+                e.error = None;
+                e.platform
+            }
+            _ => return,
+        };
+        let provider = crate::sign_in::provider(platform.id);
+        self.sign_ins.update(cx, |s, cx| s.start(provider, cx));
+        cx.notify();
+    }
+
+    /// A sign-in started, moved on or ended: the dialog follows it. Signed in from here, its
+    /// key is the account's, and the chat field shows the account's channel.
+    fn sign_ins_changed(&mut self, cx: &mut Context<Self>) {
+        use lightair_model::AccountKey;
+        let (platform, chat, just_in) = match &mut self.setup {
+            Some(Setup::Configure(c)) => {
+                let was = c.official_in;
+                c.official_in =
+                    crate::keys::offers_account_key(c.platform.id) && lightair_live::official::signed_in(c.platform.id);
+                let just_in = c.official_in && !was && c.asked_sign_in;
+                if just_in {
+                    c.asked_sign_in = false;
+                    if c.account_key == AccountKey::Pasted {
+                        c.account_key = AccountKey::Account;
+                    }
+                    c.error = None;
+                }
+                (c.platform, c.chat.clone(), just_in)
+            }
+            Some(Setup::Edit(e)) => {
+                let was = e.official_in;
+                e.official_in = lightair_live::official::signed_in(e.platform.id);
+                let just_in = e.official_in && !was && e.asked_sign_in;
+                if just_in {
+                    e.asked_sign_in = false;
+                    if e.options.account_key == AccountKey::Pasted {
+                        e.options.account_key = AccountKey::Account;
+                    }
+                    e.error = None;
+                }
+                (e.platform, e.chat.clone(), just_in)
+            }
+            _ => return cx.notify(),
+        };
+        if just_in && let Some(handle) = self.window {
+            let hint = chat_hint(platform);
+            let _ = handle.update(cx, |_, window, cx| chat.update(cx, |i, cx| i.set_placeholder(hint, window, cx)));
+        }
+        cx.notify();
+    }
+
+    /// Under "Stream key from" while the key is the account's: who's signed in, or signing in
+    /// right here. One line in every state, so the dialog keeps its height.
+    fn account_row(&self, p: &'static Platform, key: lightair_model::AccountKey, cx: &mut Context<Self>) -> Div {
+        use crate::sign_in::Note;
+        let provider = crate::sign_in::provider(p.id);
+        let note = self.sign_ins.read(cx).note(provider).cloned();
+        let who = crate::sign_in::account_name(p.id);
+        let name = provider_name(p);
+        let line = |c: Hsla| div().flex_1().min_w_0().text_size(px(12.)).text_color(c);
+        let button = |id: &'static str, label: SharedString| {
+            Button::new(id)
+                .flex_none()
+                .label(label)
+                .xsmall()
+                .outline()
+                .on_click(cx.listener(|this, _, _, cx| this.sign_in_here(cx)))
+        };
+        let row = div()
+            .w_full()
+            .min_h(px(36.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .py_1p5()
+            .pl_2p5()
+            .pr_1p5()
+            .rounded(px(8.))
+            .bg(tok::bg_app());
+        match (who, note) {
+            (_, Some(Note::Waiting(m))) => {
+                let text = match crate::sign_in::code_in(&m) {
+                    Some(code) => line(tok::text_secondary())
+                        .flex()
+                        .flex_wrap()
+                        .gap_x_1()
+                        .child(format!("Check {name} shows"))
+                        .child(div().font_family(ui::MONO).text_color(tok::text()).child(format!("{code},")))
+                        .child("then Authorize"),
+                    None => line(tok::text_secondary()).child(m),
+                };
+                row.child(ui::icon("app-window").flex_none().size(px(14.)).text_color(tok::text_secondary()))
+                    .child(text)
+            }
+            (Some(who), _) => row
+                .child(div().flex_none().size(px(6.)).rounded_full().bg(tok::ok()))
+                .child(
+                    line(tok::text())
+                        .flex()
+                        .gap_1()
+                        .child(div().flex_none().child("Signed in as"))
+                        .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(who)),
+                )
+                .child(div().flex_none().pr_1().text_size(px(11.)).text_color(tok::text_tertiary()).child(
+                    if key == lightair_model::AccountKey::NewBroadcast {
+                        "Broadcast made at go-live"
+                    } else {
+                        "Key fetched at go-live"
+                    },
+                )),
+            (None, Some(Note::Failed(e))) => row
+                .child(ui::icon("circle-alert").flex_none().size(px(14.)).text_color(tok::error()))
+                .child(line(tok::text()).child(crate::sign_in::reason(&e)))
+                .child(button("account-retry", "Try again".into())),
+            (None, None) => row
+                .child(line(tok::text_secondary()).child("Not signed in"))
+                .child(button("account-sign-in", format!("Sign in with {name}").into())),
+        }
     }
 
     /// Asks for a vertical canvas, to send once it's there.
@@ -609,8 +767,14 @@ impl OutputsPanel {
             Shape::Landscape => None,
         };
         let official_in = crate::keys::offers_account_key(platform.id) && lightair_live::official::signed_in(platform.id);
-        let first = if platform.servers.is_empty() { server_input.clone() } else { key.clone() };
-        first.update(cx, |i, cx| i.focus(window, cx));
+        let first = if platform.servers.is_empty() {
+            Some(server_input.clone())
+        } else {
+            (!(official_in || can_sign_in(platform.id))).then(|| key.clone())
+        };
+        if let Some(first) = first {
+            first.update(cx, |i, cx| i.focus(window, cx));
+        }
         self.setup = Some(Setup::Configure(Configure {
             platform,
             server: platforms::nearest_server(platform),
@@ -618,12 +782,18 @@ impl OutputsPanel {
             key,
             chat,
             canvas,
-            // signed in on the platform: its own key, nothing to paste
-            account_key: if official_in { lightair_model::AccountKey::Account } else { lightair_model::AccountKey::Pasted },
+            // where the platform signs in: its own key, nothing to paste (signing in, here)
+            account_key: if official_in || can_sign_in(platform.id) {
+                lightair_model::AccountKey::Account
+            } else {
+                lightair_model::AccountKey::Pasted
+            },
             official_in,
+            asked_sign_in: false,
             error: None,
             want_vertical: false,
         }));
+        self.window = Some(window.window_handle());
         cx.notify();
     }
 
@@ -648,6 +818,8 @@ impl OutputsPanel {
             })
         } else if needs_key && key.is_empty() && c.account_key == lightair_model::AccountKey::Pasted {
             Some("Paste the stream key.".into())
+        } else if c.account_key != lightair_model::AccountKey::Pasted && !c.official_in {
+            Some(format!("Sign in to {}, or paste a key.", provider_name(c.platform)))
         } else {
             None
         };
@@ -744,8 +916,10 @@ impl OutputsPanel {
             vod_mix: d.vod_mix,
             options: d.options.clone(),
             official_in: lightair_live::official::signed_in(platform.id),
+            asked_sign_in: false,
             error: None,
         })));
+        self.window = Some(window.window_handle());
         cx.notify();
     }
 
@@ -1532,13 +1706,17 @@ impl OutputsPanel {
         // where the key comes from: pasted, the account's, or (YouTube) a new broadcast
         let mut key_source = seg();
         let youtube = e.platform.id.starts_with("youtube");
+        let signs_in = can_sign_in(e.platform.id) || e.official_in;
         let mut sources = vec![
             (lightair_model::AccountKey::Pasted, "Pasted", true),
-            (lightair_model::AccountKey::Account, "Your account", e.official_in),
+            (lightair_model::AccountKey::Account, "Your account", signs_in),
         ];
         if youtube {
-            sources.push((lightair_model::AccountKey::NewBroadcast, "New broadcast", e.official_in));
+            sources.push((lightair_model::AccountKey::NewBroadcast, "New broadcast", signs_in));
         }
+        let on_account = e.options.account_key != lightair_model::AccountKey::Pasted;
+        let account_row = (signs_in && crate::keys::offers_account_key(e.platform.id))
+            .then(|| self.account_row(e.platform, e.options.account_key, cx));
         for (i, (source, label, usable)) in sources.into_iter().enumerate() {
             key_source = key_source.child(
                 chip(("edit-key-source", i), label.to_string(), e.options.account_key == source, usable)
@@ -1551,22 +1729,15 @@ impl OutputsPanel {
             .when(crate::keys::offers_account_key(e.platform.id), |d| {
                 d.child(row(
                     "Stream key from",
-                    Some("Pasted: the key you copy from the platform, kept in your keychain. Your account: fetched each time you go live through the account signed in under Settings › Connections, never stored. New broadcast (YouTube): a fresh broadcast each time, unlisted until you change it, started and ended with the stream."),
+                    Some("Pasted: the key you copy from the platform, kept in your keychain. Your account: fetched each time you go live through the signed-in account, never stored. New broadcast (YouTube): a fresh broadcast each time, unlisted until you change it, started and ended with the stream."),
                     key_source.into_any_element(),
                 ))
             })
-            .when(e.options.account_key == lightair_model::AccountKey::Pasted, |d| {
-                d.child(row("Stream key", None, div().flex_1().min_w_0().child(Input::new(&e.key).small().mask_toggle()).into_any_element()))
+            .children(account_row.map(|r| ui::motion::reveal("out-account", 10., on_account, move || div().pl(px(120.)).child(r))))
+            .child({
+                let key = row("Stream key", None, div().flex_1().min_w_0().child(Input::new(&e.key).small().mask_toggle()).into_any_element());
+                ui::motion::reveal("out-key", 10., !on_account, move || key)
             })
-            .when(
-                crate::keys::offers_account_key(e.platform.id) && !e.official_in,
-                |d| {
-                    d.child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(format!(
-                        "Sign in to {} under Settings › Connections to use its key from your account.",
-                        e.platform.name
-                    )))
-                },
-            )
             .when(lightair_live::channel_hint(e.platform.id).is_some(), |d| {
                 d.child(row(
                     "Chat",
@@ -1817,7 +1988,7 @@ impl OutputsPanel {
             }
         };
         if SHEET_STEP.with(|s| s.replace(Some(step))) != Some(step) {
-            ui::motion::forget_reveals(&["out-quality", "out-delay"]);
+            ui::motion::forget_reveals(&["out-quality", "out-delay", "out-account", "out-key"]);
         }
         let body = match self.setup.as_ref()? {
             Setup::Pick(p) => self.picker(&p.search.clone(), cx),
@@ -1915,15 +2086,16 @@ impl OutputsPanel {
             Some(format!("Kept in your {}, never in the workspace's files.", crate::ui::KEYCHAIN).into()),
             div().flex_1().min_w_0().child(Input::new(&c.key).small().mask_toggle()),
         );
-        // Twitch and YouTube, signed in: its own key from the account, or a pasted one
+        // Twitch and YouTube: its own key from the account (signing in here), or a pasted one
+        let signs_in = can_sign_in(p.id) || c.official_in;
         let account_choice = crate::keys::offers_account_key(p.id).then(|| {
             let mut choice = segments();
             let mut sources = vec![
-                (lightair_model::AccountKey::Account, "Your account", c.official_in),
+                (lightair_model::AccountKey::Account, "Your account", signs_in),
                 (lightair_model::AccountKey::Pasted, "Paste a key", true),
             ];
             if p.id.starts_with("youtube") {
-                sources.insert(1, (lightair_model::AccountKey::NewBroadcast, "New broadcast each time", c.official_in));
+                sources.insert(1, (lightair_model::AccountKey::NewBroadcast, "New broadcast each time", signs_in));
             }
             let me = cx.entity().downgrade();
             for (i, (source, label, usable)) in sources.into_iter().enumerate() {
@@ -1943,14 +2115,17 @@ impl OutputsPanel {
             }
             form_row(
                 "Stream key from",
-                Some(if c.official_in {
+                Some(if signs_in {
                     "Your account: fetched each time you go live, never stored. Nothing to paste.".into()
                 } else {
-                    format!("Sign in to {} under Settings › Connections to use your account's key.", p.name).into()
+                    format!("This copy of Lightair can't sign in to {}: paste its key.", provider_name(p)).into()
                 }),
                 choice,
             )
         });
+        let on_account = c.account_key != lightair_model::AccountKey::Pasted;
+        let account_row =
+            (signs_in && crate::keys::offers_account_key(p.id)).then(|| self.account_row(p, c.account_key, cx));
         // Canvas: the workspace's canvases, the ones the platform takes marked with a dot.
         let mut shapes = segments();
         for (i, f) in workspace.canvases.iter().enumerate() {
@@ -2050,13 +2225,14 @@ impl OutputsPanel {
                 form_card("Connection")
                     .child(server)
                     .children(account_choice)
-                    .when(c.account_key == lightair_model::AccountKey::Pasted, |d| {
-                        d.child(key).children(key_link.map(|l| div().flex().pl(px(120.)).child(l)))
-                    })
+                    .children(account_row.map(|r| ui::motion::reveal("out-account", 10., on_account, move || div().pl(px(120.)).child(r))))
+                    .child(ui::motion::reveal("out-key", 10., !on_account, move || {
+                        div().flex().flex_col().gap_2p5().child(key).children(key_link.map(|l| div().flex().pl(px(120.)).child(l)))
+                    }))
                     .when(lightair_live::channel_hint(p.id).is_some(), |d| {
                         d.child(form_row(
                             "Chat",
-                            Some("The channel whose chat shows in the Chat panel, read without logging in. Filled in from the account signed in under Settings › Connections; empty: that account's channel, or none.".into()),
+                            Some("The channel whose chat shows in the Chat panel, read without logging in. Empty: the signed-in account's channel, or none.".into()),
                             div().flex_1().min_w_0().child(Input::new(&c.chat).small()),
                         ))
                     }),

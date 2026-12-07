@@ -20,6 +20,7 @@
 //! `grants <package id>`, `editor`, `editor-add <paths…>`, `export-all [preset]`, `layout <name>`, `reset-layout`,
 //! `window <panel>` (Window › a panel), `float <panel>`, `dock <panel>` (back in the main window), `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
+//! `dest <platform>` (Add destination at its details), `dest-sign-in` (its Sign in button),
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `handles` (the selected object's handles in window points, its layout and source size, logged), `program-shot <file>` (the program as composed, a PNG), `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload [kbps]` (tested, or taken as measured), `setup-apply`, `setup-log`
 //! (first-run setup: `shell/onboarding.rs`), `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
@@ -225,6 +226,12 @@ impl StudioWindow {
             "canvas-display" => self.editor_canvas_elsewhere(cx),
             // a vertical canvas added beside the landscape one, side by side
             "add-vertical" => self.add_vertical(cx),
+            // Add destination at a platform's details; then its Sign in, as the dialog's button does
+            "dest" => match crate::platforms::by_id(rest.trim()) {
+                Some(p) => self.outputs.update(cx, |o, cx| o.choose(p, window, cx)),
+                None => self.outputs.update(cx, |o, cx| o.open_picker(window, cx)),
+            },
+            "dest-sign-in" => self.outputs.update(cx, |o, cx| o.sign_in_here(cx)),
             // a panel's tab picked in the main window's dock (the window isn't brought forward)
             "select-panel" => {
                 if let Some(area) = self.main_dock() {

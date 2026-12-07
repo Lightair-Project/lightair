@@ -605,8 +605,8 @@ pub struct StudioWindow {
     heart_rate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// What pairing with a Hue bridge is doing (None: idle).
     hue_note: Option<String>,
-    /// What an official sign-in is doing or said, per platform.
-    oauth_notes: std::collections::HashMap<String, String>,
+    /// Official sign-ins (OAuth): what each under way or just failed says.
+    sign_ins: Entity<crate::sign_in::SignIns>,
     /// The canvas preview drawn under the UI (macOS: native_preview), the canvases whose
     /// previews show in it, and where each canvas's picture is (window points), as laid out.
     native: std::rc::Rc<RefCell<Option<crate::native_preview::NativePreview>>>,
@@ -820,7 +820,9 @@ impl StudioWindow {
         let native: crate::native_preview::Shared = Default::default();
         let mixer = cx.new(|cx| MixerPanel::new(studio.clone(), native.clone(), cx));
         let mixer_dock = cx.new(|cx| MixerDock::new(mixer.clone(), cx));
-        let outputs = cx.new(|cx| OutputsPanel::new(studio.clone(), cx));
+        let sign_ins = cx.new(|_| crate::sign_in::SignIns::new(studio.clone()));
+        cx.observe(&sign_ins, |_, _, cx| cx.notify()).detach();
+        let outputs = cx.new(|cx| OutputsPanel::new(studio.clone(), sign_ins.clone(), cx));
         let chat = cx.new(|cx| crate::chat_panel::ChatPanel::new(studio.clone(), window, cx));
         let activity = cx.new(|cx| crate::activity_panel::ActivityPanel::new(studio.clone(), cx));
         let stream = cx.new(|cx| crate::stream_panel::StreamPanel::new(studio.clone(), cx));
@@ -1108,7 +1110,7 @@ impl StudioWindow {
             automations,
             heart_rate: None,
             hue_note: None,
-            oauth_notes: Default::default(),
+            sign_ins,
             permissions_watch: Default::default(),
             automations_panel,
             native,
