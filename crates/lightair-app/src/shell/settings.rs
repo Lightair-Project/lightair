@@ -369,6 +369,12 @@ impl StudioWindow {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.settings_page = p;
                         this.shortcut_capture = None;
+                        if p == Page::Streaming
+                            && this.dns_custom.is_none()
+                            && let lightair_model::Dns::Custom(_) = &this.prefs.dns
+                        {
+                            this.set_dns(this.prefs.dns.clone(), window, cx);
+                        }
                         if p == Page::CoHost && this.streamer_site.is_none() {
                             this.streamer_site = Some(cx.new(|cx| InputState::new(window, cx).placeholder("example.com")));
                         }
@@ -1516,6 +1522,46 @@ impl StudioWindow {
                     .child(row("Between tries", None, chips("reconnect-delay", delays, cx))),
             )
             .child({
+                use lightair_model::Dns;
+                let now = self.prefs.dns.clone();
+                let typed = match &now {
+                    Dns::Custom(url) => url.clone(),
+                    _ => String::new(),
+                };
+                let mut kinds = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+                let choices = [Dns::System, Dns::Cloudflare, Dns::Google, Dns::Quad9, Dns::Mullvad, Dns::Custom(typed)];
+                for (i, pick) in choices.into_iter().enumerate() {
+                    let on = std::mem::discriminant(&now) == std::mem::discriminant(&pick);
+                    kinds = kinds.child(
+                        pref_chip(("dns", i), pick.label().to_string(), on)
+                            .on_click(cx.listener(move |this, _, window, cx| this.set_dns(pick.clone(), window, cx))),
+                    );
+                }
+                let custom = matches!(now, Dns::Custom(_));
+                let input = self.dns_custom.clone();
+                group_tip(
+                    "DNS",
+                    format!(
+                        "Encrypted DNS finds a platform's servers even where the network blocks or changes their address. Streams, sign-ins and chat use it; a destination can choose its own (its Network rows). System: as this {} is set up.",
+                        ui::MACHINE
+                    ),
+                )
+                .child(row("Look up servers with", None, kinds))
+                .child(ui::motion::reveal("settings-dns-custom", 6., custom, move || {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .min_h(px(44.))
+                        .px_3()
+                        .py_2()
+                        .rounded(px(8.))
+                        .bg(tok::bg_raised())
+                        .child(div().flex_none().w(px(120.)).text_size(px(13.)).child("Address"))
+                        .children(input.map(|i| div().flex_1().min_w_0().child(Input::new(&i).small())))
+                }))
+            })
+            .child({
                 let on = !self.prefs.ndi_output.is_empty();
                 group_tip("NDI", format!("Other apps and computers on your network see the program as an NDI source, with its sound (NDI Tools from ndi.video brings NDI). {}", lightair_host::ndi::TRADEMARK))
                     .child(row(
@@ -1534,6 +1580,30 @@ impl StudioWindow {
                         switch("rtsp-out", on).on_click(cx.listener(move |this, _, _, cx| this.set_rtsp_output(!on, cx))),
                     ))
             })
+    }
+
+    /// How platforms' servers are looked up, now and from now on (a custom provider: its address
+    /// typed below the choice).
+    pub(super) fn set_dns(&mut self, dns: lightair_model::Dns, window: &mut Window, cx: &mut Context<Self>) {
+        if let lightair_model::Dns::Custom(url) = &dns
+            && self.dns_custom.is_none()
+        {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("https://dns.example.com/dns-query"));
+            let url = url.clone();
+            input.update(cx, |i, cx| i.set_value(url, window, cx));
+            cx.subscribe(&input, |this, input, ev: &gpui_kit::component::input::InputEvent, cx| {
+                if matches!(ev, gpui_kit::component::input::InputEvent::Change) {
+                    let url = input.read(cx).value().trim().to_string();
+                    let dns = lightair_model::Dns::Custom(url);
+                    lightair_live::dns::set_default(dns.clone());
+                    this.set_pref(|p| p.dns = dns, cx);
+                }
+            })
+            .detach();
+            self.dns_custom = Some(input);
+        }
+        lightair_live::dns::set_default(dns.clone());
+        self.set_pref(|p| p.dns = dns, cx);
     }
 
     /// Serves the program over RTSP (or stops), and keeps the choice.

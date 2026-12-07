@@ -72,6 +72,9 @@ pub struct Preferences {
     /// maker's own interface (NVENC, AMF, oneVPL), for recordings, streams and exports
     /// (Settings › Recording). For a driver whose own interface misbehaves.
     pub media_foundation_encoders: bool,
+    /// How streams, sign-ins and chat look a platform's servers up: the system's DNS, or
+    /// encrypted DNS at a provider (Settings › Streaming). A destination may choose its own.
+    pub dns: lightair_model::Dns,
 }
 
 /// What a new Editor project starts with, and where exports go.
@@ -203,6 +206,7 @@ impl Default for Preferences {
             setup: crate::setup::Remembered::default(),
             appearance: Appearance::System,
             media_foundation_encoders: false,
+            dns: lightair_model::Dns::System,
         }
     }
 }

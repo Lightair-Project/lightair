@@ -896,6 +896,16 @@ pub fn warm_twitch_auto() {
     }
 }
 
+/// The host name in a server address ("rtmps://live.example.com:443/app" → "live.example.com").
+pub fn host_of(server: &str) -> String {
+    let rest = server.split("://").nth(1).unwrap_or(server);
+    let authority = rest.split(['/', '?']).next().unwrap_or(rest);
+    match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(v6).to_string(),
+        None => authority.split(':').next().unwrap_or(authority).to_string(),
+    }
+}
+
 /// The chat channel of the account signed in officially on `platform` (Settings ›
 /// Connections), as its chat reader takes it: Twitch's login, YouTube's channel id, Kick's name.
 /// `None` when not signed in that way, or for a platform whose chat isn't read by channel.

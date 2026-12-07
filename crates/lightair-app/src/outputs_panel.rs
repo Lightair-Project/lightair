@@ -876,6 +876,12 @@ impl OutputsPanel {
     }
 
     /// Opens a destination's settings.
+    /// Scrolls the destination dialog down by `px` (a check hook).
+    pub fn scroll_dialog(&mut self, px_: f32, cx: &mut Context<Self>) {
+        self.dialog_scroll.set_offset(point(px(0.), px(-px_)));
+        cx.notify();
+    }
+
     /// Opens a destination's sheet with its Dual Format caps shown (a screenshot hook).
     pub fn open_edit_with_more(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.dual_more = true;
@@ -1630,6 +1636,36 @@ impl OutputsPanel {
                         .on_click(set_opts(Box::new(move |o| o.network.ip_family = fam))),
                 );
             }
+            // how its server is looked up: the app's way (Settings › Streaming), or its own
+            let dns_now = e.options.network.dns.clone();
+            let app_dns = lightair_live::dns::default();
+            let dns_label = match &dns_now {
+                lightair_model::Dns::Auto => format!("As in Settings ({})", app_dns.label()),
+                other => other.label().to_string(),
+            };
+            let dns_opts = set_opts.clone();
+            let dns_menu = Button::new("edit-dns").label(dns_label).small().outline().w_full().dropdown_caret(true).dropdown_menu(
+                move |mut menu, _, _| {
+                    use lightair_model::Dns;
+                    let choices = [
+                        (Dns::Auto, format!("As in Settings ({})", app_dns.label())),
+                        (Dns::System, "System".to_string()),
+                        (Dns::Cloudflare, "Cloudflare".to_string()),
+                        (Dns::Google, "Google".to_string()),
+                        (Dns::Quad9, "Quad9".to_string()),
+                        (Dns::Mullvad, "Mullvad".to_string()),
+                    ];
+                    for (pick, label) in choices {
+                        let on = pick == dns_now;
+                        menu = menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(on)
+                                .on_click(dns_opts(Box::new(move |o| o.network.dns = pick.clone()))),
+                        );
+                    }
+                    menu
+                },
+            );
             card("Network")
                 .child(row(
                     "Connection",
@@ -1637,6 +1673,11 @@ impl OutputsPanel {
                     div().flex_1().min_w_0().child(conn_menu).into_any_element(),
                 ))
                 .child(row("Address type", None, families.into_any_element()))
+                .child(row(
+                    "DNS",
+                    Some("How this destination finds its server. Encrypted DNS gets past a network that blocks or changes a platform's address."),
+                    div().flex_1().min_w_0().child(dns_menu).into_any_element(),
+                ))
                 .when_some(note, |d, n| d.child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(n)))
         };
         let delay = {

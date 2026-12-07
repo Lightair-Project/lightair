@@ -21,6 +21,7 @@
 //! `window <panel>` (Window › a panel), `float <panel>`, `dock <panel>` (back in the main window), `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
 //! `dest <platform>` (Add destination at its details), `dest-sign-in` (its Sign in button),
+//! `dest-edit` (a Kick destination added, its sheet open), `dest-scroll <px>` (that sheet scrolled),
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `handles` (the selected object's handles in window points, its layout and source size, logged), `program-shot <file>` (the program as composed, a PNG), `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload [kbps]` (tested, or taken as measured), `setup-apply`, `setup-log`
 //! (first-run setup: `shell/onboarding.rs`), `studio-take` (a Studio take started or stopped), `follow-zoom` (the Toggle zoom key),
@@ -28,7 +29,8 @@
 //! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `library-play <path>` (the Library playing a file), `library-take <folder>` (a Studio take, composed), `mixer-effect <n>` (the first track with one's nth effect, as a click on
 //! its mixer row opens it), `resize [main] <w>x<h>` (the panels in
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
-//! (this run only), `settings-general`, `settings-recording`.
+//! (this run only), `settings-general`, `settings-recording`, `settings-streaming`, `dns <system|cloudflare|google|quad9|mullvad|custom>`
+//! (Settings › Streaming's DNS choice).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -233,6 +235,30 @@ impl StudioWindow {
                 None => self.outputs.update(cx, |o, cx| o.open_picker(window, cx)),
             },
             "dest-sign-in" => self.outputs.update(cx, |o, cx| o.sign_in_here(cx)),
+            // a Kick destination added and its sheet open; then the sheet scrolled down by px
+            "dest-edit" => {
+                let destination = lightair_model::Destination {
+                    id: lightair_model::Id::new(),
+                    name: "Kick".into(),
+                    server: crate::keys::KICK_INGEST.into(),
+                    enabled: true,
+                    canvas: None,
+                    platform: Some("kick".into()),
+                    encoding: None,
+                    audio_mix: None,
+                    vod_mix: None,
+                    chat: None,
+                    options: Default::default(),
+                };
+                let id = destination.id;
+                self.exec(Command::AddDestination { destination }, cx);
+                self.outputs.update(cx, |o, cx| o.open_edit(id, window, cx));
+            }
+            "dest-scroll" => {
+                if let Ok(px_) = rest.trim().parse::<f32>() {
+                    self.outputs.update(cx, |o, cx| o.scroll_dialog(px_, cx));
+                }
+            }
             // a panel's tab picked in the main window's dock (the window isn't brought forward)
             "select-panel" => {
                 if let Some(area) = self.main_dock() {
@@ -341,6 +367,19 @@ impl StudioWindow {
             "settings-editor" => self.open_settings(super::settings::Page::Editor, cx),
             "settings-general" => self.open_settings(super::settings::Page::General, cx),
             "settings-recording" => self.open_settings(super::settings::Page::Recording, cx),
+            "settings-streaming" => self.open_settings(super::settings::Page::Streaming, cx),
+            // Settings › Streaming's DNS choice, as its chips set it
+            "dns" => {
+                let dns = match rest.trim() {
+                    "cloudflare" => lightair_model::Dns::Cloudflare,
+                    "google" => lightair_model::Dns::Google,
+                    "quad9" => lightair_model::Dns::Quad9,
+                    "mullvad" => lightair_model::Dns::Mullvad,
+                    "custom" => lightair_model::Dns::Custom(String::new()),
+                    _ => lightair_model::Dns::System,
+                };
+                self.set_dns(dns, window, cx);
+            }
             // for this run only: the preferences keep their choice
             "appearance" => {
                 use crate::prefs::Appearance;

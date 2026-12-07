@@ -591,6 +591,8 @@ pub struct StudioWindow {
     editor_key_capture: Option<crate::editor::commands::Cmd>,
     /// Settings › AI co-host: the field for adding an allowed site (AI streamer mode).
     streamer_site: Option<Entity<gpui_kit::component::input::InputState>>,
+    /// Settings › Streaming: a custom encrypted DNS address being typed.
+    dns_custom: Option<Entity<gpui_kit::component::input::InputState>>,
     shortcut_note: Option<String>,
     /// Monitoring devices, read when the Audio page opens.
     headphones_devices: Vec<(String, String)>,
@@ -1101,6 +1103,7 @@ impl StudioWindow {
             shortcut_capture: None,
             editor_key_capture: None,
             streamer_site: None,
+            dns_custom: None,
             shortcut_note: None,
             headphones_devices: Vec::new(),
             dock: None,

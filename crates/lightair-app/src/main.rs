@@ -121,6 +121,9 @@ fn main() {
     // the log (stdout and a file), the crash log and how the last launch ended (crash.rs); such a
     // copy leaves the last launch's note to the one people use
     crash::start(!background);
+    // how platforms' servers are looked up (Settings › Streaming: the system, or encrypted DNS),
+    // before anything goes online
+    lightair_live::dns::set_default(prefs::load_from(&prefs::path()).dns);
     // Chromium's profile (cookies: platforms signed in to) kept with Lightair's data
     lightair_web::set_profile_dir(lightair_platform::paths::data_dir().join("Chromium"));
     // voice isolation's models, in the data folder (Settings › Audio downloads them)

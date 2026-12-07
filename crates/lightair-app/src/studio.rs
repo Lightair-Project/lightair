@@ -1593,6 +1593,9 @@ impl Studio {
         // its own tries and delay, else the workspace's
         let reconnect = d.options.reconnect.unwrap_or(workspace.outputs.reconnect);
         let net = stream_net(d, &lightair_platform::net::interfaces())?;
+        // how its server is looked up (encrypted DNS): its own choice, else the app's
+        let dns = d.options.network.dns.clone();
+        lightair_live::dns::set_for_host(&crate::platforms::host_of(&d.server), dns.clone());
         let mut cfg = StreamConfig {
             net,
             id: d.id,
@@ -1632,6 +1635,7 @@ impl Studio {
                 Ok(r) => {
                     cfg.key = r.key;
                     if let Some(server) = r.server {
+                        lightair_live::dns::set_for_host(&crate::platforms::host_of(&server), dns);
                         cfg.server = server;
                     }
                     launch(&engine, cfg);
