@@ -62,7 +62,7 @@ const FORMATS: &[(&str, usize)] = &[
 /// Whether a preset is offered on this platform: one asking for transparency only where it keeps
 /// it (HEVC's needs Apple's encoder, so Windows doesn't offer it), and only formats Lightair
 /// makes (the lossless archive once its encoder is ready).
-fn offered_here(preset: &ExportSettings) -> bool {
+pub(super) fn offered_here(preset: &ExportSettings) -> bool {
     (!preset.alpha || preset.alpha_possible()) && preset.available()
 }
 

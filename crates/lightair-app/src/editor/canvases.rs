@@ -14,6 +14,7 @@ use lightair_render::exporter::PRESETS;
 use lightair_render::sequence::{Background, Refit, SafeArea};
 
 use super::EditSession;
+use super::export::offered_here;
 use super::looks::label;
 use crate::ui::{self, tok};
 
@@ -467,7 +468,8 @@ impl EditSession {
             .w_full()
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
-                for (i, (name, _, settings)) in PRESETS.iter().enumerate() {
+                // Only what this build can make, as the Export panel offers (no ProRes on Windows).
+                for (i, (name, _, settings)) in PRESETS.iter().enumerate().filter(|(_, (_, _, s))| offered_here(s)) {
                     let (me, settings) = (me.clone(), *settings);
                     menu = menu.item(PopupMenuItem::new(*name).checked(preset == Some(i)).on_click(move |_, _, cx| {
                         let _ = me.update(cx, |this, cx| this.change(|s| s.export = Some(settings), cx));
