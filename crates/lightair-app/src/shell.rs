@@ -756,7 +756,7 @@ impl StudioWindow {
                     badge = lightair_platform::pointer_badge::Badge::new();
                 }
                 if let Some(b) = &mut badge {
-                    b.show(zoom);
+                    b.show(zoom.is_some());
                 }
                 cx.background_executor().timer(std::time::Duration::from_millis(if zoom.is_some() { 16 } else { 100 })).await;
                 if this.upgrade().is_none() {
