@@ -1242,12 +1242,23 @@ impl StudioWindow {
             ));
         }
         let prores = rec.encoder == VideoEncoder::ProRes;
-        let encoder_choices: Vec<(String, bool, bool, Command)> =
+        let av1 = rec.encoder == VideoEncoder::Av1;
+        // only what this OS can ever make: AV1 is Windows' graphics cards', ProRes Apple's
+        let offered = if cfg!(windows) {
+            [VideoEncoder::H264, VideoEncoder::Hevc, VideoEncoder::Av1, VideoEncoder::X264]
+        } else {
             [VideoEncoder::H264, VideoEncoder::Hevc, VideoEncoder::ProRes, VideoEncoder::X264]
+        };
+        let encoder_choices: Vec<(String, bool, bool, Command)> =
+            offered
                 .into_iter()
                 .map(|e| {
-                    // ProRes lives in MOV files.
-                    let container = if e == VideoEncoder::ProRes { "mov".to_string() } else { rec.container.clone() };
+                    // ProRes lives in MOV files; AV1 in MP4 or MKV
+                    let container = match e {
+                        VideoEncoder::ProRes => "mov".to_string(),
+                        VideoEncoder::Av1 if rec.container == "mov" => "mp4".to_string(),
+                        _ => rec.container.clone(),
+                    };
                     let settings = RecordingSettings { encoder: e, container, ..rec.clone() };
                     (
                         e.label().to_string(),
@@ -1257,6 +1268,9 @@ impl StudioWindow {
                     )
                 })
                 .collect();
+        // 10 bits: HEVC (Main 10) and AV1
+        let ten_bit_offered = matches!(rec.encoder, VideoEncoder::Hevc | VideoEncoder::Av1);
+        let ten_bit = RecordingSettings { ten_bit: !rec.ten_bit, ..rec.clone() };
         let containers: Vec<(String, bool, bool, Command)> = [("mp4", "MP4"), ("mov", "MOV"), ("mkv", "MKV")]
             .into_iter()
             .map(|(v, label)| {
@@ -1264,7 +1278,7 @@ impl StudioWindow {
                 (
                     label.to_string(),
                     rec.container == v,
-                    !prores || v == "mov",
+                    if v == "mov" { !av1 } else { !prores },
                     Command::SetRecordingSettings { settings },
                 )
             })
@@ -1341,10 +1355,20 @@ impl StudioWindow {
                             VideoEncoder::H264 => "Plays everywhere. Uses the Mac's media engine.",
                             VideoEncoder::Hevc => "Half the size at the same quality.",
                             VideoEncoder::ProRes => "For editing: big files, no quality loss.",
+                            VideoEncoder::Av1 => "The smallest files; some editors can't open them.",
                             VideoEncoder::X264 => "Software: uses the CPU.",
                         }),
                         chips("rec-encoder", encoder_choices, cx),
                     ))
+                    .child(ui::motion::reveal("rec-ten-bit", 6., ten_bit_offered, || {
+                        row(
+                            "10-bit",
+                            Some("Smoother gradients, less banding."),
+                            switch("rec-ten-bit", rec.ten_bit).on_click(cx.listener(move |this, _, _, cx| {
+                                this.exec(Command::SetRecordingSettings { settings: ten_bit.clone() }, cx);
+                            })),
+                        )
+                    }))
                     .child(ui::motion::reveal("rec-quality", 6., !prores, || {
                         row(
                             "Quality",

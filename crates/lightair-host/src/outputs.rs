@@ -306,13 +306,15 @@ pub struct EncoderConfig {
     /// Encode every this many canvas frames (1: all of them; 2: half the canvas's rate). Part
     /// of what decides whether destinations share an encoder.
     pub fps_divisor: u32,
+    /// HEVC and AV1 in 10 bits (HEVC Main 10); the other codecs ignore it.
+    pub ten_bit: bool,
 }
 
 impl EncoderConfig {
     /// The first setting that keeps `other` from sharing this encoder, in words ("bitrate",
     /// "size"…); `None` when every setting matches.
     pub fn difference(&self, other: &EncoderConfig) -> Option<&'static str> {
-        if self.video_encoder != other.video_encoder {
+        if self.video_encoder != other.video_encoder || self.ten_bit != other.ten_bit {
             Some("codec")
         } else if self.video_bitrate_kbps != other.video_bitrate_kbps {
             Some("bitrate")
@@ -493,6 +495,9 @@ pub const HEVC_ENCODERS: &[&str] = &[
     "obs_qsv11_hevc",
 ];
 
+/// AV1 encoders, best first (Windows' graphics cards; macOS has none).
+pub const AV1_ENCODERS: &[&str] = &["jim_av1_nvenc", "av1_texture_amf", "obs_qsv11_av1"];
+
 /// ProRes encoders (Apple's; Windows has none).
 pub const PRORES_ENCODERS: &[&str] =
     &["com.apple.videotoolbox.videoencoder.appleproreshw.422", "com.apple.videotoolbox.videoencoder.prores-422"];
@@ -540,6 +545,7 @@ pub fn default_encoders(available: &[String], video_bitrate_kbps: u32, constant_
         audio_mix: 0,
         adaptive: false,
         fps_divisor: 1,
+        ten_bit: false,
     }
 }
 

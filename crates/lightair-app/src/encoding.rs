@@ -4,7 +4,8 @@
 
 use lightair_model::{Destination, Encoding, Canvas, Workspace, RecordingSettings, VideoEncoder};
 use lightair_host::outputs::{
-    EncoderConfig, StreamProtocol, H264_ENCODERS, HEVC_ENCODERS, PRORES_ENCODERS, aac_encoder, first_available,
+    AV1_ENCODERS, EncoderConfig, StreamProtocol, H264_ENCODERS, HEVC_ENCODERS, PRORES_ENCODERS, aac_encoder,
+    first_available,
 };
 
 use crate::platforms;
@@ -17,6 +18,7 @@ pub fn encoder_id(available: &[String], choice: VideoEncoder) -> String {
         VideoEncoder::H264 => h264(),
         VideoEncoder::Hevc => first_available(available, HEVC_ENCODERS).unwrap_or_else(h264),
         VideoEncoder::ProRes => first_available(available, PRORES_ENCODERS).unwrap_or_else(h264),
+        VideoEncoder::Av1 => first_available(available, AV1_ENCODERS).unwrap_or_else(h264),
         VideoEncoder::X264 => "obs_x264".into(),
     }
 }
@@ -28,6 +30,7 @@ pub fn available(available: &[String], choice: VideoEncoder) -> bool {
         VideoEncoder::H264 => true,
         VideoEncoder::Hevc => HEVC_ENCODERS.contains(&id.as_str()),
         VideoEncoder::ProRes => id.contains("prores"),
+        VideoEncoder::Av1 => AV1_ENCODERS.contains(&id.as_str()),
         VideoEncoder::X264 => available.iter().any(|e| e == "obs_x264"),
     }
 }
@@ -90,6 +93,7 @@ pub fn for_stream(caps: &[String], workspace: &Workspace, d: &Destination) -> En
             && matches!(StreamProtocol::of(&d.server), Some(StreamProtocol::Rtmp)),
         // every Nth canvas frame, within what the canvas's rate allows
         fps_divisor: fps_divisor(canvas, e.fps_divisor),
+        ten_bit: false,
     }
 }
 
@@ -155,6 +159,7 @@ pub fn for_recording(caps: &[String], settings: &RecordingSettings, canvas: &Can
         audio_mix: 0,
         adaptive: false,
         fps_divisor: 1,
+        ten_bit: settings.ten_bit && matches!(settings.encoder, VideoEncoder::Hevc | VideoEncoder::Av1),
     }
 }
 

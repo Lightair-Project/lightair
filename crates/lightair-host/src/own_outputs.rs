@@ -162,6 +162,8 @@ struct VideoKey {
     spatial_aq: Option<bool>,
     /// Scaled down by picking pixels (fast), not averaging them.
     fast_scale: bool,
+    /// AV1 in 10 bits (HEVC's is the codec's `main10`).
+    av1_ten_bit: bool,
     /// The GPU maker whose encoder the settings chose, as a PCI vendor id (Windows; 0: any).
     maker: u32,
     /// Non-zero: one output's own (its bitrate follows its connection).
@@ -2073,8 +2075,10 @@ impl State {
         let (w, h) = enc.scaled.unwrap_or((cw, ch));
         let codec = match (video_codec(&enc.video_encoder), &track) {
             (VideoCodec::Hevc { .. }, Some(t)) => VideoCodec::Hevc { main10: t.tune.main10 },
+            (VideoCodec::Hevc { .. }, None) => VideoCodec::Hevc { main10: enc.ten_bit },
             (codec, _) => codec,
         };
+        let av1_ten_bit = codec == VideoCodec::Av1 && enc.ten_bit && track.is_none();
         let prores = matches!(codec, VideoCodec::ProRes(_));
         let key = VideoKey {
             codec,
@@ -2090,6 +2094,7 @@ impl State {
             quality: track.as_ref().and_then(|t| t.tune.quality).filter(|_| !prores),
             spatial_aq: track.as_ref().and_then(|t| t.tune.spatial_aq),
             fast_scale: track.as_ref().is_some_and(|t| t.tune.fast_scale),
+            av1_ten_bit,
             maker: pictures::maker_of(&enc.video_encoder),
             owner: if exclusive { next_id() } else { 0 },
         };
@@ -2117,6 +2122,7 @@ impl State {
             color: Color::SRGB,
             hardware: Hardware::Prefer,
             h264_profile: key.profile,
+            av1_ten_bit: key.av1_ten_bit,
             quality: key.quality.map(|q| f32::from(q) / 100.0),
             spatial_aq: key.spatial_aq,
             alpha: None,
@@ -3605,6 +3611,7 @@ pub fn start_rtsp(canvas: Id) -> Result<(), String> {
                     audio_mix: 0,
                     adaptive: false,
                     fps_divisor: 1,
+                    ten_bit: false,
                 };
                 st.video_pipe(canvas, &enc, false, false)?
             }

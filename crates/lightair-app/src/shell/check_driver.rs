@@ -26,7 +26,7 @@
 //! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `library-play <path>` (the Library playing a file), `library-take <folder>` (a Studio take, composed), `mixer-effect <n>` (the first track with one's nth effect, as a click on
 //! its mixer row opens it), `resize [main] <w>x<h>` (the panels in
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
-//! (this run only), `settings-general`.
+//! (this run only), `settings-general`, `settings-recording`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -332,6 +332,7 @@ impl StudioWindow {
             "export-all" => self.editor.update(cx, |e, cx| e.check_export_all(rest.trim(), cx)),
             "settings-editor" => self.open_settings(super::settings::Page::Editor, cx),
             "settings-general" => self.open_settings(super::settings::Page::General, cx),
+            "settings-recording" => self.open_settings(super::settings::Page::Recording, cx),
             // for this run only: the preferences keep their choice
             "appearance" => {
                 use crate::prefs::Appearance;

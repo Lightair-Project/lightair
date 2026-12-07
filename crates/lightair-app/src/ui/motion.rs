@@ -356,7 +356,8 @@ pub fn reveal(id: &'static str, gap: f32, shown: bool, content: impl FnOnce() ->
                 }
             });
         })
-        .when(built, |d| d.child(content().flex_none().pt(px(gap))))
+        // the gap on a wrapper: on the content itself it would replace the content's own padding
+        .when(built, |d| d.child(div().flex_none().pt(px(gap)).child(content())))
         .child(div().absolute().child(ticking(moving)))
         .into_any_element()
 }
