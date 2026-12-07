@@ -30,9 +30,10 @@ Unless the person says otherwise, build in a scene that isn't on air, and don't 
 
 Either Lightair's widget, `add_object` kind widget, `settings` {widget: "lower-third"}, then
 `get_source` to see its settings; or plain objects:
-1. `add_object` kind color, `color` 3422552064 (0xCC000000: black at 80%), x 80, y 860, width
-   760, height 140, named "Lower third bar".
-2. `add_object` kind text, `text` the name, `font` {size: 64, flags: 1}, x 110, y 870.
+1. `add_object` kind color, `color` "#000000CC" (black at 80%), x 80, y 860, width 760,
+   height 140, named "Lower third bar".
+2. `add_object` kind text, `text` the name, `font` {size: 64, flags: 1}, x 110, y 870. White is
+   the default; for another colour set `color1` and `color2` to the same "#RRGGBB".
 3. `add_object` kind text, `text` the title or handle, `font` {size: 40, flags: 0}, x 110, y 940.
 
 Show or hide them with `update_object` `visible`.

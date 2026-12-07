@@ -41,7 +41,7 @@ Dropped frames by cause: `lagged_frames` means the renderer was late (too much o
 | Tool | Arguments | Notes |
 |---|---|---|
 | `add_object` | `kind` + `settings`, or `source`; `scene?`, `name?`, `x? y? width? height?` | Answers the new `object`, `source` and `track` ids. Kinds are in SKILL.md |
-| `update_object` | `object`, `scene?`; any of `name`, `visible`, `locked`, `x`, `y`, `width`, `height`, `rotation` (degrees), `opacity` (0–1), `settings` | Only what's given changes. `settings` merge into the **source**, so they change it in every scene |
+| `update_object` | `object`, `scene?`; any of `name`, `visible`, `locked`, `x`, `y`, `width`, `height`, `rotation` (degrees), `opacity` (0–1), `settings` | Only what's given changes. `settings` merge into the **source**, so they change it in every scene. Colours as `"#RRGGBB"` |
 | `move_object` | `object`, `scene?`, `position`: front, back, forward, backward | Stacking order |
 | `remove_object` | `object`, `scene?` | Removes the object (and what's grouped under it), not its source |
 | `source` | get · update `name?`, `settings?`, `replace?` · remove | `source` required. remove deletes the source, every object showing it and its track |

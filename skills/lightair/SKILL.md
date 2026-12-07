@@ -123,10 +123,10 @@ pixels.
 
 | Kind | Settings |
 |---|---|
-| `text` | `text`; optional `font` {`size`, `flags` (1 is bold), `face`}, `color1`, `align` (left, center, right). A given `font` replaces the default (128 px bold) as a whole |
+| `text` | `text`; optional `font` {`size`, `flags` (1 is bold), `face`}, `color1` and `color2` (top and bottom of a gradient, both white by default: **set both** for a solid colour), `outline_color`, `align` (left, center, right). A given `font` replaces the default (128 px bold) as a whole |
 | `image` | `file`: an absolute path |
 | `video` | `local_file`: an absolute path; `looping` (default true) |
-| `color` | `color`: a number in **0xAABBGGRR** order (see below) |
+| `color` | `color`: `"#RRGGBB"` (see below) |
 | `browser` | `url`; `width`, `height` (default 1920×1080) |
 | `display`, `window`, `app` | `display` / `window` / `app`: a value from `list_capture_targets` |
 | `camera`, `microphone` | `device`: a value from `list_capture_targets` (camera default: the first one) |
@@ -138,10 +138,12 @@ pixels.
 To show a source that already exists (the same camera in a second scene), pass `source` instead
 of `kind`. Don't make a second camera source.
 
-**Colours are stored in OBS's byte order, 0xAABBGGRR**, as a plain JSON number. Opaque red
-(#FF0000) is `0xFF0000FF` = 4278190335; opaque blue (#0000FF) is `0xFFFF0000` = 4294901760;
-#101820 is `0xFF201810` = 4280293392. Text `color1` and effect colours use the same order. (The
-Editor is different: it takes `"#RRGGBB"` strings.)
+**Write colours as `"#RRGGBB"`**, or `"#RRGGBBAA"` for transparency (`"#000000CC"` is black at
+80%). That works for `color`, text's `color1`, `color2` and `outline_color`, and effect colours
+(`effects`, `studio_fx`), in `add_object`, `update_object`, `source` update and automation
+`call` steps. **Reading them back** (`get_source`, `get_workspace`, `effects` list), colours are
+numbers in OBS's byte order, 0xAABBGGRR: 4278190335 is `0xFF0000FF`, opaque **red**, not blue.
+Convert before reasoning about a colour you read. Don't write colours as numbers yourself.
 
 Recipes for common layouts (camera over screen, lower thirds, Starting Soon, BRB) are in
 [references/recipes.md](references/recipes.md).

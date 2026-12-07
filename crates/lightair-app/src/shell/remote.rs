@@ -775,7 +775,8 @@ impl StudioWindow {
                 }
                 if let Some(settings) = p.get("settings").filter(|s| s.is_object()) {
                     let src = o.source.and_then(|s| w.sources.get(&s)).ok_or_else(|| ApiError::invalid(format!("{} has no source", o.name)))?;
-                    cmds.push(Command::SetSourceSettings { source: src.id, settings: merged(&src.settings, settings) });
+                    let settings = hex_colours(settings, SOURCE_COLOURS);
+                    cmds.push(Command::SetSourceSettings { source: src.id, settings: merged(&src.settings, &settings) });
                 }
                 self.remote_exec(who, &format!("Change {}", o.name), cmds, cx)?;
                 let w = self.studio.read(cx).workspace().clone();
@@ -826,8 +827,9 @@ impl StudioWindow {
                     cmds.push(Command::RenameSource { source: s.id, name: name.to_string() });
                 }
                 if let Some(settings) = p.get("settings").filter(|v| v.is_object()) {
+                    let settings = hex_colours(settings, SOURCE_COLOURS);
                     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
-                    let settings = if replace { settings.clone() } else { merged(&s.settings, settings) };
+                    let settings = if replace { settings } else { merged(&s.settings, &settings) };
                     cmds.push(Command::SetSourceSettings { source: s.id, settings });
                 }
                 self.remote_exec(who, &format!("Change {}", s.name), cmds, cx)?;
@@ -1230,7 +1232,7 @@ impl StudioWindow {
             (s.id, text(p, "name").unwrap_or(&s.name).to_string(), self.size_of(s), None)
         } else {
             let kind = text(p, "kind").ok_or_else(|| ApiError::invalid("`kind` is needed (or `source`)"))?;
-            let given = p.get("settings").filter(|s| s.is_object()).cloned().unwrap_or(json!({}));
+            let given = p.get("settings").filter(|s| s.is_object()).map_or(json!({}), |s| hex_colours(s, SOURCE_COLOURS));
             if matches!(kind, "microphone" | "mic" | "coreaudio_input_capture" | "desktop_audio" | "sck_audio_capture") {
                 let mut q = json!({"kind": if kind.contains("desk") || kind.starts_with("sck") { "desktop" } else { "microphone" }});
                 if let Some(n) = text(p, "name") {
@@ -1542,6 +1544,39 @@ pub(super) fn merged(base: &Value, over: &Value) -> Value {
         }
         _ => over.clone(),
     }
+}
+
+/// Source settings that are colours: a colour layer's, and text's and timers' (fill, gradient
+/// end, outline).
+pub(super) const SOURCE_COLOURS: &[&str] = &["color", "color1", "color2", "outline_color"];
+
+/// `settings` with each of `keys` given as "#RRGGBB" or "#RRGGBBAA" made the number source and
+/// effect settings keep, in OBS's colour order (0xAABBGGRR), so callers write colours as people
+/// do. Numbers, and anything else, stay as given (OBS tools send numbers).
+pub(super) fn hex_colours(settings: &Value, keys: &[&str]) -> Value {
+    let mut out = settings.clone();
+    if let Some(o) = out.as_object_mut() {
+        for key in keys {
+            if let Some(c) = o.get(*key).and_then(Value::as_str).and_then(abgr_of_hex) {
+                o.insert((*key).to_string(), c.into());
+            }
+        }
+    }
+    out
+}
+
+/// "#RRGGBB" (opaque) or "#RRGGBBAA" as 0xAABBGGRR.
+fn abgr_of_hex(s: &str) -> Option<u32> {
+    let h = s.trim().strip_prefix('#')?;
+    if !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (rgb, a) = match h.len() {
+        6 => (u32::from_str_radix(h, 16).ok()?, 0xFF),
+        8 => (u32::from_str_radix(&h[..6], 16).ok()?, u32::from_str_radix(&h[6..], 16).ok()?),
+        _ => return None,
+    };
+    Some((a << 24) | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
 }
 
 /// This process's CPU time (seconds) and resident memory (bytes: its working set).
