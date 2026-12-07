@@ -21,8 +21,17 @@ static BROADCASTS: Mutex<Option<HashMap<Id, String>>> = Mutex::new(None);
 
 /// Whether the platform has an official key to fetch (and so a choice to make).
 pub fn offers_account_key(platform: &str) -> bool {
-    matches!(platform, "twitch" | "youtube" | "youtube-shorts")
+    matches!(platform, "twitch" | "youtube" | "youtube-shorts" | "kick" | "x")
 }
+
+/// Whether the account names the server too (its key comes with an address of its own).
+pub fn account_names_server(platform: &str) -> bool {
+    matches!(platform, "youtube" | "youtube-shorts" | "kick" | "x")
+}
+
+/// Kick's ingest (every channel's, as its dashboard shows it): the server a Kick destination on
+/// its account is saved with; going live takes the address the account gives.
+pub const KICK_INGEST: &str = "rtmps://fa723fc1b171.global-contribute.live-video.net/app";
 
 /// Whether the destination can start without a key being pasted: it takes its account's.
 pub fn takes_account_key(d: &Destination) -> bool {
@@ -68,6 +77,12 @@ fn account(d: &Destination) -> Result<Resolved, String> {
             .map_err(|e| format!("{}: {e}", d.name)),
         p if p.starts_with("youtube") => lightair_live::official::youtube_ingest()
             .map(|(_, i)| Resolved { server: Some(i.url), key: i.key })
+            .map_err(|e| format!("{}: {e}", d.name)),
+        "kick" => lightair_live::official::kick_ingest()
+            .map(|i| Resolved { server: Some(i.url), key: i.key })
+            .map_err(|e| format!("{}: {e}", d.name)),
+        "x" => lightair_live::official::x_ingest()
+            .map(|i| Resolved { server: Some(i.url), key: i.key })
             .map_err(|e| format!("{}: {e}", d.name)),
         other => Err(format!("{}: {other} has no stream key to fetch through an account.", d.name)),
     }

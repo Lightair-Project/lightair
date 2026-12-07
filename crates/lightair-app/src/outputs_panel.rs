@@ -304,6 +304,8 @@ fn provider_name(p: &Platform) -> &'static str {
     match crate::sign_in::provider(p.id) {
         "youtube" => "YouTube",
         "twitch" => "Twitch",
+        "kick" => "Kick",
+        "x" => "X",
         _ => p.name,
     }
 }
@@ -767,10 +769,14 @@ impl OutputsPanel {
             Shape::Landscape => None,
         };
         let official_in = crate::keys::offers_account_key(platform.id) && lightair_live::official::signed_in(platform.id);
-        let first = if platform.servers.is_empty() {
+        // nothing to type when the account gives the key (and, on Kick, the server)
+        let on_account = official_in || can_sign_in(platform.id);
+        let first = if on_account && (crate::keys::account_names_server(platform.id) || !platform.servers.is_empty()) {
+            None
+        } else if platform.servers.is_empty() {
             Some(server_input.clone())
         } else {
-            (!(official_in || can_sign_in(platform.id))).then(|| key.clone())
+            Some(key.clone())
         };
         if let Some(first) = first {
             first.update(cx, |i, cx| i.focus(window, cx));
@@ -799,8 +805,12 @@ impl OutputsPanel {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         let Some(Setup::Configure(c)) = &mut self.setup else { return };
+        let from_account =
+            c.account_key != lightair_model::AccountKey::Pasted && crate::keys::account_names_server(c.platform.id);
         let server = match c.platform.servers.get(c.server) {
             Some((_, url)) => url.to_string(),
+            // the account gives the address when going live; Kick's own ingest until then
+            None if from_account && c.platform.id == "kick" => crate::keys::KICK_INGEST.to_string(),
             None => c.server_input.read(cx).value().trim().to_string(),
         };
         let key = c.key.read(cx).value().trim().to_string();
@@ -2042,8 +2052,21 @@ impl OutputsPanel {
     fn configure(&self, c: &Configure, workspace: &Workspace, cx: &mut Context<Self>) -> Div {
         let p = c.platform;
         let me = cx.entity().downgrade();
-        // Server: a choice where the platform has a list, otherwise pasted.
+        let server_from_account = c.account_key != lightair_model::AccountKey::Pasted
+            && crate::keys::account_names_server(p.id)
+            && (can_sign_in(p.id) || c.official_in);
+        // Server: the account's, a choice where the platform has a list, otherwise pasted.
         let server = match p.servers.len() {
+            _ if server_from_account => form_row(
+                "Server",
+                None,
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(tok::text_tertiary())
+                    .child("From your account"),
+            ),
             0 => form_row("Server URL", None, div().flex_1().min_w_0().child(Input::new(&c.server_input).small())),
             1 => form_row("Server", None, div().min_w_0().truncate().text_size(px(12.)).text_color(tok::text_tertiary()).child(host_of(p.servers[0].1))),
             _ => {
