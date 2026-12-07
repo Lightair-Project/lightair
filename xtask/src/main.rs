@@ -248,6 +248,8 @@ fn bundle(release: bool) -> anyhow::Result<()> {
         std::fs::copy(icns, app.join("Resources/Lightair.icns"))?;
     }
     stream_deck_plugin(&app.join("Resources/Lightair.streamDeckPlugin"))?;
+    // the agent skill for the MCP server (skills/lightair), matching this build's tools
+    copy_dir(&root.join("skills"), &app.join("Resources/skills"))?;
     speech_helper(&app.join("MacOS/lightair-speech"))?;
     // The launcher that starts package helpers in their sandbox (lightair-helpers).
     std::fs::copy(root.join(format!("target/{profile}/lightair-sandbox")), app.join("MacOS/lightair-sandbox"))?;
@@ -425,6 +427,8 @@ fn dist_windows() -> anyhow::Result<()> {
         std::fs::copy(modules.join(file), out.join(file)).with_context(|| file.to_string())?;
     }
     copy_dir(&modules.join("tracker-models"), &out.join("tracker-models"))?;
+    // the agent skill for the MCP server (skills/lightair), matching this build's tools
+    copy_dir(&root.join("skills"), &out.join("skills"))?;
     // the tool transcription runs (found beside the app first)
     let mut tools = Vec::new();
     match installed_tool("whisper-cli") {
@@ -619,8 +623,7 @@ fn app_version() -> anyhow::Result<String> {
 }
 
 /// Copies a folder's files and folders into `to`.
-#[cfg(windows)]
-fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<()> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;

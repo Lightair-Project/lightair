@@ -122,6 +122,8 @@ fn build() -> anyhow::Result<()> {
     std::fs::copy(root.join("branding/final/icon/Lightair.icns"), c.join("Resources/Lightair.icns"))?;
     std::fs::copy(root.join("branding/final/icon/lightair-icon-512.png"), c.join("Resources/lightair-icon-512.png"))?;
     crate::stream_deck_plugin(&c.join("Resources/Lightair.streamDeckPlugin"))?;
+    // the agent skill for the MCP server (skills/lightair), matching this build's tools
+    crate::copy_dir(&root.join("skills"), &c.join("Resources/skills"))?;
     crate::speech_helper(&c.join("MacOS/lightair-speech"))?;
     // The launcher that starts package helpers in their sandbox (lightair-helpers).
     std::fs::copy(root.join("target/release/lightair-sandbox"), c.join("MacOS/lightair-sandbox"))?;
