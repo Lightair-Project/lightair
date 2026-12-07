@@ -123,7 +123,7 @@ impl StudioWindow {
                 "ZOOM",
                 match look.zoom {
                     ScreenZoomPointer::ZOOM_CLICKS => "On clicks: zooms in where you click (and, when typing, where you clicked last) and follows the pointer, then back out once you stop.",
-                    ScreenZoomPointer::ZOOM_TOGGLE => "Toggle: press the key to zoom in and follow the pointer; press it again to go back to zooming on clicks.",
+                    ScreenZoomPointer::ZOOM_TOGGLE => "Toggle: press the key to zoom in and follow the pointer; press it again to zoom back out. Clicks don't zoom.",
                     ScreenZoomPointer::ZOOM_ALWAYS => "Always: zoomed in, the view following the pointer.",
                     _ => "Off: the screen as it is. On clicks zooms in where you click; Always stays in, following the pointer; Toggle follows while a key has it on.",
                 },

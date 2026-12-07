@@ -299,7 +299,12 @@ impl Library {
         let Some(item) = self.indexes.get(workspace).and_then(|i| i.get(id)).cloned() else { return };
         // a Studio take: as it'll look once edited (its looks are the workspace's)
         if item.kind == lightair_store::recordings::Kind::StudioTake && item.files.iter().any(|f| f.path.exists()) {
-            self.play_take(item, Some(workspace.join("recordings").join("edits")), cx);
+            let looks = workspace.join("recordings").join("edits");
+            if let Some(folder) = inside::studio_take_folder(&item) {
+                let duration_ms = item.duration_ms.unwrap_or(0);
+                crate::studio::seed_take_look(&looks, item.id, &folder, duration_ms, self.studio.read(cx).workspace());
+            }
+            self.play_take(item, Some(looks), cx);
             return;
         }
         // the first file that's there: the program's video, or the first audio file

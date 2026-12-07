@@ -1223,8 +1223,17 @@ impl EditSession {
             Put::At(t) => Some(t),
             Put::End | Put::Keep => None,
         };
-        // a studio_take's look lives in the workspace (the screen recording look)
+        // a studio_take's look lives in the workspace (the screen recording look), made from how
+        // it looked live the first time
         let looks = ws.as_ref().map(|ws| ws.join("recordings").join("edits"));
+        if let Some(dir) = &looks {
+            let workspace = self.studio.read(cx).workspace();
+            for m in parts.iter().filter_map(|p| p.media.as_ref()) {
+                if let (Some(folder), Some(item)) = (&m.studio_take, m.item) {
+                    crate::studio::seed_take_look(dir, item, folder, m.duration_ms, workspace);
+                }
+            }
+        }
         self.change(
             |s| match put {
                 // the media kept, nothing placed

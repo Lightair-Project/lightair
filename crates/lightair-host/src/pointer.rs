@@ -135,9 +135,45 @@ fn typing() -> (Option<Instant>, Option<(f32, f32)>) {
 /// and off again).
 static FOLLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// When following was turned on or off, and what it became (the newest last; the last 256), so a
+/// Studio take can zoom where the live picture did.
+static FOLLOW_CHANGES: Mutex<VecDeque<(Instant, bool)>> = Mutex::new(VecDeque::new());
+
 /// Turns following on or off: whether it's on now.
 pub fn toggle_follow() -> bool {
-    !FOLLOW.fetch_xor(true, std::sync::atomic::Ordering::Relaxed)
+    let on = !FOLLOW.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+    let mut changes = FOLLOW_CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+    changes.push_back((Instant::now(), on));
+    if changes.len() > 256 {
+        changes.pop_front();
+    }
+    on
+}
+
+/// Where following was on from `from` until now: (from, to), the one still on ending now.
+pub fn followed_since(from: Instant) -> Vec<(Instant, Instant)> {
+    let changes: Vec<(Instant, bool)> =
+        FOLLOW_CHANGES.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().filter(|c| c.0 > from).collect();
+    // on at `from`: the opposite of what the first change after it made it, else as it is now
+    let mut on_since = match changes.first() {
+        Some(c) => (!c.1).then_some(from),
+        None => following().then_some(from),
+    };
+    let mut spans = Vec::new();
+    for (at, on) in changes {
+        match (on, on_since) {
+            (true, None) => on_since = Some(at),
+            (false, Some(a)) => {
+                spans.push((a, at));
+                on_since = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(a) = on_since {
+        spans.push((a, Instant::now()));
+    }
+    spans
 }
 
 pub fn following() -> bool {
@@ -617,22 +653,31 @@ pub fn system_side() -> u32 {
 /// The pointer `source` draws, when it draws one: the screen look of the scene it's in (the one
 /// on air first, as the reconciler puts it on the capture), else its own drawn pointer effect.
 pub fn style_for(ws: &lightair_model::Workspace, source: &lightair_model::Source) -> Option<Style> {
-    if is_screen(source) {
-        let on_air = ws.program.and_then(|p| ws.scene(p));
-        let look = on_air
-            .into_iter()
-            .chain(ws.scenes.iter())
-            .filter_map(|scene| scene.screen.map(|look| (scene, look)))
-            .find(|(scene, _)| scene.objects.iter().any(|o| o.source == Some(source.id)));
-        if let Some((_, look)) = look {
-            return Some(Style::from_json(&look_settings(&look)));
-        }
+    if is_screen(source)
+        && let Some(look) = look_for(ws, source.id)
+    {
+        return Some(Style::from_json(&look_settings(&look)));
     }
     source
         .effects
         .iter()
         .find(|e| e.enabled && (e.kind == KIND || e.kind == lightair_model::catalog::OLD_POINTER_KIND))
         .map(|e| Style::from_json(&e.settings))
+}
+
+/// The screen look a screen capture `source` is drawn with: that of the first scene showing it
+/// that has one, the scene on air first (as the reconciler puts it on the capture).
+pub fn look_for(
+    ws: &lightair_model::Workspace,
+    source: lightair_model::Id,
+) -> Option<lightair_model::ScreenZoomPointer> {
+    let on_air = ws.program.and_then(|p| ws.scene(p));
+    on_air
+        .into_iter()
+        .chain(ws.scenes.iter())
+        .filter_map(|scene| scene.screen.map(|look| (scene, look)))
+        .find(|(scene, _)| scene.objects.iter().any(|o| o.source == Some(source)))
+        .map(|(_, look)| look)
 }
 
 /// What a document screen source captures, in global display points: its window where it is

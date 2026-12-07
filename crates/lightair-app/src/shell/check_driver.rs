@@ -17,13 +17,14 @@
 //! `full-access-ask` (the full-access question with sample text; nothing installs),
 //! `streamer-policy <json>` (AI streamer mode's policy), `streamer-log` (the action log, logged),
 //! `permission-allow` / `permission-deny` (answer the optional-permission sheet), `api <method> <json>`,
-//! `grants <package id>`, `editor`, `editor-add <paths…>`, `export-all [preset]`, `layout <name>`, `reset-layout`,
+//! `grants <package id>`, `editor`, `editor-add <paths…>`, `editor-item <Library item id>`, `export-all [preset]`, `layout <name>`, `reset-layout`,
 //! `window <panel>` (Window › a panel), `float <panel>`, `dock <panel>` (back in the main window), `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
 //! `dest <platform>` (Add destination at its details), `dest-sign-in` (its Sign in button),
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `handles` (the selected object's handles in window points, its layout and source size, logged), `program-shot <file>` (the program as composed, a PNG), `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload [kbps]` (tested, or taken as measured), `setup-apply`, `setup-log`
-//! (first-run setup: `shell/onboarding.rs`), `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
+//! (first-run setup: `shell/onboarding.rs`), `studio-take` (a Studio take started or stopped), `follow-zoom` (the Toggle zoom key),
+//! `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
 //! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `library-play <path>` (the Library playing a file), `library-take <folder>` (a Studio take, composed), `mixer-effect <n>` (the first track with one's nth effect, as a click on
 //! its mixer row opens it), `resize [main] <w>x<h>` (the panels in
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
@@ -358,6 +359,13 @@ impl StudioWindow {
                 let (n, tab) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
                 self.editor.update(cx, |e, cx| e.check_pick(n.parse().unwrap_or(0), tab, cx));
             }
+            // a Library item added to the Editor's project, as the Library's Edit does
+            "editor-item" => {
+                self.show_place(super::Place::Editor, cx);
+                if let Ok(id) = serde_json::from_value::<Id>(rest.trim().into()) {
+                    self.editor.update(cx, |e, cx| e.add_item(id, cx));
+                }
+            }
             "editor-add" => {
                 self.show_place(super::Place::Editor, cx);
                 let paths = rest.split_whitespace().map(PathBuf::from).collect();
@@ -407,6 +415,12 @@ impl StudioWindow {
                     _ => Page::Brain,
                 };
                 self.cohost_window.update(cx, |w, cx| w.open(page, window, cx));
+            }
+            // a Studio take started or stopped, and the Toggle zoom key, as their global shortcuts do
+            "studio-take" => self.studio.update(cx, |s, cx| s.toggle_studio_take(cx)),
+            "follow-zoom" => {
+                let on = lightair_host::pointer::toggle_follow();
+                tracing::info!(on, "CHECK follow-zoom");
             }
             "press" => {
                 // (sent from outside this update: the window's key handlers update this view)

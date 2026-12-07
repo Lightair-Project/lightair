@@ -47,6 +47,9 @@ struct StudioTakeRun {
     /// Its pauses, from `started`: (from, to), `to` open while paused. The files leave them
     /// out, so the input log does too.
     pauses: Vec<(std::time::Duration, Option<std::time::Duration>)>,
+    /// How the recorded screen zoomed live when the take began (its scene's screen look; `None`:
+    /// it didn't), so the take's zooms are made the same way.
+    zoom: Option<lightair_model::ScreenZoomPointer>,
 }
 
 impl StudioTakeRun {
@@ -73,6 +76,24 @@ impl StudioTakeRun {
         Some(at - self.paused_before(at))
     }
 
+    /// The take's zooms as its screen zoomed live ([`take_zooms`]), from its input log (`log`, on
+    /// the files' clock) and where the Toggle zoom key had it in.
+    fn zooms(
+        &self,
+        log: Option<&lightair_store::input_log::Log>,
+        duration_ms: u64,
+    ) -> Vec<lightair_render::edit::Zoom> {
+        let file_ms = |at: std::time::Instant| {
+            let at = at.saturating_duration_since(self.started);
+            (at - self.paused_before(at)).as_millis() as u64
+        };
+        let followed: Vec<(u64, u64)> = lightair_host::pointer::followed_since(self.started)
+            .into_iter()
+            .map(|(a, b)| (file_ms(a), file_ms(b)))
+            .collect();
+        take_zooms(self.zoom, log, &followed, duration_ms)
+    }
+
     /// Input samples as log records, on the files' clock (paused ones dropped).
     fn records(&self, samples: Vec<lightair_platform::input::Sample>) -> Vec<lightair_store::input_log::Record> {
         samples
@@ -80,6 +101,80 @@ impl StudioTakeRun {
             .filter_map(|s| Some(lightair_store::input_log::Record { at: self.file_time(s.at)?, entry: log_entry(s.event) }))
             .collect()
     }
+}
+
+/// A take's zooms as its screen zooms live, by its scene's screen look (`None`: it doesn't zoom):
+/// off, none; on clicks, in where it was clicked (and typed, when typing zooms) from its input
+/// log; always, in for all of it; toggle, in only where the key had it (`followed`, ms on the
+/// take's clock), never on clicks. Each follows the pointer but the click ones.
+pub fn take_zooms(
+    look: Option<lightair_model::ScreenZoomPointer>,
+    log: Option<&lightair_store::input_log::Log>,
+    followed: &[(u64, u64)],
+    duration_ms: u64,
+) -> Vec<lightair_render::edit::Zoom> {
+    use lightair_model::ScreenZoomPointer as Look;
+    use lightair_render::edit::{Focus, Zoom};
+    let Some(look) = look else { return Vec::new() };
+    let following = |start_ms: u64, end_ms: u64| Zoom {
+        start_ms,
+        end_ms,
+        scale: look.zoom_scale,
+        focus: Focus::Pointer,
+        auto: true,
+    };
+    let mut zooms = match look.zoom {
+        Look::ZOOM_CLICKS => {
+            let Some(log) = log else { return Vec::new() };
+            let mut log = log.clone();
+            // keys zoom in only when typing does
+            if !look.zoom_typing {
+                log.records.retain(|r| !matches!(r.entry, lightair_store::input_log::Entry::KeyDown { .. }));
+            }
+            let mut zooms = lightair_render::zoom::auto(&log, duration_ms);
+            for z in &mut zooms {
+                z.scale = look.zoom_scale;
+            }
+            zooms
+        }
+        Look::ZOOM_ALWAYS => vec![following(0, duration_ms)],
+        Look::ZOOM_TOGGLE => followed.iter().map(|&(a, b)| following(a, b.min(duration_ms))).collect(),
+        _ => Vec::new(),
+    };
+    zooms.retain(|z| z.end_ms > z.start_ms);
+    zooms
+}
+
+/// A Studio take's look in the workspace (`looks`/<its Library item>.json, where the Editor and
+/// the Library's player read it), made when it isn't there yet so they start from how the take
+/// looked live: a copy of the take's own `edit.json`. A take from before takes kept one gets a
+/// new look whose zooms follow its screen's scene in `ws` as it zooms now; one whose screen isn't
+/// in `ws` is left as it was (zooms on its clicks).
+pub fn seed_take_look(looks: &Path, item: Id, folder: &Path, duration_ms: u64, ws: &Workspace) {
+    let look = looks.join(format!("{item}.json"));
+    if look.exists() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(looks);
+    let own = folder.join("edit.json");
+    if own.is_file() {
+        let _ = std::fs::copy(&own, &look);
+        return;
+    }
+    let take: serde_json::Value =
+        std::fs::read(folder.join("take.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let screen = take["video"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|v| v["kind"] == "screen")
+        .and_then(|v| serde_json::from_value::<Id>(v["input"].clone()).ok())
+        .filter(|s| ws.sources.contains_key(s));
+    let Some(screen) = screen else { return };
+    let log = lightair_store::input_log::Log::read(&folder.join("input.bin")).ok();
+    let mut edit = lightair_render::edit::Edit::new(duration_ms.max(1));
+    edit.zooms = take_zooms(lightair_host::pointer::look_for(ws, screen), log.as_ref(), &[], duration_ms);
+    let _ = edit.save(&look);
 }
 
 fn log_entry(e: lightair_platform::input::Event) -> lightair_store::input_log::Entry {
@@ -1134,6 +1229,9 @@ impl Studio {
             let _ = w.write(&[Record { at, entry: Entry::Display { x, y } }, Record { at, entry: Entry::DisplaySize { w: dw, h: dh } }]);
             w
         });
+        // how its screen zooms live, for the take's own zooms
+        let zoom =
+            tracks.iter().find(|t| t.screen).and_then(|t| lightair_host::pointer::look_for(&workspace, t.source));
         let title = format!("Studio take · {}", chrono::Local::now().format("%-d %b, %H:%M"));
         let mut item = Item::new(Kind::StudioTake, title, Vec::new(), chrono::Utc::now().timestamp_millis());
         item.files = tracks.iter().map(|t| ItemFile { track: Some(t.name.clone()), ..ItemFile::new(t.file.clone()) }).collect();
@@ -1155,6 +1253,7 @@ impl Studio {
             stopping: false,
             thumbnail_due: Some(std::time::Instant::now() + std::time::Duration::from_secs(3)),
             pauses: Vec::new(),
+            zoom,
         });
         cx.notify();
     }
@@ -1215,9 +1314,20 @@ impl Studio {
         if let Ok(text) = serde_json::to_string_pretty(&sidecar) {
             let _ = std::fs::write(&studio_take_json, text);
         }
+        // its look, with the zooms its screen had live: the Editor and the export zoom where the
+        // picture did (not on every click when the scene's zoom is off or on its key)
+        let duration_ms = t.item.duration_ms.unwrap_or(0);
+        let log = lightair_store::input_log::Log::read(&t.folder.join("input.bin")).ok();
+        let mut edit = lightair_render::edit::Edit::new(duration_ms.max(1));
+        edit.zooms = t.zooms(log.as_ref(), duration_ms);
+        let edit_json = t.folder.join("edit.json");
+        let edit_saved = edit.save(&edit_json).is_ok();
         t.item.files.extend(t.audio.iter().map(|(f, _)| ItemFile::new(f.clone())));
         t.item.files.push(ItemFile::new(t.folder.join("input.bin")));
         t.item.files.push(ItemFile::new(studio_take_json));
+        if edit_saved {
+            t.item.files.push(ItemFile::new(edit_json));
+        }
         cx.notify();
     }
 
