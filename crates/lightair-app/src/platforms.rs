@@ -59,8 +59,8 @@ pub struct Platform {
     /// Highest video bitrate the platform takes, kbps.
     pub max_kbps: Option<u32>,
     /// B-frames by default (over RTMP; the other protocols never carry them): false where the
-    /// platform's own encoder settings leave them out. Kick's use x264's zerolatency tune, which
-    /// makes none; Twitch's and YouTube's recommend two.
+    /// platform can't take them. Twitch's and YouTube's guidelines recommend two; Kick takes two
+    /// as well (owner, 8 December 2026), so it can share an encoder with them.
     pub bframes: bool,
 }
 
@@ -174,7 +174,7 @@ pub const PLATFORMS: &[Platform] = &[
         key_link: None,
         shape: Shape::Landscape,
         max_kbps: Some(8_000),
-        bframes: false,
+        bframes: true,
     },
     Platform {
         id: "tiktok",

@@ -1540,7 +1540,7 @@ impl OutputsPanel {
                 // (a destination sharing its encoder as saved takes a changed adaptive bitrate
                 // with it on saving, so it still shares)
                 // (and whether taking its settings would share: not when what keeps them apart is
-                // the platform's own, as Kick's lack of B-frames)
+                // the platform's own, as a platform that takes no B-frames)
                 let apart: Vec<(Destination, Option<&'static str>, bool)> = others
                     .iter()
                     .map(|o| {
