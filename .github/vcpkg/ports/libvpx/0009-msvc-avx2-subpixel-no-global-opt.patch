@@ -1,0 +1,18 @@
+diff --git a/vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c b/vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c
+index 526c283..fd2ef8a 100644
+--- a/vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c
++++ b/vpx_dsp/x86/vpx_subpixel_8t_intrin_avx2.c
+@@ -18,6 +18,13 @@
+ #include "vpx_dsp/x86/convolve_ssse3.h"
+ #include "vpx_ports/mem.h"
+ 
++#if defined(_MSC_VER) && !defined(__clang__)
++// MSVC's global optimizations (/Og, in /O1 and /O2) make these filters give different
++// pictures from run to run on some CPUs (seen on an AMD Zen 2); without them they match the
++// C reference.
++#pragma optimize("g", off)
++#endif
++
+ // filters for 16_h8
+ DECLARE_ALIGNED(32, static const uint8_t,
+                 filt1_global_avx2[32]) = { 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5,
