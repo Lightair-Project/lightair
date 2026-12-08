@@ -1,10 +1,9 @@
-//! The footer's free space on the recording drive, beside the frame rate: read every ten seconds,
-//! every second while recording (so it visibly goes down), and coloured as it runs low while
+//! The footer's free space on the recording drive, beside the frame rate: the drive icon and "free/total GB", read
+//! every ten seconds, every second while recording, and coloured only as it runs low while
 //! recording. A view of its own, redrawn on the studio's 1 Hz reading only.
 
 use std::time::Instant;
 
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_host::outputs::{OutputKey, runtime};
 
@@ -34,55 +33,31 @@ impl Render for StorageReadout {
         let Some((free, total)) = self.disk.space else {
             return div().into_any_element();
         };
+        // plain text; only running low while recording colours it
         let low = |bytes: u64| recording && free < bytes;
         let colour = if low(2_000_000_000) {
             tok::error()
         } else if low(10_000_000_000) {
             tok::warn()
-        } else if recording {
-            tok::accent_primary()
         } else {
-            tok::text_tertiary()
+            tok::text_secondary()
         };
-        let used = if total > 0 { 1.0 - free as f32 / total as f32 } else { 0.0 };
-        let tip = format!(
-            "{} free of {}. Recordings are saved to {}. Click to show them.",
-            crate::storage::bytes(free, false),
-            crate::storage::bytes(total, false),
-            folder.display()
-        );
+        // "14.6/994.7 GB", each with its unit when they differ ("812.4 MB/1.0 TB")
+        let (free_text, total_text) = (crate::storage::bytes(free, false), crate::storage::bytes(total, false));
+        let text = match (free_text.rsplit_once(' '), total_text.rsplit_once(' ')) {
+            (Some((f, fu)), Some((t, tu))) if fu == tu => format!("{f}/{t} {tu}"),
+            _ => format!("{free_text}/{total_text}"),
+        };
         div()
             .id("recording-storage")
             .flex()
             .items_center()
             .gap_1p5()
-            .h(px(24.))
-            .px_2()
-            .rounded(px(5.))
-            .cursor_pointer()
             .text_size(px(11.))
-            .hover(|d| d.bg(tok::bg_raised()))
-            .child(ui::icon("hard-drive").size(px(12.)).text_color(if recording { colour } else { tok::text_tertiary() }))
-            .child(
-                div()
-                    .when(recording, |d| d.font_family(crate::ui::MONO))
-                    .text_color(if recording { colour } else { tok::text_secondary() })
-                    .child(format!("{} free", crate::storage::bytes(free, recording))),
-            )
-            // how full the drive is
-            .child(
-                div()
-                    .w(px(32.))
-                    .h(px(3.))
-                    .rounded_full()
-                    .bg(tok::border())
-                    .child(div().h_full().rounded_full().bg(colour).w(relative(used.clamp(0.0, 1.0)))),
-            )
-            .tooltip(ui::tip(tip))
-            .on_click(move |_, _, cx| {
-                let _ = std::fs::create_dir_all(&folder);
-                cx.open_url(&format!("file://{}", folder.to_string_lossy()))
-            })
+            .text_color(colour)
+            .child(ui::icon("hard-drive").size(px(12.)).text_color(tok::text_tertiary()))
+            .child(div().font_family(crate::ui::MONO).child(text))
+            .tooltip(ui::tip(format!("Free space for recordings, in {}", folder.display())))
             .into_any_element()
     }
 }
