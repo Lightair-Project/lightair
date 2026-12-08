@@ -18,6 +18,15 @@ use crate::platforms::{self, PLATFORMS, Platform, Region, Shape};
 use crate::studio::Studio;
 use crate::ui::{self, tok};
 
+/// What adaptive bitrate does, on hover.
+const ADAPTIVE_TIP: &str = "On: the bitrate drops when the connection can't keep up, and rises again once it can. Off: it stays fixed, and a slow connection drops frames instead.";
+
+/// What the Streaming encoder list is about, on hover.
+const ENCODERS_TIP: &str = "Each encoder is another encode. Destinations with the same canvas, quality and audio share one: open a destination and pick under Shares encoder with.";
+
+/// What sharing an encoder means, on hover.
+const SHARING_TIP: &str = "Destinations with the same canvas, quality and audio share one encoder; each separate one is another encode. Pick a destination to take its settings.";
+
 /// Adding a destination: first a platform, then its details.
 enum Setup {
     Pick(Pick),
@@ -150,25 +159,32 @@ fn status_text(state: &OutputState) -> (String, Hsla) {
     }
 }
 
-/// "Apple hardware · H.264 · 6 Mbps · 1920×1080" for an encoder's settings.
-fn describe_encoder(cfg: &lightair_host::outputs::EncoderConfig, canvas: &Canvas) -> String {
-    let (w, h) = cfg.scaled.unwrap_or((canvas.width, canvas.height));
+/// "6 Mbps · 1080p" for an encoder's settings: bitrate and picture height, after the codec when
+/// it isn't H.264 ("HEVC · 9 Mbps · 1440p").
+fn encoder_spec(cfg: &lightair_host::outputs::EncoderConfig, canvas: &Canvas) -> String {
+    let (_, h) = cfg.scaled.unwrap_or((canvas.width, canvas.height));
+    let codec = if cfg.video_encoder.contains("hevc") { "HEVC · " } else { "" };
+    format!("{codec}{} Mbps · {h}p", mbps(cfg.video_bitrate_kbps))
+}
+
+/// "Apple hardware · H.264 · adaptive bitrate": the rest of an encoder's settings, on hover.
+fn encoder_detail(cfg: &lightair_host::outputs::EncoderConfig) -> String {
     let codec = if cfg.video_encoder.contains("hevc") { "HEVC" } else { "H.264" };
-    let mbps = cfg.video_bitrate_kbps as f32 / 1000.0;
     format!(
-        "{} · {codec} · {} Mbps · {w}×{h}{}",
+        "{} · {codec} · {} bitrate",
         lightair_host::outputs::encoder_maker(&cfg.video_encoder),
-        if (mbps - mbps.round()).abs() < 0.05 { format!("{}", mbps.round() as u32) } else { format!("{mbps:.1}") },
-        if cfg.adaptive { " · adaptive" } else { "" }
+        if cfg.adaptive { "adaptive" } else { "fixed" }
     )
+}
+
+/// "6" or "4.5": a bitrate in Mbps, whole when it is.
+fn mbps(kbps: u32) -> String {
+    let m = kbps as f32 / 1000.0;
+    if (m - m.round()).abs() < 0.05 { format!("{}", m.round() as u32) } else { format!("{m:.1}") }
 }
 
 /// "4.5 of 6 Mbps" for an adaptive bitrate that has stepped down from its target.
 fn bitrate_step(current_kbps: u32, target_kbps: u32) -> String {
-    let mbps = |k: u32| {
-        let m = k as f32 / 1000.0;
-        if (m - m.round()).abs() < 0.05 { format!("{}", m.round() as u32) } else { format!("{m:.1}") }
-    };
     format!("{} of {} Mbps", mbps(current_kbps), mbps(target_kbps))
 }
 
@@ -973,10 +989,33 @@ impl OutputsPanel {
             vod_mix: e.vod_mix,
             options: e.options.clone(),
             chat: Some(e.chat.read(cx).value().trim().to_string()).filter(|c| !c.is_empty()),
-            ..old
+            ..old.clone()
+        };
+        // Adaptive bitrate is the shared encoder's: the destinations that shared one with this
+        // one, and still would but for it, change with it (one undo step).
+        let mut commands = Vec::new();
+        if destination.options.adaptive_bitrate != old.options.adaptive_bitrate {
+            let caps = self.studio.read(cx).engine().capabilities.encoders.clone();
+            let mut was = destination.clone();
+            was.options.adaptive_bitrate = old.options.adaptive_bitrate;
+            for o in workspace.outputs.destinations.iter().filter(|o| o.id != old.id) {
+                if crate::encoding::why_apart(&caps, &workspace, &old, o).is_none()
+                    && crate::encoding::why_apart(&caps, &workspace, &was, o).is_none()
+                {
+                    let mut partner = o.clone();
+                    partner.options.adaptive_bitrate = destination.options.adaptive_bitrate;
+                    commands.push(Command::UpdateDestination { destination: partner });
+                }
+            }
+        }
+        let command = if commands.is_empty() {
+            Command::UpdateDestination { destination }
+        } else {
+            commands.insert(0, Command::UpdateDestination { destination });
+            Command::Batch { label: "Change adaptive bitrate".into(), commands }
         };
         self.studio.update(cx, |s, cx| {
-            let _ = s.execute(Command::UpdateDestination { destination }, cx);
+            let _ = s.execute(command, cx);
         });
         self.setup = None;
         cx.notify();
@@ -1255,29 +1294,53 @@ impl OutputsPanel {
         let destination = workspace.outputs.destinations.iter().find(|d| d.id == e.id).cloned();
         let auto = destination.as_ref().map(|d| crate::encoding::automatic(workspace, d)).unwrap_or_default();
         let automatic = e.encoding.is_none();
-        let summary = |enc: &Encoding| {
+        // "H.264 · 6 Mbps · canvas size": the quality it streams at, Automatic or its own
+        let short = |enc: &Encoding| {
             format!(
-                "{} · {:.1} Mbps · {} · keyframes every {} s · audio {} kbps",
+                "{} · {} Mbps · {}",
                 enc.encoder.label(),
-                enc.bitrate_kbps as f32 / 1000.0,
-                enc.height.map_or("canvas size".to_string(), |h| format!("{h}p")),
-                enc.keyframe_s,
-                enc.audio_kbps
+                mbps(enc.bitrate_kbps),
+                enc.height.map_or("canvas size".to_string(), |h| format!("{h}p"))
             )
         };
+        let auto_tip = format!(
+            "{}, keyframes every {} s, audio {} kbps: the shared bitrate, capped at what {} takes. Turn it off to choose its own.",
+            short(&auto),
+            auto.keyframe_s,
+            auto.audio_kbps,
+            p.name
+        );
+        let streams_at = short(&e.encoding.unwrap_or(auto));
         let mut quality = card("Quality").child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_3()
-                .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_size(px(13.)).child("Automatic")).child(
-                    div().text_size(px(11.)).text_color(tok::text_tertiary()).child(if automatic {
-                        summary(&auto)
-                    } else {
-                        "Off: this destination uses its own settings below.".to_string()
-                    }),
-                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_size(px(13.))
+                                .child("Automatic")
+                                .child(ui::info("edit-auto-info", auto_tip)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(tok::text_tertiary())
+                                .child(streams_at),
+                        ),
+                )
                 .child(toggle("edit-auto", automatic).on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(Setup::Edit(e)) = &mut this.setup {
                         e.encoding = if e.encoding.is_some() { None } else { Some(auto) };
@@ -1400,31 +1463,9 @@ impl OutputsPanel {
             None => e.server_input.read(cx).value().to_string(),
         };
         let rtmp = matches!(StreamProtocol::of(&address), Some(StreamProtocol::Rtmp) | None);
-        let adaptive = e.options.adaptive_bitrate;
-        quality = quality.child(div().h(px(1.)).bg(tok::border())).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(div().flex_1().min_w_0().flex().flex_col().child(div().text_size(px(13.)).child("Adaptive bitrate")).child(
-                    div().text_size(px(11.)).text_color(tok::text_tertiary()).child(if !rtmp {
-                        "RTMP and RTMPS only: this protocol manages congestion itself."
-                    } else if adaptive {
-                        "Lowers the bitrate when the connection can't keep up and raises it again. The destination gets an encoder of its own."
-                    } else {
-                        "Off: the bitrate stays as set, and the connection may drop frames instead."
-                    }),
-                ))
-                .child(toggle("edit-adaptive", adaptive && rtmp).on_click(cx.listener(move |this, _, _, cx| {
-                    if rtmp && let Some(Setup::Edit(e)) = &mut this.setup {
-                        e.options.adaptive_bitrate = !e.options.adaptive_bitrate;
-                    }
-                    cx.notify();
-                }))),
-        );
-        // Encoder sharing: who this destination would share with, as drafted here, and a way to
-        // take another destination's settings so it does.
+        let mut shared_with = String::new();
+        // Encoder sharing: who this destination shares with, as drafted here, and the others to
+        // take settings from (each with what keeps it apart).
         if let Some(saved) = &destination {
             let others: Vec<Destination> =
                 workspace.outputs.destinations.iter().filter(|o| o.id != e.id).cloned().collect();
@@ -1435,47 +1476,90 @@ impl OutputsPanel {
                 draft.encoding = e.encoding;
                 draft.audio_mix = e.audio_mix;
                 draft.options = e.options.clone();
-                let sharing: Vec<&Destination> =
-                    others.iter().filter(|o| crate::encoding::why_apart(&caps, workspace, &draft, o).is_none()).collect();
-                let (note, colour) = if sharing.is_empty() {
-                    let first = &others[0];
-                    let why = crate::encoding::why_apart(&caps, workspace, &draft, first).unwrap_or("settings");
-                    (format!("Own encoder: its {why} differs from {}'s.", first.name), tok::text_tertiary())
-                } else {
-                    (
-                        format!(
-                            "Shares an encoder with {}.",
-                            sharing.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")
-                        ),
-                        tok::ok(),
-                    )
-                };
+                // (a destination sharing its encoder as saved takes a changed adaptive bitrate
+                // with it on saving, so it still shares)
+                // (and whether taking its settings would share: not when what keeps them apart is
+                // the platform's own, as Kick's lack of B-frames)
+                let apart: Vec<(Destination, Option<&'static str>, bool)> = others
+                    .iter()
+                    .map(|o| {
+                        let mut o2 = o.clone();
+                        if crate::encoding::why_apart(&caps, workspace, saved, o).is_none() {
+                            o2.options.adaptive_bitrate = draft.options.adaptive_bitrate;
+                        }
+                        let matched = crate::encoding::matched_to(workspace, &draft, o);
+                        let can = crate::encoding::why_apart(&caps, workspace, &matched, o).is_none();
+                        (o.clone(), crate::encoding::why_apart(&caps, workspace, &draft, &o2), can)
+                    })
+                    .collect();
+                let sharing: Vec<&str> =
+                    apart.iter().filter(|(_, why, _)| why.is_none()).map(|(o, _, _)| o.name.as_str()).collect();
+                let shared = !sharing.is_empty();
+                shared_with = sharing.join(", ");
+                let label = if shared { shared_with.clone() } else { "No one".to_string() };
                 let me = cx.entity().downgrade();
-                let (ws, names) = (workspace.clone(), others.clone());
+                let ws = workspace.clone();
                 let match_menu = Button::new("edit-match")
-                    .label("Match settings of…")
                     .small()
                     .outline()
                     .dropdown_caret(true)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for src in names.iter().cloned() {
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .max_w(px(200.))
+                            .when(shared, |d| d.child(div().flex_none().size(px(6.)).rounded_full().bg(tok::ok())))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(if shared { tok::text() } else { tok::text_secondary() })
+                                    .child(label),
+                            ),
+                    )
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = menu.label("Take settings from");
+                        for (src, why, can) in apart.iter().cloned() {
                             let (me, ws, draft_base) = (me.clone(), ws.clone(), draft.clone());
-                            menu = menu.item(PopupMenuItem::new(src.name.clone()).on_click(
-                                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                                    if let Some(me) = me.upgrade() {
-                                        let moved = crate::encoding::matched_to(&ws, &draft_base, &src);
-                                        me.update(cx, |this, cx| {
-                                            if let Some(Setup::Edit(e)) = &mut this.setup {
-                                                e.canvas = moved.canvas;
-                                                e.encoding = moved.encoding;
-                                                e.audio_mix = moved.audio_mix;
-                                                e.options.adaptive_bitrate = moved.options.adaptive_bitrate;
-                                            }
-                                            cx.notify();
-                                        });
-                                    }
-                                },
-                            ));
+                            let name: SharedString = src.name.clone().into();
+                            menu = menu.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_6()
+                                        .child(div().min_w_0().truncate().child(name.clone()))
+                                        .children(why.map(|w| {
+                                            div()
+                                                .flex_none()
+                                                .text_size(px(11.))
+                                                .text_color(tok::text_tertiary())
+                                                .child(w)
+                                        }))
+                                })
+                                .checked(why.is_none())
+                                .disabled(!can)
+                                .on_click(
+                                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                        if let Some(me) = me.upgrade() {
+                                            let moved = crate::encoding::matched_to(&ws, &draft_base, &src);
+                                            me.update(cx, |this, cx| {
+                                                if let Some(Setup::Edit(e)) = &mut this.setup {
+                                                    e.canvas = moved.canvas;
+                                                    e.encoding = moved.encoding;
+                                                    e.audio_mix = moved.audio_mix;
+                                                    e.options.adaptive_bitrate = moved.options.adaptive_bitrate;
+                                                }
+                                                cx.notify();
+                                            });
+                                        }
+                                    },
+                                ),
+                            );
                         }
                         menu
                     });
@@ -1490,19 +1574,51 @@ impl OutputsPanel {
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
-                                .flex_col()
-                                .child(div().text_size(px(13.)).child("Encoder sharing"))
-                                .child(div().text_size(px(11.)).text_color(colour).child(note))
-                                .child(
-                                    div().text_size(px(11.)).text_color(tok::text_tertiary()).child(
-                                        "Destinations with the same canvas, quality and audio share one encoder; a separate one costs another encode.",
-                                    ),
-                                ),
+                                .items_center()
+                                .gap_1()
+                                .text_size(px(13.))
+                                .child("Shares encoder with")
+                                .child(ui::info("edit-match-info", SHARING_TIP)),
                         )
                         .child(div().flex_none().child(match_menu)),
                 );
             }
         }
+        // Adaptive bitrate, after who shares the encoder: it's the shared encoder's.
+        let adaptive_tip = if !rtmp {
+            "RTMP and RTMPS only: this protocol manages congestion itself.".to_string()
+        } else if !shared_with.is_empty() {
+            format!(
+                "For the encoder it shares with {shared_with}. On: its bitrate follows the slowest connection. Off: it stays fixed, and a slow connection drops frames instead."
+            )
+        } else {
+            ADAPTIVE_TIP.to_string()
+        };
+        let adaptive = e.options.adaptive_bitrate;
+        quality = quality.child(div().h(px(1.)).bg(tok::border())).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(13.))
+                        .child("Adaptive bitrate")
+                        .child(ui::info("edit-adaptive-info", adaptive_tip)),
+                )
+                .child(toggle("edit-adaptive", adaptive && rtmp).on_click(cx.listener(move |this, _, _, cx| {
+                    if rtmp && let Some(Setup::Edit(e)) = &mut this.setup {
+                        e.options.adaptive_bitrate = !e.options.adaptive_bitrate;
+                    }
+                    cx.notify();
+                }))),
+        );
         // When the connection drops: the shared tries and delay (Settings › Streaming), or its own.
         let shared_rc = workspace.outputs.reconnect;
         let own_rc = e.options.reconnect;
@@ -2570,56 +2686,85 @@ impl Render for OutputsPanel {
                         .text_size(px(11.))
                         .text_color(tok::text_tertiary())
                         .hover(|d| d.text_color(tok::text_secondary()))
-                        .tooltip(ui::tip("Which destinations share an encoder"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.encoders_open = !this.encoders_open;
                             cx.notify();
                         }))
                         .child(heading)
+                        .child(ui::info("encoders-info", ENCODERS_TIP))
                         .child(ui::icon(if open { "chevron-down" } else { "chevron-right" }).size(px(11.))),
                 );
                 if open {
                     let name_of = |id: Id| {
                         workspace.outputs.destinations.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_default()
                     };
-                    let mut list = div().mx_4().mb_1().p_2().rounded(px(6.)).bg(tok::bg_raised()).flex().flex_col().gap_1p5();
+                    // one line an encoder: its number, who it sends to, a mark when its bitrate
+                    // follows the connections, its bitrate and size (the rest on hover); the
+                    // settings give way first when the panel is narrow
+                    let mut list =
+                        div().mx_4().mb_1().px_2p5().py_1p5().rounded(px(6.)).bg(tok::bg_raised()).flex().flex_col();
                     for (n, ids) in groups.iter().enumerate() {
                         let d = workspace.outputs.destinations.iter().find(|d| d.id == ids[0]);
-                        let detail = d
+                        let (spec, tip, adapts) = d
                             .map(|d| {
                                 let cfg = crate::encoding::for_stream(&caps, &workspace, d);
                                 let canvas =
                                     d.canvas.and_then(|f| workspace.canvas(f)).unwrap_or(workspace.primary_canvas());
-                                describe_encoder(&cfg, canvas)
+                                (encoder_spec(&cfg, canvas), encoder_detail(&cfg), cfg.adaptive)
                             })
                             .unwrap_or_default();
                         list = list.child(
                             div()
+                                .id(("encoder-row", n))
+                                .h(px(28.))
                                 .flex()
-                                .flex_col()
+                                .items_center()
+                                .gap_2p5()
+                                .tooltip(ui::tip(tip))
                                 .child(
                                     div()
+                                        .flex_none()
+                                        .size(px(18.))
+                                        .rounded(px(4.))
+                                        .bg(tok::bg_selected())
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .text_size(px(11.))
-                                        .text_color(tok::text_tertiary())
-                                        .child(format!("Encoder {} · {detail}", n + 1)),
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(tok::text_secondary())
+                                        .child(format!("{}", n + 1)),
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w(px(64.))
+                                        .truncate()
                                         .text_size(px(12.))
                                         .child(ids.iter().map(|id| name_of(*id)).collect::<Vec<_>>().join(", ")),
+                                )
+                                .when(adapts, |row| {
+                                    row.child(
+                                        ui::icon("activity").flex_none().size(px(12.)).text_color(tok::text_tertiary()),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .font_family(crate::ui::MONO)
+                                        .text_color(tok::text_tertiary())
+                                        .child(spec),
                                 ),
                         );
-                    }
-                    if groups.len() > 1 {
-                        list = list.child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(
-                            "Each extra encoder costs another encode. Destinations with the same canvas, quality and audio share one: open a destination and choose \"Match settings\".",
-                        ));
                     }
                     streams = streams.child(list);
                 }
             }
         }
         let count = workspace.outputs.destinations.len();
+        let stream_caps = studio.engine().capabilities.encoders.clone();
         for (i, d) in workspace.outputs.destinations.iter().enumerate() {
             let id = d.id;
             let enabled = d.enabled;
@@ -2628,11 +2773,9 @@ impl Render for OutputsPanel {
             let reconnecting = matches!(st.state, OutputState::Reconnecting { .. });
             let stopping_delayed = st.state == OutputState::Stopping && st.delay_s > 0;
             let live_now = runtime().any_stream_running();
-            let state = if enabled || st.state.is_running() {
-                status_of(&st)
-            } else {
-                ("Skipped".into(), tok::text_tertiary())
-            };
+            // (at rest, nothing: the switch already says whether it's used)
+            let state =
+                if st.state == OutputState::Idle { (String::new(), tok::text_tertiary()) } else { status_of(&st) };
             // Adaptive bitrate has stepped down: say how far, so a thin picture isn't a mystery.
             let state = match st.state {
                 OutputState::Active { .. } if st.target_kbps > 0 && st.current_kbps > 0 && st.current_kbps < st.target_kbps => {
@@ -2720,7 +2863,7 @@ impl Render for OutputsPanel {
                             })
                         }
                     })))
-                    .child(status(state))
+                    .when(!state.0.is_empty(), |row| row.child(status(state)))
                     .when(reconnecting, |d| {
                         d.child(
                             ui::icon_button(("dest-retry", i), "refresh-cw", tok::text_secondary())
@@ -2797,6 +2940,7 @@ impl Render for OutputsPanel {
                         let others: Vec<Destination> =
                             workspace.outputs.destinations.iter().filter(|o| o.id != id).cloned().collect();
                         let (this_dest, ws) = (d.clone(), workspace.clone());
+                        let caps = stream_caps.clone();
                         move |menu, _, _| {
                             let run = |cmd: Command, forget_key: bool| {
                                 let studio = studio.clone();
@@ -2840,9 +2984,11 @@ impl Render for OutputsPanel {
                             let mut menu = menu;
                             for src in &others {
                                 let moved = crate::encoding::matched_to(&ws, &this_dest, src);
+                                // (not when it couldn't share anyway: what keeps them apart is the platform's)
+                                let can = crate::encoding::why_apart(&caps, &ws, &moved, src).is_none();
                                 menu = menu.item(
                                     PopupMenuItem::new(format!("Match settings of {}", src.name))
-                                        .disabled(moved == this_dest)
+                                        .disabled(moved == this_dest || !can)
                                         .on_click(run(Command::UpdateDestination { destination: moved }, false)),
                                 );
                             }

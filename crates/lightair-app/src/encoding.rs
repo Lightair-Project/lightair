@@ -97,17 +97,16 @@ pub fn for_stream(caps: &[String], workspace: &Workspace, d: &Destination) -> En
     }
 }
 
-/// Destinations whose streams would share one encoder: same canvas, same settings, none on
-/// adaptive bitrate (its output changes the bitrate). One list per encoder, in the destinations'
-/// order.
+/// Destinations whose streams would share one encoder: same canvas, same settings, adaptive
+/// bitrate on for all or none (with it, the shared encoder follows the slowest connection). One
+/// list per encoder, in the destinations' order.
 pub fn share_groups(caps: &[String], workspace: &Workspace, destinations: &[&Destination]) -> Vec<Vec<lightair_model::Id>> {
     let canvas_of = |d: &Destination| d.canvas.unwrap_or(workspace.primary_canvas().id);
     let mut groups: Vec<(lightair_model::Id, EncoderConfig, Vec<lightair_model::Id>)> = Vec::new();
     for d in destinations {
         let cfg = lightair_host::outputs::stream_encoders(&d.server, &for_stream(caps, workspace, d));
         let canvas = canvas_of(d);
-        let slot = (!cfg.adaptive).then(|| groups.iter_mut().find(|(c, g, _)| *c == canvas && *g == cfg)).flatten();
-        match slot {
+        match groups.iter_mut().find(|(c, g, _)| *c == canvas && *g == cfg) {
             Some((_, _, ids)) => ids.push(d.id),
             None => groups.push((canvas, cfg, vec![d.id])),
         }
@@ -122,9 +121,7 @@ pub fn why_apart(caps: &[String], workspace: &Workspace, a: &Destination, b: &De
         return Some("canvas");
     }
     let cfg = |d: &Destination| lightair_host::outputs::stream_encoders(&d.server, &for_stream(caps, workspace, d));
-    let (ca, cb) = (cfg(a), cfg(b));
-    // (adaptive destinations never share, even when everything else matches)
-    ca.difference(&cb).or_else(|| ca.adaptive.then_some("adaptive bitrate"))
+    cfg(a).difference(&cfg(b))
 }
 
 /// `d` with the settings that decide an encoder taken from `source`: its canvas, quality, audio

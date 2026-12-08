@@ -300,8 +300,8 @@ pub struct EncoderConfig {
     /// The mix its audio is (0: Program, the master; 1–5: the audio engine's mixes).
     pub audio_mix: usize,
     /// The output lowers and raises this encoder's bitrate with the connection (RTMP's dynamic
-    /// bitrate). Such an encoder is its own: its output changes the bitrate, so others on it
-    /// would change too.
+    /// bitrate). Outputs sharing such an encoder all have it: it runs at the lowest bitrate any
+    /// of their connections can carry.
     pub adaptive: bool,
     /// Encode every this many canvas frames (1: all of them; 2: half the canvas's rate). Part
     /// of what decides whether destinations share an encoder.

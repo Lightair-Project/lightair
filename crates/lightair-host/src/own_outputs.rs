@@ -166,7 +166,10 @@ struct VideoKey {
     av1_ten_bit: bool,
     /// The GPU maker whose encoder the settings chose, as a PCI vendor id (Windows; 0: any).
     maker: u32,
-    /// Non-zero: one output's own (its bitrate follows its connection).
+    /// Its bitrate follows its outputs' connections: the slowest of them (streams with
+    /// adaptive bitrate). Kept apart from encoders at a fixed bitrate.
+    adapts: bool,
+    /// Non-zero: one output's own (a multitrack stream's track).
     owner: u64,
 }
 
@@ -194,6 +197,11 @@ struct VideoPipe {
     key_fed_ns: AtomicI64,
     /// The latest time of the pictures handed to the outputs (set under `subs`' lock).
     out_ns: Arc<AtomicI64>,
+    /// Adaptive bitrate: what each output's connection can carry now (kbps), by output; the
+    /// encoder runs at the lowest.
+    wants: Mutex<Vec<(u64, u32)>>,
+    /// The bitrate the encoder runs at now (kbps).
+    now_kbps: AtomicU32,
 }
 
 /// Where a multitrack stream's pictures stand on a canvas frame: not yet sent, a keyframe, or
@@ -365,7 +373,6 @@ impl VideoPipe {
         tracing::info!(%canvas, codec = name, width = key.width, height = key.height, kbps = key.kbps,
             hardware = encoder.using_hardware(), "own outputs: video encoder open");
         Ok(Arc::new(VideoPipe {
-            key,
             canvas: Mutex::new(canvas),
             encoder,
             transfer: Mutex::new(pictures::Copier::new(fast_scale)),
@@ -376,6 +383,9 @@ impl VideoPipe {
             next_key_ns: AtomicI64::new(i64::MIN),
             key_fed_ns: AtomicI64::new(i64::MIN),
             out_ns,
+            wants: Mutex::new(Vec::new()),
+            now_kbps: AtomicU32::new(key.kbps),
+            key,
         }))
     }
 
@@ -460,6 +470,31 @@ impl VideoPipe {
 
     fn unsubscribe(&self, id: u64) {
         self.subs.lock().retain(|(s, _)| *s != id);
+        let mut wants = self.wants.lock();
+        if wants.iter().any(|(s, _)| *s == id) {
+            wants.retain(|(s, _)| *s != id);
+            self.run_at(&wants);
+        }
+    }
+
+    /// Output `id`'s connection can carry `kbps` now (adaptive bitrate): the encoder runs at
+    /// the lowest any of its outputs asks for, so one encoder shared by several destinations
+    /// follows the slowest connection.
+    fn want(&self, id: u64, kbps: u32) {
+        let mut wants = self.wants.lock();
+        match wants.iter_mut().find(|(s, _)| *s == id) {
+            Some(w) => w.1 = kbps,
+            None => wants.push((id, kbps)),
+        }
+        self.run_at(&wants);
+    }
+
+    /// Sets the encoder to the lowest of `wants` (the set bitrate when none asks).
+    fn run_at(&self, wants: &[(u64, u32)]) {
+        let kbps = wants.iter().map(|(_, k)| *k).min().unwrap_or(self.key.kbps);
+        if self.now_kbps.swap(kbps, Ordering::AcqRel) != kbps {
+            self.encoder.set_bitrate(kbps);
+        }
     }
 
     /// A keyframe soon: on every track at once when it's a multitrack stream's. Otherwise the
@@ -1767,14 +1802,20 @@ impl Watch {
                 if target != before {
                     for (v, kbps) in self.videos.iter().zip(a.split(target)) {
                         if let Some(v) = v.upgrade() {
-                            v.encoder.set_bitrate(kbps);
+                            v.want(self.sub, kbps);
                         }
                     }
                     self.out.set_bitrate(target + self.audio_kbps);
                 }
                 let max = a.max;
+                // what it sends: its encoder's bitrate, lower than its own when it shares the
+                // encoder with a slower connection
+                let sent = match self.videos.as_slice() {
+                    [v] => v.upgrade().map_or(target, |v| v.now_kbps.load(Ordering::Acquire)),
+                    _ => target,
+                };
                 runtime().update(self.key, |st| {
-                    st.current_kbps = target;
+                    st.current_kbps = sent;
                     st.target_kbps = max;
                 });
             }
@@ -2096,6 +2137,7 @@ impl State {
             fast_scale: track.as_ref().is_some_and(|t| t.tune.fast_scale),
             av1_ten_bit,
             maker: pictures::maker_of(&enc.video_encoder),
+            adapts: enc.adaptive,
             owner: if exclusive { next_id() } else { 0 },
         };
         if let Some(p) = self.videos.iter().find(|p| p.key == key && *p.canvas.lock() == canvas) {
@@ -2549,7 +2591,8 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
         };
         // B-frames only over RTMP (the SRT and WebRTC senders give no decode times)
         let reorder = enc.bframes && protocol == Some(StreamProtocol::Rtmp);
-        let video = match st.video_pipe(canvas, &enc, reorder, enc.adaptive) {
+        // (with adaptive bitrate too: destinations on one encoder follow the slowest connection)
+        let video = match st.video_pipe(canvas, &enc, reorder, false) {
             Ok(v) => v,
             Err(e) => return fail(e),
         };
