@@ -2,7 +2,7 @@
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use lightair_model::{Command, Id};
+use lightair_model::{Canvas, Command, Id, Workspace};
 
 use crate::ui::{self, tok};
 
@@ -20,18 +20,22 @@ pub enum RowTarget {
     MoveToFolder(Id),
     /// The folder this scene is in (renamed for every scene in it).
     RenameFolder(Id),
+    /// A canvas (its tab above the canvas).
+    Canvas(Id),
 }
 
 impl RowTarget {
-    pub fn rename(self, name: String) -> Command {
-        match self {
+    /// The command that gives it `name` (`None`: a canvas that's gone).
+    pub fn rename(self, name: String, workspace: &Workspace) -> Option<Command> {
+        Some(match self {
             RowTarget::Scene(scene) => Command::RenameScene { scene, name },
             RowTarget::Object { scene, object } => Command::RenameObject { scene, object, name },
             RowTarget::Strip(strip) => Command::RenameStrip { strip, name },
             RowTarget::MoveToFolder(scene) | RowTarget::RenameFolder(scene) => {
                 Command::SetSceneFolder { scene, folder: name }
             }
-        }
+            RowTarget::Canvas(id) => Command::UpdateCanvas { canvas: Canvas { name, ..workspace.canvas(id)?.clone() } },
+        })
     }
 }
 
@@ -67,9 +71,9 @@ impl Renaming {
     }
 
     /// The command to run, if the name changed and isn't blank.
-    pub fn command(&self, cx: &App) -> Option<Command> {
+    pub fn command(&self, workspace: &Workspace, cx: &App) -> Option<Command> {
         let name = self.input.read(cx).value().trim().to_string();
-        (!name.is_empty() && name != self.original).then(|| self.target.rename(name))
+        (!name.is_empty() && name != self.original).then(|| self.target.rename(name, workspace)).flatten()
     }
 }
 

@@ -593,7 +593,8 @@ impl MixerPanel {
 
     fn finish_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
         let Some(r) = self.renaming.take() else { return };
-        if commit && let Some(cmd) = r.command(cx) {
+        let workspace = self.studio.read(cx).workspace().clone();
+        if commit && let Some(cmd) = r.command(&workspace, cx) {
             self.exec(cmd, cx);
         }
         cx.notify();

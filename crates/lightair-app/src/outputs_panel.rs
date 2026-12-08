@@ -2552,22 +2552,9 @@ impl Render for OutputsPanel {
                 .rounded(px(8.))
                 .hover(|d| d.bg(tok::bg_raised()))
         };
-        let two_lines = |title: String, subtitle: String| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_size(px(13.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(title))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(tok::text_tertiary())
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(subtitle),
-                )
+        // a row's name, one line
+        let name = |title: String| {
+            div().flex_1().min_w_0().text_size(px(13.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(title)
         };
         let status = |(text, color): (String, Hsla)| {
             div().min_w_0().truncate().text_size(px(11.)).font_family(crate::ui::MONO).text_color(color).child(text)
@@ -2604,11 +2591,13 @@ impl Render for OutputsPanel {
                             .justify_center()
                             .child(div().size(px(10.)).rounded_full().bg(colour)),
                     )
-                    .child(two_lines(
-                        "Studio take".into(),
-                        if bytes > 0 { format!("{what} · {}", crate::storage::bytes(bytes, true)) } else { format!("{what} · {folder_name}") },
-                    ))
-                    .child(status((state, colour))),
+                    .child(name("Studio take".into()))
+                    .child(status((state, colour)))
+                    .tooltip(ui::tip(if bytes > 0 {
+                        format!("{what} · {}", crate::storage::bytes(bytes, true))
+                    } else {
+                        format!("{what}, saved to {folder_name}")
+                    })),
             );
         }
         for (i, f) in workspace.canvases.iter().enumerate().filter(|_| take.is_none()) {
@@ -2616,8 +2605,8 @@ impl Render for OutputsPanel {
             let on = targets.contains(&fid);
             let st = runtime().get(OutputKey::Recording(fid));
             let running = st.state.is_running();
-            let state =
-                if on || running { status_text(&st.state) } else { ("Not recorded".into(), tok::text_tertiary()) };
+            // said only while something happens (starting, the time, stopping, an error)
+            let state = if st.state == OutputState::Idle { (String::new(), tok::text_tertiary()) } else { status_text(&st.state) };
             recordings = recordings.child(
                 {
                     let (o, moving) = dimmed(&ElementId::from(("out-rec", i)), if !on && !running { 0.6 } else { 1.0 });
@@ -2638,16 +2627,33 @@ impl Render for OutputsPanel {
                                 tok::text_tertiary()
                             })),
                     )
-                    .child(two_lines(
-                        if several { format!("{} {}", f.name, aspect_label(f)) } else { "Recording".into() },
-                        // while recording: the file's size so far, growing
-                        if running && st.bytes > 0 {
-                            format!("{container} · {}", crate::storage::bytes(st.bytes, true))
-                        } else {
-                            format!("{container} · {folder_name}")
-                        },
-                    ))
-                    .child(status(state))
+                    .child(name(if several { format!("{} {}", f.name, aspect_label(f)) } else { "Recording".into() }))
+                    .when(!state.0.is_empty(), |d| d.child(status(state)))
+                    // the format and where it goes, or the file's size so far, on hover
+                    .tooltip(ui::tip(if running && st.bytes > 0 {
+                        format!("{container} · {} so far", crate::storage::bytes(st.bytes, true))
+                    } else {
+                        format!("{container}, saved to {folder_name}. Click for recording settings.")
+                    }))
+                    // its settings: a click, or its menu (with the recordings folder)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenRecordingSettings)))
+                    .context_menu({
+                        let (me, folder) = (cx.entity().downgrade(), folder.clone());
+                        move |menu, _, _| {
+                            let me = me.clone();
+                            let folder = folder.clone();
+                            menu.item(PopupMenuItem::new("Recording settings…").icon(ui::icon("settings")).on_click(move |_, _, cx| {
+                                if let Some(me) = me.upgrade() {
+                                    me.update(cx, |_, cx| cx.emit(OpenRecordingSettings));
+                                }
+                            }))
+                            .item(PopupMenuItem::new("Show recordings").icon(ui::icon("folder-open")).on_click(move |_, _, cx| {
+                                let _ = std::fs::create_dir_all(&folder);
+                                cx.open_url(&format!("file://{}", folder.to_string_lossy()))
+                            }))
+                        }
+                    })
                     .when(several, |d| {
                         let s2 = settings.clone();
                         let p2 = workspace.clone();
@@ -2662,6 +2668,8 @@ impl Render for OutputsPanel {
                                     .build(w, cx)
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    // the switch, not the row's click (settings)
+                                    cx.stop_propagation();
                                     let settings = s2.with_canvas(&p2, fid, !on);
                                     this.studio.update(cx, |s, cx| {
                                         let _ = s.execute(Command::SetRecordingSettings { settings }, cx);

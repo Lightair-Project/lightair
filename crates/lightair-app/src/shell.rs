@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::ContextMenuExt;
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
@@ -50,6 +50,7 @@ mod colour_field;
 mod connections;
 mod crash_note;
 mod console_panel;
+mod canvas_sheet;
 mod storage_readout;
 mod plugin_activity_ui;
 mod plugin_panels;
@@ -633,8 +634,8 @@ pub struct StudioWindow {
     dock: Option<Entity<gpui_kit::component::dock::DockArea>>,
     /// The panels the dock arranges, kept so modes can arrange them again.
     dock_panels: Option<docking::DockPanels>,
-    canvas_menu:
-        Option<(Entity<gpui_kit::component::input::InputState>, Entity<gpui_kit::component::input::InputState>)>,
+    /// The Add canvas sheet, while open.
+    canvas_sheet: Option<canvas_sheet::CanvasSheet>,
 }
 
 const HANDLE: f32 = 10.0;
@@ -1106,7 +1107,7 @@ impl StudioWindow {
             go_live_sheet: None,
             packages: Default::default(),
             marquee: None,
-            canvas_menu: None,
+            canvas_sheet: None,
             settings_open: false,
             settings_page: settings::Page::General,
             onboarding: None,
@@ -1154,11 +1155,11 @@ impl StudioWindow {
 
     fn finish_rename(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(renaming) = self.renaming.take() else { return };
-        if commit && let Some(cmd) = renaming.command(cx) {
+        let workspace = self.studio.read(cx).workspace().clone();
+        if commit && let Some(cmd) = renaming.command(&workspace, cx) {
             // a folder's new name goes to every scene in it
             let cmd = match (renaming.target, &cmd) {
                 (RowTarget::RenameFolder(scene), Command::SetSceneFolder { folder, .. }) => {
-                    let workspace = self.studio.read(cx).workspace().clone();
                     let old = workspace.scene(scene).map(|s| s.folder.clone()).unwrap_or_default();
                     let commands: Vec<Command> = workspace
                         .scenes
@@ -1417,6 +1418,7 @@ impl StudioWindow {
             || self.source_picker.is_some()
             || self.library_sheet.is_some()
             || self.anchor_sheet.is_some()
+            || self.canvas_sheet.is_some()
             || self.outputs.read(cx).dialog_open()
             || self.cohost_window.read(cx).is_open()
             || self.cohost_window.read(cx).sheet().read(cx).is_open()
@@ -1665,7 +1667,7 @@ impl StudioWindow {
 
     /// Adds a canvas with every object reframed into it (one undo step), and shows both.
     fn add_canvas(&mut self, to: Canvas, cx: &mut Context<Self>) {
-        self.canvas_menu = None;
+        self.canvas_sheet = None;
         let workspace = self.studio.read(cx).workspace().clone();
         let from = workspace.primary_canvas().clone();
         let to_id = to.id;
@@ -2698,7 +2700,11 @@ impl Render for StudioWindow {
                 this.nudge(0.0, 1.0, cx)
             }))
             .on_action(cx.listener(|this, _: &Deselect, window, cx| {
-                // the destination sheet, over everything, is closed first (or asks to save)
+                // a sheet over everything is closed first (the destination sheet may ask to save)
+                if this.canvas_sheet.is_some() {
+                    this.close_canvas_sheet(cx);
+                    return;
+                }
                 if this.outputs.read(cx).dialog_open() {
                     this.outputs.update(cx, |o, cx| o.escape(cx));
                     return;
@@ -2913,6 +2919,7 @@ impl Render for StudioWindow {
             .children(self.library_sheet_overlay(cx))
             .children(self.anchor_sheet_overlay(cx))
             .children(self.outputs.update(cx, |o, cx| o.dialog(cx)))
+            .children(self.canvas_sheet_overlay(cx))
             .children(self.go_live_overlay(cx))
             .children(self.package_export_overlay(cx))
             .children(self.full_access_overlay(cx))
@@ -4647,12 +4654,68 @@ impl StudioWindow {
                     .bg(tok::bg_selected().opacity(sel.value(now)))
                     .min_w_0()
                     .child(div().flex_none().w(px(gw)).h(px(gh)).rounded(px(2.)).border_1().border_color(tok::text_secondary()))
-                    .child(div().min_w_0().truncate().child(format!("{} {}×{}", f.name, f.width, f.height)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    // its name, or the field renaming it (double-click, or Rename in its menu)
+                    .child(match self.renaming.as_ref().filter(|r| r.target == RowTarget::Canvas(id)) {
+                        Some(r) => div()
+                            .w(px(140.))
+                            .child(gpui_kit::component::input::Input::new(&r.input).xsmall())
+                            .into_any_element(),
+                        None => div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("{} {}×{}", f.name, f.width, f.height))
+                            .into_any_element(),
+                    })
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         this.active_canvas = Some(id);
                         this.side_by_side = false;
+                        if e.click_count() == 2 {
+                            let name = this.studio.read(cx).workspace().canvas(id).map(|c| c.name.clone()).unwrap_or_default();
+                            this.start_rename(RowTarget::Canvas(id), &name, window, cx);
+                        }
                         cx.notify();
                     }))
+                    .context_menu({
+                        let shell = cx.entity().downgrade();
+                        let (name, removable) = (f.name.clone(), i > 0);
+                        move |menu, _, _| {
+                            let act = |f: fn(&mut StudioWindow, Id, &mut Window, &mut Context<StudioWindow>)| {
+                                let shell = shell.clone();
+                                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                                    if let Some(shell) = shell.upgrade() {
+                                        shell.update(cx, |this, cx| f(this, id, window, cx));
+                                    }
+                                }
+                            };
+                            let name = name.clone();
+                            let menu = menu
+                                .item(PopupMenuItem::new("Rename").icon(ui::icon("pencil")).on_click({
+                                    let shell = shell.clone();
+                                    move |_, window, cx| {
+                                        if let Some(shell) = shell.upgrade() {
+                                            shell.update(cx, |this, cx| this.start_rename(RowTarget::Canvas(id), &name, window, cx));
+                                        }
+                                    }
+                                }))
+                                .item(PopupMenuItem::new("Size and frame rate…").icon(ui::icon("proportions")).on_click(act(
+                                    |this, id, window, cx| {
+                                        this.open_settings(settings::Page::Canvases, cx);
+                                        this.edit_canvas(id, window, cx);
+                                    },
+                                )));
+                            if !removable {
+                                return menu;
+                            }
+                            menu.separator().item(PopupMenuItem::new("Remove canvas").icon(ui::icon("trash")).on_click(act(
+                                |this, id, _, cx| {
+                                    if this.active_canvas == Some(id) {
+                                        this.active_canvas = None;
+                                    }
+                                    this.exec(Command::RemoveCanvas { canvas: id }, cx);
+                                },
+                            )))
+                        }
+                    })
                     .when(i > 0, |d| {
                         d.child(
                             ui::icon_button(("canvas-remove", i), "x", tok::text_tertiary())
@@ -4671,26 +4734,13 @@ impl StudioWindow {
             );
         }
         // + right after the tabs: another shape for every scene.
-        let open = self.canvas_menu.is_some();
+        let open = self.canvas_sheet.is_some();
         bar = bar.child(
             ui::icon_button("add-canvas", "plus", if open { tok::text() } else { tok::text_secondary() })
                 .flex_none()
                 .when(open, |d| d.bg(tok::bg_selected()))
                 .tooltip(|w, cx| Tooltip::new("Add canvas (vertical, square, custom…)").build(w, cx))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.canvas_menu = match this.canvas_menu.take() {
-                        Some(_) => None,
-                        None => {
-                            let w = cx
-                                .new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Width"));
-                            let h = cx.new(|cx| {
-                                gpui_kit::component::input::InputState::new(window, cx).placeholder("Height")
-                            });
-                            Some((w, h))
-                        }
-                    };
-                    cx.notify();
-                })),
+                .on_click(cx.listener(|this, _, window, cx| this.open_canvas_sheet(window, cx))),
         );
         bar = bar.child(div().flex_1());
         let now = Instant::now();
@@ -4719,47 +4769,7 @@ impl StudioWindow {
                 })
                 .on_click(cx.listener(|this, _, _, cx| this.set_cue_scenes(!this.cue_scenes, cx))),
         );
-        let Some((w_in, h_in)) = &self.canvas_menu else { return div().w_full().child(bar) };
-        let has = |w: u32, h: u32| workspace.canvases.iter().any(|f| f.width == w && f.height == h);
-        let mut row =
-            div().flex().flex_wrap().items_center().gap_1().px_3().py_2().border_b_1().border_color(tok::border());
-        for (i, f) in [Canvas::vertical(), Canvas::square(), Canvas::portrait()].into_iter().enumerate() {
-            if has(f.width, f.height) {
-                continue;
-            }
-            let label = format!("{} {}×{}", f.name, f.width, f.height);
-            row = row.child(
-                Button::new(("canvas-preset", i))
-                    .label(label)
-                    .xsmall()
-                    .outline()
-                    .on_click(cx.listener(move |this, _, _, cx| this.add_canvas(f.clone(), cx))),
-            );
-        }
-        let (w_in, h_in) = (w_in.clone(), h_in.clone());
-        row = row
-            .child(div().w(px(8.)))
-            .child(div().w(px(72.)).child(gpui_kit::component::input::Input::new(&w_in).xsmall()))
-            .child("×")
-            .child(div().w(px(72.)).child(gpui_kit::component::input::Input::new(&h_in).xsmall()))
-            .child(Button::new("canvas-custom").label("Add custom").xsmall().ghost().on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let read = |e: &Entity<gpui_kit::component::input::InputState>, cx: &App| {
-                        e.read(cx).value().trim().parse::<u32>().ok()
-                    };
-                    match (read(&w_in, cx), read(&h_in, cx)) {
-                        (Some(w), Some(h)) if w >= 16 && h >= 16 => {
-                            let f = Canvas::custom("Custom", w, h);
-                            this.add_canvas(f, cx)
-                        }
-                        _ => this.studio.update(cx, |s, cx| {
-                            s.issue = Some("Enter a width and height in pixels (16 or more).".into());
-                            cx.notify();
-                        }),
-                    }
-                },
-            )));
-        div().w_full().child(bar).child(row)
+        div().w_full().child(bar)
     }
 
     /// One canvas's stage: live preview plus selection overlay and guides.
