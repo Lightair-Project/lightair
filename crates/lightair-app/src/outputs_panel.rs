@@ -66,6 +66,8 @@ struct Edit {
     /// Signing in was started here: once signed in, the key is the account's.
     asked_sign_in: bool,
     error: Option<String>,
+    /// Closed with changes not saved: the footer asks whether to save them.
+    asking_to_close: bool,
 }
 
 /// Asks the window to open Settings at its Recording page.
@@ -101,8 +103,6 @@ pub struct OutputsPanel {
     studio: Entity<Studio>,
     setup: Option<Setup>,
     focus: FocusHandle,
-    /// The recording drive's free space.
-    disk: crate::storage::DiskWatch,
     /// Signed in on each platform (for sending chat), as last looked up.
     signed_in: std::collections::HashMap<String, bool>,
     /// What bringing a sign-in over from a browser said.
@@ -334,6 +334,43 @@ fn chat_input(platform: &Platform, value: Option<&str>, window: &mut Window, cx:
         input.update(cx, |i, cx| i.set_value(v, window, cx));
     }
     input
+}
+
+/// The destination as its editor has it now: `old` with the draft's changes (the key aside,
+/// which is kept in the Keychain).
+fn edited(e: &Edit, old: &Destination, cx: &App) -> Destination {
+    let server = match e.server.and_then(|i| e.platform.servers.get(i)) {
+        Some((_, url)) => url.to_string(),
+        None => e.server_input.read(cx).value().trim().to_string(),
+    };
+    let name = e.name.read(cx).value().trim().to_string();
+    Destination {
+        name: if name.is_empty() { old.name.clone() } else { name },
+        server,
+        canvas: e.canvas,
+        encoding: e.encoding,
+        audio_mix: e.audio_mix,
+        vod_mix: e.vod_mix,
+        options: e.options.clone(),
+        chat: Some(e.chat.read(cx).value().trim().to_string()).filter(|c| !c.is_empty()),
+        ..old.clone()
+    }
+}
+
+/// A sheet's footer, pinned under what scrolls: a note or question at the left, its buttons at
+/// the right.
+fn sheet_footer(note: Option<Div>, buttons: Vec<AnyElement>) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_4()
+        .py_3()
+        .border_t_1()
+        .border_color(tok::border())
+        .child(div().flex_1().min_w_0().children(note))
+        .children(buttons)
 }
 
 fn form_row(name: &'static str, tip: Option<SharedString>, control: impl IntoElement) -> Div {
@@ -593,7 +630,7 @@ impl OutputsPanel {
             }
         })
         .detach();
-        Self { studio, setup: None, focus: cx.focus_handle(), disk: Default::default(), signed_in: Default::default(), asked: Default::default(), sign_in: None, import_note: None, encoders_open: false, dual_more: false, dialog_scroll: ScrollHandle::new(), sign_ins, window: None }
+        Self { studio, setup: None, focus: cx.focus_handle(), signed_in: Default::default(), asked: Default::default(), sign_in: None, import_note: None, encoders_open: false, dual_more: false, dialog_scroll: ScrollHandle::new(), sign_ins, window: None }
     }
 
     /// Signs in to the dialog's platform, from the dialog (the flow Settings › Connections uses).
@@ -950,6 +987,7 @@ impl OutputsPanel {
             official_in: lightair_live::official::signed_in(platform.id),
             asked_sign_in: false,
             error: None,
+            asking_to_close: false,
         })));
         self.window = Some(window.window_handle());
         cx.notify();
@@ -959,38 +997,25 @@ impl OutputsPanel {
         let Some(Setup::Edit(e)) = &mut self.setup else { return };
         let workspace = self.studio.read(cx).workspace().clone();
         let Some(old) = workspace.outputs.destinations.iter().find(|d| d.id == e.id).cloned() else { return };
-        let server = match e.server.and_then(|i| e.platform.servers.get(i)) {
-            Some((_, url)) => url.to_string(),
-            None => e.server_input.read(cx).value().trim().to_string(),
-        };
-        if StreamProtocol::of(&server).is_none() {
+        let destination = edited(e, &old, cx);
+        if StreamProtocol::of(&destination.server).is_none() {
+            e.asking_to_close = false;
             e.error = Some("That doesn't look like a server URL (rtmp://, rtmps://, srt:// or https://).".into());
             cx.notify();
             return;
         }
-        if platforms::is_auto(&server) {
+        if platforms::is_auto(&destination.server) {
             platforms::warm_twitch_auto();
         }
-        let name = e.name.read(cx).value().trim().to_string();
         let key = e.key.read(cx).value().trim().to_string();
         if !key.is_empty()
             && let Err(err) = crate::secrets::set_stream_key(e.id, &key)
         {
             e.error = Some(format!("Couldn't save the stream key: {err}"));
+            e.asking_to_close = false;
             cx.notify();
             return;
         }
-        let destination = Destination {
-            name: if name.is_empty() { old.name.clone() } else { name },
-            server,
-            canvas: e.canvas,
-            encoding: e.encoding,
-            audio_mix: e.audio_mix,
-            vod_mix: e.vod_mix,
-            options: e.options.clone(),
-            chat: Some(e.chat.read(cx).value().trim().to_string()).filter(|c| !c.is_empty()),
-            ..old.clone()
-        };
         // Adaptive bitrate is the shared encoder's: the destinations that shared one with this
         // one, and still would but for it, change with it (one undo step).
         let mut commands = Vec::new();
@@ -1018,6 +1043,42 @@ impl OutputsPanel {
             let _ = s.execute(command, cx);
         });
         self.setup = None;
+        cx.notify();
+    }
+
+    /// Whether the destination being edited has changes not saved (a new key counts).
+    fn edit_changed(&self, e: &Edit, cx: &App) -> bool {
+        let workspace = self.studio.read(cx).workspace();
+        let Some(old) = workspace.outputs.destinations.iter().find(|d| d.id == e.id) else { return false };
+        // (an empty chat channel saved as Some("") is the same as none)
+        let mut was = old.clone();
+        was.chat = was.chat.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+        edited(e, old, cx) != was || !e.key.read(cx).value().trim().is_empty()
+    }
+
+    /// Escape on the destination sheet (the window's Deselect, which Escape is bound to): closes
+    /// it, or asks first; while asking, back to editing, never a silent discard.
+    pub fn escape(&mut self, cx: &mut Context<Self>) {
+        match &mut self.setup {
+            Some(Setup::Edit(e)) if e.asking_to_close => {
+                e.asking_to_close = false;
+                cx.notify();
+            }
+            _ => self.close_dialog(cx),
+        }
+    }
+
+    /// Closes the destination sheet (the scrim, Escape); an edit with changes not saved asks
+    /// first, in its footer.
+    fn close_dialog(&mut self, cx: &mut Context<Self>) {
+        let changed = match &self.setup {
+            Some(Setup::Edit(e)) => self.edit_changed(e, cx),
+            _ => false,
+        };
+        match &mut self.setup {
+            Some(Setup::Edit(e)) if changed => e.asking_to_close = true,
+            _ => self.setup = None,
+        }
         cx.notify();
     }
 
@@ -1966,27 +2027,56 @@ impl OutputsPanel {
             .child(reconnect)
             .child(network)
             .child(delay)
-            .when_some(e.error.clone(), |d, err| d.child(div().text_size(px(12.)).text_color(tok::error()).child(err)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .pt_1()
-                    .child(Button::new("edit-cancel").label("Cancel").small().ghost().on_click(cx.listener(
-                        |this, _, _, cx| {
+    }
+
+    /// The editor's footer: Cancel and Save; asking whether to save, once closed with changes.
+    fn edit_footer(&self, e: &Edit, cx: &mut Context<Self>) -> Div {
+        let save = Button::new("edit-save").label("Save").small().primary().on_click(cx.listener(|this, _, _, cx| this.save_edit(cx)));
+        if e.asking_to_close {
+            let name = e.name.read(cx).value().trim().to_string();
+            let question = if name.is_empty() { "Save your changes?".to_string() } else { format!("Save your changes to {name}?") };
+            return sheet_footer(
+                Some(div().truncate().text_size(px(12.)).text_color(tok::text()).child(question)),
+                vec![
+                    Button::new("edit-discard")
+                        .label("Discard")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.setup = None;
                             cx.notify();
-                        },
-                    )))
-                    .child(
-                        Button::new("edit-save")
-                            .label("Save")
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| this.save_edit(cx))),
-                    ),
-            )
+                        }))
+                        .into_any_element(),
+                    Button::new("edit-keep")
+                        .label("Keep editing")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(Setup::Edit(e)) = &mut this.setup {
+                                e.asking_to_close = false;
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                    save.into_any_element(),
+                ],
+            );
+        }
+        sheet_footer(
+            e.error.clone().map(|err| div().text_size(px(12.)).text_color(tok::error()).child(err)),
+            vec![
+                Button::new("edit-cancel")
+                    .label("Cancel")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.setup = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                save.into_any_element(),
+            ],
+        )
     }
 
     /// The platforms to start from: a search over every name, then the platforms by region
@@ -2157,16 +2247,12 @@ impl OutputsPanel {
         if SHEET_STEP.with(|s| s.replace(Some(step))) != Some(step) {
             ui::motion::forget_reveals(&["out-quality", "out-delay", "out-account", "out-key"]);
         }
-        let body = match self.setup.as_ref()? {
-            Setup::Pick(p) => self.picker(&p.search.clone(), cx),
-            Setup::Configure(c) => self.configure(c, &workspace, cx),
-            Setup::Edit(e) => self.edit_view(e, &workspace, cx),
+        let (body, footer) = match self.setup.as_ref()? {
+            Setup::Pick(p) => (self.picker(&p.search.clone(), cx), None),
+            Setup::Configure(c) => (self.configure(c, &workspace, cx), Some(self.configure_footer(c, cx))),
+            Setup::Edit(e) => (self.edit_view(e, &workspace, cx), Some(self.edit_footer(e, cx))),
         };
-        let body = body;
-        let close = cx.listener(|this, _, _, cx| {
-            this.setup = None;
-            cx.notify();
-        });
+        let close = cx.listener(|this, _, _, cx| this.close_dialog(cx));
         Some(
             div()
                 .absolute()
@@ -2182,24 +2268,28 @@ impl OutputsPanel {
                 .child(
                     div()
                         .id("destination-dialog")
-                        .track_scroll(&self.dialog_scroll)
                         .w(px(if wide { 640. } else { 520. }))
                         .max_h(relative(0.88))
-                        .overflow_y_scroll()
-                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
                         .rounded(px(14.))
                         .bg(tok::bg_panel())
                         .border_1()
                         .border_color(tok::border_strong())
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                            if ev.keystroke.key == "escape" {
-                                this.setup = None;
-                                cx.notify();
-                            }
-                        }))
-                        .child(body),
+                        // what scrolls; the footer stays under it
+                        .child(
+                            div()
+                                .id("destination-dialog-body")
+                                .track_scroll(&self.dialog_scroll)
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .p_4()
+                                .child(body),
+                        )
+                        .children(footer),
                 )
                 .into_any_element(),
         )
@@ -2418,27 +2508,30 @@ impl OutputsPanel {
                     }),
             )
             .child(picture)
-            .when_some(c.error.clone(), |d, e| d.child(div().text_size(px(12.)).text_color(tok::error()).child(e)))
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .pt_1()
-                    .child(Button::new("dest-cancel").label("Cancel").small().ghost().on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.setup = None;
-                            cx.notify();
-                        },
-                    )))
-                    .child(
-                        Button::new("dest-save")
-                            .label(format!("Add {}", p.name))
-                            .small()
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    ),
-            )
+    }
+
+    /// The Add sheet's footer: Cancel and Add.
+    fn configure_footer(&self, c: &Configure, cx: &mut Context<Self>) -> Div {
+        sheet_footer(
+            c.error.clone().map(|err| div().text_size(px(12.)).text_color(tok::error()).child(err)),
+            vec![
+                Button::new("dest-cancel")
+                    .label("Cancel")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.setup = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                Button::new("dest-save")
+                    .label(format!("Add {}", c.platform.name))
+                    .small()
+                    .primary()
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+                    .into_any_element(),
+            ],
+        )
     }
 }
 
@@ -2578,57 +2671,6 @@ impl Render for OutputsPanel {
                     }),
             );
         }
-        // The recording drive: free space, moving live while recording.
-        let recording = take.is_some() || workspace.canvases.iter().any(|f| runtime().get(OutputKey::Recording(f.id)).state.is_running());
-        self.disk.poll(&folder, recording, Instant::now(), lightair_platform::files::space);
-        let storage = self.disk.space.map(|(free, total)| {
-            let low = |bytes: u64| recording && free < bytes;
-            let colour = if low(2_000_000_000) {
-                tok::error()
-            } else if low(10_000_000_000) {
-                tok::warn()
-            } else if recording {
-                tok::accent_primary()
-            } else {
-                tok::text_tertiary()
-            };
-            let used = if total > 0 { 1.0 - free as f32 / total as f32 } else { 0.0 };
-            let detail = format!("of {}", crate::storage::bytes(total, false));
-            let tip = format!("Recordings are saved to {}", folder.display());
-            div()
-                .id("recording-storage")
-                .mx_2()
-                .px_2()
-                .py_1p5()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .text_size(px(11.))
-                        .child(ui::icon("hard-drive").size(px(12.)).text_color(tok::text_tertiary()))
-                        .child(
-                            div()
-                                .when(recording, |d| d.font_family(crate::ui::MONO))
-                                .text_color(if recording { colour } else { tok::text_secondary() })
-                                .child(format!("{} free", crate::storage::bytes(free, recording))),
-                        )
-                        .child(div().flex_1())
-                        .child(div().text_color(tok::text_tertiary()).child(detail)),
-                )
-                .child(
-                    div()
-                        .h(px(3.))
-                        .w_full()
-                        .rounded_full()
-                        .bg(tok::border())
-                        .child(div().h_full().rounded_full().bg(colour).w(relative(used.clamp(0.0, 1.0)))),
-                )
-                .tooltip(ui::tip(tip))
-        });
         let open_folder = folder.clone();
         let show_recordings = ui::icon_button("open-recordings", "folder-open", tok::text_secondary())
             .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Show recordings").build(w, cx))
@@ -2843,15 +2885,26 @@ impl Render for OutputsPanel {
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_edit(id, window, cx)))
                     .child(badge(platform, 28.))
-                    // (Twitch's Dual Format: said with where it goes)
-                    .child(two_lines(
-                        d.name.clone(),
-                        if d.options.enhanced.as_ref().is_some_and(|x| x.vertical_canvas.is_some()) && crate::enhanced::offered(d) {
-                            format!("{where_} · Dual Format")
-                        } else {
-                            where_
-                        },
-                    ))
+                    // only its name; where it goes (the server, Twitch's Dual Format, a delay and
+                    // drops while live) is on hover
+                    .child(
+                        div()
+                            .id(("dest-name", i))
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .tooltip(ui::tip(
+                                if d.options.enhanced.as_ref().is_some_and(|x| x.vertical_canvas.is_some()) && crate::enhanced::offered(d) {
+                                    format!("{where_} · Dual Format")
+                                } else {
+                                    where_
+                                },
+                            ))
+                            .child(d.name.clone()),
+                    )
                     .child(canvas_badge(("dest-canvas", i), &workspace, d.canvas).on_click(cx.listener({
                         let workspace = workspace.clone();
                         let current = d.canvas;
@@ -3045,7 +3098,6 @@ impl Render for OutputsPanel {
                 ),
             )
             .child(recordings)
-            .children(storage)
             .child(
                 div().flex().items_center().justify_between().pr_3().child(section_label("STREAMING")).child(
                     Button::new("add-destination")

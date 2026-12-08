@@ -50,6 +50,7 @@ mod colour_field;
 mod connections;
 mod crash_note;
 mod console_panel;
+mod storage_readout;
 mod plugin_activity_ui;
 mod plugin_panels;
 
@@ -508,6 +509,8 @@ pub struct StudioWindow {
     widths: Rc<RefCell<HashMap<&'static str, f32>>>,
     /// The FPS · ms readout (its own view: it redraws every second, the window doesn't).
     perf: Entity<PerformanceView>,
+    /// The recording drive's free space, at the footer's right.
+    storage: Entity<storage_readout::StorageReadout>,
     /// Library · Live · Editor: each tab's place and width as last drawn, and where the chosen
     /// one's background is on its way.
     place_tabs: Rc<RefCell<PlaceTabs>>,
@@ -928,6 +931,10 @@ impl StudioWindow {
             let (studio, window) = (studio.clone(), cx.entity().downgrade());
             cx.new(|cx| PerformanceView::new(studio, window, cx))
         };
+        let storage = {
+            let studio = studio.clone();
+            cx.new(|cx| storage_readout::StorageReadout::new(studio, cx))
+        };
         // the details, if open, show the new reading too
         cx.subscribe(&studio, |this, _, _: &crate::studio::StatsRead, cx| {
             if this.perf_open {
@@ -1060,6 +1067,7 @@ impl StudioWindow {
             perf_open: false,
             widths: Default::default(),
             perf,
+            storage,
             place_tabs: Default::default(),
             place_pill: Default::default(),
             connected: None,
@@ -2686,6 +2694,11 @@ impl Render for StudioWindow {
                 this.nudge(0.0, 1.0, cx)
             }))
             .on_action(cx.listener(|this, _: &Deselect, window, cx| {
+                // the destination sheet, over everything, is closed first (or asks to save)
+                if this.outputs.read(cx).dialog_open() {
+                    this.outputs.update(cx, |o, cx| o.escape(cx));
+                    return;
+                }
                 if this.place == Place::Editor {
                     let k = Keystroke::parse("escape").unwrap();
                     this.editor.update(cx, |e, cx| e.key(&k, cx));
@@ -5746,7 +5759,8 @@ impl StudioWindow {
             // one line: what doesn't fit is on hover
             .children(issue.map(|i| div().id("status-issue").min_w_0().truncate().tooltip(ui::tip(i.clone())).child(i)))
             .child(div().flex_1())
-            // the frame rate and frame time (their details open upward)
+            // free space for recordings, then the frame rate and frame time (their details open upward)
+            .child(div().flex_none().child(self.storage.clone()))
             .child(div().flex_none().child(self.perf.clone()))
             .child(div().flex_none().text_color(tok::text_tertiary()).child(concat!("Lightair ", env!("CARGO_PKG_VERSION"))))
     }
