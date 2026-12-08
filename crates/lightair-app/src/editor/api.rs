@@ -533,8 +533,8 @@ impl EditSession {
         if let Some(name) = text(p, "preset") {
             let (_, _, settings) = PRESETS
                 .iter()
-                .find(|(n, ..)| n.eq_ignore_ascii_case(name))
-                .ok_or_else(|| Refusal::NotFound(format!("no preset {name}")))?;
+                .find(|(n, _, s)| n.eq_ignore_ascii_case(name) && super::export::offered_here(s))
+                .ok_or_else(|| Refusal::NotFound(format!("no preset {name} on this computer")))?;
             panel.settings = *settings;
         }
         panel.all = p.get("all").and_then(Value::as_bool).unwrap_or(false);
