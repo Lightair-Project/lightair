@@ -30,7 +30,8 @@
 //! its mixer row opens it), `resize [main] <w>x<h>` (the panels in
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
 //! (this run only), `settings-general`, `settings-recording`, `settings-streaming`, `settings-permissions`, `dns <system|cloudflare|google|quad9|mullvad|custom>`
-//! (Settings › Streaming's DNS choice).
+//! (Settings › Streaming's DNS choice), `vcam-panel`, `vcam-shows`, `vcam-window` (the virtual camera's
+//! panel, its list of scenes, its window), `settings-camera`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -96,7 +97,19 @@ impl StudioWindow {
                         window.refresh();
                     });
                 }
+                // and the virtual camera's window
+                if let Some(handle) = self.vcam_window_handle() {
+                    let _ = handle.update(cx, |_, window, _| {
+                        order_window(window, front);
+                        window.refresh();
+                    });
+                }
             }
+            // the virtual camera's panel opened or shut, its list of scenes, its window
+            "vcam-panel" => self.toggle_vcam_panel(cx),
+            "vcam-shows" => self.toggle_vcam_shows(cx),
+            "vcam-window" => self.toggle_vcam_window(window, cx),
+            "settings-camera" => self.open_settings(super::settings::Page::Camera, cx),
             // the panels in windows of their own (or with `main`, the main window) this size
             // (points), as dragging their edge does
             "resize" => {

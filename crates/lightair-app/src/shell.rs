@@ -59,6 +59,7 @@ pub(crate) fn install_screen_text(p: &crate::packages::Prepared) -> (String, Str
     packages::catalog_ui::install_screen(p)
 }
 mod panel_window;
+mod vcam_panel;
 mod live_api;
 mod package_export;
 pub(crate) mod packages;
@@ -623,6 +624,8 @@ pub struct StudioWindow {
     layers_out: bool,
     /// The canvas full screen: its window (only the picture, on black).
     canvas_full: Option<AnyWindowHandle>,
+    /// The virtual camera's panel (its ⌄) and its window.
+    vcam: vcam_panel::VcamUi,
     /// This window (the canvas tells it from its own).
     main_window: Option<AnyWindowHandle>,
     native_rects: std::rc::Rc<RefCell<HashMap<Id, Bounds<Pixels>>>>,
@@ -1130,6 +1133,7 @@ impl StudioWindow {
             canvas_native: Default::default(),
             layers_out: false,
             canvas_full: None,
+            vcam: Default::default(),
             main_window: None,
             native_rects: Default::default(),
         }
@@ -3398,10 +3402,9 @@ impl StudioWindow {
     }
 
     /// [camera | ⌄]: the virtual camera (Lightair as a camera in other apps). Off: the icon;
-    /// on: lit, with a pulse dot; failed: the reason on hover, a click tries again. The menu
-    /// picks which canvas it shows.
+    /// on: lit, with a pulse dot; failed: the reason on hover, a click tries again. The ⌄ opens
+    /// its panel (shell/vcam_panel): what it shows, the camera and its window.
     fn virtual_camera_control(&self, cx: &mut Context<Self>) -> AnyElement {
-        use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
         let studio = self.studio.read(cx);
         let state = studio.virtual_camera();
         let workspace = studio.workspace();
@@ -3411,12 +3414,7 @@ impl StudioWindow {
         let chosen_scene = workspace.outputs.virtual_camera.scene.and_then(|id| workspace.scene(id));
         // what it shows, said plainly: a scene, or the one on air (and on which canvas, if several)
         let mut shown_name = chosen_scene.map_or_else(|| "the scene on air".to_string(), |s| format!("“{}”", s.name));
-        let scenes: Vec<(Id, String, bool)> =
-            workspace.scenes.iter().map(|s| (s.id, s.name.clone(), chosen_scene.is_some_and(|c| c.id == s.id))).collect();
-        let on_air = chosen_scene.is_none();
-        let canvases: Vec<(Id, String, bool)> = workspace.canvases.iter().map(|c| (c.id, c.name.clone(), c.id == shown.id)).collect();
-        let several = canvases.len() > 1;
-        if several {
+        if workspace.canvases.len() > 1 {
             shown_name = format!("{shown_name} ({canvas_name})");
         }
         let on = matches!(state, OutputState::Active { .. });
@@ -3471,63 +3469,18 @@ impl StudioWindow {
             .when(t > 0.0, |d| d.child(div().absolute().top(px(5.)).right(px(5.)).size(px(5.)).rounded_full().bg(rgb(0xFFFFFF)).opacity(t)))
             .tooltip(ui::tip(tip))
             .on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, cx| s.toggle_virtual_camera(cx))));
-        let me = cx.entity().downgrade();
-        let chevron = Button::new("virtual-camera-menu").icon(ui::icon("chevron-down")).xsmall().ghost().dropdown_menu(move |mut menu, _, _| {
-            let act = |f: fn(&mut Studio, &mut Context<Studio>)| {
-                let me = me.clone();
-                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                    if let Some(me) = me.upgrade() {
-                        me.update(cx, |this, cx| this.studio.update(cx, f));
-                    }
-                }
-            };
-            menu = menu.item(PopupMenuItem::label("Virtual camera")).item(
-                PopupMenuItem::new(if on || busy { "Stop" } else { "Start" })
-                    .icon(ui::icon(if on || busy { "square" } else { "play" }))
-                    .on_click(act(|s, cx| s.toggle_virtual_camera(cx))),
-            );
-            // set the camera up or take it away (Windows: install it; macOS: allow it, remove it)
-            for setup in lightair_host::vcam::setup() {
-                let me = me.clone();
-                menu = menu.item(PopupMenuItem::new(setup.label()).icon(ui::icon(setup.icon())).on_click(move |_, _, cx| {
-                    if let Some(me) = me.upgrade() {
-                        me.update(cx, |this, cx| this.studio.update(cx, |s, cx| s.set_up_virtual_camera(setup, cx)));
-                    }
-                }));
-            }
-            // which scene: the one on air, or a scene of its own
-            menu = menu.separator().item(PopupMenuItem::label("Shows")).item(
-                PopupMenuItem::new("Scene on air").icon(ui::icon("radio")).checked(on_air).on_click({
-                    let me = me.clone();
-                    move |_, _, cx| {
-                        if let Some(me) = me.upgrade() {
-                            me.update(cx, |this, cx| this.studio.update(cx, |s, cx| s.set_virtual_camera_scene(None, cx)));
-                        }
-                    }
-                }),
-            );
-            for (id, name, chosen) in scenes.clone() {
-                let me = me.clone();
-                menu = menu.item(PopupMenuItem::new(name).checked(chosen).on_click(move |_, _, cx| {
-                    if let Some(me) = me.upgrade() {
-                        me.update(cx, |this, cx| this.studio.update(cx, |s, cx| s.set_virtual_camera_scene(Some(id), cx)));
-                    }
-                }));
-            }
-            if several {
-                menu = menu.separator().item(PopupMenuItem::label("Canvas"));
-                for (id, name, chosen) in canvases.clone() {
-                    let me = me.clone();
-                    menu = menu.item(PopupMenuItem::new(name).checked(chosen).on_click(move |_, _, cx| {
-                        if let Some(me) = me.upgrade() {
-                            me.update(cx, |this, cx| this.studio.update(cx, |s, cx| s.set_virtual_camera_canvas(Some(id), cx)));
-                        }
-                    }));
-                }
-            }
-            menu.separator().item(PopupMenuItem::label(format!("In other apps: “{listed}”")))
-        });
+        use gpui_kit::component::Selectable as _;
+        let open = self.vcam.is_open();
+        let chevron = Button::new("virtual-camera-menu")
+            .icon(ui::icon("chevron-down"))
+            .xsmall()
+            .ghost()
+            .selected(open)
+            .tooltip("What it shows, and a window to share")
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_vcam_panel(cx)));
+        let panel = self.vcam_panel(cx);
         div()
+            .relative()
             .flex()
             .items_center()
             .h(px(30.))
@@ -3538,6 +3491,7 @@ impl StudioWindow {
             .child(main)
             .child(div().w(px(1.)).h(px(16.)).bg(tok::border()))
             .child(div().px_0p5().child(chevron))
+            .children(panel)
             .into_any_element()
     }
 

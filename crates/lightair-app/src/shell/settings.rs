@@ -1009,6 +1009,37 @@ impl StudioWindow {
             );
         }
         let studio_on = cam.studio_on;
+        // Lightair's camera in other apps: its state, and what sets it up or takes it away
+        use lightair_host::vcam::Setup;
+        let setup = super::vcam_panel::setup_now();
+        // (macOS: there while it can be removed; it's set up the first time it's turned on)
+        let installed = if cfg!(windows) { lightair_host::vcam::installed() } else { setup.contains(&Setup::Remove) };
+        let state = if setup.contains(&Setup::Allow) {
+            "Waiting for your approval"
+        } else if installed {
+            "Installed"
+        } else {
+            "Not installed yet"
+        };
+        let mut actions = div().flex().items_center().gap_2().child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(state));
+        for (i, s) in setup.into_iter().enumerate() {
+            let label = match s {
+                Setup::Remove => "Remove",
+                Setup::Allow => "Allow…",
+                Setup::Install => "Install…",
+            };
+            actions = actions.child(
+                Button::new(("vcam-setup", i)).label(label).xsmall().outline().on_click(
+                    cx.listener(move |this, _, _, cx| this.studio.update(cx, |st, cx| st.set_up_virtual_camera(s, cx))),
+                ),
+            );
+        }
+        let listed = self.studio.read(cx).virtual_camera_name;
+        let about = if cfg!(windows) {
+            "How other apps see Lightair. Windows asks for an administrator’s approval to install it."
+        } else {
+            "How other apps see Lightair. Remove takes it out of them until you turn the virtual camera on again."
+        };
         pages()
             .child(
                 group_tip("New cameras", "Cameras already added keep their settings; change them in their Inspector.")
@@ -1021,6 +1052,7 @@ impl StudioWindow {
                         ),
                     )),
             )
+            .child(group("Virtual camera").child(row(listed, Some(about), actions)))
     }
 
     fn shortcuts_page(&self, cx: &mut Context<Self>) -> Div {
