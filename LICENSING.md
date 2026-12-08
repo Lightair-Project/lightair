@@ -49,6 +49,7 @@ accepted from people who agree that their work may be licensed both ways. See `C
 | The Inochi2D and nijilive puppet runtime | `crates/lightair-inochi2d` | BSD-2-Clause (`LICENSE`, `NOTICE.md`) |
 | The trackers' models and the canonical face model | `modules/lightair-effect-stack/data/models` | Apache-2.0 and MIT (`NOTICE.md`) |
 | The streaming platforms' logos (YouTube, Twitch, …), shown to identify destinations | `crates/lightair-app/assets/icons/platforms` | The SVG drawings are Simple Icons' (CC0 1.0); the logos stay their owners' trademarks, used under each brand's guidelines (`SOURCE.md`) |
+| The libvpx build recipe for the Windows codec libraries (vcpkg's port, with one patch added) | `.github/vcpkg/ports/libvpx` | MIT (`LICENSE`); libvpx itself, which it downloads and builds, is BSD-3-Clause |
 
 Dependencies are listed by `cargo metadata` and keep their own licences; none is GPL-, LGPL- or
 AGPL-only. The codec libraries linked into the app, built from their release sources by
