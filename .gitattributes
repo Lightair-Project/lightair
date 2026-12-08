@@ -1,0 +1,3 @@
+# vcpkg's port files stay byte for byte as committed, as vcpkg keeps them: checked out with CRLF
+# endings (Windows runners convert text files), a patch is corrupt to git apply
+.github/vcpkg/** -text
