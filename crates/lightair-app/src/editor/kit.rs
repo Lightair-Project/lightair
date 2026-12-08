@@ -514,10 +514,15 @@ impl EditSession {
 
     /// A section's title with ‹ ◇ › for all its properties at once.
     pub(super) fn keyed_title(&self, c: &Clip, title: &'static str, props: &[&str], cx: &mut Context<Self>) -> Div {
+        self.keyed_title_hint(c, title, props, None, cx)
+    }
+
+    /// A keyed section's title, with an ⓘ after its name when there's a `tip`.
+    pub(super) fn keyed_title_hint(&self, c: &Clip, title: &'static str, props: &[&str], tip: Option<&'static str>, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .items_end()
-            .child(label(title).flex_1())
+            .child(label(title).when_some(tip, |d, t| super::looks::with_hint(d, t)).flex_1())
             .child(self.key_control(c, props.iter().map(|p| p.to_string()).collect(), cx))
     }
 }

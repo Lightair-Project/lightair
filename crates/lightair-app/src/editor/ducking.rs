@@ -241,8 +241,7 @@ impl EditSession {
     /// In a ducked clip's Audio tab: how far it goes down, and its curve written as keys.
     pub(super) fn duck_note(&self, c: &Clip, body: Div, cx: &mut Context<Self>) -> Div {
         if !c.duck {
-            return body
-                .child(super::looks::hint("Music: turned down while the other clips' sound plays, back up after."));
+            return body;
         }
         let d = self.seq().map(|s| s.ducking).unwrap_or_default();
         let cid = c.id;
@@ -258,7 +257,7 @@ impl EditSession {
                 .items_center()
                 .gap_1()
                 .child(super::looks::line(text))
-                .child(super::looks::hint("How far and how fast: the Mixer's Ducking strip.")),
+                .child(crate::ui::info("ed-duck-tip", "How far and how fast: the Mixer's Ducking strip.")),
         )
         .when(has_curve && d.on, |b| {
             b.child(

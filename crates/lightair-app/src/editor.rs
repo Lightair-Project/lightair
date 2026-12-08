@@ -62,7 +62,7 @@ mod voiceover;
 mod words;
 mod zooms;
 use lightair_render::sequence::Content;
-use looks::{heading, hint, label, line};
+use looks::{heading, heading_hint, label, label_hint, line};
 pub use panels::{EditorPane, EditorView, Pane};
 
 /// What the background work sends back.
@@ -2036,11 +2036,11 @@ impl EditSession {
                                 cx.notify();
                             })))
                             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(studio_take.title.clone()))
+                            .child(ui::info("ed-take-tip", "Its parts: drag one onto a track, or add it with +. Each keeps its place in the take's scene."))
                             .child(Button::new("ed-take-all").label("Add all").icon(ui::icon("plus")).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| {
                                 this.add(MediaSource::Item(studio_take.clone()), None, None, cx)
                             }))),
                     )
-                    .child(hint("Its parts: drag one onto a track, or add it with +. Each keeps its place in the take's scene."))
                     .child(div().pt_2().child(grid)),
                 None => div()
                     .child(self.media_filters(cx))
@@ -2330,7 +2330,8 @@ impl EditSession {
                     InspectorTab::Animation => body = self.animation_section(&c, body, cx),
                     InspectorTab::Audio => body = self.audio_section(&c, Some(&m), body, cx),
                     InspectorTab::Speed => {
-                        body = body.child(label("SPEED")).child(self.chips(
+                        let speed_title = label("SPEED").when(c.speed_ramped(), |d| looks::with_hint(d, "Ramped: its keys set the speed. Choosing a speed here replaces the ramp."));
+                        body = body.child(speed_title).child(self.chips(
                             "ed-speed",
                             &[("0.25×", 25), ("0.5×", 50), ("1×", 100), ("1.5×", 150), ("2×", 200), ("4×", 400), ("8×", 800)],
                             // (ramped: no one speed)
@@ -2347,9 +2348,6 @@ impl EditSession {
                             },
                             cx,
                         ));
-                        if c.speed_ramped() {
-                            body = body.child(looks::hint("Ramped: its keys set the speed. Choosing a speed above replaces the ramp."));
-                        }
                         // a ramp: speed keyed over the clip (◇ at two moments, then shape the curve)
                         body = body.child(label("RAMP")).child(self.keyed(&c, "speed", "Speed", std::rc::Rc::new(|v| format!("{v:.2}×")), 0.1, (0.1, 16.0), cx));
                     }

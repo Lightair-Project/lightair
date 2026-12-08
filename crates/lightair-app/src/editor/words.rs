@@ -85,8 +85,7 @@ impl EditSession {
                     .into_any_element()
             };
             return body
-                .child(label("WORDS"))
-                .child(hint("Its speech as words: read it, cut words out, take out fillers and long pauses."))
+                .child(label_hint("WORDS", "Its speech as words: read it, cut words out, take out fillers and long pauses."))
                 .child(div().flex().child(action));
         };
         let (from, to) = (c.in_ms, c.out_ms);
@@ -129,7 +128,7 @@ impl EditSession {
         }
         let n = marked.len();
         body = body
-            .child(label("WORDS"))
+            .child(label_hint("WORDS", "Click words to mark them for cutting. Fillers are in italics. The clips after this one on its track move up."))
             .child(
                 div()
                     .flex()
@@ -155,7 +154,6 @@ impl EditSession {
                         )
                     }),
             )
-            .child(hint("Click words to mark them for cutting. Fillers are in italics. The clips after this one on its track move up."))
             .child(div().id("ed-words-list").max_h(px(320.)).overflow_y_scroll().p_2().rounded(px(6.)).bg(tok::bg_app()).child(words));
         body
     }

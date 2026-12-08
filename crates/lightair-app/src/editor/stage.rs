@@ -536,7 +536,7 @@ impl EditSession {
     pub(super) fn hidden_section(&self, c: &lightair_render::sequence::Clip, body: Div, cx: &mut Context<Self>) -> Div {
         let cid = c.id;
         let n = c.hidden.len();
-        body.child(label("HIDDEN AREAS"))
+        body.child(label_hint("HIDDEN AREAS", "Pixelates a part of the picture (a password, a face): draw a box over it in the player."))
             .child(
                 div()
                     .flex()
@@ -572,9 +572,6 @@ impl EditSession {
                         )
                     }),
             )
-            .child(match n {
-                0 => hint("Pixelates a part of the picture (a password, a face): draw a box over it in the player."),
-                n => line(format!("{n} hidden: shown dashed in the player. At most four.")),
-            })
+            .when(n > 0, |d| d.child(line(format!("{n} hidden: shown dashed in the player. At most four."))))
     }
 }

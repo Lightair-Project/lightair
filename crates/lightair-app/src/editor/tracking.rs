@@ -15,7 +15,7 @@ use lightair_model::Id;
 use lightair_render::sequence::{Clip, MediaKind, TrackKind};
 use lightair_render::tracking::TrackPoint;
 
-use super::looks::{hint, label};
+use super::looks::{label, with_hint};
 use super::{Done, EditSession};
 use crate::ui::tok;
 
@@ -327,7 +327,10 @@ impl EditSession {
                 }
                 cx.notify();
             }));
-        let body = body.child(div().flex().items_end().child(label("TRACK MOTION").flex_1()).child(close));
+        let title = label("TRACK MOTION").when(matches!(t.stage, Stage::Picking), |d| {
+            with_hint(d, "Drag the box to move it. Something with detail in it holds best; a flat colour can drift. Tracks from the playhead to the clip's start or end, a point a frame.")
+        });
+        let body = body.child(div().flex().items_end().child(title.flex_1()).child(close));
         Some(match t.stage {
             Stage::Picking => {
                 let mut masks = div().flex().flex_wrap().gap_1();
@@ -381,9 +384,6 @@ impl EditSession {
                                 .on_click(cx.listener(|this, _, _, cx| this.track_from_here(false, cx))),
                         ),
                 )
-                .child(hint(
-                    "Drag the box to move it. Something with detail in it holds best; a flat colour can drift. Tracks from the playhead to the clip's start or end, a point a frame.",
-                ))
             }
             Stage::Running => body
                 .child(div().text_size(px(12.)).child(format!("Tracking… {:.0}%", t.progress * 100.0)))
@@ -480,12 +480,10 @@ impl EditSession {
         }
         body.child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(summary))
             .child(strip)
-            .when(lost.is_some(), |d| {
-                d.child(hint("Where it lost hold, the path turns red. Track again with the box on more detail, or from just after it."))
-            })
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap_3()
                     .text_size(px(10.5))
                     .text_color(tok::text_tertiary())
@@ -512,13 +510,13 @@ impl EditSession {
                             .gap_1()
                             .child(div().size(px(7.)).rounded_full().bg(rgb(colour_of(0.0))))
                             .child("lost"),
-                    ),
+                    )
+                    .when(lost.is_some(), |d| {
+                        d.child(crate::ui::info("ed-track-lost", "Where it lost hold, the path turns red. Track again with the box on more detail, or from just after it."))
+                    }),
             )
-            .child(label("MAKE IT FOLLOW"))
+            .child(label("MAKE IT FOLLOW").when(c.masks.is_empty(), |d| with_hint(d, "Add a mask in the Compose tab, or put a title over the clip, to make it follow.")))
             .child(follow)
-            .when(c.masks.is_empty(), |d| {
-                d.child(hint("Add a mask in the Compose tab, or put a title over the clip, to make it follow."))
-            })
             // more of it, from the spot at the playhead
             .child(
                 div()

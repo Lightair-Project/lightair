@@ -19,7 +19,7 @@ use lightair_render::exporter::{AudioCodec, Container, ExportSettings, Rate, Vid
 use lightair_render::seqrender::SequenceRenderer;
 use lightair_store::recordings::{File as ItemFile, Index, Item, Kind};
 
-use super::looks::{hint, label, line};
+use super::looks::{label, line};
 use super::{Done, EditSession, Owned, fps_label};
 use crate::ui::{self, tok};
 
@@ -725,12 +725,13 @@ impl EditSession {
                 "Background",
                 div()
                     .flex_1()
-                    .child(self.segmented("exp-alpha".into(), &[("Black", false), ("Transparent", true)], s.alpha, |this, v, cx| this.set_export(|x| x.alpha = v, cx), cx))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(self.segmented("exp-alpha".into(), &[("Black", false), ("Transparent", true)], s.alpha, |this, v, cx| this.set_export(|x| x.alpha = v, cx), cx)))
+                    .when(s.alpha && s.video == VideoCodec::Hevc, |d| d.child(crate::ui::info("exp-alpha-tip", "HEVC with transparency plays in Final Cut, Motion, Safari and Keynote")))
                     .into_any_element(),
             ));
-            if s.alpha && s.video == VideoCodec::Hevc {
-                body = body.child(row("", hint("HEVC with transparency plays in Final Cut, Motion, Safari and Keynote").flex_1().min_w_0().into_any_element()));
-            }
         }
 
         // the rest, folded

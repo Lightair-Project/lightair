@@ -204,10 +204,10 @@ impl EditSession {
                 div()
                     .flex()
                     .items_center()
-                    .child(div().flex_1().child(heading("MUSIC AND SOUNDS")))
+                    .child(div().flex_1().child(heading_hint("MUSIC AND SOUNDS", "Import music, voice-overs or sound effects: they're added at the playhead on an audio track.")))
                     .child(Button::new("ed-import-snd").label("Import").icon(ui::icon("plus")).xsmall().outline().on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
             )
-            .child(if sounds.is_empty() { hint("Import music, voice-overs or sound effects: they're added at the playhead on an audio track.") } else { list })
+            .child(if sounds.is_empty() { line("Music and sounds you import appear here.") } else { list })
     }
 
     // ------------------------------------------------------------ the inspector
@@ -227,13 +227,22 @@ impl EditSession {
                 this.change(|s| if let Some(c) = s.clip_mut(cid) { c.muted = v }, cx)
             }, cx))
             .map(|b| self.fades_section(c, b, cx))
-            .child(label("UNDER VOICES"))
+            .child(label_hint("UNDER VOICES", "Music: turned down while the other clips' sound plays, back up after."))
             .child(self.chips("ed-duck", &[("As it is", false), ("Turned down", true)], c.duck, move |this, v, cx| {
                 this.change(|s| if let Some(c) = s.clip_mut(cid) { c.duck = v }, cx)
             }, cx))
             .map(|b| self.duck_note(c, b, cx))
             // (a voice's clean-up is made from its file: a compound clip has none of its own)
-            .when(m.is_some(), |d| d.child(label("CLEAN UP VOICE")))
+            .when(m.is_some(), |d| {
+                d.child(label_hint(
+                    "CLEAN UP VOICE",
+                    if isolate {
+                        "Only the voice is kept (a neural model removes noise, music, other people and echo), then a gate, harsh s-sounds, tone and level; made once on this computer."
+                    } else {
+                        "Noise, a gate, harsh s-sounds, tone and level, as the live mixer's Voice Clarity; made once on this computer."
+                    },
+                ))
+            })
             .when(m.is_some(), |d| d.child(self.chips("ed-voice", &VOICE, voice, move |this, v, cx| {
                 this.change(
                     |s| {
@@ -268,14 +277,9 @@ impl EditSession {
                     )
                 }, cx))
                 .when(isolate && !crate::isolation::present(1), |d| {
-                    d.child(hint("Voice isolation's model for recordings isn't downloaded: Settings › Audio › Voice isolation."))
+                    d.child(line("Voice isolation's model for recordings isn't downloaded: Settings › Audio › Voice isolation."))
                 })
             })
-            .when(m.is_some(), |d| d.child(hint(if isolate {
-                "Only the voice is kept (a neural model removes noise, music, other people and echo), then a gate, harsh s-sounds, tone and level; made once on this computer."
-            } else {
-                "Noise, a gate, harsh s-sounds, tone and level, as the live mixer's Voice Clarity; made once on this computer."
-            })))
             .when(detachable, |d| {
                 d.child(label("SOUND")).child(div().flex().child(
                     Button::new("ed-detach").label("Detach sound").icon(ui::icon("unlink")).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| {
@@ -306,10 +310,9 @@ impl EditSession {
                 cx,
             )
         };
-        body.child(label("FADES"))
+        body.child(label_hint("FADES", "From and to black and silence: the picture and its sound together."))
             .child(self.stepper("ed-fin", "Fade in", c.fade_in_ms as f32 / 1000.0, " s", 0.04, 0.05, move |this, v, cx| fade(this, false, v, cx), cx))
             .child(self.stepper("ed-fout", "Fade out", c.fade_out_ms as f32 / 1000.0, " s", 0.04, 0.05, move |this, v, cx| fade(this, true, v, cx), cx))
-            .child(hint("From and to black and silence: the picture and its sound together."))
     }
 
 }

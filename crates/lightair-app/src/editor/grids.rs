@@ -281,7 +281,7 @@ impl EditSession {
     // ------------------------------------------------------------ the media panel's tabs
 
     fn grid_head(&self, title: &'static str, text: &'static str) -> Div {
-        div().flex().flex_col().gap_1().child(heading(title)).child(hint(text))
+        heading_hint(title, text)
     }
 
     pub(super) fn filters_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -396,10 +396,25 @@ impl EditSession {
         }
         let slots = [("In", Slot::In), ("Out", Slot::Out), ("Combo", Slot::Combo)];
         let mut body = body
-            .child(div().pt_2().child(self.segmented("ed-anim-slot".into(), &slots, slot, |this, v, cx| {
-                this.anim_slot = v;
-                cx.notify();
-            }, cx)))
+            .child(
+                div()
+                    .pt_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(self.segmented("ed-anim-slot".into(), &slots, slot, |this, v, cx| {
+                        this.anim_slot = v;
+                        cx.notify();
+                    }, cx)))
+                    .child(ui::info(
+                        ("ed-anim-tip", slot as usize),
+                        match slot {
+                            Slot::In => "How it comes in, over its first moments. Point at one to see it move.",
+                            Slot::Out => "How it goes out, over its last moments.",
+                            Slot::Combo => "One movement across the whole clip (instead of in and out).",
+                        },
+                    )),
+            )
             .child(grid);
         if let Some(m) = current {
             body = match slot {
@@ -411,11 +426,7 @@ impl EditSession {
                 }
             };
         }
-        body.child(hint(match slot {
-            Slot::In => "How it comes in, over its first moments. Point at one to see it move.",
-            Slot::Out => "How it goes out, over its last moments.",
-            Slot::Combo => "One movement across the whole clip (instead of in and out).",
-        }))
+        body
     }
 }
 

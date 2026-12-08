@@ -130,7 +130,7 @@ impl EditSession {
                 .into_any_element();
             grid = grid.child(self.look_card(SharedString::from(format!("ed-txt-{n}")), name, sample, MediaSource::Content(Content::Text(style), place), cx));
         }
-        div().flex().flex_col().gap_2().child(heading("TEXT")).child(grid).child(hint("Click to add at the playhead, or drag onto a track."))
+        div().flex().flex_col().gap_2().child(heading_hint("TEXT", "Click to add at the playhead, or drag onto a track.")).child(grid)
     }
 
     pub(super) fn shapes_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -178,11 +178,10 @@ impl EditSession {
             .flex()
             .flex_col()
             .gap_2()
-            .child(heading("STICKERS"))
+            .child(heading_hint("STICKERS", "Click to add at the playhead, or drag onto a track. A sticker is text: its size and edge are in the inspector."))
             .child(stickers)
-            .child(heading("SHAPES"))
+            .child(heading_hint("SHAPES", "Click to add at the playhead, or drag onto a track."))
             .child(grid)
-            .child(hint("Click to add at the playhead, or drag onto a track. A sticker is text: its size and edge are in the inspector."))
     }
 
     pub(super) fn captions_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -214,11 +213,10 @@ impl EditSession {
             .flex()
             .flex_col()
             .gap_2()
-            .child(heading("CAPTIONS"))
-            .child(hint("The words heard in the project's sound become text clips on a captions track. Speech is recognised on this computer."))
+            .child(heading_hint("CAPTIONS", "The words heard in the project's sound become text clips on a captions track. Speech is recognised on this computer."))
             .child(div().flex().child(action))
             .when(has, |d| {
-                d.child(heading("STYLE")).child(self.chips("ed-capstyle", &styles, -1, |this, v, cx| {
+                d.child(heading_hint("STYLE", "Select a caption to change its words, or its look for all of them.")).child(self.chips("ed-capstyle", &styles, -1, |this, v, cx| {
                     this.restyle_captions(
                         move |t| match v {
                             0 => {
@@ -240,7 +238,6 @@ impl EditSession {
                         cx,
                     )
                 }, cx))
-                .child(hint("Select a caption to change its words, or its look for all of them."))
             })
     }
 
@@ -461,8 +458,7 @@ impl EditSession {
                     body = body.child(label("WORDS")).child(TextInput::new(input).small());
                 }
                 body = body
-                    .when(on_captions, |d| d.child(hint("A caption: its look changes every caption.")))
-                    .child(label("LOOK"))
+                    .child(label("LOOK").when(on_captions, |d| with_hint(d, "A caption: its look changes every caption.")))
                     .child(self.stepper("ed-tsize", "Size", t.size / k, "", 0.7, 1.0, move |this, v, cx| set(this, &|t| t.size = (v * k).clamp(8.0 * k, 400.0 * k), cx), cx))
                     .child(self.stepper("ed-twidth", "Line width", t.width / self.seq().map_or(1920.0, |s| s.size.0 as f32) * 100.0, "%", 0.8, 1.0, move |this, v, cx| {
                         let w = this.seq().map_or(1920.0, |s| s.size.0 as f32);
@@ -510,7 +506,12 @@ impl EditSession {
         let inside = c.start_ms <= self.playhead && self.playhead < c.end_ms();
         // the picture's place, and its tilt in 3D (with perspective)
         const KEYS: [&str; 7] = ["x", "y", "scale", "rotation", "opacity", "tilt.x", "tilt.y"];
-        body.child(self.keyed_title(c, "TRANSFORM", &KEYS, cx))
+        let tip = if inside {
+            "◇ keys a value at the playhead; with keys, a change sets the one there. The ◇ by the title keys them all."
+        } else {
+            "Move the playhead over the clip to key its values."
+        };
+        body.child(self.keyed_title_hint(c, "TRANSFORM", &KEYS, Some(tip), cx))
             .child(self.keyed(c, "scale", "Scale", Rc::new(|v| format!("{:.0}%", v * 100.0)), 0.05, (0.05, 10.0), cx))
             .child(self.keyed(c, "x", "Position X", Rc::new(|v| format!("{v:.0}")), 10.0, (-20_000.0, 20_000.0), cx))
             .child(self.keyed(c, "y", "Position Y", Rc::new(|v| format!("{v:.0}")), 10.0, (-20_000.0, 20_000.0), cx))
@@ -533,11 +534,6 @@ impl EditSession {
                     cx,
                 )
             })))
-            .child(hint(if inside {
-                "◇ keys a value at the playhead; with keys, a change sets the one there. The ◇ by the title keys them all."
-            } else {
-                "Move the playhead over the clip to key its values."
-            }))
             .map(|b| self.fades_section(c, b, cx))
     }
 
@@ -551,7 +547,7 @@ impl EditSession {
             None => "Custom".to_string(),
         };
         use std::rc::Rc;
-        body.child(label("FILTER"))
+        body.child(label_hint("FILTER", "Choose one in the Filters tab on the left."))
             .child(
                 div()
                     .flex()
@@ -574,7 +570,6 @@ impl EditSession {
                         })))
                     }),
             )
-            .child(hint("Choose one in the Filters tab on the left."))
             .child(self.keyed_title(c, "ADJUST", &lightair_render::keys::FILTER, cx))
             .child(self.keyed(c, "brightness", "Brightness", Rc::new(|v| format!("{:+.0}", v * 100.0)), 0.05, (-1.0, 1.0), cx))
             .child(self.keyed(c, "contrast", "Contrast", Rc::new(|v| format!("{:+.0}", (v - 1.0) * 100.0)), 0.05, (0.0, 2.0), cx))
@@ -596,7 +591,7 @@ impl EditSession {
         let set = move |this: &mut Self, kind: Option<TransitionKind>, dur: u64, cx: &mut Context<Self>| {
             this.change(|s| if let Some(c) = s.clip_mut(cid) { c.transition = kind.map(|kind| Transition { kind, duration_ms: dur.min(longest) }) }, cx)
         };
-        body.child(label("TRANSITION FROM THE CLIP BEFORE"))
+        body.child(label_hint("TRANSITION FROM THE CLIP BEFORE", "Choose one in the Transitions tab on the left."))
             .child(
                 div()
                     .flex()
@@ -605,7 +600,6 @@ impl EditSession {
                     .child(div().flex_1().text_size(px(12.)).child(kind.map_or("None", TransitionKind::name)))
                     .when(kind.is_some(), |d| d.child(Button::new("ed-tnone").label("Remove").icon(ui::icon("x")).xsmall().ghost().on_click(cx.listener(move |this, _, _, cx| set(this, None, dur, cx))))),
             )
-            .child(hint("Choose one in the Transitions tab on the left."))
             .when(kind.is_some(), |d| {
                 d.child(label("LENGTH")).child(self.chips(
                     "ed-td",
@@ -647,11 +641,22 @@ pub(super) fn label(t: &'static str) -> Div {
     div().mt_2().pt_3().border_t_1().border_color(tok::border()).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text()).child(name)
 }
 
-/// How something works: behind an ⓘ (docs/ui-sweep.md: on screen, a control shows its label and
-/// value; explanations go in a tooltip).
-pub(super) fn hint(t: impl Into<SharedString>) -> Div {
+/// `title` (a heading, a label, a row) with an ⓘ right after its text: how it works, on hover
+/// (docs/ui-sweep.md: on screen, a control shows its label and value; explanations go in a
+/// tooltip, beside what they explain).
+pub(super) fn with_hint(title: Div, t: impl Into<SharedString>) -> Div {
     let t: SharedString = t.into();
-    div().flex().child(crate::ui::info(SharedString::from(format!("hint-{t}")), t))
+    title.flex().items_center().gap_1().child(crate::ui::info(SharedString::from(format!("hint-{t}")), t))
+}
+
+/// A small heading with its ⓘ.
+pub(super) fn heading_hint(t: &'static str, tip: impl Into<SharedString>) -> Div {
+    with_hint(heading(t), tip)
+}
+
+/// A section's title with its ⓘ.
+pub(super) fn label_hint(t: &'static str, tip: impl Into<SharedString>) -> Div {
+    with_hint(label(t), tip)
 }
 
 /// A value or a state to act on, shown: one short line ("1920×1080 · 16:9", "2 hidden").

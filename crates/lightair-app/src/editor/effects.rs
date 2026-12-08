@@ -15,7 +15,7 @@ impl EditSession {
 
     pub(super) fn effects_section(&self, c: &Clip, mut body: Div, cx: &mut Context<Self>) -> Div {
         let cid = c.id;
-        body = body.child(label("EFFECTS")).child(hint("Run in order. Add more from the Effects tab on the left."));
+        body = body.child(label_hint("EFFECTS", "Run in order. Add more from the Effects tab on the left."));
         for (n, e) in c.effects.iter().enumerate() {
             let Some(def) = catalog::def(&e.kind) else { continue };
             let on = e.on;

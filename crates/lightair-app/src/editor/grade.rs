@@ -17,7 +17,7 @@ use lightair_render::sequence::Clip;
 
 use super::EditSession;
 use super::kit::{prop_value, set_prop};
-use super::looks::{hint, label};
+use super::looks::label;
 use crate::ui::{self, tok};
 
 /// The wheels: their property name and what they're called.
@@ -156,15 +156,18 @@ impl EditSession {
         let sign = Rc::new(|v: f32| format!("{:+.0}", v * 100.0));
         let graded =
             c.grade.as_ref().is_some_and(|g| !g.is_none()) || GRADE_KEYS.iter().any(|k| c.anim.contains_key(*k));
-        body.child(self.keyed_title(c, "COLOUR WHEELS", &GRADE_KEYS, cx))
+        body.child(self.keyed_title_hint(
+            c,
+            "COLOUR WHEELS",
+            &GRADE_KEYS,
+            Some("Drag a wheel's centre towards a colour; double-click it to centre it. On the curve, click to add a point, drag it, double-click it to take it off."),
+            cx,
+        ))
             .child(wheels)
             .child(self.keyed(c, "grade.lift.master", "Shadows", sign.clone(), 0.02, (-1.0, 1.0), cx))
             .child(self.keyed(c, "grade.gamma.master", "Midtones", sign.clone(), 0.02, (-0.9, 1.0), cx))
             .child(self.keyed(c, "grade.gain.master", "Highlights", sign, 0.02, (-1.0, 1.0), cx))
             .child(self.curves(c, cx))
-            .child(hint(
-                "Drag a wheel's centre towards a colour; double-click it to centre it. On the curve, click to add a point, drag it, double-click it to take it off.",
-            ))
             .when(graded, |d| {
                 d.child(
                     Button::new("ed-grade-reset")

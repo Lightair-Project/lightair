@@ -467,22 +467,27 @@ impl EditSession {
             .gap_2()
             .px_3()
             .pb_4()
-            .child(label("ZOOM"))
+            .child(label_hint("ZOOM", "On the zoom track: drag a zoom to move it, its edges to lengthen it; click the track over a video, picture or take to add one. A zoom magnifies the whole frame."))
             .child(self.chips("ed-zoom-scale", &[("1.25×", 125), ("1.5×", 150), ("2×", 200), ("2.5×", 250), ("3×", 300), ("4×", 400)], scale, |this, v, cx| this.change_zoom(|z| z.scale = v as f32 / 100.0, cx), cx))
-            .child(label("SHOWS"))
+            .child(label_hint(
+                "SHOWS",
+                if pointer {
+                    "The view follows the take's pointer while it's zoomed."
+                } else {
+                    "A region of the whole frame: drag on the player (inside it to move it, a corner to size it, elsewhere to draw a new one), or click here where it should look."
+                },
+            ))
             .when(take, |d| {
                 d.child(self.segmented("ed-zoom-focus".into(), &[("Follow pointer", true), ("A region", false)], pointer, move |this, v, cx| {
                     this.change_zoom(|z| z.focus = if v { Focus::Pointer } else { Focus::Point { x: at.0, y: at.1 } }, cx)
                 }, cx))
             })
-            .when(!pointer, |d| d.child(spots).child(hint("A region of the whole frame: drag on the player (inside it to move it, a corner to size it, elsewhere to draw a new one), or click here where it should look.")))
-            .when(pointer, |d| d.child(hint("The view follows the take's pointer while it's zoomed.")))
+            .when(!pointer, |d| d.child(spots))
             .child(
                 div().flex().pt_2().child(Button::new("ed-zoom-del").label("Delete zoom").icon(ui::icon("trash")).xsmall().outline().on_click(cx.listener(|this, _, _, cx| {
                     this.delete_zoom(cx);
                 }))),
-            )
-            .child(hint("On the zoom track: drag a zoom to move it, its edges to lengthen it; click the track over a video, picture or take to add one. A zoom magnifies the whole frame."));
+            );
         Some((head, body))
     }
 }
