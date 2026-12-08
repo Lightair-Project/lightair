@@ -126,14 +126,15 @@ mod tests {
         assert!(takes_account_key(&dest("youtube", AccountKey::NewBroadcast)));
         assert!(!takes_account_key(&dest("twitch", AccountKey::Pasted)));
         assert!(offers_account_key("youtube-shorts") && offers_account_key("twitch"));
-        assert!(!offers_account_key("kick") && !offers_account_key("custom"));
+        assert!(offers_account_key("kick") && offers_account_key("x"));
+        assert!(!offers_account_key("custom"));
     }
 
     #[test]
     fn a_broadcast_is_youtubes_and_a_key_can_not_come_from_elsewhere() {
         let e = resolve(&dest("twitch", AccountKey::NewBroadcast), "Show").unwrap_err();
         assert!(e.contains("YouTube"), "{e}");
-        let e = resolve(&dest("kick", AccountKey::Account), "Show").unwrap_err();
+        let e = resolve(&dest("custom", AccountKey::Account), "Show").unwrap_err();
         assert!(e.contains("no stream key to fetch"), "{e}");
     }
 }
