@@ -122,6 +122,38 @@ impl StudioWindow {
                             .into_any_element(),
                     )
                 }
+                Fix::VirtualCamera => {
+                    let me = cx.entity().downgrade();
+                    Some(
+                        Button::new(SharedString::from(format!("console-fix-{}", item.key)))
+                            .label("Fix…")
+                            .xsmall()
+                            .outline()
+                            .dropdown_caret(true)
+                            // (what the camera offers is asked when the menu opens, not every frame)
+                            .dropdown_menu(move |menu, _, _| {
+                                let act = |f: fn(&mut crate::studio::Studio, &mut Context<crate::studio::Studio>)| {
+                                    let me = me.clone();
+                                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                        if let Some(me) = me.upgrade() {
+                                            me.update(cx, |this, cx| this.studio.update(cx, f));
+                                        }
+                                    }
+                                };
+                                let mut menu = menu.item(PopupMenuItem::new("Start it again").icon(ui::icon("play")).on_click(act(|s, cx| s.toggle_virtual_camera(cx))));
+                                for setup in lightair_host::vcam::setup() {
+                                    let me = me.clone();
+                                    menu = menu.item(PopupMenuItem::new(setup.label()).icon(ui::icon(setup.icon())).on_click(move |_, _, cx| {
+                                        if let Some(me) = me.upgrade() {
+                                            me.update(cx, |this, cx| this.studio.update(cx, |s, cx| s.set_up_virtual_camera(setup, cx)));
+                                        }
+                                    }));
+                                }
+                                menu
+                            })
+                            .into_any_element(),
+                    )
+                }
                 Fix::None => None,
             };
             list = list.child(

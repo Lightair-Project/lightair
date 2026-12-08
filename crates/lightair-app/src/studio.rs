@@ -1770,47 +1770,11 @@ impl Studio {
         }
     }
 
-    /// Surfaces output failures as issues (called on the stats tick).
-    fn check_outputs(&mut self) {
-        let mut keys = vec![OutputKey::VirtualCamera];
-        keys.extend(self.workspace().canvases.iter().map(|f| OutputKey::Clips(f.id)));
-        keys.extend(self.workspace().canvases.iter().map(|f| OutputKey::Recording(f.id)));
-        keys.extend(self.workspace().outputs.destinations.iter().map(|d| OutputKey::Stream(d.id)));
-        for key in keys {
-            if let OutputState::Failed(msg) = runtime().get(key).state {
-                let label = match key {
-                    OutputKey::Recording(canvas) => match self.workspace().canvas(canvas) {
-                        Some(f) if self.workspace().canvases.len() > 1 => format!("Recording ({})", f.name),
-                        _ => "Recording".to_string(),
-                    },
-                    OutputKey::Clips(canvas) => match self.workspace().canvas(canvas) {
-                        Some(f) if self.workspace().canvases.len() > 1 => format!("Clips ({})", f.name),
-                        _ => "Clips".to_string(),
-                    },
-                    OutputKey::VirtualCamera => "Virtual camera".to_string(),
-                    OutputKey::Stream(id) => self
-                        .workspace()
-                        .outputs
-                        .destinations
-                        .iter()
-                        .find(|d| d.id == id)
-                        .map(|d| d.name.clone())
-                        .unwrap_or_default(),
-                };
-                let text = SharedString::from(format!("{label}: {msg}"));
-                if self.issue.as_ref() != Some(&text) {
-                    self.issue = Some(text);
-                }
-            }
-        }
-    }
-
     pub fn refresh_stats(&mut self, cx: &mut Context<Self>) {
         self.engine.post(|s| {
             s.outputs.sample();
             s.reconciler.cleanup();
         });
-        self.check_outputs();
         self.run_restarts(cx);
         self.announce_clips();
         self.track_recording();

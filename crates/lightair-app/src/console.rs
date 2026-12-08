@@ -1,6 +1,6 @@
 //! The console: what in the show needs attention now, each with its fix. A microphone or
 //! camera the show uses that isn't connected (unplugged, renamed, another computer's), a
-//! stream or recording that stopped on an error. Shown as a count at the footer's left; the
+//! stream, recording, replay buffer or the virtual camera stopped on an error. Shown as a count at the footer's left; the
 //! console lists them (shell/console_panel).
 
 use lightair_model::{Command, Id, Workspace, kinds};
@@ -29,6 +29,8 @@ impl Connected {
 pub enum Fix {
     /// Point the source at another device (a microphone, or a camera).
     Device { source: Id, camera: bool },
+    /// Start the virtual camera again, or set it up (allow it in System Settings, install it).
+    VirtualCamera,
     /// Nothing to do here: the message says what happened.
     None,
 }
@@ -101,8 +103,35 @@ pub fn look(w: &Workspace, connected: Option<&Connected>) -> Vec<Attention> {
             out.push(Attention { key: format!("stream-{}", d.id), title: format!("Streaming to {} stopped", d.name), detail: why.clone(), fix: Fix::None });
         }
     }
-    if let OutputState::Failed(why) = &runtime().recording().state {
-        out.push(Attention { key: "recording".into(), title: "Recording stopped".into(), detail: why.clone(), fix: Fix::None });
+    // a canvas's name only when there are several
+    let named = |what: &str, canvas: &lightair_model::Canvas| {
+        if w.canvases.len() > 1 { format!("{what} ({})", canvas.name) } else { what.to_string() }
+    };
+    for canvas in &w.canvases {
+        if let OutputState::Failed(why) = &runtime().get(OutputKey::Recording(canvas.id)).state {
+            out.push(Attention {
+                key: format!("recording-{}", canvas.id),
+                title: format!("{} stopped", named("Recording", canvas)),
+                detail: why.clone(),
+                fix: Fix::None,
+            });
+        }
+        if let OutputState::Failed(why) = &runtime().get(OutputKey::Clips(canvas.id)).state {
+            out.push(Attention {
+                key: format!("clips-{}", canvas.id),
+                title: format!("{} stopped", named("Clips", canvas)),
+                detail: why.clone(),
+                fix: Fix::None,
+            });
+        }
+    }
+    if let OutputState::Failed(why) = &runtime().get(OutputKey::VirtualCamera).state {
+        out.push(Attention {
+            key: "virtual-camera".into(),
+            title: "The virtual camera isn't on".into(),
+            detail: why.clone(),
+            fix: Fix::VirtualCamera,
+        });
     }
     out
 }
