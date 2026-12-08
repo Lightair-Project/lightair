@@ -3,7 +3,7 @@
 //! size. Drawn here once per change of its settings (it doesn't move).
 //!
 //! Settings: `width`, `height`; `preset` (an index into [`PRESETS`], or -1 for `color_a`..`color_c`
-//! as 0xAABBGGRR); `angle` (degrees); `shadow` (bool) with `shadow_x`, `shadow_y`, `shadow_w`,
+//! as "#RRGGBB"); `angle` (degrees); `shadow` (bool) with `shadow_x`, `shadow_y`, `shadow_w`,
 //! `shadow_h` (the screen's box, canvas pixels), `shadow_radius`, `shadow_blur` and
 //! `shadow_opacity`.
 
@@ -37,9 +37,9 @@ fn rgb(c: u32) -> [f32; 3] {
     [((c >> 16) & 0xFF) as f32 / 255.0, ((c >> 8) & 0xFF) as f32 / 255.0, (c & 0xFF) as f32 / 255.0]
 }
 
-/// 0xAABBGGRR as 0xRRGGBB.
-fn from_abgr(c: u32) -> u32 {
-    ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF)
+/// A colour setting as 0xRRGGBB (black when it has none).
+fn colour(s: &Value, key: &str) -> u32 {
+    lightair_model::Colour::get(s, key, lightair_model::Colour::BLACK).rgb_u32()
 }
 
 impl Params {
@@ -50,14 +50,9 @@ impl Params {
         let preset = int("preset", 0);
         let (colors, angle) = match PRESETS.get(preset.max(0) as usize).filter(|_| preset >= 0) {
             Some((_, c, a)) => ([rgb(c[0]), rgb(c[1]), rgb(c[2])], *a),
-            None => (
-                [
-                    rgb(from_abgr(int("color_a", 0) as u32)),
-                    rgb(from_abgr(int("color_b", 0) as u32)),
-                    rgb(from_abgr(int("color_c", 0) as u32)),
-                ],
-                float("angle", 0.0),
-            ),
+            None => {
+                ([rgb(colour(s, "color_a")), rgb(colour(s, "color_b")), rgb(colour(s, "color_c"))], float("angle", 0.0))
+            }
         };
         let shadow = s.get("shadow").and_then(Value::as_bool).unwrap_or(false).then(|| {
             (

@@ -13,7 +13,7 @@ use lightair_remote::{ApiError, Call, Reply};
 use serde_json::{Map, Value, json};
 
 use super::StudioWindow;
-use super::remote::{hex_colours, merged, need, num, object_by, pick, scene_by, source_by, text, track_by};
+use super::remote::{merged, need, num, object_by, pick, scene_by, source_by, text, track_by};
 
 /// Whose effects a call is about: a source's (video) or a mixer strip's (audio).
 #[derive(Clone, Copy)]
@@ -122,23 +122,6 @@ fn def_for(kind: &str, audio: bool) -> Result<&'static EffectDef, ApiError> {
 }
 
 /// A setting map's defaults as `{key: default}`.
-/// An effect's settings with its colours (its catalog's colour controls) given as "#RRGGBB"
-/// made the numbers it keeps.
-fn colours_of(kind: &str, settings: &Value) -> Value {
-    let keys: Vec<&str> = catalog::def(kind)
-        .map(|d| {
-            d.controls
-                .iter()
-                .filter_map(|c| match c {
-                    catalog::Control::Colour { key, .. } => Some(*key),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    hex_colours(settings, &keys)
-}
-
 fn kind_json(d: &EffectDef) -> Value {
     json!({"kind": d.kind, "name": d.name, "settings": Value::Object(d.defaults())})
 }
@@ -387,7 +370,7 @@ impl StudioWindow {
             def.create()
         };
         if let Some(over) = over.filter(|o| o.is_object()) {
-            effect.settings = merged(&effect.settings, &colours_of(def.kind, over));
+            effect.settings = merged(&effect.settings, over);
         }
         Ok(effect)
     }
@@ -420,7 +403,7 @@ impl StudioWindow {
         let old = effect_by(&effects, need(p, "effect")?)?;
         let mut new = old.clone();
         if let Some(over) = p.get("settings").filter(|s| s.is_object()) {
-            new.settings = merged(&old.settings, &colours_of(&old.kind, over));
+            new.settings = merged(&old.settings, over);
         }
         if let Some(on) = p.get("enabled").and_then(Value::as_bool) {
             new.enabled = on;
@@ -451,7 +434,7 @@ impl StudioWindow {
         if let Some(old) = effects.iter().find(|e| e.kind == kind) {
             let mut new = old.clone();
             if let Some(over) = over {
-                new.settings = merged(&old.settings, &colours_of(&old.kind, over));
+                new.settings = merged(&old.settings, over);
             }
             new.enabled = enabled;
             let cmds = change(target, &effects, old, new);

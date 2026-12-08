@@ -5,8 +5,8 @@ use super::*;
 use lightair_model::catalog::{self, Control, Pick};
 use lightair_render::sequence::{Clip, ClipEffect};
 
-/// OBS colours (0xAABBGGRR) offered for effect colours.
-const COLOURS: [u32; 8] = [0xFFFFFFFF, 0xFF111111, 0xFF15CCFA, 0xFF1673F9, 0xFF5E3FF4, 0xFFF755A8, 0xFFF6823B, 0xFFEED367];
+/// Colours offered for effect colours (0xRRGGBB).
+const COLOURS: [u32; 8] = [0xFFFFFF, 0x111111, 0xFACC15, 0xF97316, 0xF43F5E, 0xA855F7, 0x3B82F6, 0x67D3EE];
 
 impl EditSession {
     fn set_effects(&mut self, clip: Id, f: impl FnOnce(&mut Vec<ClipEffect>), cx: &mut Context<Self>) {
@@ -91,12 +91,11 @@ impl EditSession {
                         body = body.child(row);
                     }
                     Control::Colour { key, label: name, default } => {
-                        let cur = settings.get(key).and_then(serde_json::Value::as_u64).unwrap_or(default as u64) as u32;
+                        let cur = settings.get(key).and_then(lightair_model::Colour::of).unwrap_or(default);
                         let mut row = div().flex().flex_wrap().gap_1p5().items_center().child(div().w(px(76.)).text_size(px(12.)).text_color(tok::text_secondary()).child(name));
                         for (o, c) in COLOURS.iter().enumerate() {
-                            let c = *c;
-                            // 0xAABBGGRR as 0xRRGGBB
-                            let shown = ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);
+                            let shown = *c;
+                            let c = lightair_model::Colour::rgb(shown);
                             row = row.child(
                                 div()
                                     .id(("ed-fx-k", id * 16 + o))
@@ -107,7 +106,7 @@ impl EditSession {
                                     .bg(rgb(shown))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_effects(cid, |e| if let Some(x) = e.get_mut(n) { x.settings.insert(key.into(), serde_json::json!(c)); }, cx)
+                                        this.set_effects(cid, |e| if let Some(x) = e.get_mut(n) { x.settings.insert(key.into(), c.value()); }, cx)
                                     })),
                             );
                         }

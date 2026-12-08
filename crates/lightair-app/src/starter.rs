@@ -12,7 +12,7 @@ pub fn starter_workspace() -> Workspace {
     let background = Source::new(
         "Background",
         "color_source_v3",
-        json!({"color": 0xFF1B1B1Cu32, "width": canvas.width, "height": canvas.height}),
+        json!({"color": "#1C1B1B", "width": canvas.width, "height": canvas.height}),
     );
     let display = Source::new("Main display", lightair_model::kinds::SCREEN, crate::shell::display_settings());
     let icon_path = brand_icon();
@@ -65,17 +65,17 @@ pub fn plain_workspace() -> Workspace {
     let mut p = Workspace::new("Demo");
     let canvas = p.primary_canvas().clone();
     let (w, h) = (canvas.width as f32, canvas.height as f32);
-    let bg = Source::new("Background", "color_source_v3", json!({"color": 0xFF2A1A12u32, "width": w, "height": h}));
-    let card = Source::new("Card", "color_source_v3", json!({"color": 0xFF3B4AFFu32, "width": 960, "height": 540}));
+    let bg = Source::new("Background", "color_source_v3", json!({"color": "#121A2A", "width": w, "height": h}));
+    let card = Source::new("Card", "color_source_v3", json!({"color": "#FF4A3B", "width": 960, "height": 540}));
     let title = Source::new(
         "Title",
         "text_ft2_source_v2",
-        json!({"text": "Lightair", "font": {"face": crate::ui::TEXT_FACE, "size": 144, "flags": 1}, "color1": 0xFFFFFFFFu32, "color2": 0xFFFFFFFFu32}),
+        json!({"text": "Lightair", "font": {"face": crate::ui::TEXT_FACE, "size": 144, "flags": 1}, "color1": "#FFFFFF", "color2": "#FFFFFF"}),
     );
     let timer = Source::new(
         "Countdown",
         lightair_host::timers::TIMER_KIND,
-        json!({"mode": "countdown", "seconds": 300, "font": {"face": crate::ui::TEXT_FACE, "size": 96, "flags": 0}, "color1": 0xFFFFFFFFu32, "color2": 0xFFFFFFFFu32}),
+        json!({"mode": "countdown", "seconds": 300, "font": {"face": crate::ui::TEXT_FACE, "size": 96, "flags": 0}, "color1": "#FFFFFF", "color2": "#FFFFFF"}),
     );
     let icon = brand_icon();
     let logo = Source::new("Logo", "image_source", json!({"file": icon.to_string_lossy()}));

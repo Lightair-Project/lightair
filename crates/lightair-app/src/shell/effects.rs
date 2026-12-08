@@ -13,7 +13,7 @@ use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::catalog::{self, Category, Control, EffectDef, Needs, Presets, Slider as SliderDef};
-use lightair_model::{Command, Effect, Id, Source};
+use lightair_model::{Colour, Command, Effect, Id, Source};
 use serde_json::{Value, json};
 
 use super::StudioWindow;
@@ -146,19 +146,19 @@ pub(super) struct Presence {
 /// A colour control's picker, kept per effect and key (it needs the window to be made).
 pub(super) struct ColourPicker {
     state: Entity<ColorPickerState>,
-    /// The value it last showed (0xAABBGGRR), to follow undo and other changes.
-    shown: u32,
+    /// The value it last showed, to follow undo and other changes.
+    shown: Colour,
     _events: Subscription,
 }
 
-fn hsla_of_abgr(abgr: u32) -> Hsla {
-    super::object_props::rgb_to_hsla(super::object_props::rgb_of(abgr))
+fn hsla_of(c: Colour) -> Hsla {
+    super::object_props::rgb_to_hsla(c.rgb_u32())
 }
 
-fn abgr_of_hsla(c: Hsla) -> u32 {
+fn colour_of_hsla(c: Hsla) -> Colour {
     let rgba = Rgba::from(c);
-    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
-    super::object_props::abgr((ch(rgba.r) << 16) | (ch(rgba.g) << 8) | ch(rgba.b))
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Colour::rgba(ch(rgba.r), ch(rgba.g), ch(rgba.b), 0xFF)
 }
 
 /// Colours offered for effect colour controls: neutrals, then makeup-friendly and bright ones.
@@ -726,7 +726,7 @@ impl StudioWindow {
                     col = col.child(control_row(label, control));
                 }
                 Control::Colour { key, label, default } => {
-                    let current = e.settings.get(key).and_then(Value::as_u64).map_or(default, |v| v as u32);
+                    let current = e.settings.get(key).and_then(Colour::of).unwrap_or(default);
                     col = col.child(control_row(label, self.colour_control(iid, eid, key, current, cx)));
                 }
                 Control::Presets { key, set: which, default, .. } => {
@@ -968,15 +968,15 @@ impl StudioWindow {
 
     /// A colour: the swatch opens the picker (palette, HSLA, hex); the dropper picks from the
     /// screen; the hex says what it is.
-    fn colour_control(&self, iid: Owner, eid: Id, key: &'static str, current: u32, cx: &mut Context<Self>) -> Div {
-        let hex = format!("#{:06X}", super::object_props::rgb_of(current));
+    fn colour_control(&self, iid: Owner, eid: Id, key: &'static str, current: Colour, cx: &mut Context<Self>) -> Div {
+        let hex = format!("#{:06X}", current.rgb_u32());
         let picker = match self.colour_pickers.get(&format!("{eid}:{key}")) {
             Some(p) => ColorPicker::new(&p.state)
                 .featured_colors(SWATCHES.iter().map(|rgb| super::object_props::rgb_to_hsla(*rgb)).collect())
                 .anchor(Anchor::TopRight) // opens towards the canvas: the Inspector sits at the window's edge
                 .small()
                 .into_any_element(),
-            None => div().size(px(22.)).rounded(px(5.)).bg(hsla_of_abgr(current)).into_any_element(),
+            None => div().size(px(22.)).rounded(px(5.)).bg(hsla_of(current)).into_any_element(),
         };
         div()
             .flex()
@@ -1014,7 +1014,7 @@ impl StudioWindow {
             let Some(d) = catalog::def(&e.kind) else { continue };
             for c in d.controls {
                 if let Control::Colour { key, default, .. } = *c {
-                    let v = e.settings.get(key).and_then(Value::as_u64).map_or(default, |v| v as u32);
+                    let v = e.settings.get(key).and_then(Colour::of).unwrap_or(default);
                     wanted.push((source.id, e.id, key, v));
                 }
             }
@@ -1025,17 +1025,17 @@ impl StudioWindow {
             match self.colour_pickers.get_mut(&k) {
                 Some(p) if p.shown != v => {
                     p.shown = v;
-                    p.state.update(cx, |s, cx| s.set_value(hsla_of_abgr(v), window, cx));
+                    p.state.update(cx, |s, cx| s.set_value(hsla_of(v), window, cx));
                 }
                 Some(_) => {}
                 None => {
-                    let state = cx.new(|cx| ColorPickerState::new(window, cx).default_value(hsla_of_abgr(v)));
+                    let state = cx.new(|cx| ColorPickerState::new(window, cx).default_value(hsla_of(v)));
                     if std::env::var("LIGHTAIR_OPEN").as_deref() == Ok("fx-key-open") && key == "key_color" {
                         state.update(cx, |s, cx| s.set_open(true, cx)); // screenshot hook
                     }
                     let events = cx.subscribe_in(&state, window, move |this, _, ev: &ColorPickerEvent, _, cx| {
                         if let ColorPickerEvent::Change(Some(c)) = ev {
-                            this.set_effect_colour(Owner::Source(iid), eid, key, abgr_of_hsla(*c), cx);
+                            this.set_effect_colour(Owner::Source(iid), eid, key, colour_of_hsla(*c), cx);
                         }
                     });
                     self.colour_pickers.insert(k, ColourPicker { state, shown: v, _events: events });
@@ -1044,17 +1044,17 @@ impl StudioWindow {
         }
     }
 
-    fn set_effect_colour(&mut self, iid: Owner, eid: Id, key: &'static str, abgr: u32, cx: &mut Context<Self>) {
+    fn set_effect_colour(&mut self, iid: Owner, eid: Id, key: &'static str, colour: Colour, cx: &mut Context<Self>) {
         let workspace = self.studio.read(cx).workspace().clone();
         let Some((_, effects)) = iid.find(&workspace) else { return };
         let Some(e) = effects.iter().find(|e| e.id == eid) else { return };
-        if e.settings.get(key).and_then(Value::as_u64) == Some(abgr as u64) {
+        if e.settings.get(key).and_then(Colour::of) == Some(colour) {
             return;
         }
         if let Some(p) = self.colour_pickers.get_mut(&format!("{eid}:{key}")) {
-            p.shown = abgr;
+            p.shown = colour;
         }
-        let settings = with(&e.settings, key, json!(abgr));
+        let settings = with(&e.settings, key, colour.value());
         self.exec(iid.settings(eid, settings), cx);
     }
 
@@ -1097,7 +1097,7 @@ impl StudioWindow {
             }
             if let Some(rgb) = result {
                 let _ = this.update(cx, |this, cx| {
-                    this.set_effect_colour(iid, eid, key, super::object_props::abgr(rgb), cx)
+                    this.set_effect_colour(iid, eid, key, Colour::rgb(rgb), cx)
                 });
             }
         })

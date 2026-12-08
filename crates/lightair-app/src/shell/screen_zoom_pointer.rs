@@ -305,10 +305,10 @@ impl StudioWindow {
             let smooth = self.slider(format!("screen-smooth:{sid}"), (0.0, 1.0, 0.05), look.pointer_smoothing, move |v| set(ScreenZoomPointer { pointer_smoothing: v, ..look }), cx);
             let idle = self.slider(format!("screen-idle:{sid}"), (0.0, 10.0, 0.5), look.pointer_idle_s, move |v| set(ScreenZoomPointer { pointer_idle_s: v, ..look }), cx);
             let tilt = super::settings::switch("screen-tilt", look.pointer_tilt).on_click(cx.listener(move |this, _, _, cx| this.exec(set(ScreenZoomPointer { pointer_tilt: !look.pointer_tilt, ..look }), cx)));
-            let current = super::object_props::rgb_of(look.pointer_color);
+            let current = look.pointer_color.rgb_u32();
             let mut swatches = div().flex().flex_wrap().gap_1p5();
             for (i, &rgb) in super::object_props::PALETTE.iter().enumerate() {
-                let cmd = set(ScreenZoomPointer { pointer_color: super::object_props::abgr(rgb), ..look });
+                let cmd = set(ScreenZoomPointer { pointer_color: lightair_model::Colour::rgb(rgb), ..look });
                 swatches = swatches.child(
                     div()
                         .id(("screen-colour", i))

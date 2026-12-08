@@ -221,7 +221,8 @@ impl Style {
             idle: float("idle_s", 3.0).max(0.0),
             clicks: int("clicks", 2),
             arrow_only: flag("arrow_only", false),
-            color: int("color", 0xFFFF_9000) as u32,
+            // "#RRGGBB" (an older workspace's 0xAABBGGRR number too), kept in OBS's order to draw
+            color: lightair_model::Colour::get(s, "color", lightair_model::Colour::from_obs(0xFFFF_9000)).obs(),
             draw: flag("draw", true),
             zoom: int("zoom", 0),
             zoom_scale: float("zoom_scale", 2.0).clamp(1.0, 6.0),

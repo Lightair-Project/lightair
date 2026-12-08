@@ -11,6 +11,8 @@ use gpui_kit::component::Sizable;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+use lightair_model::Colour;
+
 use super::StudioWindow;
 use crate::ui::{self, tok};
 
@@ -83,17 +85,17 @@ pub(super) fn css(c: Hsla) -> String {
     }
 }
 
-/// Source settings' 0xAABBGGRR.
-pub(super) fn abgr(c: Hsla) -> u32 {
+/// The picker's colour as a setting keeps it.
+pub(super) fn colour(c: Hsla) -> Colour {
     let (rgb, a) = rgb_alpha(c);
-    (((a.clamp(0.0, 1.0) * 255.0).round() as u32) << 24) | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | (rgb >> 16)
+    Colour::rgb(rgb).with_alpha((a.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
-pub(super) fn of_abgr(v: u32) -> Hsla {
-    let rgb = ((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF);
+/// A setting's colour for the picker.
+pub(super) fn of_colour(c: Colour) -> Hsla {
     // (0 alpha is "unset" in many sources: opaque)
-    let a = if v >> 24 == 0 { 1.0 } else { (v >> 24) as f32 / 255.0 };
-    with_alpha(rgb, a)
+    let a = if c.a == 0 { 1.0 } else { c.a as f32 / 255.0 };
+    with_alpha(c.rgb_u32(), a)
 }
 
 impl StudioWindow {
@@ -183,7 +185,7 @@ impl StudioWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{abgr, css, of_abgr, parse};
+    use super::{colour, css, of_colour, parse};
 
     #[test]
     fn css_colours_round_trip() {
@@ -191,7 +193,14 @@ mod tests {
             assert_eq!(css(parse(t).unwrap()), t);
         }
         assert_eq!(css(parse("#fff").unwrap()), "#FFFFFF");
-        assert_eq!(abgr(parse("#112233").unwrap()), 0xFF33_2211);
-        assert_eq!(css(of_abgr(0xFF33_2211)), "#112233");
+    }
+
+    #[test]
+    fn the_pickers_colour_is_kept_as_the_same_hex() {
+        for t in ["#112233", "rgba(0, 0, 0, 0.45)"] {
+            let kept = colour(parse(t).unwrap());
+            assert_eq!(css(of_colour(kept)), t, "{kept}");
+        }
+        assert_eq!(colour(parse("#112233").unwrap()).hex(), "#112233");
     }
 }

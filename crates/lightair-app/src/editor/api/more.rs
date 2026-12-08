@@ -126,9 +126,7 @@ fn effect_settings(
             }
             Control::Colour { .. } => {
                 let c = colour_of(v).ok_or_else(|| wrong("a colour, \"#RRGGBB\""))?;
-                // stored as OBS keeps colours: 0xAABBGGRR
-                let (r, g, b) = (c >> 16 & 0xFF, c >> 8 & 0xFF, c & 0xFF);
-                json!(0xFF00_0000u32 | b << 16 | g << 8 | r)
+                lightair_model::Colour::rgb(c).value()
             }
             _ => v.clone(),
         };

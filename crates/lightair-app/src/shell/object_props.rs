@@ -10,7 +10,7 @@ use gpui_kit::component::input::{Editor, EditorState, Input as TextInput, InputE
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use lightair_model::{Command, Id, Source};
+use lightair_model::{Colour, Command, Id, Source};
 use lightair_host::media::{MediaAction, MediaState, MediaStatus};
 use lightair_host::timers::{TIMER_KIND, TimerAction, TimerStatus};
 use serde_json::{Value, json};
@@ -88,13 +88,6 @@ pub(super) fn is_media(kind: &str) -> bool {
     kind == "ffmpeg_source" || kind == "vlc_source"
 }
 
-/// Colours in source settings are 0xAABBGGRR (as OBS stores them).
-pub(super) fn abgr(rgb: u32) -> u32 {
-    0xFF00_0000 | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF)
-}
-pub(super) fn rgb_of(abgr: u32) -> u32 {
-    ((abgr & 0xFF) << 16) | (abgr & 0xFF00) | ((abgr >> 16) & 0xFF)
-}
 
 /// Swatches offered for text and colour objects (RGB).
 pub(super) const PALETTE: &[u32] = &[0xFFFFFF, 0x0B0B0F, 0xFF4A3B, 0xFFB020, 0x2BD67B, 0x3B82F6, 0x8B5CF6, 0xF472B6];
@@ -250,12 +243,12 @@ impl StudioWindow {
         // colour controls: the text's, the colour object's (widgets' are synced with them)
         if let Some(i) = source.as_ref().filter(|i| is_text(&i.kind) || i.kind == TIMER_KIND || is_colour(&i.kind)) {
             let (key, keys): (&str, &'static [&'static str]) = if is_colour(&i.kind) { ("object-colour", &["color"]) } else { ("text-colour", &["color1", "color2"]) };
-            let current = super::colour_field::of_abgr(i.settings[keys[0]].as_u64().unwrap_or(0xFFFF_FFFF) as u32);
+            let current = super::colour_field::of_colour(Colour::get(&i.settings, keys[0], Colour::WHITE));
             let id = i.id;
             let apply: super::colour_field::Apply = std::rc::Rc::new(move |this: &mut StudioWindow, c, cx| {
                 let workspace = this.studio.read(cx).workspace().clone();
                 let Some(src) = workspace.sources.get(&id) else { return };
-                let v = json!(super::colour_field::abgr(c));
+                let v = super::colour_field::colour(c).value();
                 if keys.iter().all(|k| src.settings[*k] == v) {
                     return;
                 }

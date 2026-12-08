@@ -2349,8 +2349,8 @@ impl StudioWindow {
         let settings = json!({
             "text": "Lightair",
             "font": {"face": crate::ui::TEXT_FACE, "size": 128, "flags": 1},
-            "color1": 0xFFFFFFFFu32,
-            "color2": 0xFFFFFFFFu32,
+            "color1": "#FFFFFF",
+            "color2": "#FFFFFF",
         });
         self.add_source_object("Text", "text_ft2_source_v2", settings, (720.0, 180.0), cx)
     }
@@ -2362,14 +2362,14 @@ impl StudioWindow {
             "seconds": 300,
             "autostart": true,
             "font": {"face": crate::ui::TEXT_FACE, "size": 160, "flags": 1},
-            "color1": 0xFFFFFFFFu32,
-            "color2": 0xFFFFFFFFu32,
+            "color1": "#FFFFFF",
+            "color2": "#FFFFFF",
         });
         self.add_source_object("Countdown", lightair_host::timers::TIMER_KIND, settings, (560.0, 200.0), cx)
     }
 
     fn add_colour(&mut self, cx: &mut Context<Self>) {
-        let settings = json!({"color": 0xFF4A3BFFu32, "width": 400, "height": 400});
+        let settings = json!({"color": "#FF3B4A", "width": 400, "height": 400});
         self.add_source_object("Colour", "color_source_v3", settings, (400.0, 400.0), cx)
     }
 

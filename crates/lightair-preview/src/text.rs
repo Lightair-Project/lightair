@@ -152,17 +152,9 @@ fn flags(settings: &Value) -> i64 {
     settings["font"]["flags"].as_i64().unwrap_or(0)
 }
 
-/// `color1` and `color2` (0xAABBGGRR, as OBS stores them) as straight RGBA, 0–1.
+/// `color1` and `color2` as straight RGBA, 0–1.
 fn colours(settings: &Value) -> ([f32; 4], [f32; 4]) {
-    let colour = |key: &str| {
-        let v = settings[key].as_u64().unwrap_or(0xFFFF_FFFF) as u32;
-        [
-            (v & 0xFF) as f32 / 255.0,
-            ((v >> 8) & 0xFF) as f32 / 255.0,
-            ((v >> 16) & 0xFF) as f32 / 255.0,
-            (v >> 24) as f32 / 255.0,
-        ]
-    };
+    let colour = |key: &str| lightair_model::Colour::get(settings, key, lightair_model::Colour::WHITE).unit();
     let top = colour("color1");
     let bottom = if settings.get("color2").is_some() { colour("color2") } else { top };
     (top, bottom)

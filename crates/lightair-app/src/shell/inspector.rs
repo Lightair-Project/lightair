@@ -566,10 +566,10 @@ impl StudioWindow {
             let s = self.slider(key("border"), (0.0, 40.0, 1.0), sh.border, set_shape(|s, v| s.border = v), cx);
             transform = transform.child(slider_row("Border", s, format!("{:.0} px", sh.border)));
             if sh.border > 0.0 {
-                let current = super::object_props::rgb_of(sh.border_color);
+                let current = sh.border_color.rgb_u32();
                 let mut swatches = div().flex().flex_wrap().gap_1p5();
                 for (i, &rgb) in super::object_props::PALETTE.iter().enumerate() {
-                    let colour = Shape { border_color: super::object_props::abgr(rgb), ..sh };
+                    let colour = Shape { border_color: lightair_model::Colour::rgb(rgb), ..sh };
                     let cmd = with_shape(Some(colour));
                     swatches = swatches.child(
                         div()

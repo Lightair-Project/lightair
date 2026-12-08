@@ -138,12 +138,12 @@ pixels.
 To show a source that already exists (the same camera in a second scene), pass `source` instead
 of `kind`. Don't make a second camera source.
 
-**Write colours as `"#RRGGBB"`**, or `"#RRGGBBAA"` for transparency (`"#000000CC"` is black at
-80%). That works for `color`, text's `color1`, `color2` and `outline_color`, and effect colours
-(`effects`, `studio_fx`), in `add_object`, `update_object`, `source` update and automation
-`call` steps. **Reading them back** (`get_source`, `get_workspace`, `effects` list), colours are
-numbers in OBS's byte order, 0xAABBGGRR: 4278190335 is `0xFF0000FF`, opaque **red**, not blue.
-Convert before reasoning about a colour you read. Don't write colours as numbers yourself.
+**Colours are `"#RRGGBB"`**, or `"#RRGGBBAA"` for transparency (`"#000000CC"` is black at 80%),
+both ways: you write them like that and `get_source`, `get_workspace` and `effects` list give
+them back like that. That covers `color`, text's `color1`, `color2`, `outline_color` and
+`background`, and effect colours (`effects`, `studio_fx`), in `add_object`, `update_object`,
+`source` update and automation `call` steps. Don't write colours as numbers: a number is read in
+OBS's byte order, 0xAABBGGRR, so 0xFF0000FF is red.
 
 Recipes for common layouts (camera over screen, lower thirds, Starting Soon, BRB) are in
 [references/recipes.md](references/recipes.md).
