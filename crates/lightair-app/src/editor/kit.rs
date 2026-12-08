@@ -522,7 +522,7 @@ impl EditSession {
         div()
             .flex()
             .items_end()
-            .child(label(title).when_some(tip, |d, t| super::looks::with_hint(d, t)).flex_1())
+            .child(label(title).when_some(tip, super::looks::with_hint).flex_1())
             .child(self.key_control(c, props.iter().map(|p| p.to_string()).collect(), cx))
     }
 }
