@@ -392,9 +392,10 @@ pub struct EditSession {
     note: Option<SharedString>,
     /// Files that can't be read: the import's note, the project's files checked.
     cant_read: cant_read::CantRead,
-    /// Timeline zoom (× PPS) and scroll (ms at the left edge).
+    /// Timeline zoom (× PPS) and scroll (ms at the left edge; how far down the tracks are, px).
     zoom: f32,
     scroll_ms: f32,
+    scroll_y: f32,
     drag: Option<Drag>,
     timeline_bounds: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     /// Where the timeline was right-pressed (for its menu's Paste here).
@@ -728,6 +729,7 @@ impl EditSession {
             cant_read: Default::default(),
             zoom: 1.0,
             scroll_ms: 0.0,
+            scroll_y: 0.0,
             drag: None,
             timeline_bounds: Default::default(),
             menu_at: None,
@@ -953,6 +955,7 @@ impl EditSession {
         self.pick_only(None);
         self.playhead = 0;
         self.scroll_ms = 0.0;
+        self.scroll_y = 0.0;
         self.preview = None;
         // a take's own zooms go onto the zoom track (saved with the next change)
         // the first canvas, unless the one shown is the project's
@@ -1477,11 +1480,32 @@ impl EditSession {
         (ms as f32 - self.scroll_ms) / 1000.0 * self.pps()
     }
 
+    /// How far down the tracks are scrolled (px), within what there is to show.
+    fn scroll_y(&self) -> f32 {
+        let Some(b) = *self.timeline_bounds.borrow() else { return 0.0 };
+        let rows: f32 = self.seq().map_or(0.0, |s| s.tracks.iter().map(track_h).sum());
+        let room = f32::from(b.size.height) - self.tracks_top();
+        self.scroll_y.clamp(0.0, (rows - room).max(0.0))
+    }
+
+    /// Where the first track's top is, from the timeline's top (scrolled).
+    fn rows_top(&self) -> f32 {
+        self.tracks_top() - self.scroll_y()
+    }
+
+    /// Zooms the timeline by `k`, keeping the moment under window x `at` where it is.
+    fn zoom_timeline(&mut self, k: f32, at: Pixels) {
+        let x = self.timeline_bounds.borrow().map_or(0.0, |b| (f32::from(at - b.origin.x) - HEADER_W).max(0.0));
+        let t = self.scroll_ms + x / self.pps() * 1000.0;
+        self.zoom = (self.zoom * k).clamp(0.05, 40.0);
+        self.scroll_ms = (t - x / self.pps() * 1000.0).max(0.0);
+    }
+
     /// The track under a window y.
     fn track_at(&self, y: Pixels) -> Option<usize> {
         let b = (*self.timeline_bounds.borrow())?;
         let seq = self.seq()?;
-        let mut top = f32::from(b.origin.y) + self.tracks_top();
+        let mut top = f32::from(b.origin.y) + self.rows_top();
         let y = f32::from(y);
         for (i, t) in seq.tracks.iter().enumerate() {
             let h = track_h(t);
@@ -1661,7 +1685,7 @@ impl EditSession {
         let b = (*self.timeline_bounds.borrow())?;
         let seq = self.seq()?;
         let above: f32 = seq.tracks.iter().take(ti).map(track_h).sum();
-        Some(f32::from(b.origin.y) + self.tracks_top() + above)
+        Some(f32::from(b.origin.y) + self.rows_top() + above)
     }
 
     /// The renderer takes a change made by dragging (one undo step when the drag ends).
@@ -2835,6 +2859,7 @@ impl EditSession {
             );
         }
         let zoom_lane = self.zoom_lane(cx);
+        let scroll_y = self.scroll_y();
         let head = HEADER_W + self.x_of(self.playhead);
         // markers on the ruler; the moment under the pointer (preview axis)
         // (each in its colour, a stretch shaded to its end)
@@ -2867,7 +2892,8 @@ impl EditSession {
             .child(div().flex().h(px(RULER_H)).border_b_1().border_color(tok::border()).child(div().w(px(HEADER_W)).flex_none()).child(ruler))
             // the zoom track, under the ruler (when there's a screen studio_take)
             .children(zoom_lane)
-            .child(rows)
+            // the tracks, scrolled up and down under the ruler and the zoom track
+            .child(div().relative().flex_1().min_h_0().overflow_hidden().child(rows.absolute().left_0().right_0().top(px(-scroll_y))))
             // in and out: the range between them shaded on the ruler, a bracket at each
             .children(self.marks_overlay())
             .children(marks.into_iter().map(|(x, len, colour)| {
@@ -2922,17 +2948,24 @@ impl EditSession {
                 this.drag_end(cx)
             }))
             .children(self.marquee_overlay())
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, w, cx| {
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                cx.stop_propagation();
                 let d = ev.delta.pixel_delta(px(20.));
+                let (dx, dy) = (f32::from(d.x), f32::from(d.y));
                 if ev.modifiers.platform || ev.modifiers.control {
-                    // zoom around the pointer
-                    let k = (1.0 - f32::from(d.y) * 0.01).clamp(0.5, 2.0);
-                    this.zoom = (this.zoom * k).clamp(0.05, 40.0);
+                    // ⌘/Ctrl + scroll zooms around the pointer
+                    this.zoom_timeline((-dy * 0.01).exp().clamp(0.5, 2.0), ev.position.x);
                 } else {
-                    let dx = if f32::from(d.x).abs() > f32::from(d.y).abs() { f32::from(d.x) } else { f32::from(d.y) };
+                    // sideways goes along time, up and down through the tracks (a wheel with ⇧: along time)
+                    let (dx, dy) = if ev.modifiers.shift && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
                     this.scroll_ms = (this.scroll_ms - dx / this.pps() * 1000.0).max(0.0);
+                    this.scroll_y = (this.scroll_y() - dy).max(0.0);
                 }
-                let _ = w;
+                cx.notify();
+            }))
+            // a pinch zooms around its centre
+            .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
+                this.zoom_timeline((1.0 + ev.delta).clamp(0.5, 2.0), ev.position.x);
                 cx.notify();
             }))
             .children(self.ghost_overlay())
