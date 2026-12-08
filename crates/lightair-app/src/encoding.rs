@@ -297,12 +297,14 @@ mod tests {
         assert_eq!(groups, vec![vec![a.id, b.id], vec![c.id]]);
         assert_eq!(why_apart(&mac(), &workspace, &a, &b), None);
         assert_eq!(why_apart(&mac(), &workspace, &a, &c), Some("bitrate"));
-        // adaptive destinations keep an encoder each
-        let (mut d, mut e) = (dest("D", Some(6000)), dest("E", Some(6000)));
+        // adaptive destinations share too (the encoder follows the slowest connection); one
+        // adaptive and one fixed don't
+        let (mut d, mut e, f) = (dest("D", Some(6000)), dest("E", Some(6000)), dest("F", Some(6000)));
         d.options.adaptive_bitrate = true;
         e.options.adaptive_bitrate = true;
-        assert_eq!(share_groups(&mac(), &workspace, &[&d, &e]).len(), 2);
-        assert_eq!(why_apart(&mac(), &workspace, &d, &e), Some("adaptive bitrate"));
+        assert_eq!(share_groups(&mac(), &workspace, &[&d, &e, &f]), vec![vec![d.id, e.id], vec![f.id]]);
+        assert_eq!(why_apart(&mac(), &workspace, &d, &e), None);
+        assert_eq!(why_apart(&mac(), &workspace, &d, &f), Some("adaptive bitrate"));
     }
 
     #[test]
