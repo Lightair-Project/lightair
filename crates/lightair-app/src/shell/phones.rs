@@ -365,7 +365,10 @@ impl StudioWindow {
         if p.mdns.is_none() {
             let port = p.listener.as_ref().map_or(SECURE_PORT, |l| l.addr().port());
             match Advertiser::start(p.desktop.clone(), port, &identity.short_fingerprint()) {
-                Ok(a) => p.mdns = Some(a),
+                Ok(a) => {
+                    p.mdns = Some(a);
+                    crate::permissions::local_network_used();
+                }
                 Err(e) => tracing::warn!("phones: mDNS: {e}"),
             }
         }

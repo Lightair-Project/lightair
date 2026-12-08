@@ -29,7 +29,7 @@
 //! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `library-play <path>` (the Library playing a file), `library-take <folder>` (a Studio take, composed), `mixer-effect <n>` (the first track with one's nth effect, as a click on
 //! its mixer row opens it), `resize [main] <w>x<h>` (the panels in
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
-//! (this run only), `settings-general`, `settings-recording`, `settings-streaming`, `dns <system|cloudflare|google|quad9|mullvad|custom>`
+//! (this run only), `settings-general`, `settings-recording`, `settings-streaming`, `settings-permissions`, `dns <system|cloudflare|google|quad9|mullvad|custom>`
 //! (Settings › Streaming's DNS choice).
 
 use std::path::PathBuf;
@@ -368,6 +368,7 @@ impl StudioWindow {
             "settings-general" => self.open_settings(super::settings::Page::General, cx),
             "settings-recording" => self.open_settings(super::settings::Page::Recording, cx),
             "settings-streaming" => self.open_settings(super::settings::Page::Streaming, cx),
+            "settings-permissions" => self.open_settings(super::settings::Page::Permissions, cx),
             // Settings › Streaming's DNS choice, as its chips set it
             "dns" => {
                 let dns = match rest.trim() {
