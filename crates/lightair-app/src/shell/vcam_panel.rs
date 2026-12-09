@@ -756,6 +756,76 @@ impl VcamWindow {
     }
 }
 
+impl VcamWindow {
+    /// Windows: the window's title bar, while the pointer's over its top edge: the canvas's name
+    /// on a part that moves the window (a double click maximises it), then full screen,
+    /// minimise, maximise and close. Windows handles all but full screen itself, as a native
+    /// window's.
+    fn control_bar(&self, window: &Window) -> impl IntoElement {
+        let full = window.is_fullscreen();
+        let maximized = window.is_maximized();
+        let glyph = |id: &'static str, glyph: char| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(px(46.))
+                .h_full()
+                .font_family(super::caption_font())
+                .text_size(px(10.))
+                .text_color(rgb(0xFFFFFF))
+                .child(glyph.to_string())
+        };
+        let button = |id: &'static str, g: char, area: WindowControlArea, close: bool| {
+            glyph(id, g)
+                .when(close, |d| d.hover(|s| s.bg(rgb(0xC42B1C))).active(|s| s.bg(rgb(0xB22A1C))))
+                .when(!close, |d| d.hover(|s| s.bg(hsla(0., 0., 1., 0.15))).active(|s| s.bg(hsla(0., 0., 1., 0.25))))
+                .window_control_area(area)
+        };
+        // full screen and back (Segoe's glyphs for them). Nothing on the bar occludes or covers
+        // the strip under it (no tooltip either): the strip's hover is what keeps the bar up.
+        let fullscreen = glyph("vcam-fullscreen", if full { '\u{E73F}' } else { '\u{E740}' })
+            .hover(|s| s.bg(hsla(0., 0., 1., 0.15)))
+            .active(|s| s.bg(hsla(0., 0., 1., 0.25)))
+            // on the press, kept from the window's own (a second press there is full screen too)
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                cx.stop_propagation();
+                window.toggle_fullscreen();
+            });
+        div()
+            .flex()
+            .items_center()
+            .size_full()
+            .bg(hsla(0., 0., 0., 0.6))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .pl_3()
+                    .overflow_hidden()
+                    .text_size(px(12.))
+                    .text_color(rgb(0xFFFFFF))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(self.title.clone().unwrap_or_default()),
+            )
+            .child(fullscreen)
+            .when(!full, |d| {
+                d.child(button("vcam-minimize", '\u{E921}', WindowControlArea::Min, false)).child(button(
+                    "vcam-maximize",
+                    if maximized { '\u{E923}' } else { '\u{E922}' },
+                    WindowControlArea::Max,
+                    false,
+                ))
+            })
+            .child(button("vcam-close", '\u{E8BB}', WindowControlArea::Close, true))
+    }
+}
+
 impl Drop for VcamWindow {
     fn drop(&mut self) {
         if let Some(p) = &self.picture {
@@ -800,7 +870,9 @@ impl Render for VcamWindow {
                     this.close(window, cx);
                 } else if cmd && k.key == "0" {
                     this.actual_size(window, cx);
-                } else if k.key == "f" && k.modifiers.control && k.modifiers.platform {
+                } else if (k.key == "f" && k.modifiers.control && k.modifiers.platform)
+                    || (cfg!(windows) && k.key == "f11")
+                {
                     window.toggle_fullscreen();
                 } else if k.key == "escape" && window.is_fullscreen() {
                     window.toggle_fullscreen();
@@ -810,6 +882,9 @@ impl Render for VcamWindow {
             .on_mouse_down(MouseButton::Left, |ev: &MouseDownEvent, window, _| {
                 if ev.click_count == 1 {
                     window.start_window_move();
+                } else if cfg!(windows) && ev.click_count == 2 {
+                    // (Windows: the bar at the top moves it)
+                    window.toggle_fullscreen();
                 }
             })
             .context_menu(move |menu, _, _| {
@@ -846,19 +921,27 @@ impl Render for VcamWindow {
                 .size_full(),
             )
             .children(frame.map(|f| crate::frame_view::frame(f).absolute().size_full().object_fit(ObjectFit::Contain)))
-            // the window's buttons, only while the pointer's over its top edge
-            .child(div().id("vcam-window-top").absolute().top_0().left_0().right_0().h(px(36.)).on_hover(cx.listener(
-                |this, hovered: &bool, window, cx| {
-                    if this.buttons != *hovered {
-                        this.buttons = *hovered;
-                        // macOS only: the window buttons other systems draw stay where they are
-                        #[cfg(target_os = "macos")]
-                        window.set_traffic_light_position(if *hovered { SHOWN_BUTTONS } else { HIDDEN_BUTTONS });
-                        #[cfg(not(target_os = "macos"))]
-                        let _ = window;
-                        cx.notify();
-                    }
-                },
-            )))
+            // the window's buttons, only while the pointer's over its top edge (macOS's own; on
+            // Windows a bar of Lightair's: the window has no title bar there)
+            .child(
+                div()
+                    .id("vcam-window-top")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(36.))
+                    .on_hover(cx.listener(|this, hovered: &bool, window, cx| {
+                        if this.buttons != *hovered {
+                            this.buttons = *hovered;
+                            #[cfg(target_os = "macos")]
+                            window.set_traffic_light_position(if *hovered { SHOWN_BUTTONS } else { HIDDEN_BUTTONS });
+                            #[cfg(not(target_os = "macos"))]
+                            let _ = window;
+                            cx.notify();
+                        }
+                    }))
+                    .when(cfg!(windows) && self.buttons, |d| d.child(self.control_bar(window))),
+            )
     }
 }
