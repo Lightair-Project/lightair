@@ -933,7 +933,7 @@ impl StudioWindow {
             .filter(|n| self.panel_shown(n, cx))
             .collect();
         let layout = if place == DockPlace::Editor { Some(self.current_mode(cx)) } else { None };
-        cx.set_menus(super::app_menu::place_menus(place, layout.as_deref(), &|n| shown.contains(&n)));
+        super::app_menu::set_menus(cx, super::app_menu::place_menus(place, layout.as_deref(), &|n| shown.contains(&n)));
     }
 
     /// Whether the arrangement of the place on screen is saved (not in a hook's copy, except

@@ -340,6 +340,9 @@ type Guides = Vec<(bool, f32)>;
 
 pub struct StudioWindow {
     studio: Entity<Studio>,
+    /// Windows: the menu bar at the left of the title bar.
+    #[cfg(windows)]
+    menu_bar: Entity<gpui_kit::component::menu::AppMenuBar>,
     mixer: Entity<MixerPanel>,
     /// The mixer's dock panel: its strips and the meter overlay.
     mixer_dock: Entity<MixerDock>,
@@ -997,6 +1000,8 @@ impl StudioWindow {
         .detach();
         // (the details are drawn by the footer's readout, which redraws with each reading)
         Self {
+            #[cfg(windows)]
+            menu_bar: app_menu::menu_bar(cx),
             previews: HashMap::from([(primary, preview)]),
             place: Place::Live,
             library,
@@ -3001,6 +3006,8 @@ impl Render for StudioWindow {
             .text_color(tok::text())
             .text_size(px(13.))
             .child(self.title_bar(&workspace, f32::from(window.viewport_size().width), window.is_maximized(), cx))
+            // Windows: the menu bar, under the title bar
+            .when(cfg!(windows), |d| d.child(self.windows_menu_bar()))
             .child(match self.place {
                 Place::Live => div().flex().flex_1().min_h_0().children(self.dock.clone()),
                 Place::Library => div().flex().flex_1().min_h_0().child(div().flex().flex_1().min_w_0().child(self.library.clone())),
@@ -6097,6 +6104,28 @@ fn go_live_label() -> Div {
             .left_0()
             .size_full(),
         )
+}
+
+impl StudioWindow {
+    /// Windows: the menu bar, a row of its own under the title bar.
+    #[cfg(windows)]
+    fn windows_menu_bar(&self) -> impl IntoElement {
+        div()
+            .flex_none()
+            .h(px(30.))
+            .px_1()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(tok::border())
+            .bg(tok::bg_app())
+            .child(self.menu_bar.clone())
+    }
+
+    #[cfg(not(windows))]
+    fn windows_menu_bar(&self) -> impl IntoElement {
+        div()
+    }
 }
 
 fn window_controls_width() -> f32 {

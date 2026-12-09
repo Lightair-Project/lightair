@@ -1,8 +1,41 @@
-//! The menu bar (macOS's; on Windows the same actions are in the command palette and on
-//! their shortcuts). Items use the window's actions, so each shows its shortcut.
-
+//! The menu bar: macOS's; on Windows, one drawn in a row under each main window's title bar
+//! ([`menu_bar`]), with the same menus less macOS's own (Settings and Exit in File, About in
+//! Help). Items use the window's actions, so each shows its shortcut.
 
 use super::*;
+
+#[cfg(windows)]
+use gpui_kit::component::menu::AppMenuBar;
+
+#[cfg(windows)]
+thread_local! {
+    /// The menu bars under the title bars, given the menus each time they change.
+    static MENU_BARS: RefCell<Vec<WeakEntity<AppMenuBar>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Sets the app's menus: macOS's menu bar, and on Windows the menu bars under the title bars.
+pub fn set_menus(cx: &mut App, menus: Vec<Menu>) {
+    cx.set_menus(menus);
+    #[cfg(windows)]
+    {
+        let owned = cx.get_menus().unwrap_or_default();
+        gpui_kit::component::GlobalState::global_mut(cx).set_app_menus(owned);
+        // later: this may run while a menu's own item is being handled
+        cx.defer(|cx| {
+            let bars: Vec<_> = MENU_BARS.with(|b| b.borrow().clone());
+            let live: Vec<_> = bars.into_iter().filter(|b| b.update(cx, |bar, cx| bar.reload(cx)).is_ok()).collect();
+            MENU_BARS.with(|b| *b.borrow_mut() = live);
+        });
+    }
+}
+
+/// Windows: a menu bar for a main window, showing the app's menus as they change.
+#[cfg(windows)]
+pub fn menu_bar(cx: &mut App) -> Entity<AppMenuBar> {
+    let bar = AppMenuBar::new(cx);
+    MENU_BARS.with(|b| b.borrow_mut().push(bar.downgrade()));
+    bar
+}
 
 actions!(
     lightair_menu,
@@ -47,6 +80,23 @@ fn act(name: &str, action: impl Action) -> MenuItem {
     MenuItem::action(name.to_string(), action)
 }
 
+/// `items` on Windows; none elsewhere.
+fn windows_only(items: impl IntoIterator<Item = MenuItem>) -> Vec<MenuItem> {
+    if cfg!(windows) { items.into_iter().collect() } else { Vec::new() }
+}
+
+/// A menu with more items at its end.
+trait MenuWith {
+    fn with(self, items: Vec<MenuItem>) -> Self;
+}
+
+impl MenuWith for Menu {
+    fn with(mut self, items: Vec<MenuItem>) -> Menu {
+        self.items.extend(items);
+        self
+    }
+}
+
 /// The menus, in order; `shown` says which panels are showing (checked in the Window menu).
 pub fn menus(shown: &dyn Fn(&str) -> bool) -> Vec<Menu> {
     place_menus(super::dock_windows::DockPlace::Live, None, shown)
@@ -54,12 +104,16 @@ pub fn menus(shown: &dyn Fn(&str) -> bool) -> Vec<Menu> {
 
 /// The menus while a place's dock shows: the Editor's Window menu lists its own panels and
 /// layouts (`layout` is the one in use).
-pub(super) fn place_menus(place: super::dock_windows::DockPlace, layout: Option<&str>, shown: &dyn Fn(&str) -> bool) -> Vec<Menu> {
+pub(super) fn place_menus(
+    place: super::dock_windows::DockPlace,
+    layout: Option<&str>,
+    shown: &dyn Fn(&str) -> bool,
+) -> Vec<Menu> {
     let editor = place == super::dock_windows::DockPlace::Editor;
     let on = |name: &str| layout == Some(name);
     let window_menu = if editor {
         Menu::new("Window").items(
-            [act("Minimize", Minimize), act("Zoom", ZoomWindow)]
+            [act("Minimize", Minimize), act(if cfg!(windows) { "Maximize" } else { "Zoom" }, ZoomWindow)]
                 .into_iter()
                 .chain(super::dock_windows::place_panel_items(place, shown))
                 .chain([
@@ -76,7 +130,7 @@ pub(super) fn place_menus(place: super::dock_windows::DockPlace, layout: Option<
         // every panel: a checked one is showing (chosen: brought forward); an unchecked one
         // opens in a window of its own
         Menu::new("Window").items(
-            [act("Minimize", Minimize), act("Zoom", ZoomWindow)]
+            [act("Minimize", Minimize), act(if cfg!(windows) { "Maximize" } else { "Zoom" }, ZoomWindow)]
                 .into_iter()
                 .chain(super::dock_windows::panel_items(shown))
                 .chain([MenuItem::separator(), act("Reset Layout", super::dock_windows::ResetLayout)]),
@@ -101,6 +155,7 @@ pub(super) fn place_menus(place: super::dock_windows::DockPlace, layout: Option<
         ])
     };
     let mut menus = vec![
+        #[cfg(not(windows))]
         Menu::new("Lightair").items([
             act("About Lightair", About),
             MenuItem::separator(),
@@ -115,19 +170,28 @@ pub(super) fn place_menus(place: super::dock_windows::DockPlace, layout: Option<
             MenuItem::separator(),
             act("Quit Lightair", Quit),
         ]),
-        Menu::new("File").items([
-            act("New Workspace…", NewWorkspace),
-            act("Open Workspace…", OpenWorkspace),
-            MenuItem::separator(),
-            act("Add Existing Recordings…", AddExistingRecordings),
-            act("Import OBS Scenes…", ImportObsScenes),
-            MenuItem::separator(),
-            act("Install Package…", InstallPackage),
-            act("Export as Package…", ExportAsPackage),
-            act("Export Workspace with Packages…", ExportWorkspaceWithPackages),
-            MenuItem::separator(),
-            act("Close Window", CloseWindow),
-        ]),
+        Menu::new("File")
+            .items([
+                act("New Workspace…", NewWorkspace),
+                act("Open Workspace…", OpenWorkspace),
+                MenuItem::separator(),
+                act("Add Existing Recordings…", AddExistingRecordings),
+                act("Import OBS Scenes…", ImportObsScenes),
+                MenuItem::separator(),
+                act("Install Package…", InstallPackage),
+                act("Export as Package…", ExportAsPackage),
+                act("Export Workspace with Packages…", ExportWorkspaceWithPackages),
+                MenuItem::separator(),
+                act("Close Window", CloseWindow),
+            ])
+            // Windows: what macOS has in the app's own menu
+            .with(windows_only([
+                MenuItem::separator(),
+                act("Settings…", OpenSettings),
+                act("Set Up for This Computer…", SetUpComputer),
+                MenuItem::separator(),
+                act("Exit", Quit),
+            ])),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
             MenuItem::os_action("Redo", Redo, OsAction::Redo),
@@ -195,7 +259,9 @@ pub(super) fn place_menus(place: super::dock_windows::DockPlace, layout: Option<
             act("Mute or Unmute Microphones", ToggleMics),
         ]),
         window_menu,
-        Menu::new("Help").items([act("Keyboard Shortcuts", KeyboardShortcuts)]),
+        Menu::new("Help")
+            .items([act("Keyboard Shortcuts", KeyboardShortcuts)])
+            .with(windows_only([MenuItem::separator(), act("About Lightair", About)])),
     ];
     // the Editor: its own menus after Edit, and not Live's Object and Record
     if editor {
@@ -230,14 +296,16 @@ pub fn bind(cx: &mut App) {
         cx,
         std::rc::Rc::new(|cmd, cx| super::dock_windows::with_editor(cx, move |e, cx| e.run(cmd, cx))),
     );
-    cx.set_menus(menus(&|_| false));
+    set_menus(cx, menus(&|_| false));
 }
 
 impl StudioWindow {
     /// The window's handlers for the menu's actions.
     pub(super) fn menu_actions(&self, el: Div, cx: &mut Context<Self>) -> Div {
         el.on_action(cx.listener(|this, _: &About, _, cx| this.open_settings(settings::Page::About, cx)))
-            .on_action(cx.listener(|this, _: &KeyboardShortcuts, _, cx| this.open_settings(settings::Page::Shortcuts, cx)))
+            .on_action(
+                cx.listener(|this, _: &KeyboardShortcuts, _, cx| this.open_settings(settings::Page::Shortcuts, cx)),
+            )
             .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| {
                 this.show_place(Place::Library, cx);
                 this.library.update(cx, |l, cx| l.start_new_workspace(window, cx));
@@ -250,8 +318,12 @@ impl StudioWindow {
             .on_action(cx.listener(|this, _: &ImportObsScenes, window, cx| this.import_obs(window, cx)))
             .on_action(cx.listener(|this, _: &SetUpComputer, _, cx| this.open_setup(cx)))
             .on_action(cx.listener(|this, _: &InstallPackage, window, cx| this.pick_package_files(window, cx)))
-            .on_action(cx.listener(|this, _: &ExportAsPackage, window, cx| this.export_selection_as_package(window, cx)))
-            .on_action(cx.listener(|this, _: &ExportWorkspaceWithPackages, window, cx| this.export_workspace_with_packages(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ExportAsPackage, window, cx| this.export_selection_as_package(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ExportWorkspaceWithPackages, window, cx| {
+                this.export_workspace_with_packages(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ShowPackages, _, cx| this.show_panel("packages", cx)))
             .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
             .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
@@ -266,8 +338,12 @@ impl StudioWindow {
             .on_action(cx.listener(|this, _: &AddScreenScenes, _, cx| this.add_screen_layouts(cx)))
             .on_action(cx.listener(|this, _: &AddVerticalCanvas, _, cx| this.add_vertical(cx)))
             .on_action(cx.listener(|this, _: &ToggleRecord, _, cx| this.record_click(cx)))
-            .on_action(cx.listener(|this, _: &PauseRecord, _, cx| this.studio.update(cx, |s, cx| s.pause_recording(cx))))
-            .on_action(cx.listener(|this, _: &SplitRecord, _, cx| this.studio.update(cx, |s, cx| s.split_recording(cx))))
+            .on_action(
+                cx.listener(|this, _: &PauseRecord, _, cx| this.studio.update(cx, |s, cx| s.pause_recording(cx))),
+            )
+            .on_action(
+                cx.listener(|this, _: &SplitRecord, _, cx| this.studio.update(cx, |s, cx| s.split_recording(cx))),
+            )
             .on_action(cx.listener(|this, _: &StudioTakeMenu, _, cx| this.studio_take(cx)))
             .on_action(cx.listener(|this, _: &GoLiveMenu, _, cx| this.open_go_live(cx)))
             .on_action(cx.listener(|this, _: &SaveClipMenu, _, cx| this.studio.update(cx, |s, cx| s.save_clip(cx))))
