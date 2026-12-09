@@ -304,6 +304,8 @@ const HEADER_W: f32 = 150.0;
 const RULER_H: f32 = 26.0;
 const VIDEO_H: f32 = 58.0;
 const AUDIO_H: f32 = 44.0;
+/// Empty room under the last track (two tracks' worth), to start a box in.
+const SPARE_H: f32 = 2.0 * VIDEO_H;
 
 /// A sound's waveform (shared with the threads that read it).
 type Peaks = Arc<Vec<f32>>;
@@ -1482,10 +1484,15 @@ impl EditSession {
 
     /// How far down the tracks are scrolled (px), within what there is to show.
     fn scroll_y(&self) -> f32 {
+        self.scroll_y.clamp(0.0, self.max_scroll_y())
+    }
+
+    /// How far down the tracks can scroll: to the empty room under the last one.
+    fn max_scroll_y(&self) -> f32 {
         let Some(b) = *self.timeline_bounds.borrow() else { return 0.0 };
-        let rows: f32 = self.seq().map_or(0.0, |s| s.tracks.iter().map(track_h).sum());
+        let rows: f32 = self.seq().map_or(0.0, |s| s.tracks.iter().map(track_h).sum::<f32>()) + SPARE_H;
         let room = f32::from(b.size.height) - self.tracks_top();
-        self.scroll_y.clamp(0.0, (rows - room).max(0.0))
+        (rows - room).max(0.0)
     }
 
     /// Where the first track's top is, from the timeline's top (scrolled).
@@ -2856,6 +2863,8 @@ impl EditSession {
                     ),
             );
         }
+        // empty room under the last track, to start a box in
+        let rows = rows.child(div().h(px(SPARE_H)).flex_none());
         let zoom_lane = self.zoom_lane(cx);
         let scroll_y = self.scroll_y();
         let head = HEADER_W + self.x_of(self.playhead);
@@ -2924,15 +2933,15 @@ impl EditSession {
                         // the tracks' empty space: a box to pick clips with (⌘ or ⇧ adds)
                         let m = ev.modifiers;
                         this.begin_marquee(ev.position, m.platform || m.control || m.shift);
+                        // drawn again, so the box follows the pointer from the next move
+                        cx.notify();
                     }
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.drag.is_some() {
                     this.drag_to(ev.position, cx);
-                } else if this.marquee.is_some() {
-                    this.marquee_to(ev.position, cx);
-                } else {
+                } else if this.marquee.is_none() {
                     let inside = this.timeline_bounds.borrow().is_some_and(|b| b.contains(&ev.position) && f32::from(ev.position.x - b.origin.x) > HEADER_W);
                     this.hover_at(inside.then_some(ev.position.x), cx);
                 }
@@ -2946,6 +2955,26 @@ impl EditSession {
                 this.drag_end(cx)
             }))
             .children(self.marquee_overlay())
+            // while a box is dragged, the pointer is followed anywhere in the window (past the
+            // timeline's edge, the tracks scroll on)
+            .when(self.marquee.is_some(), |d| {
+                let ed = ed.clone();
+                d.child(
+                    canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            let ed = ed.clone();
+                            window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                                if phase == DispatchPhase::Bubble {
+                                    let _ = ed.update(cx, |this, cx| this.marquee_to(ev.position, cx));
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                )
+            })
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 cx.stop_propagation();
                 let d = ev.delta.pixel_delta(px(20.));

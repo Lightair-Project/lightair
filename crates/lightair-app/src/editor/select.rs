@@ -4,12 +4,35 @@
 
 use super::*;
 
-/// The box being dragged (window points), and what was picked before it (kept when adding).
+/// The box being dragged: where it began on the timeline (a time, and a height down the
+/// tracks from the first one's top, unscrolled) so it stays put while the view scrolls; where
+/// the pointer is now (a window point); what was picked before it (kept when adding); and
+/// whether the view is scrolling under it (the pointer at an edge).
 #[derive(Clone)]
 pub(super) struct Marquee {
-    from: Point<Pixels>,
+    from_ms: f32,
+    from_y: f32,
     to: Point<Pixels>,
     base: Vec<Id>,
+    scrolling: bool,
+}
+
+/// How close to the tracks' edge the pointer starts scrolling them (px), and how fast they go
+/// at most (px a second, with the pointer well past the edge).
+const EDGE_ZONE: f32 = 20.0;
+const EDGE_MAX: f32 = 1800.0;
+
+/// How fast the view scrolls with the pointer at `p` between `lo` and `hi` (px a second, less
+/// than nothing toward `lo`): faster the further into the edge, and past it.
+fn edge_speed(p: f32, lo: f32, hi: f32) -> f32 {
+    let into = |d: f32| ((d / EDGE_ZONE).powi(2) * 200.0 + d * 6.0).min(EDGE_MAX);
+    if p < lo + EDGE_ZONE {
+        -into(lo + EDGE_ZONE - p)
+    } else if p > hi - EDGE_ZONE {
+        into(p - (hi - EDGE_ZONE))
+    } else {
+        0.0
+    }
 }
 
 impl EditSession {
@@ -104,7 +127,10 @@ impl EditSession {
 
     /// Every clip, picked (⌘A).
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        let all: Vec<Id> = self.seq().map(|s| s.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect()).unwrap_or_default();
+        let all: Vec<Id> = self
+            .seq()
+            .map(|s| s.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect())
+            .unwrap_or_default();
         self.selected = all.last().copied();
         self.picked = all;
         cx.notify();
@@ -116,19 +142,57 @@ impl EditSession {
         if !adding {
             self.pick_only(None);
         }
-        self.marquee = Some(Marquee { from: at, to: at, base });
+        let Some(b) = *self.timeline_bounds.borrow() else { return };
+        let from_ms = (f32::from(at.x - b.origin.x) - HEADER_W).max(0.0) / self.pps() * 1000.0 + self.scroll_ms;
+        let from_y = f32::from(at.y - b.origin.y) - self.rows_top();
+        self.marquee = Some(Marquee { from_ms, from_y, to: at, base, scrolling: false });
     }
 
-    /// The box grown to `to`: what it touches, picked.
+    /// Where the tracks show, in window points: (left, top, right, bottom).
+    fn lanes_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let b = (*self.timeline_bounds.borrow())?;
+        let (x, y) = (f32::from(b.origin.x), f32::from(b.origin.y));
+        Some((x + HEADER_W, y + self.tracks_top(), x + f32::from(b.size.width), y + f32::from(b.size.height)))
+    }
+
+    /// Where the box began, in window points (out of view when that's scrolled away).
+    fn marquee_from(&self) -> Option<(f32, f32)> {
+        let m = self.marquee.as_ref()?;
+        let b = (*self.timeline_bounds.borrow())?;
+        let x = f32::from(b.origin.x) + HEADER_W + (m.from_ms - self.scroll_ms) / 1000.0 * self.pps();
+        Some((x, f32::from(b.origin.y) + self.rows_top() + m.from_y))
+    }
+
+    /// The box as it stands, in window points (x0, y0, x1, y1): from where it began on the
+    /// timeline to the pointer, held inside the tracks. The part scrolled out of view still
+    /// picks.
+    fn marquee_box(&self) -> Option<(f32, f32, f32, f32)> {
+        let m = self.marquee.as_ref()?;
+        let (l, t, r, b) = self.lanes_rect()?;
+        let (fx, fy) = self.marquee_from()?;
+        let (tx, ty) = (f32::from(m.to.x).clamp(l, r), f32::from(m.to.y).clamp(t, b));
+        Some((fx.min(tx), fy.min(ty), fx.max(tx), fy.max(ty)))
+    }
+
+    /// The box grown to `to`: what it touches, picked; at an edge, the view scrolls on.
     pub(super) fn marquee_to(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(m) = &mut self.marquee else { return };
         m.to = to;
-        let (from, base) = (m.from, m.base.clone());
-        let (Some(b), Some(seq)) = (*self.timeline_bounds.borrow(), self.seq().cloned()) else { return };
-        let (x0, x1) = (f32::from(from.x.min(to.x)), f32::from(from.x.max(to.x)));
-        let (y0, y1) = (f32::from(from.y.min(to.y)), f32::from(from.y.max(to.y)));
+        self.marquee_pick(cx);
+        self.marquee_edge(cx);
+    }
+
+    /// Picks what the box touches.
+    fn marquee_pick(&mut self, cx: &mut Context<Self>) {
+        let (Some(m), Some(b), Some(seq)) =
+            (self.marquee.as_ref(), *self.timeline_bounds.borrow(), self.seq().cloned())
+        else {
+            return;
+        };
+        let base = m.base.clone();
+        let Some((x0, y0, x1, y1)) = self.marquee_box() else { return };
         // a click without a drag picks nothing
-        if x1 - x0 < 3.0 && y1 - y0 < 3.0 {
+        if !self.marquee_shown() {
             return;
         }
         let left = f32::from(b.origin.x) + HEADER_W;
@@ -146,9 +210,81 @@ impl EditSession {
                 }
             }
         }
-        self.selected = picked.last().copied();
-        self.picked = picked;
+        if picked != self.picked {
+            self.selected = picked.last().copied();
+            self.picked = picked;
+        }
         cx.notify();
+    }
+
+    /// Whether the box has been dragged far enough to be one (not a click).
+    fn marquee_shown(&self) -> bool {
+        let (Some(m), Some((fx, fy))) = (self.marquee.as_ref(), self.marquee_from()) else { return false };
+        (f32::from(m.to.x) - fx).abs() >= 3.0 || (f32::from(m.to.y) - fy).abs() >= 3.0
+    }
+
+    /// How fast the view scrolls under the box (px a second, across and down): the pointer
+    /// at or past an edge of the tracks, and only where there's somewhere to go.
+    fn marquee_velocity(&self) -> (f32, f32) {
+        let (Some(m), Some((l, t, r, b))) = (self.marquee.as_ref(), self.lanes_rect()) else { return (0.0, 0.0) };
+        if !self.marquee_shown() {
+            return (0.0, 0.0);
+        }
+        let mut vx = edge_speed(f32::from(m.to.x), l, r);
+        let mut vy = edge_speed(f32::from(m.to.y), t, b);
+        if vx < 0.0 && self.scroll_ms <= 0.0 {
+            vx = 0.0;
+        }
+        // along time: on to a little past the end
+        let end = self.seq().map_or(0, |s| s.duration_ms()) as f32;
+        let shown = (r - l) / self.pps() * 1000.0;
+        if vx > 0.0 && self.scroll_ms + shown >= end + shown * 0.5 {
+            vx = 0.0;
+        }
+        let y = self.scroll_y();
+        if (vy < 0.0 && y <= 0.0) || (vy > 0.0 && y >= self.max_scroll_y()) {
+            vy = 0.0;
+        }
+        (vx, vy)
+    }
+
+    /// With the pointer at an edge, scrolls the view on, frame by frame, until it leaves the
+    /// edge, the view can't go further or the box is let go.
+    fn marquee_edge(&mut self, cx: &mut Context<Self>) {
+        let moving = self.marquee_velocity() != (0.0, 0.0);
+        let Some(m) = &mut self.marquee else { return };
+        if !moving || m.scrolling {
+            return;
+        }
+        m.scrolling = true;
+        cx.spawn(async move |this, cx| {
+            let mut last = std::time::Instant::now();
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                let go = this
+                    .update(cx, |this, cx| {
+                        let (vx, vy) = this.marquee_velocity();
+                        let now = std::time::Instant::now();
+                        let dt = now.duration_since(last).as_secs_f32().min(0.05);
+                        last = now;
+                        if (vx, vy) == (0.0, 0.0) {
+                            if let Some(m) = &mut this.marquee {
+                                m.scrolling = false;
+                            }
+                            return false;
+                        }
+                        this.scroll_ms = (this.scroll_ms + vx * dt / this.pps() * 1000.0).max(0.0);
+                        this.scroll_y = (this.scroll_y() + vy * dt).clamp(0.0, this.max_scroll_y());
+                        this.marquee_pick(cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !go {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub(super) fn end_marquee(&mut self, cx: &mut Context<Self>) {
@@ -157,22 +293,24 @@ impl EditSession {
         }
     }
 
-    /// The box, drawn over the timeline.
+    /// The box, drawn over the tracks.
     pub(super) fn marquee_overlay(&self) -> Option<AnyElement> {
-        let m = self.marquee.as_ref()?;
-        let b = (*self.timeline_bounds.borrow())?;
-        let (x0, x1) = (f32::from(m.from.x.min(m.to.x) - b.origin.x), f32::from(m.from.x.max(m.to.x) - b.origin.x));
-        let (y0, y1) = (f32::from(m.from.y.min(m.to.y) - b.origin.y), f32::from(m.from.y.max(m.to.y) - b.origin.y));
-        if x1 - x0 < 3.0 && y1 - y0 < 3.0 {
+        if !self.marquee_shown() {
             return None;
         }
+        let b = (*self.timeline_bounds.borrow())?;
+        let (l, t, r, bt) = self.lanes_rect()?;
+        let (x0, y0, x1, y1) = self.marquee_box()?;
+        let (ox, oy) = (f32::from(b.origin.x), f32::from(b.origin.y));
+        // only what shows: the rest is scrolled out of view
+        let (x0, y0, x1, y1) = (x0.max(l) - ox, y0.max(t) - oy, x1.min(r) - ox, y1.min(bt) - oy);
         Some(
             div()
                 .absolute()
                 .left(px(x0))
                 .top(px(y0))
-                .w(px(x1 - x0))
-                .h(px(y1 - y0))
+                .w(px((x1 - x0).max(1.0)))
+                .h(px((y1 - y0).max(1.0)))
                 .bg(rgba(0x3B82F626))
                 .border_1()
                 .border_color(rgba(0x60A5FAE0))
@@ -183,7 +321,14 @@ impl EditSession {
     /// Moves every picked clip by the grabbed one's move (`start` its new start), from where
     /// they were when the drag began; nothing moves if one can't.
     pub(super) fn move_picked(&mut self, grabbed: Id, start: u64) -> bool {
-        let Some(before) = self.drag_before.as_ref().and_then(|v| v.canvases.iter().find(|c| c.id == v.canvas)).map(|c| c.sequence.clone()) else { return false };
+        let Some(before) = self
+            .drag_before
+            .as_ref()
+            .and_then(|v| v.canvases.iter().find(|c| c.id == v.canvas))
+            .map(|c| c.sequence.clone())
+        else {
+            return false;
+        };
         let picked = self.picked_clips();
         if picked.len() < 2 || !picked.contains(&grabbed) {
             return false;
