@@ -1,7 +1,8 @@
 //! The zoom track, as Screen Studio has it: a lane above the tracks with the project's zooms as
 //! blocks where they play. A zoom magnifies the whole canvas (every layer, as the frame is
-//! composed; lightair-render's `Sequence::zooms`, timeline time). A press on the lane over a
-//! video, picture or take adds one there; a block is picked with a click, moved by dragging it and
+//! composed; lightair-render's `Sequence::zooms`, timeline time). The header's + adds one at the
+//! playhead (over a video, picture or take); a press on the lane's empty space only moves the
+//! playhead there. A block is picked with a click, moved by dragging it and
 //! lengthened by its edges. A zoom either follows the pointer (of a take under it: it needs the
 //! take's input log) or shows a region: with a region zoom picked, the player shows the whole
 //! frame with the region on it, to drag (inside it to move it, a corner to size it, elsewhere to
@@ -341,9 +342,12 @@ impl EditSession {
         let lane = lane.on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                // the lane's empty space: no zoom picked, the playhead there (zooms are added
+                // with the header's +; a tap that adds one is the phones' way)
                 cx.stop_propagation();
+                this.pick_zoom(None, cx);
                 if let Some(t) = this.time_at(ev.position.x) {
-                    this.add_zoom_at(t, cx);
+                    this.seek(t.min(this.seq().map_or(0, |s| s.duration_ms())), cx);
                 }
             }),
         );
