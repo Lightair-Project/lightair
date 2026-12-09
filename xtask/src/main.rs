@@ -701,6 +701,10 @@ fn chromium_runtime(dir: &Path) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    if !matches!(std::env::args().nth(1).as_deref(), Some("tidy" | "prune") | None) {
+        tidy::auto(&root());
+    }
     match std::env::args().nth(1).as_deref() {
         Some("modules") => modules(),
         Some("core-pin") => core_pin(std::env::args().nth(2)),
@@ -727,14 +731,14 @@ fn main() -> anyhow::Result<()> {
         }
         Some("ci-secrets") => update::ci_secrets(),
         Some("rules-sign") => rules::sign(&std::env::args().nth(2).ok_or_else(|| anyhow::anyhow!("usage: cargo xtask rules-sign <rules.json>"))?),
-        Some("tidy") => tidy::tidy(&root(), std::env::args().any(|a| a == "--dry-run")).map_err(anyhow::Error::msg),
+        Some("tidy") => tidy::tidy(&root(), &args).map_err(anyhow::Error::msg),
         Some("prune") => {
             be_polite();
-            tidy::prune(&root()).map_err(anyhow::Error::msg)
+            tidy::prune(&root(), &args).map_err(anyhow::Error::msg)
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask (modules | bundle | dist | dev | virtual-camera [--uninstall] | test [--machine] [filter] | check [--changed] | precommit | prune | tidy [--dry-run] | rules-key | rules-sign <file> | update-key | update-manifest <version> <folder> [notes] | ci-secrets)"
+                "usage: cargo xtask (modules | bundle | dist | dev | virtual-camera [--uninstall] | test [--machine] [filter] | check [--changed] | precommit | prune [--all] | tidy [--dry-run] [--budget] [--all] | rules-key | rules-sign <file> | update-key | update-manifest <version> <folder> [notes] | ci-secrets)"
             );
             Ok(())
         }
@@ -944,11 +948,6 @@ fn check(changed: bool) -> anyhow::Result<()> {
         eprintln!("note: lightair-core is linked to a local checkout, so this checks against it, not the pin");
     }
     effects_in_sync()?;
-    // Plain `cargo build` and `cargo test` leave object files behind too: past 50,000 files in
-    // the folder (a few seconds per crate again), clear them first.
-    if tidy::deps_files(&root()) > tidy::CROWDED {
-        tidy::prune(&root()).map_err(anyhow::Error::msg)?;
-    }
     let mut cmd = cargo();
     cmd.args(["check", "--all-targets"]);
     match if changed { changed_packages()? } else { None } {
