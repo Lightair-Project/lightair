@@ -20,6 +20,7 @@ use serde_json::json;
 
 use crate::studio::Studio;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 fn exec(studio: &Entity<Studio>, cmd: Command, cx: &mut App) {
     studio.update(cx, |s, cx| {
@@ -348,7 +349,7 @@ impl Render for SoundboardPanel {
                         }),
                 );
             }
-            div().id("pads").flex_1().min_h_0().overflow_y_scroll().child(grid).into_any_element()
+            div().id("pads").flex_1().min_h_0().scroll_y("pads").child(grid).into_any_element()
         };
         if moving {
             window.request_animation_frame();
@@ -821,7 +822,7 @@ impl Render for RundownPanel {
                 }
                 list = list.child(row);
             }
-            div().id("rundown").flex_1().min_h_0().overflow_y_scroll().child(list).into_any_element()
+            div().id("rundown").flex_1().min_h_0().scroll_y("rundown").child(list).into_any_element()
         };
         if moving {
             window.request_animation_frame();
@@ -1188,7 +1189,7 @@ impl Render for PtzPanel {
                 ),
         );
         body = body.child(grid);
-        div().flex().flex_col().size_full().bg(tok::bg_panel()).child(bar).child(div().id("ptz-body").flex_1().min_h_0().overflow_y_scroll().child(body))
+        div().flex().flex_col().size_full().bg(tok::bg_panel()).child(bar).child(div().id("ptz-body").flex_1().min_h_0().scroll_y("ptz-body").child(body))
     }
 }
 

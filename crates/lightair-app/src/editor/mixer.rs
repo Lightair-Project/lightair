@@ -18,6 +18,7 @@ use lightair_render::sequence::{ClipEffect, MediaKind, TrackKind};
 
 use super::{Done, EditSession, Owned, docked::track_name};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// The fader's range (dB) and travel (points).
 const DB_MIN: f32 = -60.0;
@@ -472,7 +473,7 @@ impl EditSession {
                     .id(("ed-fx-list", i))
                     .flex_1()
                     .min_h(px(40.))
-                    .overflow_y_scroll()
+                    .scroll_y(format!("ed-fx-list-{i}"))
                     .p_1()
                     .child(fx)
                     .child(div().flex().justify_center().child(add)),

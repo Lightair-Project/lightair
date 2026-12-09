@@ -26,6 +26,7 @@ use crate::outputs_panel::badge;
 use crate::platforms;
 use crate::studio::Studio;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 type Key = (String, String);
 
@@ -1695,7 +1696,7 @@ impl Render for StreamPanel {
                 .id("stream-scroll")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .scroll_y("stream-scroll")
                 .flex()
                 .flex_col()
                 .children(presets)

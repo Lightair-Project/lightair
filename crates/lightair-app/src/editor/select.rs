@@ -199,7 +199,7 @@ impl EditSession {
         let mut picked = base;
         for (ti, track) in seq.tracks.iter().enumerate() {
             let Some(top) = self.track_top(ti) else { continue };
-            let h = track_h(track);
+            let h = self.row_h(track);
             if top + h - 3.0 < y0 || top + 3.0 > y1 {
                 continue;
             }

@@ -10,6 +10,7 @@ use gpui_kit::*;
 use super::StudioWindow;
 use crate::console::{self, Fix};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 impl StudioWindow {
     /// Looks at what's connected every few seconds (off the UI thread), from launch on.
@@ -185,7 +186,7 @@ impl StudioWindow {
                 .left_0()
                 .w(px(520.))
                 .max_h(px(420.))
-                .overflow_y_scroll()
+                .scroll_y("console-panel")
                 .p_3()
                 .flex()
                 .flex_col()

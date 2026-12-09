@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use super::StudioWindow;
 use crate::packages as pk;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// What's being exported.
 #[derive(Clone, Debug)]
@@ -373,7 +374,7 @@ impl StudioWindow {
                         .gap_4()
                         .w(px(440.))
                         .max_h(px(620.))
-                        .overflow_y_scroll()
+                        .scroll_y("package-export")
                         .p_5()
                         .rounded(px(14.))
                         .bg(tok::bg_panel())

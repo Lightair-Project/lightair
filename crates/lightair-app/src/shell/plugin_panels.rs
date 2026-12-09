@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 use crate::scripts_host as sh;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 pub struct PluginPanels {
     focus: FocusHandle,
@@ -256,7 +257,7 @@ impl Render for PluginPanels {
                     .child("Panels from script plugins show here."),
             );
         }
-        div().id("plugin-panels").size_full().overflow_y_scroll().bg(tok::bg_panel()).child(body)
+        div().id("plugin-panels").size_full().scroll_y("plugin-panels").bg(tok::bg_panel()).child(body)
     }
 }
 

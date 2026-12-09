@@ -20,6 +20,7 @@ use crate::studio::Studio;
 /// What desktop audio takes, in this platform's words.
 const EVERYTHING: &str = if cfg!(windows) { "Everything the PC plays" } else { "Everything the Mac plays" };
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 const STRIP_W: f32 = 166.0;
 /// The effects list's height on a strip (the routing below it is added to this), and the least
@@ -340,7 +341,7 @@ impl Render for MixerPanel {
                                 .py_2()
                                 .border_l_1()
                                 .border_color(tok::border())
-                                .overflow_y_scroll()
+                                .scroll_y("master-strip")
                                 .child(m),
                         )
                     }),
@@ -1092,7 +1093,7 @@ impl MixerPanel {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scroll_y(format!("strip-fx-{i}"))
             .border_b_1()
             .border_color(tok::border());
         let home = crate::effect_drag::Home::Strip(kind);

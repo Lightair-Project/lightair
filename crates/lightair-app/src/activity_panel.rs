@@ -16,6 +16,7 @@ use crate::outputs_panel::badge;
 use crate::platforms;
 use crate::studio::Studio;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// Events kept on screen.
 const SHOWN: usize = 200;
@@ -272,7 +273,7 @@ impl Render for ActivityPanel {
                 )
                 .into_any_element()
         } else {
-            div().id("activity-feed").flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element()
+            div().id("activity-feed").flex_1().min_h_0().scroll_y("activity-feed").children(rows).into_any_element()
         };
         div().flex().flex_col().size_full().bg(tok::bg_panel()).child(self.controls(cx)).child(body)
     }

@@ -18,6 +18,7 @@ use crate::catalogs;
 use crate::package_pictures as pics;
 use crate::packages::{self as pk, Item, Use};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// The shelves a package's contents fall on.
 fn shelves(p: &Installed) -> BTreeSet<Shelf> {
@@ -47,12 +48,11 @@ impl PackagesPanel {
                 None,
                 div()
                     .id("pkg-list")
-                    .track_scroll(&self.scroll)
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scroll_y_with("pkg-list", &self.scroll)
                     .children(notice_row.map(|n| n.mb_2()))
                     .child(self.empty_installed(cx))
                     .into_any_element(),
@@ -102,7 +102,7 @@ impl PackagesPanel {
                     ))
             });
         let mut list =
-            div().id("pkg-list").track_scroll(&self.scroll).flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
+            div().id("pkg-list").flex().flex_col().flex_1().min_h_0().scroll_y_with("pkg-list", &self.scroll);
         let inline = if wide {
             (filters.is_some() || updates_line.is_some()).then(|| {
                 div().flex().items_center().gap_3().children(filters).child(div().flex_1()).children(updates_line)
@@ -349,13 +349,12 @@ impl PackagesPanel {
 
         let mut page = div()
             .id("pkg-page")
-            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
+            .scroll_y_with("pkg-page", &self.scroll)
             .pb_4();
         page = page.child(self.back_row("Installed", cx));
         // the name, and what it is

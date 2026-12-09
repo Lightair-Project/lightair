@@ -5,6 +5,23 @@
 //! timeline); zoom, by a slider or to fit; copy, cut, paste and duplicate; and their keys.
 
 use super::*;
+
+/// The timeline's zoom sliders: along time, and the tracks' height.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ZoomBar {
+    Time,
+    Rows,
+}
+
+impl ZoomBar {
+    /// The slider's ends (a log scale between them).
+    fn range(self) -> (f32, f32) {
+        match self {
+            ZoomBar::Time => (0.05, 40.0),
+            ZoomBar::Rows => (0.5, 3.0),
+        }
+    }
+}
 use super::commands::Cmd;
 use lightair_render::sequence::Clip;
 
@@ -404,16 +421,63 @@ impl EditSession {
 
     // ------------------------------------------------------------ zoom
 
-    /// Zoom from a slider's place (0..1, on a log scale).
-    fn zoom_from(&mut self, f: f32, cx: &mut Context<Self>) {
-        let (lo, hi) = (0.05f32.ln(), 40f32.ln());
-        self.zoom = (lo + f.clamp(0.0, 1.0) * (hi - lo)).exp();
+    /// Zoom from a slider's place (0..1, on a log scale): along time, or the tracks' height
+    /// (the track at the top of the view staying there).
+    fn zoom_from(&mut self, bar: ZoomBar, f: f32, cx: &mut Context<Self>) {
+        let (lo, hi) = bar.range();
+        let v = (lo.ln() + f.clamp(0.0, 1.0) * (hi.ln() - lo.ln())).exp();
+        match bar {
+            ZoomBar::Time => self.zoom = v,
+            ZoomBar::Rows => {
+                let k = v / self.rows_zoom;
+                self.scroll_y = self.scroll_y() * k;
+                self.rows_zoom = v;
+            }
+        }
         cx.notify();
     }
 
-    fn zoom_place(&self) -> f32 {
-        let (lo, hi) = (0.05f32.ln(), 40f32.ln());
-        (self.zoom.ln() - lo) / (hi - lo)
+    fn zoom_place(&self, bar: ZoomBar) -> f32 {
+        let (lo, hi) = bar.range();
+        let v = match bar {
+            ZoomBar::Time => self.zoom,
+            ZoomBar::Rows => self.rows_zoom,
+        };
+        (v.ln() - lo.ln()) / (hi.ln() - lo.ln())
+    }
+
+    /// A zoom slider: a line with a knob, dragged or clicked along.
+    fn zoom_slider(&self, bar: ZoomBar, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let bounds = match bar {
+            ZoomBar::Time => self.zoom_bar.clone(),
+            ZoomBar::Rows => self.rows_bar.clone(),
+        };
+        let place = self.zoom_place(bar).clamp(0.0, 1.0);
+        div()
+            .id(match bar {
+                ZoomBar::Time => "ed-zoom-bar",
+                ZoomBar::Rows => "ed-rows-bar",
+            })
+            .relative()
+            .w(px(width))
+            .h(px(16.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {}).absolute().size_full())
+            .child(div().w_full().h(px(2.)).rounded_full().bg(tok::border_strong()))
+            .child(div().absolute().left(px(place * (width - 6.0))).size(px(10.)).rounded_full().bg(tok::text()))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                this.zoom_dragging = Some(bar);
+                this.zoom_at(bar, ev.position.x, cx);
+            }))
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                if this.zoom_dragging == Some(bar) {
+                    this.zoom_at(bar, ev.position.x, cx);
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.zoom_dragging = None))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.zoom_dragging = None))
     }
 
     /// The whole sequence in view.
@@ -486,32 +550,16 @@ impl EditSession {
         let toggle = |id: &'static str, icon: &'static str, label: &'static str, on: bool| {
             ui::icon_button(id, icon, if on { tok::accent_primary() } else { tok::text_tertiary() }).tooltip(tip(label)).when(on, |d| d.bg(tok::bg_selected()))
         };
-        let slider = {
-            let bounds = self.zoom_bar.clone();
-            let place = self.zoom_place();
-            div()
-                .id("ed-zoom-bar")
-                .relative()
-                .w(px(110.))
-                .h(px(16.))
-                .flex()
-                .items_center()
-                .cursor_pointer()
-                .child(canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {}).absolute().size_full())
-                .child(div().w_full().h(px(2.)).rounded_full().bg(tok::border_strong()))
-                .child(div().absolute().left(px(place * 104.0)).size(px(10.)).rounded_full().bg(tok::text()))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    this.zoom_dragging = true;
-                    this.zoom_at(ev.position.x, cx);
-                }))
-                .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                    if this.zoom_dragging {
-                        this.zoom_at(ev.position.x, cx);
-                    }
-                }))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.zoom_dragging = false))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.zoom_dragging = false))
-        };
+        let slider = self.zoom_slider(ZoomBar::Time, 110.0, cx);
+        // the tracks' height: a slider only
+        let rows = div()
+            .id("ed-rows")
+            .flex()
+            .items_center()
+            .gap_1()
+            .tooltip(tip("Track height"))
+            .child(ui::icon("unfold-vertical").size(px(14.)).text_color(tok::text_tertiary()))
+            .child(self.zoom_slider(ZoomBar::Rows, 64.0, cx));
         div()
             .flex()
             .items_center()
@@ -575,6 +623,8 @@ impl EditSession {
                 cx.notify();
             })))
             .child(sep())
+            .child(rows)
+            .child(sep())
             .child(command("ed-zout", "zoom-out", Cmd::ZoomOut).on_click(cx.listener(|this, _, _, cx| {
                 this.zoom = (this.zoom / 1.5).max(0.05);
                 cx.notify();
@@ -587,10 +637,14 @@ impl EditSession {
             .child(command("ed-zfit", "maximize-2", Cmd::ZoomFit).on_click(cx.listener(|this, _, _, cx| this.zoom_to_fit(cx))))
     }
 
-    fn zoom_at(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let Some(b) = *self.zoom_bar.borrow() else { return };
-        let f = f32::from(x - b.origin.x) / f32::from(b.size.width).max(1.0);
-        self.zoom_from(f, cx);
+    fn zoom_at(&mut self, bar: ZoomBar, x: Pixels, cx: &mut Context<Self>) {
+        let bounds = match bar {
+            ZoomBar::Time => *self.zoom_bar.borrow(),
+            ZoomBar::Rows => *self.rows_bar.borrow(),
+        };
+        let Some(b) = bounds else { return };
+        let f = (f32::from(x - b.origin.x) - 5.0) / (f32::from(b.size.width) - 6.0).max(1.0);
+        self.zoom_from(bar, f, cx);
     }
 
     /// The inspector's crop.

@@ -17,6 +17,7 @@ use super::StudioWindow;
 use super::hierarchy::TreeDrop;
 use crate::rows::{DraggedRow, RowTarget};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum AssetKind {
@@ -325,7 +326,7 @@ impl StudioWindow {
             .size_full()
             .flex()
             .flex_col()
-            .overflow_y_scroll()
+            .scroll_y("assets-panel")
             // From Finder: copied in, into the folder shown.
             .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(tok::bg_raised()))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {

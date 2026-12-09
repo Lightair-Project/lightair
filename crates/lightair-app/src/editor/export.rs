@@ -22,6 +22,7 @@ use lightair_store::recordings::{File as ItemFile, Index, Item, Kind};
 use super::looks::{label, line};
 use super::{Done, EditSession, Owned, fps_label};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// Frame sizes: (name, size).
 const SIZES: &[(&str, (u32, u32))] = &[
@@ -571,7 +572,7 @@ impl EditSession {
                 .child(div().flex_none().w(px(92.)).text_size(px(12.)).text_color(tok::text_secondary()).child(name))
                 .child(div().flex().flex_1().min_w_0().child(control))
         };
-        let mut body = div().id("exp-body").flex().flex_col().gap_2().px_5().py_4().overflow_y_scroll().flex_1().min_h_0();
+        let mut body = div().id("exp-body").flex().flex_col().gap_2().px_5().py_4().scroll_y("exp-body").flex_1().min_h_0();
 
         // the name, and where it goes
         let ext = if s.container == Container::Png { "/".to_string() } else { format!(".{}", s.container.ext()) };

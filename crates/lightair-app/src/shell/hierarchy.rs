@@ -17,6 +17,7 @@ use super::assets::DraggedAsset;
 use crate::rows::{DraggedRow, RowTarget};
 use crate::ui::motion::{self, Curve, Eased, EasedMap};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// Where a dragged row lands relative to the row under the pointer.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -446,7 +447,7 @@ impl StudioWindow {
                 .flex()
                 .flex_col()
                 .flex_1()
-                .overflow_y_scroll()
+                .scroll_y("hierarchy-scroll")
                 .children(items)
                 .when(empty_scene, |d| {
                     d.child(

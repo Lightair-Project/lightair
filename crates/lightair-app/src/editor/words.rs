@@ -5,6 +5,7 @@
 use super::*;
 use lightair_render::sequence::Clip;
 use lightair_render::speech;
+use crate::ui::ScrollY;
 
 impl EditSession {
     /// Transcribes a medium's sound (on a thread).
@@ -154,7 +155,7 @@ impl EditSession {
                         )
                     }),
             )
-            .child(div().id("ed-words-list").max_h(px(320.)).overflow_y_scroll().p_2().rounded(px(6.)).bg(tok::bg_app()).child(words));
+            .child(div().id("ed-words-list").max_h(px(320.)).scroll_y("ed-words-list").p_2().rounded(px(6.)).bg(tok::bg_app()).child(words));
         body
     }
 }

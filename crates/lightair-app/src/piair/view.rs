@@ -21,6 +21,7 @@ use super::voice_sheet::VoiceSheet;
 use super::{COHOST, Host, KeyState, Voices, keys};
 use crate::studio::Studio;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 const VENDORS: &[(&str, &str)] = &[
     ("cartesia", "Cartesia"),
@@ -1254,8 +1255,7 @@ impl CohostView {
                                     .id("cohost-window-content")
                                     .flex_1()
                                     .min_h_0()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.scroll)
+                                    .scroll_y_with("cohost-window-content", &self.scroll)
                                     .px_5()
                                     .pb_5()
                                     .child(div().child(content)),

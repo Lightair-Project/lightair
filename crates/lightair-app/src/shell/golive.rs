@@ -13,6 +13,7 @@ use super::StudioWindow;
 use crate::preflight::{self, Level};
 use crate::studio::StartChoice;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 pub(super) struct GoLiveSheet {
     /// Whether each destination has a stream key (Keychain, looked up when the sheet opens).
@@ -308,7 +309,7 @@ impl StudioWindow {
                         .gap_4()
                         .w(px(460.))
                         .max_h(px(640.))
-                        .overflow_y_scroll()
+                        .scroll_y("golive")
                         .p_5()
                         .rounded(px(14.))
                         .bg(tok::bg_panel())

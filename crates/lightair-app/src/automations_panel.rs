@@ -17,6 +17,7 @@ use lightair_automation::{Automation, Automations, Condition, Step, Trigger, Who
 use serde_json::{Value, json};
 
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 pub struct AutomationsPanel {
     automations: Automations,
@@ -482,7 +483,7 @@ impl AutomationsPanel {
                 }
             }))
         });
-        let mut list = div().id("automation-list").flex().flex_col().flex_1().min_h_0().overflow_y_scroll();
+        let mut list = div().id("automation-list").flex().flex_col().flex_1().min_h_0().scroll_y("automation-list");
         for (i, a) in self.automations.list().into_iter().enumerate() {
             let on = Some(&a.id) == self.selected.as_ref();
             let (id, toggled) = (a.id.clone(), a.clone());
@@ -857,7 +858,7 @@ impl AutomationsPanel {
             .flex_1()
             .min_w_0()
             .h_full()
-            .overflow_y_scroll()
+            .scroll_y("automation-editor")
             .p_3()
             .child(
                 div()

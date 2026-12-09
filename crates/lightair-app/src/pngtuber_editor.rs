@@ -30,6 +30,7 @@ use lightair_model::Id;
 use lightair_pngtuber::{Anchor, Avatar, Expression, Inputs, Layer, Puppet, Role};
 
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// What a click on the preview does.
 #[derive(Clone, Copy, PartialEq)]
@@ -1141,7 +1142,7 @@ impl Render for PngEditor {
             .gap_1()
             .border_r_1()
             .border_color(tok::border())
-            .overflow_y_scroll()
+            .scroll_y("png-left")
             .child(row("Name", None, TextInput::new(&self.name).small()))
             .child(
                 div().flex().items_center().justify_between().child(heading("Layers")).child(
@@ -1186,7 +1187,7 @@ impl Render for PngEditor {
             .p_3()
             .border_l_1()
             .border_color(tok::border())
-            .overflow_y_scroll()
+            .scroll_y("png-right")
             .children(layer_panel)
             .child(
                 div()

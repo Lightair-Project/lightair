@@ -15,6 +15,7 @@ use lightair_model::Command;
 use super::StudioWindow;
 use crate::setup::{self, Change, Facts, Motion, Purpose};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// The sheet's size: the same on every step, so it never jumps.
 const WIDTH: f32 = 560.;
@@ -306,7 +307,7 @@ impl StudioWindow {
                         .border_1()
                         .border_color(tok::border())
                         .shadow_lg()
-                        .child(div().id("setup-body").flex_1().min_h_0().overflow_y_scroll().px_6().pt_6().child(body))
+                        .child(div().id("setup-body").flex_1().min_h_0().scroll_y("setup-body").px_6().pt_6().child(body))
                         .child(
                             div()
                                 .flex()

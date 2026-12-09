@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::plugin_activity::{self as pa, Kind};
+use crate::ui::ScrollY;
 
 fn kind_icon(k: Kind) -> &'static str {
     match k {
@@ -160,7 +161,7 @@ impl StudioWindow {
             .left_0()
             .w(px(380.))
             .max_h(px(480.))
-            .overflow_y_scroll()
+            .scroll_y("plugin-activity-overlay")
             .p_3()
             .rounded(px(8.))
             .border_1()

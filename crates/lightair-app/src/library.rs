@@ -24,6 +24,7 @@ use lightair_store::recordings::{self, Index, Item, Kind};
 
 use crate::studio::Studio;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 mod inside;
 mod pick;
@@ -642,7 +643,7 @@ impl Library {
             .border_r_1()
             .border_color(tok::border())
             .bg(tok::bg_panel())
-            .child(div().id("lib-workspaces").flex_1().min_h_0().overflow_y_scroll().child(list))
+            .child(div().id("lib-workspaces").flex_1().min_h_0().scroll_y("lib-workspaces").child(list))
             .child(
                 div()
                     .flex()
@@ -1352,7 +1353,7 @@ impl Render for Library {
                             .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
+                            .scroll_y("lib-body")
                             .child(canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {}).absolute().size_full())
                             .map(|d| {
                                 let grid = if shown.is_empty() {

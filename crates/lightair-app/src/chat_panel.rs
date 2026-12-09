@@ -19,6 +19,7 @@ use crate::outputs_panel::badge;
 use crate::platforms;
 use crate::studio::Studio;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// Messages kept on screen.
 const SHOWN: usize = 300;
@@ -622,8 +623,7 @@ impl Render for ChatPanel {
                 .id("chat-feed")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
+                .scroll_y_with("chat-feed", &self.scroll)
                 .py_1()
                 .children(rows)
                 .into_any_element()

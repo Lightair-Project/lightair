@@ -15,6 +15,7 @@ use lightair_render::sequence::{Clip, Ducking};
 
 use super::{Done, EditSession};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// The curve worked out for the canvas, and whether it's being worked out again.
 #[derive(Default)]
@@ -155,7 +156,7 @@ impl EditSession {
                     .gap_2()
                     .p_2()
                     .flex_1()
-                    .overflow_y_scroll()
+                    .scroll_y("ed-ducking")
                     .child(self.chips(
                         "ed-duck-on",
                         &[("On", true), ("Off", false)],

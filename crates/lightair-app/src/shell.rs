@@ -84,6 +84,7 @@ use crate::studio::Studio;
 use crate::ui::{self, tok};
 use lightair_host::outputs::{OutputState, runtime};
 use std::time::Instant;
+use crate::ui::ScrollY;
 
 /// Output devices (name, id) and when they were read.
 type OutputDevices = (Instant, Vec<(String, String)>);
@@ -4490,7 +4491,7 @@ impl StudioWindow {
                 .flex_1()
                 .min_h_0()
                 .gap_0p5()
-                .overflow_y_scroll()
+                .scroll_y("scenes-scroll")
                 .children(rows)
                 // Empty space below: its own menu.
                 .child(
@@ -5704,12 +5705,11 @@ impl StudioWindow {
         div().flex().flex_col().size_full().pt_2().child(
             div()
                 .id("inspector-scroll")
-                .track_scroll(&self.inspector_scroll)
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .pb_3()
-                .overflow_y_scroll()
+                .scroll_y_with("inspector-scroll", &self.inspector_scroll)
                 .child(div().w_full().child(content)),
         )
     }

@@ -17,6 +17,7 @@ use lightair_host::outputs::{OutputKey, OutputState, StreamProtocol, runtime};
 use crate::platforms::{self, PLATFORMS, Platform, Region, Shape};
 use crate::studio::Studio;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// What adaptive bitrate does, on hover.
 const ADAPTIVE_TIP: &str = "On: the bitrate drops when the connection can't keep up, and rises again once it can. Off: it stays fixed, and a slow connection drops frames instead.";
@@ -2303,9 +2304,8 @@ impl OutputsPanel {
                         .child(
                             div()
                                 .id("destination-dialog-body")
-                                .track_scroll(&self.dialog_scroll)
                                 .min_h_0()
-                                .overflow_y_scroll()
+                                .scroll_y_with("destination-dialog-body", &self.dialog_scroll)
                                 .p_4()
                                 .child(body),
                         )
@@ -3112,7 +3112,7 @@ impl Render for OutputsPanel {
             .flex()
             .flex_col()
             .size_full()
-            .overflow_y_scroll()
+            .scroll_y("outputs")
             .pb_3()
             .child(
                 div().flex().items_center().justify_between().pr_3().child(section_label("RECORDING")).child(

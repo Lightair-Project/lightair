@@ -18,7 +18,6 @@ use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input as TextInput, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_host::avatar_pins::{Placement, on_canvas};
@@ -29,6 +28,7 @@ use super::StudioWindow;
 use super::avatar_props::KIND;
 use crate::avatar_library as lib;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// What runs when a picture's editor has saved it: the file it saved, and the app.
 type OnSaved = Rc<dyn Fn(PathBuf, &mut App)>;
@@ -349,8 +349,7 @@ impl StudioWindow {
             .gap_2()
             .content_start()
             .pr_2()
-            .track_scroll(&sheet.scroll)
-            .overflow_y_scroll();
+            .scroll_y_with("avatar-library-body", &sheet.scroll);
         for (i, e) in self.avatar_library.avatars.iter().enumerate() {
             let id = e.id;
             let selected = current == Some(id);
@@ -543,7 +542,7 @@ impl StudioWindow {
                                         .on_click(cx.listener(move |this, _, window, cx| this.add_avatar_from_file(target, window, cx))),
                                 ),
                         )
-                        .child(grid.vertical_scrollbar(&sheet.scroll)),
+                        .child(grid),
                 )
                 .into_any_element(),
         )
@@ -930,7 +929,7 @@ impl StudioWindow {
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_anchor(key.clone(), window, cx)))
         };
         let mut body =
-            div().id("anchor-body").flex().flex_col().gap_0p5().flex_shrink(1.).min_h_0().overflow_y_scroll();
+            div().id("anchor-body").flex().flex_col().gap_0p5().flex_shrink(1.).min_h_0().scroll_y("anchor-body");
         let none_label = if sheet.object.is_some() { "Not pinned" } else { "Don't pin it" };
         body = body.child(row(
             ("anchor-none", 0),

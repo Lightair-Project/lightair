@@ -16,6 +16,7 @@ use lightair_render::sequence::{Clip, MediaKind, SeqRef, Sequence, TrackKind};
 use super::looks::{self, line};
 use super::{EditSession, Pane, Version, short};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// A finished export, for the Exports panel: the file, or why it stopped.
 pub(super) type ExportDone = Result<PathBuf, String>;
@@ -279,7 +280,7 @@ impl EditSession {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .scroll_y("ed-timeline-wrap")
                     .child(self.timeline(cx)),
             )
             .into_any_element()
@@ -611,7 +612,7 @@ pub(super) fn track_name(seq: &Sequence, i: usize) -> String {
 
 /// A panel's body, scrolling.
 fn scroll(id: &'static str, body: impl IntoElement) -> AnyElement {
-    div().id(id).size_full().overflow_y_scroll().child(body).into_any_element()
+    div().id(id).size_full().scroll_y(id).child(body).into_any_element()
 }
 
 /// A panel with nothing to show yet: one short line, in the middle.

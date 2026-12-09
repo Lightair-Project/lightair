@@ -17,6 +17,7 @@ use serde_json::json;
 use super::view::{CohostEvent, CohostView};
 use super::{Host, KeyState, Voices, keys, voices};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// The vendors with voices to pick, in the rail's order.
 const VENDORS: &[(&str, &str)] =
@@ -417,8 +418,7 @@ impl Render for VoiceSheet {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .scroll_y_with("voice-sheet-list", &self.scroll)
             .px_3()
             .pb_3()
             .gap(px(4.));

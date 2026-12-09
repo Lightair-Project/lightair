@@ -5,6 +5,8 @@ use gpui_kit::component::{Icon, Theme, ThemeMode};
 use gpui_kit::*;
 
 pub mod motion;
+pub mod scrollbar;
+pub use scrollbar::ScrollY;
 
 /// The theme's tokens: the dark theme's values, or the light theme's while it's in use
 /// ([`set_appearance`]). Some are not used by any panel yet.

@@ -11,6 +11,7 @@ use lightair_render::sequence::{Clip, MediaKind, SeqRef, TrackKind};
 
 use super::{Done, EditSession};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// A multicam cut's name: its multicam's and the angle it shows ("Multicam 1 · Wide").
 pub(super) fn multicam_name(s: &SeqRef, c: &Clip) -> Option<String> {
@@ -385,7 +386,7 @@ impl EditSession {
         div()
             .id("ed-angles")
             .size_full()
-            .overflow_y_scroll()
+            .scroll_y("ed-angles")
             .child(
                 div()
                     .flex()

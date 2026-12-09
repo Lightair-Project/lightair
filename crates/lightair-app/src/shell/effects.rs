@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use super::StudioWindow;
 use crate::camera_studio::{self, with};
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// An effect the mixer asked to see (`UiRequest::OpenEffect`): where it is, the Inspector's
 /// scroll on its way there, then the card's pop.
@@ -1526,7 +1527,7 @@ impl StudioWindow {
 
         // Tiles.
         let in_stack: HashMap<&str, bool> = owner_effects.iter().map(|e| (e.kind.as_str(), e.enabled)).collect();
-        let mut body = div().id("fx-sheet-body").flex().flex_col().gap_3().flex_1().min_w_0().min_h_0().overflow_y_scroll().pr_1();
+        let mut body = div().id("fx-sheet-body").flex().flex_col().gap_3().flex_1().min_w_0().min_h_0().scroll_y("fx-sheet-body").pr_1();
         let q = query.trim().to_lowercase();
         let defs: Vec<&'static EffectDef> = list
             .iter()

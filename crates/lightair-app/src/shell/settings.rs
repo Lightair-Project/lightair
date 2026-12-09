@@ -13,6 +13,7 @@ use gpui_kit::component::input::{Input, InputState};
 
 use super::StudioWindow;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// A canvas being edited: its name and size fields, and the frame rate picked.
 pub(crate) struct CanvasEdit {
@@ -483,8 +484,7 @@ impl StudioWindow {
                                         .id("settings-content")
                                         .flex_1()
                                         .min_h_0()
-                                        .overflow_y_scroll()
-                                        .track_scroll(&self.settings_scroll)
+                                        .scroll_y_with("settings-content", &self.settings_scroll)
                                         .px_5()
                                         .pb_5()
                                         .child(content),

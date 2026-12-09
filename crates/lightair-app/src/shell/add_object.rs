@@ -11,6 +11,7 @@ use gpui_kit::*;
 
 use super::StudioWindow;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
@@ -773,7 +774,7 @@ impl StudioWindow {
         });
 
         let list =
-            || div().id("add-object-list").flex().flex_col().flex_1().min_h_0().min_w_0().overflow_y_scroll().p_3();
+            || div().id("add-object-list").flex().flex_col().flex_1().min_h_0().min_w_0().scroll_y("add-object-list").p_3();
         let content: AnyElement = match step {
             Step::Types => {
                 let shown = entries(&query, state.group);

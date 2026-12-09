@@ -107,11 +107,11 @@ impl EditSession {
         let pps = self.pps();
         let left = HEADER_W + self.x_of(g.start);
         let width = (g.len as f32 / 1000.0 * pps).max(6.0);
-        let rows: f32 = seq.tracks.iter().map(track_h).sum();
+        let rows: f32 = seq.tracks.iter().map(|t| self.row_h(t)).sum();
         let (top, height, fresh) = match g.track {
             Some(ti) => {
-                let above: f32 = seq.tracks.iter().take(ti).map(track_h).sum();
-                let h = track_h(&seq.tracks[ti]);
+                let above: f32 = seq.tracks.iter().take(ti).map(|t| self.row_h(t)).sum();
+                let h = self.row_h(&seq.tracks[ti]);
                 (self.rows_top() + above + 3.0, h - 6.0, false)
             }
             // a new video track goes on top (shown over the ruler), a new audio one below

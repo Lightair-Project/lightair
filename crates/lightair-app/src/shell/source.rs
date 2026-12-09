@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::StudioWindow;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// The open source picker.
 pub(super) struct SourcePicker {
@@ -449,7 +450,7 @@ impl StudioWindow {
                 }))
         };
 
-        let mut body = div().id("source-body").flex().flex_col().gap_1().flex_shrink(1.).min_h_0().overflow_y_scroll();
+        let mut body = div().id("source-body").flex().flex_col().gap_1().flex_shrink(1.).min_h_0().scroll_y("source-body");
         if list.is_empty() {
             body = body.child(div().p_4().text_center().text_color(tok::text_tertiary()).child("Nothing found"));
         } else if key == "window" {

@@ -16,6 +16,7 @@ use crate::links::Link;
 use crate::packages::{self as pk, Prepared};
 use crate::shell::StudioWindow;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// The install screen's title and text: what it adds, what it may do (one line each, new ones
 /// marked), and where it's from.
@@ -937,12 +938,11 @@ impl PackagesPanel {
         let installed = pk::by_package();
         let list = div()
             .id("pkg-catalog")
-            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .scroll_y_with("pkg-catalog", &self.scroll)
             .when(!self.wide(), |d| d.children(self.filters(&present, false, cx)));
         let inline = if self.wide() { self.filters(&present, true, cx) } else { None };
         if offers.is_empty() {
@@ -1116,13 +1116,12 @@ impl PackagesPanel {
 
         let mut page = div()
             .id("pkg-offer-page")
-            .track_scroll(&self.scroll)
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .w_full()
-            .overflow_y_scroll()
+            .scroll_y_with("pkg-offer-page", &self.scroll)
             .pb_4();
         page = page.child(self.back_row("Catalog", cx));
         let mut pictures = div().flex().flex_col().child(super::cover_frame(hero, "package", false).rounded(px(8.)));

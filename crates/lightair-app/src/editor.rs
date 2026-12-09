@@ -63,6 +63,7 @@ mod words;
 mod zooms;
 use lightair_render::sequence::Content;
 use looks::{heading, heading_hint, label, label_hint, line};
+use crate::ui::ScrollY;
 pub use panels::{EditorPane, EditorView, Pane};
 
 /// What the background work sends back.
@@ -306,6 +307,8 @@ const VIDEO_H: f32 = 58.0;
 const AUDIO_H: f32 = 44.0;
 /// Empty room under the last track (two tracks' worth), to start a box in.
 const SPARE_H: f32 = 2.0 * VIDEO_H;
+/// The least a track is drawn, however far the track-height slider goes down.
+const ROW_MIN: f32 = 20.0;
 
 /// A sound's waveform (shared with the threads that read it).
 type Peaks = Arc<Vec<f32>>;
@@ -366,7 +369,12 @@ pub struct EditSession {
     hover: Option<u64>,
     clipboard: Vec<tools::Copied>,
     zoom_bar: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
-    zoom_dragging: bool,
+    /// How tall the tracks are drawn, as a share of their own heights (the track-height
+    /// slider; the view only, not the project), and that slider's place.
+    rows_zoom: f32,
+    rows_bar: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    /// Which zoom slider is being dragged.
+    zoom_dragging: Option<tools::ZoomBar>,
     /// A number field being dragged or typed (crate::number_field), and the project before a
     /// drag (its one undo step).
     number_fields: crate::number_field::Fields<EditSession>,
@@ -711,7 +719,9 @@ impl EditSession {
             hover: None,
             clipboard: Vec::new(),
             zoom_bar: Default::default(),
-            zoom_dragging: false,
+            rows_zoom: 1.0,
+            rows_bar: Default::default(),
+            zoom_dragging: None,
             number_fields: Default::default(),
             opened_studio_take: None,
             studio_take_parts: Default::default(),
@@ -1482,6 +1492,11 @@ impl EditSession {
         (ms as f32 - self.scroll_ms) / 1000.0 * self.pps()
     }
 
+    /// A track's height as drawn: its own, times the track-height slider.
+    fn row_h(&self, t: &lightair_render::sequence::Track) -> f32 {
+        (track_h(t) * self.rows_zoom).max(ROW_MIN).round()
+    }
+
     /// How far down the tracks are scrolled (px), within what there is to show.
     fn scroll_y(&self) -> f32 {
         self.scroll_y.clamp(0.0, self.max_scroll_y())
@@ -1490,7 +1505,7 @@ impl EditSession {
     /// How far down the tracks can scroll: to the empty room under the last one.
     fn max_scroll_y(&self) -> f32 {
         let Some(b) = *self.timeline_bounds.borrow() else { return 0.0 };
-        let rows: f32 = self.seq().map_or(0.0, |s| s.tracks.iter().map(track_h).sum::<f32>()) + SPARE_H;
+        let rows: f32 = self.seq().map_or(0.0, |s| s.tracks.iter().map(|t| self.row_h(t)).sum::<f32>()) + SPARE_H;
         let room = f32::from(b.size.height) - self.tracks_top();
         (rows - room).max(0.0)
     }
@@ -1515,7 +1530,7 @@ impl EditSession {
         let mut top = f32::from(b.origin.y) + self.rows_top();
         let y = f32::from(y);
         for (i, t) in seq.tracks.iter().enumerate() {
-            let h = track_h(t);
+            let h = self.row_h(t);
             if y >= top && y < top + h {
                 return Some(i);
             }
@@ -1606,7 +1621,8 @@ impl EditSession {
             }
             Drag::Zoom { media, index, clip, part } => self.drag_zoom(media, index, clip, part, t),
             Drag::TrackHeight { track, y, from } => {
-                let h = (from + f32::from(pos.y) - y).clamp(26.0, 220.0).round();
+                // (dragged as drawn; kept at the height it is with the slider at its middle)
+                let h = ((from + f32::from(pos.y) - y) / self.rows_zoom).clamp(26.0, 220.0).round();
                 if let Some(t) = self.sequence_mut().and_then(|s| s.tracks.get_mut(track)) {
                     t.height = Some(h);
                 }
@@ -1691,7 +1707,7 @@ impl EditSession {
     fn track_top(&self, ti: usize) -> Option<f32> {
         let b = (*self.timeline_bounds.borrow())?;
         let seq = self.seq()?;
-        let above: f32 = seq.tracks.iter().take(ti).map(track_h).sum();
+        let above: f32 = seq.tracks.iter().take(ti).map(|t| self.row_h(t)).sum();
         Some(f32::from(b.origin.y) + self.rows_top() + above)
     }
 
@@ -2058,7 +2074,7 @@ impl EditSession {
                     .child(if self.library.is_empty() { line("Recordings, takes and clips appear here.") } else { grid })
                     .when(!imported.is_empty(), |d| d.child(heading("IMPORTED")).child(own)),
         };
-        div().flex().flex_col().size_full().child(div().id("ed-media").flex_1().min_h_0().overflow_y_scroll().px_3().pb_3().pt_1().child(body)).child(self.cant_read_note(cx))
+        div().flex().flex_col().size_full().child(div().id("ed-media").flex_1().min_h_0().scroll_y("ed-media").px_3().pb_3().pt_1().child(body)).child(self.cant_read_note(cx))
     }
 
     /// The looks to put on the timeline: effects, transitions, filters, text, shapes and sound,
@@ -2103,7 +2119,7 @@ impl EditSession {
             LeftTab::Filters => self.filters_tab(cx),
             LeftTab::Effects => self.effects_tab(cx),
         };
-        div().flex().flex_col().size_full().child(bar).child(div().id("ed-looks").flex_1().min_h_0().overflow_y_scroll().px_3().pb_3().pt_1().child(body))
+        div().flex().flex_col().size_full().child(bar).child(div().id("ed-looks").flex_1().min_h_0().scroll_y("ed-looks").px_3().pb_3().pt_1().child(body))
     }
 
     fn player(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2452,7 +2468,7 @@ impl EditSession {
             .size_full()
             .child(head)
             .children(tab_row)
-            .child(div().id("ed-inspector").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.inspector_scroll).child(body))
+            .child(div().id("ed-inspector").flex_1().min_h_0().scroll_y_with("ed-inspector", &self.inspector_scroll).child(body))
 
     }
 
@@ -2490,7 +2506,7 @@ impl EditSession {
         }
         let mut rows = div().flex().flex_col();
         for (ti, track) in seq.tracks.iter().enumerate() {
-            let h = track_h(track);
+            let h = self.row_h(track);
             // its name (or what it is: "Video 2", "Sound 1"; captions say so)
             let name = if track.captions { "Captions".to_string() } else { docked::track_name(&seq, ti) };
             let toggle = |icon: &'static str, on: bool, id: usize, f: fn(&mut lightair_render::sequence::Track), cx: &mut Context<Self>| {
@@ -2523,6 +2539,7 @@ impl EditSession {
                 .w(px(HEADER_W))
                 .flex_none()
                 .h_full()
+                .overflow_hidden()
                 .pl_2()
                 .pr_1()
                 .border_r_1()
@@ -2536,7 +2553,8 @@ impl EditSession {
                         .min_w_0()
                         .child(div().truncate().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(if track.hidden || track.muted { tok::text_tertiary() } else { tok::text() }).child(name))
                         // a sound track's level while it plays
-                        .when(track.kind == TrackKind::Audio, |d| d.child(mixer::level_bar(level.unwrap_or((0.0, 0.0)), 48.0))),
+                        // (when there's room under the name)
+                        .when(track.kind == TrackKind::Audio && h >= 34.0, |d| d.child(mixer::level_bar(level.unwrap_or((0.0, 0.0)), 48.0))),
                 )
                 .when(track.kind == TrackKind::Video && !track.captions, |d| d.child(self.track_fx_button(ti, track, cx)))
                 .when(track.kind == TrackKind::Video, |d| d.child(toggle(if track.hidden { "eye-off" } else { "eye" }, track.hidden, 0, |t| t.hidden = !t.hidden, cx)))
