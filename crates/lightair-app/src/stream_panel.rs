@@ -153,8 +153,10 @@ pub struct StreamPanel {
     /// The check driver's sample channels (captures only).
     sample: Option<Vec<Key>>,
     store: Store,
-    /// Pictures (box art) by address: None while it downloads or if it can't.
+    /// Pictures (box art, thumbnails) by address: None while it downloads or if it can't.
     images: HashMap<String, Option<Arc<Image>>>,
+    /// Thumbnails put up from here, per channel: a new address each time, so the new one shows.
+    thumb_version: HashMap<Key, u32>,
     /// Each card's reveal id (the motion helper names blocks app-wide).
     reveal_ids: RefCell<HashMap<Key, &'static str>>,
     _subs: Vec<Subscription>,
@@ -346,6 +348,7 @@ impl StreamPanel {
             sample: None,
             store,
             images: HashMap::new(),
+            thumb_version: HashMap::new(),
             reveal_ids: Default::default(),
             _subs: subs,
         }
@@ -365,6 +368,7 @@ impl StreamPanel {
                 started_ms: Some(lightair_live::event::now_ms() - 5_047_000),
                 description: None,
                 settings,
+                thumbnail: None,
             };
             let title = "Building a stream manager in Rust · !discord !repo";
             let samples = [
@@ -383,7 +387,12 @@ impl StreamPanel {
                 (("kick", "moongoblindev"), "moongoblindev", Err("https://api.kick.com/public/v1/channels: no answer".to_string())),
             ];
             let mut keys = Vec::new();
-            for ((p, c), name, info) in samples {
+            for ((p, c), name, mut info) in samples {
+                if let Ok(i) = &mut info
+                    && p == "youtube"
+                {
+                    i.thumbnail = Some("https://i.ytimg.com/vi/aqz-KE-bpKQ/mqdefault.jpg".into());
+                }
                 let key = (p.to_string(), c.to_string());
                 self.accounts.insert(key.clone(), Account { own: true, name: Some(name.into()) });
                 if let Ok(i) = &info && self.fill.is_none() {
@@ -392,6 +401,7 @@ impl StreamPanel {
                 self.info.insert(key.clone(), info);
                 keys.push(key);
             }
+            self.category_image = Some("https://static-cdn.jtvnw.net/ttv-boxart/1469308723-144x192.jpg".into());
             self.sample = Some(keys);
         } else {
             self.open = self.accounts.iter().find(|(k, a)| k.0 == what && a.own).map(|(k, _)| k.clone());
@@ -754,6 +764,25 @@ impl StreamPanel {
         }
     }
 
+    /// A picture chosen on disk, put up as the channel's thumbnail.
+    fn choose_thumbnail(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use as thumbnail".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                *this.thumb_version.entry(key.clone()).or_default() += 1;
+                this.change(vec![key], move |k| stream_info::set_thumbnail(&k.0, &k.1, &path), cx);
+            });
+        })
+        .detach();
+    }
+
     /// A picture by address: downloaded once, drawn when it's there.
     fn image(&mut self, url: &str, cx: &mut Context<Self>) -> Option<Arc<Image>> {
         if let Some(i) = self.images.get(url) {
@@ -765,6 +794,9 @@ impl StreamPanel {
             let v = u.clone();
             let bytes =
                 cx.background_executor().spawn(async move { lightair_live::net::download(&v, 2_000_000) }).await;
+            if let Err(e) = &bytes {
+                tracing::warn!(%e, "a picture for the Stream panel didn't download");
+            }
             let image = bytes.ok().and_then(|b| {
                 let format = match b.get(..4) {
                     Some([0x89, b'P', b'N', b'G']) => ImageFormat::Png,
@@ -1365,6 +1397,33 @@ impl StreamPanel {
                     this.set_one(k.clone(), Settings { made_for_kids: Some(!kids), ..Default::default() }, cx);
                 },
             )));
+        }
+        if key.0.starts_with("youtube") {
+            let url = s.and_then(|s| s.thumbnail.clone()).map(|u| match self.thumb_version.get(key) {
+                Some(n) => format!("{u}{}lightair={n}", if u.contains('?') { '&' } else { '?' }),
+                None => u,
+            });
+            let picture = url.and_then(|u| self.image(&u, cx));
+            let k = key.clone();
+            body = body.child(row(
+                "Thumbnail",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(match picture {
+                        Some(i) => img(i).w(px(64.)).h(px(36.)).rounded(px(4.)).object_fit(ObjectFit::Cover).into_any_element(),
+                        None => div().w(px(64.)).h(px(36.)).rounded(px(4.)).bg(tok::bg_selected()).into_any_element(),
+                    })
+                    .child(
+                        Button::new("stream-thumbnail")
+                            .label("Change")
+                            .small()
+                            .outline()
+                            .tooltip("A JPEG or PNG, 2 MB at most (1280 × 720 is best)")
+                            .on_click(cx.listener(move |this, _, window, cx| this.choose_thumbnail(k.clone(), window, cx))),
+                    ),
+            ));
         }
         // its own title, or the shared one
         let k = key.clone();
