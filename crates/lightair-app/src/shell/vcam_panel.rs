@@ -642,6 +642,7 @@ fn window_title(canvas: &str) -> String {
 /// Where the window's buttons go while they're away: out of the window, where nothing draws them.
 const HIDDEN_BUTTONS: Point<Pixels> = point(px(-80.), px(-80.));
 /// Where they show while the pointer is over the window's top edge.
+#[cfg(target_os = "macos")]
 const SHOWN_BUTTONS: Point<Pixels> = point(px(12.), px(14.));
 
 /// The window: only the picture, fitted, on black. Drag it anywhere to move it; right-click for
@@ -850,7 +851,11 @@ impl Render for VcamWindow {
                 |this, hovered: &bool, window, cx| {
                     if this.buttons != *hovered {
                         this.buttons = *hovered;
+                        // macOS only: the window buttons other systems draw stay where they are
+                        #[cfg(target_os = "macos")]
                         window.set_traffic_light_position(if *hovered { SHOWN_BUTTONS } else { HIDDEN_BUTTONS });
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = window;
                         cx.notify();
                     }
                 },
