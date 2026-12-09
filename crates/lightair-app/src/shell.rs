@@ -587,6 +587,12 @@ pub struct StudioWindow {
     /// The Add canvas row, with its custom width and height fields.
     settings_open: bool,
     settings_page: settings::Page,
+    /// Settings' search field (shell/settings/search.rs), and whether its results show (a page
+    /// opened from them leaves the query in place).
+    settings_search: Entity<gpui_kit::component::input::InputState>,
+    settings_results: bool,
+    /// Settings has just opened: its search empties and takes the keyboard on the next draw.
+    settings_arrive: bool,
     /// First-run setup, while open (shell/onboarding.rs).
     onboarding: Option<onboarding::Onboarding>,
     /// A canvas being edited in Settings › Canvases.
@@ -949,6 +955,18 @@ impl StudioWindow {
             let studio = studio.clone();
             cx.new(|cx| storage_readout::StorageReadout::new(studio, cx))
         };
+        // Settings' search: typing shows its results, Enter opens the first page with a match
+        let settings_search =
+            cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Search settings"));
+        cx.subscribe_in(&settings_search, window, |this, _, ev: &gpui_kit::component::input::InputEvent, window, cx| {
+            use gpui_kit::component::input::InputEvent;
+            match ev {
+                InputEvent::Change => this.settings_search_changed(window, cx),
+                InputEvent::PressEnter { .. } => this.settings_search_enter(window, cx),
+                _ => {}
+            }
+        })
+        .detach();
         // the details, if open, show the new reading too
         cx.subscribe(&studio, |this, _, _: &crate::studio::StatsRead, cx| {
             if this.perf_open {
@@ -1120,6 +1138,9 @@ impl StudioWindow {
             canvas_sheet: None,
             settings_open: false,
             settings_page: settings::Page::General,
+            settings_search,
+            settings_results: false,
+            settings_arrive: false,
             onboarding: None,
             canvas_edit: None,
             shortcut_capture: None,
@@ -2936,7 +2957,10 @@ impl Render for StudioWindow {
             .children(self.permission_ask_overlay(cx))
             .children(self.start_failure_overlay(cx))
             .children(self.plan_warning_overlay(cx))
-            .children(self.settings_overlay(cx))
+            .children({
+                self.settings_arrived(window, cx);
+                self.settings_overlay(cx)
+            })
             .children(self.onboarding_overlay(cx))
             .children(self.palette_overlay(cx))
             .children(self.studio_take_countdown_overlay())

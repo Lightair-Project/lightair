@@ -15,6 +15,8 @@ use super::StudioWindow;
 use crate::ui::{self, tok};
 use crate::ui::ScrollY;
 
+pub(super) mod search;
+
 /// A canvas being edited: its name and size fields, and the frame rate picked.
 pub(crate) struct CanvasEdit {
     id: lightair_model::Id,
@@ -64,6 +66,11 @@ const PAGES: &[(Page, &str, &str)] = &[
     (Page::About, "About", "info"),
 ];
 
+/// The page whose name (lower case) is `name`.
+pub(super) fn page_named(name: &str) -> Option<Page> {
+    PAGES.iter().find(|(_, l, _)| l.to_ascii_lowercase() == name).map(|(p, ..)| *p)
+}
+
 /// Every keyboard shortcut, as the Shortcuts page lists them.
 const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
@@ -110,16 +117,119 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
 impl StudioWindow {
     pub(super) fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        self.settings_arrive = self.settings_open;
+        self.settings_results = false;
         NAV_PILL.with(|p| p.set(None));
         cx.notify();
     }
 
     /// Opens Settings at a page.
     pub(super) fn open_settings(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.settings_arrive = !self.settings_open || !self.settings_search.read(cx).value().trim().is_empty();
         self.settings_open = true;
         self.settings_page = page;
+        self.settings_results = false;
         NAV_PILL.with(|p| p.set(None));
         cx.notify();
+    }
+
+    /// Settings has just opened (or opened at a page): an empty search, with the keyboard
+    /// (unless a shortcut is being set). Run from the window's render, which has the window.
+    pub(super) fn settings_arrived(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.settings_arrive) || !self.settings_open {
+            return;
+        }
+        if !self.settings_search.read(cx).value().is_empty() {
+            self.settings_search.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        if self.shortcut_capture.is_none() && self.editor_key_capture.is_none() {
+            self.settings_search.update(cx, |s, cx| s.focus(window, cx));
+        }
+    }
+
+    /// What's typed in Settings' search, as matched (empty: no search).
+    pub(super) fn settings_query(&self, cx: &App) -> String {
+        search::normal(&self.settings_search.read(cx).value())
+    }
+
+    /// The search changed: its results show (a page's inputs made first, as opening it would).
+    pub(super) fn settings_search_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let searching = !self.settings_query(cx).is_empty();
+        self.settings_results = searching;
+        if searching {
+            for p in [Page::Streaming, Page::CoHost, Page::Audio] {
+                self.prepare_settings_page(p, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Enter in the search: the first page with a match opens.
+    pub(super) fn settings_search_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.settings_query(cx);
+        if query.is_empty() {
+            return;
+        }
+        let me = cx.entity().downgrade();
+        let first = PAGES.iter().map(|(p, ..)| *p).find(|p| {
+            let p = *p;
+            search::run(search::Mode::Collect, &query, p, Default::default(), me.clone(), || self.page_content(p, cx)).1.rows > 0
+        });
+        if let Some(p) = first {
+            self.go_to_settings_page(p, window, cx);
+        }
+    }
+
+    /// Settings shows `page` (from the nav or a result), its inputs made.
+    pub(super) fn go_to_settings_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_page = page;
+        self.settings_results = false;
+        self.shortcut_capture = None;
+        self.settings_scroll.set_offset(point(px(0.), px(0.)));
+        if !self.settings_query(cx).is_empty() {
+            search::scroll_to_first(self.settings_scroll.clone());
+        }
+        self.prepare_settings_page(page, window, cx);
+        cx.notify();
+    }
+
+    /// What a page needs before it's drawn: the custom DNS field, the co-host's site field, the
+    /// headphone devices.
+    fn prepare_settings_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if page == Page::Streaming
+            && self.dns_custom.is_none()
+            && let lightair_model::Dns::Custom(_) = &self.prefs.dns
+        {
+            self.set_dns(self.prefs.dns.clone(), window, cx);
+        }
+        if page == Page::CoHost && self.streamer_site.is_none() {
+            self.streamer_site = Some(cx.new(|cx| InputState::new(window, cx).placeholder("example.com")));
+        }
+        if page == Page::Audio {
+            self.headphones_devices = self.studio.read(cx).engine().call(|_| lightair_host::monitoring::devices());
+        }
+    }
+
+    /// A page's rows, as its builder makes them.
+    fn page_content(&self, page: Page, cx: &mut Context<Self>) -> Div {
+        match page {
+            Page::General => self.general_page(cx),
+            Page::Audio => self.audio_page(cx),
+            Page::Camera => self.camera_page(cx),
+            Page::Recording => self.recording_page(cx),
+            Page::Streaming => self.streaming_page(cx),
+            Page::Clips => self.clips_page(cx),
+            Page::Canvases => self.canvases_page(cx),
+            Page::Editor => self.editor_page(cx),
+            Page::Shortcuts => self.shortcuts_page(cx),
+            Page::Midi => self.midi_page(cx),
+            Page::Remote => self.remote_page(cx),
+            Page::Connections => self.connections_page(cx),
+            Page::Permissions => self.permissions_page(cx),
+            Page::CoHost => self.cohost_page(cx),
+            Page::Voices => self.voices_page(cx),
+            Page::About => self.about_page(cx),
+        }
     }
 
     fn set_recording(&mut self, f: impl FnOnce(&mut RecordingSettings), cx: &mut Context<Self>) {
@@ -319,23 +429,80 @@ impl StudioWindow {
             return None;
         }
         let page = self.settings_page;
-        // the chosen page's background slides to it (rows are 30 px apart by 2, under 8 px of padding)
+        let query = self.settings_query(cx);
+        let searching = !query.is_empty();
+        let in_results = searching && self.settings_results;
+        let me = cx.entity().downgrade();
+        // what each page holds that matches (found by building it with the search set)
+        let found: Vec<(Page, search::Found)> = if searching {
+            PAGES
+                .iter()
+                .map(|(p, ..)| {
+                    let p = *p;
+                    (p, search::run(search::Mode::Collect, &query, p, Default::default(), me.clone(), || self.page_content(p, cx)).1)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let count = |p: Page| found.iter().find(|(q, _)| *q == p).map_or(0, |(_, f)| f.rows);
+        let total: usize = found.iter().map(|(_, f)| f.rows).sum();
+
+        // the nav: Results above the pages while searching; the chosen row's background slides
+        // to it (rows 28 px tall, 2 apart, under 6 px of padding; Results takes 34 above them)
         let now = std::time::Instant::now();
-        let chosen_y = 8.0 + 32.0 * PAGES.iter().position(|(p, ..)| *p == page).unwrap_or(0) as f32;
+        let index = PAGES.iter().position(|(p, ..)| *p == page).unwrap_or(0) as f32;
+        let chosen_y = if in_results { 6.0 } else { 6.0 + if searching { 34.0 } else { 0.0 } + 30.0 * index };
         let (pill_y, pill_moving) = {
             let mut e = NAV_PILL.with(|p| p.get()).unwrap_or(ui::motion::Eased::new(chosen_y));
             let y = e.toward(chosen_y, now);
             NAV_PILL.with(|p| p.set(Some(e)));
             (y, e.moving(now))
         };
-        let mut nav = div()
+        let nav_row = |id: ElementId, icon: &'static str, label: &str, count: usize, on: bool, dim: bool| {
+            let (dimmed, moving) = chip_lit(&ElementId::from((id.clone(), "dim")), dim);
+            let colour = if on { tok::text() } else { ui::motion::mix_color(tok::text_secondary(), tok::text_tertiary(), dimmed) };
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(28.))
+                .px_2()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .text_color(colour)
+                .when(!on, |d| d.hover(|d| d.bg(tok::bg_raised())))
+                .child(ui::icon(icon).size(px(14.)))
+                .child(div().flex_1().min_w_0().truncate().child(label.to_string()))
+                .when(count > 0, |d| {
+                    d.child(div().flex_none().text_size(px(11.)).text_color(tok::text_secondary()).child(count.to_string()))
+                })
+                .child(ui::motion::ticking(moving))
+        };
+        let results_row = nav_row("settings-results".into(), "search", "Results", total, in_results, false)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_results = true;
+                cx.notify();
+            }));
+        let mut list = div().flex().flex_col().gap_0p5();
+        for (i, (p, label, icon)) in PAGES.iter().enumerate() {
+            let p = *p;
+            let n = count(p);
+            list = list.child(
+                nav_row(("settings-page", i).into(), icon, label, n, !in_results && p == page, searching && n == 0)
+                    .on_click(cx.listener(move |this, _, window, cx| this.go_to_settings_page(p, window, cx))),
+            );
+        }
+        let nav = div()
             .relative()
             .flex()
             .flex_col()
-            .gap_0p5()
             .w(px(176.))
             .flex_none()
-            .p_2()
+            .px_2()
+            .py(px(6.))
             .border_r_1()
             .border_color(tok::border())
             .child(
@@ -344,70 +511,75 @@ impl StudioWindow {
                     .left(px(8.))
                     .right(px(8.))
                     .top(px(pill_y))
-                    .h(px(30.))
+                    .h(px(28.))
                     .rounded(px(6.))
                     .bg(tok::bg_selected()),
             )
-            .child(div().absolute().child(ui::motion::ticking(pill_moving)));
-        for (i, (p, label, icon)) in PAGES.iter().enumerate() {
-            let on = *p == page;
-            let p = *p;
-            nav = nav.child(
+            .child(div().absolute().child(ui::motion::ticking(pill_moving)))
+            .child(ui::motion::reveal("settings-results-row", 0., searching, move || div().pb(px(6.)).child(results_row)))
+            .child(list);
+
+        let content = if in_results {
+            if total == 0 {
+                let typed = self.settings_search.read(cx).value().trim().to_string();
                 div()
-                    .id(("settings-page", i))
                     .flex()
+                    .flex_col()
                     .items_center()
                     .gap_2()
-                    .h(px(30.))
-                    .px_2()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .when(on, |d| d.text_color(tok::text()))
-                    .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
-                    .child(ui::icon(icon).size(px(14.)))
-                    .child(*label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.settings_page = p;
-                        this.shortcut_capture = None;
-                        if p == Page::Streaming
-                            && this.dns_custom.is_none()
-                            && let lightair_model::Dns::Custom(_) = &this.prefs.dns
-                        {
-                            this.set_dns(this.prefs.dns.clone(), window, cx);
-                        }
-                        if p == Page::CoHost && this.streamer_site.is_none() {
-                            this.streamer_site = Some(cx.new(|cx| InputState::new(window, cx).placeholder("example.com")));
-                        }
-                        if p == Page::Audio {
-                            this.headphones_devices =
-                                this.studio.read(cx).engine().call(|_| lightair_host::monitoring::devices());
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-        let content = match page {
-            Page::General => self.general_page(cx),
-            Page::Audio => self.audio_page(cx),
-            Page::Camera => self.camera_page(cx),
-            Page::Recording => self.recording_page(cx),
-            Page::Streaming => self.streaming_page(cx),
-            Page::Clips => self.clips_page(cx),
-            Page::Canvases => self.canvases_page(cx),
-            Page::Editor => self.editor_page(cx),
-            Page::Shortcuts => self.shortcuts_page(cx),
-            Page::Midi => self.midi_page(cx),
-            Page::Remote => self.remote_page(cx),
-            Page::Connections => self.connections_page(cx),
-            Page::Permissions => self.permissions_page(cx),
-            Page::CoHost => self.cohost_page(cx),
-            Page::Voices => self.voices_page(cx),
-            Page::About => self.about_page(cx),
+                    .pt(px(150.))
+                    .child(ui::icon("search").size(px(22.)).text_color(tok::text_tertiary()))
+                    .child(div().text_size(px(13.)).text_color(tok::text_secondary()).child(format!("Nothing in Settings matches “{typed}”.")))
+            } else {
+                let mut all = div().flex().flex_col().gap_5();
+                for (i, (p, f)) in found.iter().enumerate().filter(|(_, (_, f))| f.rows > 0) {
+                    let p = *p;
+                    let (el, _) = search::run(search::Mode::Results, &query, p, f.groups.clone(), me.clone(), || self.page_content(p, cx));
+                    all = all.child(div().id(("settings-results-page", i)).child(el));
+                }
+                all
+            }
+        } else if searching {
+            search::run(search::Mode::Page, &query, page, Default::default(), me.clone(), || self.page_content(page, cx)).0
+        } else {
+            self.page_content(page, cx)
         };
-        let title = PAGES.iter().find(|(p, ..)| *p == page).map_or("", |(_, l, _)| *l);
         let live = lightair_host::outputs::runtime().any_stream_running()
             || lightair_host::outputs::runtime().any_recording_running();
+        let field = Input::new(&self.settings_search)
+            .small()
+            .cleanable(true)
+            .prefix(ui::icon("search").size(px(13.)).text_color(tok::text_tertiary()));
+        let field = if searching {
+            field
+        } else {
+            field.suffix(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(if cfg!(windows) { "Ctrl+F" } else { "⌘F" }))
+        };
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_3()
+            .h(px(48.))
+            .pl_4()
+            .pr_3()
+            .bg(tok::bg_header())
+            .border_b_1()
+            .border_color(tok::border_header())
+            .child(div().flex_1().min_w_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("Settings"))
+            .child(div().flex_none().w(px(300.)).child(field))
+            .child(
+                div().flex_1().min_w_0().flex().justify_end().child(
+                    Button::new("settings-done")
+                        .label("Done")
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_settings(cx);
+                            window.focus(&this.focus, cx);
+                        })),
+                ),
+            );
         Some(
             div()
                 .absolute()
@@ -426,6 +598,7 @@ impl StudioWindow {
                     div()
                         .id("settings")
                         .flex()
+                        .flex_col()
                         .w(px(780.))
                         .h(px(580.))
                         .rounded(px(14.))
@@ -438,56 +611,63 @@ impl StudioWindow {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         // (a shortcut being set takes its keys first: `StudioWindow::_shortcut_keys`)
                         .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                            if this.shortcut_capture.is_none() && ev.keystroke.key == "escape" {
-                                this.toggle_settings(cx);
-                                window.focus(&this.focus, cx);
+                            if this.shortcut_capture.is_some() || this.editor_key_capture.is_some() {
+                                return;
+                            }
+                            let k = &ev.keystroke;
+                            if k.key == "escape" {
+                                // Esc clears the search first, then closes
+                                if this.settings_search.read(cx).value().is_empty() {
+                                    this.toggle_settings(cx);
+                                    window.focus(&this.focus, cx);
+                                } else {
+                                    this.settings_search.update(cx, |s, cx| {
+                                        s.set_value("", window, cx);
+                                        s.focus(window, cx);
+                                    });
+                                    this.settings_results = false;
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            } else if k.key == "f" && k.modifiers.secondary(cx) && !k.modifiers.shift && !k.modifiers.alt {
+                                this.settings_search.update(cx, |s, cx| s.focus(window, cx));
+                                cx.stop_propagation();
                             }
                         }))
-                        .child(
-                            nav.child(div().flex_1()),
-                        )
+                        .child(header)
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
                                 .flex_1()
-                                .min_w_0()
+                                .min_h_0()
+                                .child(nav)
                                 .child(
                                     div()
                                         .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .px_5()
-                                        .pt_4()
-                                        .pb_2()
-                                        .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                                        .child(
-                                            Button::new("settings-done")
-                                                .label("Done")
-                                                .small()
-                                                .primary()
-                                                .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
-                                        ),
-                                )
-                                .when(live, |d| {
-                                    d.child(
-                                        div()
-                                            .px_5()
-                                            .pb_2()
-                                            .text_size(px(11.))
-                                            .text_color(tok::warn())
-                                            .child("Recording or live: changes apply the next time it starts."),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .id("settings-content")
+                                        .flex_col()
                                         .flex_1()
-                                        .min_h_0()
-                                        .scroll_y_with("settings-content", &self.settings_scroll)
-                                        .px_5()
-                                        .pb_5()
-                                        .child(content),
+                                        .min_w_0()
+                                        .when(live, |d| {
+                                            d.child(
+                                                div()
+                                                    .px_5()
+                                                    .pt_3()
+                                                    .text_size(px(11.))
+                                                    .text_color(tok::warn())
+                                                    .child("Recording or live: changes apply the next time it starts."),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id("settings-content")
+                                                .flex_1()
+                                                .min_h_0()
+                                                .scroll_y_with("settings-content", &self.settings_scroll)
+                                                .px_5()
+                                                .pt_4()
+                                                .pb_5()
+                                                .child(content),
+                                        ),
                                 ),
                         ),
                 )
@@ -1975,7 +2155,7 @@ impl StudioWindow {
         use crate::permissions::State;
         // looked at again every second while this page is open (an answer in System Settings
         // shows without coming back)
-        if !self.permissions_watch.get() {
+        if !search::listing() && !self.permissions_watch.get() {
             self.permissions_watch.set(true);
             cx.spawn(async move |this, cx| {
                 loop {
@@ -2497,6 +2677,9 @@ fn pages() -> Div {
 /// A titled card of rows whose help is behind an ⓘ on its title (docs/ui-sweep.md: a control
 /// shows its label and value; explanations go in a tooltip).
 pub(super) fn group_tip(title: &str, tip: impl Into<SharedString>) -> Div {
+    if let Some(found) = search::group(title) {
+        return found;
+    }
     div().flex().flex_col().gap_1p5().child(
         div()
             .flex()
@@ -2509,6 +2692,9 @@ pub(super) fn group_tip(title: &str, tip: impl Into<SharedString>) -> Div {
 
 /// A titled card of rows.
 pub(super) fn group(title: &str) -> Div {
+    if let Some(found) = search::group(title) {
+        return found;
+    }
     div().flex().flex_col().gap_1p5().child(
         div()
             .text_size(px(11.))
@@ -2518,42 +2704,29 @@ pub(super) fn group(title: &str) -> Div {
     )
 }
 
-/// A setting: its name on the left (what it does behind an ⓘ), its control on the right.
-pub(super) fn row(label: &str, detail: Option<&str>, control: impl IntoElement) -> Div {
+/// A setting's box: marked while a search matches it, left out of search results it doesn't
+/// match. (The 1 px border is always there, so the mark moves nothing.)
+fn row_box(hit: &search::RowHit) -> Div {
     div()
         .flex()
         .items_center()
         .gap_4()
         .min_h(px(44.))
-        .px_3()
-        .py_2()
+        .px(px(11.))
+        .py(px(7.))
         .rounded(px(8.))
-        .bg(tok::bg_raised())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .flex_1()
-                .min_w_0()
-                .child(div().min_w_0().truncate().text_size(px(13.)).child(label.to_string()))
-                .children(detail.map(|d| ui::info(SharedString::from(format!("row-tip-{label}")), d.to_string()))),
-        )
-        .child(div().flex_none().child(control))
+        .border_1()
+        .border_color(if hit.marked { tok::border_strong() } else { gpui_kit::transparent_black() })
+        .bg(if hit.marked { tok::bg_selected() } else { tok::bg_raised() })
+        .when(hit.hidden, |d| d.hidden())
+        .relative()
+        .children(search::scroll_here(hit))
 }
 
-/// A setting with a short state under its name ("Connected", "Not connected") and how to set it
-/// up behind an ⓘ.
-pub(super) fn row_status(label: &str, status: &str, tip: &str, control: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_4()
-        .min_h(px(44.))
-        .px_3()
-        .py_2()
-        .rounded(px(8.))
-        .bg(tok::bg_raised())
+/// A setting: its name on the left (what it does behind an ⓘ), its control on the right.
+pub(super) fn row(label: &str, detail: Option<&str>, control: impl IntoElement) -> Div {
+    let hit = search::row(label, detail);
+    row_box(&hit)
         .child(
             div()
                 .flex()
@@ -2565,10 +2738,36 @@ pub(super) fn row_status(label: &str, status: &str, tip: &str, control: impl Int
                         .flex()
                         .items_center()
                         .gap_1()
-                        .child(div().min_w_0().truncate().text_size(px(13.)).child(label.to_string()))
+                        .min_w_0()
+                        .child(div().min_w_0().truncate().text_size(px(13.)).child(search::name(label, &hit)))
+                        .children(detail.map(|d| ui::info(SharedString::from(format!("row-tip-{label}")), d.to_string()))),
+                )
+                .children(search::line(&hit)),
+        )
+        .child(div().flex_none().child(control))
+}
+
+/// A setting with a short state under its name ("Connected", "Not connected") and how to set it
+/// up behind an ⓘ.
+pub(super) fn row_status(label: &str, status: &str, tip: &str, control: impl IntoElement) -> Div {
+    let hit = search::row(label, Some(tip));
+    row_box(&hit)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().min_w_0().truncate().text_size(px(13.)).child(search::name(label, &hit)))
                         .child(ui::info(SharedString::from(format!("row-tip-{label}")), tip.to_string())),
                 )
-                .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(status.to_string())),
+                .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(status.to_string()))
+                .children(search::line(&hit)),
         )
         .child(div().flex_none().child(control))
 }
@@ -2576,22 +2775,15 @@ pub(super) fn row_status(label: &str, status: &str, tip: &str, control: impl Int
 /// A setting whose line under its name is a value or a state to act on (a folder, an address,
 /// "Not connected"), not an explanation: shown, one line.
 pub(super) fn row_line(label: &str, line: Option<&str>, control: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_4()
-        .min_h(px(44.))
-        .px_3()
-        .py_2()
-        .rounded(px(8.))
-        .bg(tok::bg_raised())
+    let hit = search::row(label, None);
+    row_box(&hit)
         .child(
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_size(px(13.)).child(label.to_string()))
+                .child(div().text_size(px(13.)).child(search::name(label, &hit)))
                 .children(line.map(|d| {
                     div()
                         .text_size(px(11.))

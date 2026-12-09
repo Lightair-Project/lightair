@@ -29,7 +29,7 @@
 //! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `library-play <path>` (the Library playing a file), `library-take <folder>` (a Studio take, composed), `mixer-effect <n>` (the first track with one's nth effect, as a click on
 //! its mixer row opens it), `resize [main] <w>x<h>` (the panels in
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
-//! (this run only), `settings-general`, `settings-recording`, `settings-streaming`, `settings-permissions`, `dns <system|cloudflare|google|quad9|mullvad|custom>`
+//! (this run only), `settings-general`, `settings-recording`, `settings-streaming`, `settings-permissions`, `settings-search <text>`, `settings-page <name>` (a search left in place), `dns <system|cloudflare|google|quad9|mullvad|custom>`
 //! (Settings › Streaming's DNS choice), `vcam-panel`, `vcam-shows`, `vcam-window` (the virtual camera's
 //! panel, its list of scenes, its window), `settings-camera`.
 
@@ -405,6 +405,19 @@ impl StudioWindow {
             "settings-recording" => self.open_settings(super::settings::Page::Recording, cx),
             "settings-streaming" => self.open_settings(super::settings::Page::Streaming, cx),
             "settings-permissions" => self.open_settings(super::settings::Page::Permissions, cx),
+            // Settings' search holding this text (empty: cleared), as typing it does
+            "settings-search" => {
+                let text = rest.trim().to_string();
+                self.settings_search.update(cx, |s, cx| s.set_value(text, window, cx));
+                self.settings_search_changed(window, cx);
+            }
+            // Settings at this page (General, Audio…), a search left as it is
+            "settings-page" => {
+                let want = rest.trim().to_ascii_lowercase();
+                if let Some(p) = super::settings::page_named(&want) {
+                    self.go_to_settings_page(p, window, cx);
+                }
+            }
             // Settings › Streaming's DNS choice, as its chips set it
             "dns" => {
                 let dns = match rest.trim() {

@@ -81,7 +81,7 @@ fn update_profile(id: &str, f: impl FnOnce(&mut Profile)) {
 impl StudioWindow {
     pub(super) fn voices_page(&self, cx: &mut Context<Self>) -> Div {
         // drawn again every half second while it's open
-        if !REPAINT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        if !super::settings::search::listing() && !REPAINT.swap(true, std::sync::atomic::Ordering::Relaxed) {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
                 REPAINT.store(false, std::sync::atomic::Ordering::Relaxed);
