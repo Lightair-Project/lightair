@@ -17,6 +17,7 @@ use super::EditSession;
 use super::export::offered_here;
 use super::looks::label;
 use crate::ui::{self, tok};
+use crate::ui::ScrollY;
 
 /// The shapes **+** offers: name and size.
 const SHAPES: [(&str, (u32, u32)); 4] =
@@ -305,7 +306,7 @@ impl EditSession {
             .gap_1()
             .h(px(36.))
             .px_2()
-            .overflow_x_scroll()
+            .scroll_x("ed-canvas-tabs")
             .border_b_1()
             .border_color(tok::border());
         for (i, c) in p.canvases.iter().enumerate() {

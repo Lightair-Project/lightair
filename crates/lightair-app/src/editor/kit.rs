@@ -121,7 +121,7 @@ impl EditSession {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut moving = false;
-        let mut row = div().id("ed-tabs").flex().items_end().gap_2().px_3().h(px(34.)).overflow_x_scroll();
+        let mut row = div().id("ed-tabs").flex().items_end().gap_2().px_3().h(px(34.)).scroll_x("ed-tabs");
         for (n, (text, t)) in options.iter().enumerate() {
             let (t, sel) = (*t, *t == current);
             // the underline fades in under the tab chosen and out under the one let go

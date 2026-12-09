@@ -325,7 +325,7 @@ impl Render for MixerPanel {
                             .gap_2()
                             .px_3()
                             .py_2()
-                            .overflow_scroll()
+                            .scroll_xy("strips")
                             .children(strips)
                             .when(workspace.tracks.is_empty(), |d| {
                                 d.child(div().text_color(tok::text_tertiary()).child("No tracks"))

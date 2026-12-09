@@ -173,7 +173,7 @@ impl EditSession {
         div()
             .id("ed-mixer")
             .size_full()
-            .overflow_x_scroll()
+            .scroll_x("ed-mixer")
             .child(row)
             // a fader dragged: it follows the pointer anywhere over the panel
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.fader_move(ev.position.y, cx)))

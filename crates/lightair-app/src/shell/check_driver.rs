@@ -22,7 +22,7 @@
 //! `select-panel <panel>`, `stream <platform|presets>` (the Stream panel's card open), `dock-log`, `window-menu` (the menus logged),
 //! `dest <platform>` (Add destination at its details), `dest-sign-in` (its Sign in button),
 //! `dest-edit` (a Kick destination added, its sheet open), `dest-scroll <px>` (that sheet scrolled),
-//! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `handles` (the selected object's handles in window points, its layout and source size, logged), `program-shot <file>` (the program as composed, a PNG), `setup [step]`,
+//! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-move <x,y>[>x1,y1]`, `mouse-drag <x0,y0>x1,y1> [alt]`, `handles` (the selected object's handles in window points, its layout and source size, logged), `program-shot <file>` (the program as composed, a PNG), `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload [kbps]` (tested, or taken as measured), `setup-apply`, `setup-log`
 //! (first-run setup: `shell/onboarding.rs`), `studio-take` (a Studio take started or stopped), `follow-zoom` (the Toggle zoom key),
 //! `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
@@ -319,6 +319,27 @@ impl StudioWindow {
                 }
                 let copy = words.next() == Some("copy");
                 self.editor.update(cx, |e, cx| e.check_canvas(size, copy, show, cx));
+            }
+            // the pointer moved in the window with no button held ("mouse-move 600,500>700,500",
+            // in points, from the first place to the second in 12 steps; one place: just there)
+            "mouse-move" => {
+                let nums: Vec<f32> = rest.split([',', '>']).filter_map(|n| n.trim().parse().ok()).collect();
+                let (x0, y0, x1, y1) = match nums[..] {
+                    [x, y] => (x, y, x, y),
+                    [x0, y0, x1, y1] => (x0, y0, x1, y1),
+                    _ => return,
+                };
+                cx.spawn_in(window, async move |_, cx| {
+                    let executor = cx.background_executor().clone();
+                    for i in 0..=12 {
+                        let t = i as f32 / 12.;
+                        let position = point(px(x0 + (x1 - x0) * t), px(y0 + (y1 - y0) * t));
+                        let e = PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() });
+                        let _ = cx.update(|window, cx| window.dispatch_event(e, cx));
+                        executor.timer(Duration::from_millis(25)).await;
+                    }
+                })
+                .detach();
             }
             // a mouse drag in the window ("mouse-drag 600,500>700,500", in points; "alt" after: with ⌥)
             "mouse-drag" => {
