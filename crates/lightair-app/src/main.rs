@@ -211,6 +211,14 @@ fn main() {
             Ok("plain") => starter::plain_workspace,
             _ => starter::starter_workspace,
         };
+        // official sign-ins' tokens: the Keychain (before the studio: a destination with no chat
+        // channel reads its account's, looked up as the studio opens)
+        lightair_live::oauth::set_store(
+            Box::new(secrets::connection_token),
+            Box::new(|k, v| {
+                let _ = secrets::set_connection_token(k, v);
+            }),
+        );
         let studio = cx.new(|_| Studio::open(engine.clone(), workspace_dir.clone(), starter));
 
         // Stats at 1 Hz; journal flush and periodic compaction.

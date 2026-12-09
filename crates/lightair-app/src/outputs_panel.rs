@@ -575,7 +575,27 @@ impl OutputsPanel {
     }
 
     /// "Sending": signed in or not, and the button to sign in (platforms Lightair can send to).
-    fn sending_row(&self, platform: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Signed in officially (`official`), chat sends through that account: nothing to sign in to.
+    fn sending_row(&self, platform: &'static str, official: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if official && let Some(who) = crate::sign_in::account_name(platform) {
+            return Some(
+                form_row(
+                    "Sending",
+                    Some("Chat commands, automations and replies send as the account you signed in with (Settings › Connections).".into()),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .gap_1()
+                        .text_size(px(12.))
+                        .text_color(tok::text_secondary())
+                        .child(div().flex_none().child("As"))
+                        .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(tok::text()).child(who))
+                        .into_any_element(),
+                )
+                .into_any_element(),
+            );
+        }
         let account = lightair_live::accounts::account(platform)?;
         let key = account.platform.to_string();
         if !self.asked.borrow().contains(&key) {
@@ -1973,7 +1993,7 @@ impl OutputsPanel {
                     div().flex_1().min_w_0().child(Input::new(&e.chat).small()).into_any_element(),
                 ))
             })
-            .children(self.sending_row(e.platform.id, cx));
+            .children(self.sending_row(e.platform.id, e.official_in, cx));
         let picture_sound = card("Picture & sound")
             .child(row("Canvas", None, shapes.into_any_element()))
             .children(landscape_mismatch(p, workspace, e.canvas).map(|(text, target, label)| {

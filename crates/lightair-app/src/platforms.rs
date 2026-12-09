@@ -930,6 +930,23 @@ pub fn own_chat_channel(platform: &str) -> Option<String> {
         .clone()
 }
 
+/// The channel a destination's chat and stream are looked up by: its Chat field, or else the
+/// account signed in officially there ("" for X, whose broadcasts are the account's own).
+pub fn destination_channel(platform: &str, chat: Option<&str>) -> Option<String> {
+    if let Some(c) = chat.map(str::trim).filter(|c| !c.is_empty()) {
+        return Some(c.to_string());
+    }
+    if platform != "x" {
+        return own_chat_channel(platform);
+    }
+    let mut known = OWN_CHANNELS.lock().unwrap_or_else(|e| e.into_inner());
+    known
+        .get_or_insert_with(Default::default)
+        .entry("x".to_string())
+        .or_insert_with(|| lightair_live::official::signed_in("x").then(String::new))
+        .clone()
+}
+
 static OWN_CHANNELS: std::sync::Mutex<Option<std::collections::HashMap<String, Option<String>>>> =
     std::sync::Mutex::new(None);
 

@@ -19,7 +19,7 @@
 //! `permission-allow` / `permission-deny` (answer the optional-permission sheet), `api <method> <json>`,
 //! `grants <package id>`, `editor`, `editor-add <paths…>`, `editor-item <Library item id>`, `export-all [preset]`, `layout <name>`, `reset-layout`,
 //! `window <panel>` (Window › a panel), `float <panel>`, `dock <panel>` (back in the main window), `close-panel <panel>`, `canvas-display`,
-//! `select-panel <panel>`, `dock-log`, `window-menu` (the menus logged),
+//! `select-panel <panel>`, `stream <platform|presets>` (the Stream panel's card open), `dock-log`, `window-menu` (the menus logged),
 //! `dest <platform>` (Add destination at its details), `dest-sign-in` (its Sign in button),
 //! `dest-edit` (a Kick destination added, its sheet open), `dest-scroll <px>` (that sheet scrolled),
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-drag <x0,y0>x1,y1> [alt]`, `handles` (the selected object's handles in window points, its layout and source size, logged), `program-shot <file>` (the program as composed, a PNG), `setup [step]`,
@@ -273,6 +273,8 @@ impl StudioWindow {
                 }
             }
             // a panel's tab picked in the main window's dock (the window isn't brought forward)
+            // the Stream panel: a platform's card open (or `presets`: the presets' list)
+            "stream" => self.stream.update(cx, |s, cx| s.check_open(rest.trim(), cx)),
             "select-panel" => {
                 if let Some(area) = self.main_dock() {
                     let id = area

@@ -834,7 +834,16 @@ impl StudioWindow {
         let outputs = cx.new(|cx| OutputsPanel::new(studio.clone(), sign_ins.clone(), cx));
         let chat = cx.new(|cx| crate::chat_panel::ChatPanel::new(studio.clone(), window, cx));
         let activity = cx.new(|cx| crate::activity_panel::ActivityPanel::new(studio.clone(), cx));
-        let stream = cx.new(|cx| crate::stream_panel::StreamPanel::new(studio.clone(), cx));
+        let stream = cx.new(|cx| crate::stream_panel::StreamPanel::new(studio.clone(), window, cx));
+        cx.subscribe(&stream, |this, _, _: &crate::stream_panel::OpenConnections, cx| {
+            this.open_settings(settings::Page::Connections, cx)
+        })
+        .detach();
+        // someone signed in or out: the Stream panel looks again
+        {
+            let stream = stream.clone();
+            cx.observe(&sign_ins, move |_, _, cx| stream.update(cx, |s, _| s.look_again())).detach();
+        }
         // Its Add destination dialog is drawn over the whole window.
         cx.observe(&outputs, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&outputs, |this, _, _: &crate::outputs_panel::AddVerticalCanvas, cx| {
