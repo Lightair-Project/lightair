@@ -2,7 +2,7 @@
 //! transport, text content and style, colour. Content edits are source settings changes, so
 //! they're undoable and apply wherever the source appears.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::DropdownMenu;
@@ -44,12 +44,16 @@ const CSS_SNIPPETS: &[(&str, &str, &str)] = &[
 #[derive(Default)]
 pub(super) struct ObjectProps {
     text: Option<TextEdit>,
-    media: Option<(Id, MediaStatus, Instant)>,
+    media: Option<(Id, MediaStatus)>,
     /// The media object's playlist place: (position from 1, how many, the file).
     playlist: Option<(Id, (usize, usize, String))>,
     /// The effect whose controls are shown.
     pub(super) open_effect: Option<Id>,
-    timer: Option<(Id, TimerStatus, Instant)>,
+    timer: Option<(Id, TimerStatus)>,
+    /// The timer or media object whose status is asked for (`poll_object_status`), and which
+    /// asking it is (a new one each time the selection changes, so the last one stops).
+    polled: Option<Id>,
+    polling: u64,
     /// The address field for the selected web page.
     web: Option<TextEdit>,
     /// Its custom CSS (a widget's too).
@@ -58,6 +62,8 @@ pub(super) struct ObjectProps {
     pub(super) widget: Option<super::widget_props::WidgetEdit>,
     /// The selected avatar's expression search (shown past 12 expressions).
     pub(super) expression_search: Option<(Id, Entity<InputState>, Subscription)>,
+    /// The selected widget, parsed (`widget_props::parsed`).
+    pub(super) widget_parsed: std::cell::RefCell<Option<std::rc::Rc<super::widget_props::Parsed>>>,
 }
 
 pub(super) fn is_text(kind: &str) -> bool {
@@ -78,11 +84,17 @@ pub(super) fn web_address(typed: &str) -> String {
         format!("https://{typed}")
     }
 }
-/// An object whose Inspector shows state that changes by itself (a timer counting, a video
-/// playing): the shell redraws it at a pace while it's shown.
-pub(super) fn changes_by_itself(kind: &str) -> bool {
-    kind == TIMER_KIND || is_media(kind)
-}
+/// The audio inputs this computer has (for a track's device and channels), kept for drawing.
+static INPUT_DEVICES: crate::slow::Slow<Vec<lightair_host::devices::DeviceInfo>> =
+    crate::slow::Slow::new(Duration::from_secs(5), |_| lightair_host::devices::input_devices());
+
+/// Whether NDI's runtime is installed (looking for it reads the disk), kept for drawing.
+pub(super) static NDI_AVAILABLE: crate::slow::Slow<bool> =
+    crate::slow::Slow::new(Duration::from_secs(2), |_| lightair_host::ndi::available());
+
+/// The NDI sources on the network now, kept for drawing.
+static NDI_SOURCES: crate::slow::Slow<Vec<String>> =
+    crate::slow::Slow::new(Duration::from_secs(1), |_| lightair_host::ndi::sources());
 
 pub(super) fn is_media(kind: &str) -> bool {
     kind == "ffmpeg_source" || kind == "vlc_source"
@@ -263,40 +275,96 @@ impl StudioWindow {
         self.sync_widget_props(source.as_deref(), window, cx);
         self.keep_synced_colours();
 
-        // Timer status, polled the same way.
-        match source.as_ref().filter(|i| i.kind == TIMER_KIND) {
-            Some(i) => {
-                let stale = self
-                    .props
-                    .timer
-                    .as_ref()
-                    .is_none_or(|(id, _, at)| *id != i.id || at.elapsed() > Duration::from_millis(200));
-                if stale {
-                    let id = i.id;
-                    self.props.timer =
-                        engine.call(move |s| s.reconciler.timer_status(id)).map(|status| (id, status, Instant::now()));
-                }
+        // Timer and media status: asked for while one is selected.
+        let polled = source.as_ref().filter(|i| i.kind == TIMER_KIND || is_media(&i.kind)).map(|i| (i.id, i.kind == TIMER_KIND));
+        if polled.map(|(id, _)| id) != self.props.polled {
+            self.props.polled = polled.map(|(id, _)| id);
+            self.props.polling += 1;
+            if source.as_ref().is_none_or(|i| i.kind != TIMER_KIND) {
+                self.props.timer = None;
             }
-            None => self.props.timer = None,
+            if source.as_ref().is_none_or(|i| !is_media(&i.kind)) {
+                self.props.media = None;
+            }
+            if let Some((id, timer)) = polled {
+                self.poll_object_status(id, timer, self.props.polling, engine, cx);
+            }
         }
+    }
 
-        // Media status, polled a few times a second while a media object is selected.
-        match source.as_ref().filter(|i| is_media(&i.kind)) {
-            Some(i) => {
-                let stale = self
-                    .props
-                    .media
-                    .as_ref()
-                    .is_none_or(|(id, _, at)| *id != i.id || at.elapsed() > Duration::from_millis(200));
-                if stale {
-                    let id = i.id;
-                    self.props.media =
-                        engine.call(move |s| s.reconciler.media_status(id)).map(|status| (id, status, Instant::now()));
-                    self.props.playlist = engine.call(move |s| s.reconciler.playlist_now(id)).map(|p| (id, p));
-                }
+    /// Asks the engine for a timer's or media object's status (without waiting: the engine may
+    /// be busy), again and again until the selection changes: a few times a second while a video
+    /// plays, twice a second otherwise.
+    fn poll_object_status(&mut self, id: Id, timer: bool, n: u64, engine: std::sync::Arc<lightair_host::Engine>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let (tx, rx) = futures_channel::oneshot::channel();
+                engine.post(move |s| {
+                    let answer = if timer {
+                        (s.reconciler.timer_status(id), None, None)
+                    } else {
+                        (None, s.reconciler.media_status(id), s.reconciler.playlist_now(id))
+                    };
+                    let _ = tx.send(answer);
+                });
+                let Ok((t, media, playlist)) = rx.await else { break };
+                let ticking = this.update(cx, |this, cx| {
+                    (this.props.polling == n).then(|| {
+                        this.object_status(id, timer, t, media, playlist, cx);
+                        this.ticking_now()
+                    })
+                });
+                let Ok(Some(ticking)) = ticking else { break };
+                cx.background_executor().timer(Duration::from_millis(if ticking { 200 } else { 500 })).await;
             }
-            None => self.props.media = None,
+        })
+        .detach();
+    }
+
+    /// A status the engine gave: kept, and drawn again when what the Inspector shows changed (a
+    /// playing video's time moves at the shell's pace, `ticking_now`).
+    fn object_status(
+        &mut self,
+        id: Id,
+        timer: bool,
+        t: Option<TimerStatus>,
+        media: Option<MediaStatus>,
+        playlist: Option<(usize, usize, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = if timer {
+            let shown = |s: Option<&(Id, TimerStatus)>| s.map(|(i, s)| (*i, s.running, s.ended));
+            let changed = shown(self.props.timer.as_ref()) != shown(t.map(|s| (id, s)).as_ref());
+            self.props.timer = t.map(|s| (id, s));
+            changed
+        } else {
+            let playing = |s: &MediaStatus| matches!(s.state, MediaState::Playing | MediaState::Opening | MediaState::Buffering);
+            let changed = match (&self.props.media, &media) {
+                (Some((i, a)), Some(b)) if *i == id => {
+                    a.state != b.state || a.duration_ms != b.duration_ms || (a.time_ms != b.time_ms && !playing(b))
+                }
+                (None, None) => false,
+                _ => true,
+            };
+            let playlist = playlist.map(|p| (id, p));
+            let changed = changed || self.props.playlist != playlist;
+            self.props.media = media.map(|s| (id, s));
+            self.props.playlist = playlist;
+            changed
+        };
+        if changed {
+            cx.notify();
         }
+    }
+
+    /// Whether the selected media object plays now: its time and progress move by themselves,
+    /// so the shell redraws the Inspector at a pace meanwhile. (A timer's Inspector shows only
+    /// whether it runs, drawn again when that changes.)
+    pub(super) fn ticking_now(&self) -> bool {
+        self.props.media.as_ref().is_some_and(|(id, s)| {
+            Some(*id) == self.props.polled
+                && matches!(s.state, MediaState::Playing | MediaState::Opening | MediaState::Buffering)
+        })
     }
 
     pub(super) fn set_text(&mut self, source: Id, text: String, cx: &mut Context<Self>) {
@@ -325,6 +393,18 @@ impl StudioWindow {
             return;
         }
         self.exec(Command::SetSourceSettings { source, settings: with(&i.settings, "css", json!(css)) }, cx);
+    }
+
+    /// Takes the `i`th file out of a media object's playlist.
+    fn remove_playlist_file(&mut self, source: Id, i: usize, cx: &mut Context<Self>) {
+        let workspace = self.studio.read(cx).workspace().clone();
+        let Some(src) = workspace.sources.get(&source) else { return };
+        let mut rest: Vec<Value> = lightair_host::playlists::files(&src.settings).into_iter().map(|x| json!(x)).collect();
+        if i >= rest.len() {
+            return;
+        }
+        rest.remove(i);
+        self.exec(Command::SetSourceSettings { source, settings: with(&src.settings, "playlist", json!(rest)) }, cx);
     }
 
     fn media(&self, source: Id, action: MediaAction, cx: &mut Context<Self>) {
@@ -462,7 +542,7 @@ impl StudioWindow {
         let settings = source.settings.clone();
         let mode = settings["mode"].as_str().unwrap_or("countdown").to_string();
         let seconds = settings["seconds"].as_i64().unwrap_or(300);
-        let status = self.props.timer.as_ref().filter(|(i, ..)| *i == id).map(|(_, s, _)| *s);
+        let status = self.props.timer.as_ref().filter(|(i, _)| *i == id).map(|(_, s)| *s);
         let running = status.is_some_and(|s| s.running);
         let set = move |key: &str, value: Value| Command::SetSourceSettings {
             source: id,
@@ -596,18 +676,12 @@ impl StudioWindow {
             return None;
         }
         let device = source.settings["device"].as_str().unwrap_or("").to_string();
-        let devices = {
-            let mut cache = self.interfaces.borrow_mut();
-            if cache.0.elapsed() > std::time::Duration::from_secs(5) || cache.1.is_empty() {
-                *cache = (std::time::Instant::now(), lightair_host::devices::input_devices());
-            }
-            cache.1.clone()
-        };
+        let devices = INPUT_DEVICES.get();
         let channels = devices
             .iter()
             .find(|d| if lightair_host::devices::is_system_default(&device) { d.default } else { d.id == device || d.name == device })
             .map_or(2, |d| d.channels);
-        let shown = lightair_host::devices::device_name(&device).unwrap_or_else(|| crate::mixer::SYSTEM_DEFAULT.to_string());
+        let shown = crate::slow::DEVICE_NAME.get(&device).unwrap_or_else(|| crate::mixer::SYSTEM_DEFAULT.to_string());
         // the device: the system default, or any source the Mac has
         let picker = {
             let me = cx.entity().downgrade();
@@ -919,12 +993,12 @@ impl StudioWindow {
     fn ndi_section(&self, source: &Source, cx: &mut Context<Self>) -> impl IntoElement {
         use lightair_host::ndi;
         let name = source.settings["ndi_name"].as_str().unwrap_or("").to_string();
-        let installed = ndi::available();
+        let installed = NDI_AVAILABLE.get();
         let (dot, line) = if !installed {
             (tok::warn(), "NDI isn't on this computer".to_string())
         } else if name.is_empty() {
             (tok::text_tertiary(), "No source chosen".to_string())
-        } else if ndi::sources().contains(&name) {
+        } else if NDI_SOURCES.get().contains(&name) {
             (tok::ok(), name)
         } else {
             (tok::warn(), format!("{name} isn't on the network now"))
@@ -959,7 +1033,7 @@ impl StudioWindow {
 
     fn media_section(&self, source: &Source, cx: &mut Context<Self>) -> impl IntoElement {
         let id = source.id;
-        let status = self.props.media.as_ref().filter(|(i, ..)| *i == id).map(|(_, s, _)| *s);
+        let status = self.props.media.as_ref().filter(|(i, _)| *i == id).map(|(_, s)| *s);
         let playing = status
             .is_some_and(|s| matches!(s.state, MediaState::Playing | MediaState::Opening | MediaState::Buffering));
         let looping = source.settings["looping"].as_bool().unwrap_or(false);
@@ -988,7 +1062,7 @@ impl StudioWindow {
         };
         // another computer's picture: where it sends to
         let link = source.settings["link_port"].as_u64().map(|port| {
-            let ip = lightair_platform::net::local_ip().unwrap_or_else(|| "this-computer".into());
+            let ip = crate::slow::LOCAL_IP.get().unwrap_or_else(|| "this-computer".into());
             format!("Waiting for another computer. On it, send to srt://{ip}:{port} (Lightair: Outputs › Add › custom; OBS: Settings › Stream › Custom).")
         });
         let file = if link.is_some() { "From another computer".to_string() } else { file };
@@ -1088,9 +1162,6 @@ impl StudioWindow {
         let playing = at.and_then(|a| a.checked_sub(1));
         for (i, f) in files.iter().enumerate() {
             let name = std::path::Path::new(f).file_name().map_or(f.clone(), |x| x.to_string_lossy().into_owned());
-            let mut rest: Vec<Value> = files.iter().map(|x| json!(x)).collect();
-            rest.remove(i);
-            let without = with(&settings, "playlist", json!(rest));
             let on = !settings["shuffle"].as_bool().unwrap_or(false) && playing == Some(i);
             col = col.child(
                 div()
@@ -1115,7 +1186,7 @@ impl StudioWindow {
                         )
                     })
                     .child(Button::new(("pl-remove", i)).icon(crate::ui::icon("x")).xsmall().ghost().on_click(cx.listener(move |this, _, _, cx| {
-                        this.exec(Command::SetSourceSettings { source: id, settings: without.clone() }, cx)
+                        this.remove_playlist_file(id, i, cx)
                     }))),
             );
         }

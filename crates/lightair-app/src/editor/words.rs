@@ -8,6 +8,15 @@ use lightair_render::speech;
 use crate::ui::ScrollY;
 
 impl EditSession {
+    /// The word of the picked clip being heard at the playhead (its place in the transcript),
+    /// as the Words panel marks it.
+    pub(super) fn playing_word(&self) -> Option<usize> {
+        let c = self.seq()?.clip(self.selected?)?;
+        let t = self.medium(c.media)?.transcript.as_ref()?;
+        let s = c.source_at(self.playhead)?;
+        t.words.iter().position(|w| w.end_ms > c.in_ms && w.start_ms < c.out_ms && s >= w.start_ms && s < w.end_ms)
+    }
+
     /// Transcribes a medium's sound (on a thread).
     pub(super) fn transcribe_medium(&mut self, media: &Media, cx: &mut Context<Self>) {
         self.transcribe(media, cx);
@@ -67,7 +76,7 @@ impl EditSession {
                 Button::new("ed-words").label("Listening…").xsmall().outline().loading(true).into_any_element()
             } else if self.downloading {
                 Button::new("ed-words").label("Downloading the speech model…").xsmall().outline().loading(true).into_any_element()
-            } else if !looks::model().is_file() {
+            } else if !looks::MODEL_THERE.get() {
                 Button::new("ed-words")
                     .label("Get speech model")
                     .icon(ui::icon("download"))
@@ -91,7 +100,22 @@ impl EditSession {
         };
         let (from, to) = (c.in_ms, c.out_ms);
         let now = c.source_at(self.playhead);
-        let tighten = speech::tightening(t, from, to, 900, 300);
+        // what's to take out and which words are fillers: worked out once per change, not on
+        // every draw (the playing word moves on many a second)
+        let key = (m.id, from, to, self.revision);
+        let made = match &*self.words_made.borrow() {
+            Some((k, made)) if *k == key => Some(made.clone()),
+            _ => None,
+        };
+        let made = made.unwrap_or_else(|| {
+            let tighten = speech::tightening(t, from, to, 900, 300);
+            let fillers = t.words.iter().map(|w| w.end_ms > from && w.start_ms < to && speech::filler(t, &w.text)).collect();
+            let made = std::rc::Rc::new((tighten, fillers));
+            *self.words_made.borrow_mut() = Some((key, made.clone()));
+            made
+        });
+        let (tighten, fillers): &(Vec<(u64, u64)>, Vec<bool>) = &made;
+        let tighten = tighten.clone();
         let gain: u64 = tighten.iter().map(|(a, b)| b - a).sum();
         let marked: Vec<(u64, u64)> = self.marked.iter().filter(|(cl, ..)| *cl == cid).map(|(_, a, b)| (*a, *b)).collect();
         let mut words = div().flex().flex_wrap().gap_x_1().gap_y_0p5().text_size(px(13.)).line_height(px(20.));
@@ -99,7 +123,7 @@ impl EditSession {
             let (a, b) = (w.start_ms, w.end_ms);
             let cut = marked.contains(&(a, b));
             let here = now.is_some_and(|s| s >= a && s < b);
-            let filler = speech::filler(t, &w.text);
+            let filler = fillers.get(n).copied().unwrap_or(false);
             words = words.child(
                 div()
                     .id(("ed-w", n))

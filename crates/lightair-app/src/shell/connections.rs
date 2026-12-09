@@ -161,6 +161,7 @@ impl StudioWindow {
                 let a = address.clone();
                 match cx.background_executor().spawn(async move { lightair_live::integrations::hue_pair(&a) }).await {
                     Ok(true) => {
+                        super::settings::HUE_BRIDGE.forget();
                         let _ = this.update(cx, |this, cx| {
                             this.hue_note = None;
                             cx.notify();
@@ -188,6 +189,7 @@ impl StudioWindow {
 
     pub(super) fn forget_hue(&mut self, cx: &mut Context<Self>) {
         lightair_live::integrations::hue_forget();
+        super::settings::HUE_BRIDGE.forget();
         self.hue_note = None;
         cx.notify();
     }

@@ -50,6 +50,9 @@ pub(super) struct Thumbs {
     ready: bool,
     making: bool,
     hover: Option<(SharedString, usize)>,
+    /// The card under the pointer was drawn since its last frame (a card that went away, with
+    /// the pointer still there, never hears the pointer leave: its playing stops).
+    hover_drawn: std::cell::Cell<bool>,
     _play: Option<Task<()>>,
 }
 
@@ -57,7 +60,7 @@ impl Thumbs {
     pub(super) fn new() -> Thumbs {
         // (the version: made anew when what they show changes)
         let dir = lightair_platform::paths::data_dir().join("cache").join("looks").join("v1");
-        Thumbs { ready: thumbs::ready(&dir), dir, making: false, hover: None, _play: None }
+        Thumbs { ready: thumbs::ready(&dir), dir, making: false, hover: None, hover_drawn: std::cell::Cell::new(true), _play: None }
     }
 }
 
@@ -97,18 +100,23 @@ impl EditSession {
             if self.thumbs.hover.as_ref().is_some_and(|(k, _)| *k == key) {
                 self.thumbs.hover = None;
                 self.thumbs._play = None;
-                cx.notify();
+                cx.emit(Tick::Cards);
             }
             return;
         }
         self.thumbs.hover = Some((key, 0));
+        self.thumbs.hover_drawn.set(true);
         self.thumbs._play = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(130)).await;
                 let going = this.update(cx, |this, cx| match &mut this.thumbs.hover {
+                    Some(_) if !this.thumbs.hover_drawn.replace(false) => {
+                        this.thumbs.hover = None;
+                        false
+                    }
                     Some((_, f)) => {
                         *f = (*f + 1) % FRAMES;
-                        cx.notify();
+                        cx.emit(Tick::Cards);
                         true
                     }
                     None => false,
@@ -118,7 +126,7 @@ impl EditSession {
                 }
             }
         }));
-        cx.notify();
+        cx.emit(Tick::Cards);
     }
 
     /// A card: its thumbnail (`frames`: one, or the frames it plays), its name; `on`: what the
@@ -127,6 +135,9 @@ impl EditSession {
     fn thumb_card(&self, key: impl Into<SharedString>, name: &'static str, (frames, still): (Vec<PathBuf>, usize), on: bool, drag: Option<Look>, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
         let key: SharedString = key.into();
         let moving = frames.len() > 1;
+        if self.thumbs.hover.as_ref().is_some_and(|(k, _)| *k == key) {
+            self.thumbs.hover_drawn.set(true);
+        }
         let frame = match &self.thumbs.hover {
             Some((k, f)) if *k == key && moving => *f,
             _ if moving => still,

@@ -113,7 +113,7 @@ pub(super) fn scroll_here(hit: &RowHit) -> Option<AnyElement> {
 }
 
 /// What a page's build found: how many rows match, and the groups they're in.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Found {
     pub(super) rows: usize,
     pub(super) groups: HashSet<String>,

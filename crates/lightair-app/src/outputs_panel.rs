@@ -122,6 +122,13 @@ pub struct OutputsPanel {
     sign_ins: Entity<crate::sign_in::SignIns>,
     /// The window the dialog is in (to show the account's chat channel once signed in).
     window: Option<AnyWindowHandle>,
+    /// What it showed of the studio when last drawn (`Studio::outputs_seen`): drawn again only
+    /// when that changes.
+    seen: u64,
+    /// Which live destinations share an encoder, as the engine last said (asked without
+    /// waiting while drawn live), and whether it's being asked.
+    share_groups: Option<Vec<Vec<Id>>>,
+    share_asked: bool,
 }
 
 pub fn elapsed(since: Instant) -> String {
@@ -633,25 +640,65 @@ impl OutputsPanel {
     }
 
     pub fn new(studio: Entity<Studio>, sign_ins: Entity<crate::sign_in::SignIns>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&studio, |_, _, cx| cx.notify()).detach();
+        cx.observe(&studio, |this: &mut Self, studio, cx| {
+            let seen = studio.read(cx).outputs_seen();
+            if std::mem::replace(&mut this.seen, seen) != seen {
+                cx.notify();
+            }
+        })
+        .detach();
+        // signed-in accounts and browsers found again
+        crate::slow::watch(cx);
         cx.observe(&sign_ins, |this, _, cx| this.sign_ins_changed(cx)).detach();
         // a Twitch destination on Automatic: measure the ingests now, so going live doesn't wait
         if studio.read(cx).workspace().outputs.destinations.iter().any(|d| platforms::is_auto(&d.server)) {
             platforms::warm_twitch_auto();
         }
-        // elapsed times and the recording drive, twice a second while an output runs
+        // elapsed times, sizes and the recording drive, twice a second while a recording, a
+        // stream or a Studio take runs (the virtual camera shows none here)
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                let busy = runtime().any_recording_running() || runtime().any_stream_running()
-                    || runtime().get(OutputKey::VirtualCamera).state.is_running();
-                if this.update(cx, |_, cx| if busy { cx.notify() }).is_err() {
+                let alive = this.update(cx, |this, cx| {
+                    let busy = runtime().any_recording_running()
+                        || runtime().any_stream_running()
+                        || this.studio.read(cx).studio_take_elapsed().is_some();
+                    if busy {
+                        cx.notify()
+                    }
+                });
+                if alive.is_err() {
                     break;
                 }
             }
         })
         .detach();
-        Self { studio, setup: None, focus: cx.focus_handle(), signed_in: Default::default(), asked: Default::default(), sign_in: None, import_note: None, encoders_open: false, dual_more: false, dialog_scroll: ScrollHandle::new(), sign_ins, window: None }
+        let seen = studio.read(cx).outputs_seen();
+        Self { studio, setup: None, focus: cx.focus_handle(), signed_in: Default::default(), asked: Default::default(), sign_in: None, import_note: None, encoders_open: false, dual_more: false, dialog_scroll: ScrollHandle::new(), sign_ins, window: None, seen, share_groups: None, share_asked: false }
+    }
+
+    /// Asks the engine which live destinations share an encoder, without waiting: drawn again
+    /// if the answer changed.
+    fn ask_share_groups(&mut self, cx: &mut Context<Self>) {
+        if self.share_asked {
+            return;
+        }
+        self.share_asked = true;
+        let (tx, rx) = futures_channel::oneshot::channel();
+        self.studio.read(cx).engine().post(move |s| {
+            let _ = tx.send(s.outputs.stream_share_groups());
+        });
+        cx.spawn(async move |this, cx| {
+            let groups = rx.await.ok();
+            let _ = this.update(cx, |this, cx| {
+                this.share_asked = false;
+                if groups.is_some() && this.share_groups != groups {
+                    this.share_groups = groups;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Signs in to the dialog's platform, from the dialog (the flow Settings › Connections uses).
@@ -2557,6 +2604,21 @@ impl OutputsPanel {
 
 impl Render for OutputsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // which live destinations share an encoder: the engine's last answer (asked again)
+        let streaming = self
+            .studio
+            .read(cx)
+            .workspace()
+            .outputs
+            .destinations
+            .iter()
+            .any(|d| runtime().get(OutputKey::Stream(d.id)).state.is_running());
+        if streaming {
+            self.ask_share_groups(cx);
+        } else {
+            self.share_groups = None;
+        }
+        let share_groups = self.share_groups.clone();
         let studio = self.studio.read(cx);
         let workspace = studio.workspace().clone();
         let folder = studio.recording_folder();
@@ -2721,7 +2783,7 @@ impl Render for OutputsPanel {
             let live = !live_ids.is_empty();
             let caps = studio.engine().capabilities.encoders.clone();
             let groups: Vec<Vec<Id>> = if live {
-                let mut g = studio.engine().call(|s| s.outputs.stream_share_groups());
+                let mut g = share_groups.unwrap_or_default();
                 // in the order of the list
                 let place = |ids: &Vec<Id>| {
                     ids.iter().filter_map(|id| workspace.outputs.destinations.iter().position(|d| d.id == *id)).min()

@@ -69,8 +69,19 @@ pub struct Loudness {
     sub_sum: f64,
     /// Mean-square power of the latest sub-blocks (channels summed), newest last; up to 3 s.
     subs: VecDeque<f64>,
-    /// Power of every 400 ms block (75 % overlap) since the last reset, for integrated loudness.
-    blocks: Vec<f64>,
+    /// The 400 ms blocks (75 % overlap) since the last reset above the absolute gate, for
+    /// integrated loudness: how many and their summed power in each 0.01 LU bin from −70 LUFS
+    /// up, so a reading takes the same time however long the stream has run.
+    bins: Vec<(u64, f64)>,
+    /// All of them: how many, and their summed power.
+    above: (u64, f64),
+}
+
+/// Bins of 0.01 LU from −70 LUFS to +10 LUFS (louder blocks go in the last).
+const BINS: usize = 8000;
+
+fn bin_of(power: f64) -> usize {
+    (((lufs(power) + 70.0) * 100.0) as usize).min(BINS - 1)
 }
 
 impl Loudness {
@@ -81,7 +92,8 @@ impl Loudness {
             sub_count: 0,
             sub_sum: 0.0,
             subs: VecDeque::with_capacity(31),
-            blocks: Vec::new(),
+            bins: vec![(0, 0.0); BINS],
+            above: (0, 0.0),
         }
     }
 
@@ -104,7 +116,13 @@ impl Loudness {
                 }
                 if self.subs.len() >= 4 {
                     let block = self.subs.iter().rev().take(4).sum::<f64>() / 4.0;
-                    self.blocks.push(block);
+                    if lufs(block) > -70.0 {
+                        let b = &mut self.bins[bin_of(block)];
+                        b.0 += 1;
+                        b.1 += block;
+                        self.above.0 += 1;
+                        self.above.1 += block;
+                    }
                 }
                 self.sub_sum = 0.0;
                 self.sub_count = 0;
@@ -120,17 +138,18 @@ impl Loudness {
     }
 
     /// Gated integrated loudness: absolute gate −70 LUFS, then relative gate −10 LU.
+    /// (The relative gate is placed to the bin: within 0.01 LU.)
     fn integrated(&self) -> f64 {
-        let above: Vec<f64> = self.blocks.iter().copied().filter(|p| lufs(*p) > -70.0).collect();
-        if above.is_empty() {
+        if self.above.0 == 0 {
             return f64::NEG_INFINITY;
         }
-        let relative = lufs(above.iter().sum::<f64>() / above.len() as f64) - 10.0;
-        let gated: Vec<f64> = above.into_iter().filter(|p| lufs(*p) > relative).collect();
-        if gated.is_empty() {
+        let relative = lufs(self.above.1 / self.above.0 as f64) - 10.0;
+        let first = (((relative + 70.0) * 100.0).ceil().max(0.0) as usize).min(BINS);
+        let (n, sum) = self.bins[first..].iter().fold((0u64, 0.0), |(n, s), b| (n + b.0, s + b.1));
+        if n == 0 {
             return f64::NEG_INFINITY;
         }
-        lufs(gated.iter().sum::<f64>() / gated.len() as f64)
+        lufs(sum / n as f64)
     }
 
     pub fn reading(&self) -> LoudnessReading {
@@ -143,7 +162,8 @@ impl Loudness {
 
     /// Starts integrated loudness over (e.g. when a stream starts).
     pub fn reset_integrated(&mut self) {
-        self.blocks.clear();
+        self.bins.iter_mut().for_each(|b| *b = (0, 0.0));
+        self.above = (0, 0.0);
     }
 }
 

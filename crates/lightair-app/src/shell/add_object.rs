@@ -64,8 +64,8 @@ pub(super) struct AddObject {
     scroll: ScrollHandle,
     /// iPhones and iPads connected by cable (name, unique id), looked for again every second.
     phones: Vec<(String, String)>,
-    /// When the phones or NDI sources listed were last looked for.
-    looked_at: Option<std::time::Instant>,
+    /// While the phones or NDI sources are looked for again (`look_again`; dropped, it stops).
+    looking: Option<std::rc::Rc<()>>,
     /// Pictures other apps share (name, id), for the Shared step; NDI sources there instead.
     shared: Vec<(String, String)>,
     ndi: bool,
@@ -174,6 +174,11 @@ enum Line {
     Sub(&'static str),
     Row(usize, Option<usize>),
 }
+
+/// Whether a camera is a virtual one (by its device's transport type: asking AVFoundation),
+/// kept for drawing.
+static CAMERA_IS_VIRTUAL: crate::slow::SlowMap<String, bool> =
+    crate::slow::SlowMap::new(std::time::Duration::from_secs(60), |uid| lightair_platform::devices::camera_is_virtual(uid));
 
 fn matches(query: &str, words: &[&str]) -> bool {
     let q = query.trim().to_lowercase();
@@ -313,7 +318,7 @@ impl StudioWindow {
             screens: None,
             scroll: ScrollHandle::new(),
             phones: Vec::new(),
-            looked_at: None,
+            looking: None,
             shared: Vec::new(),
             ndi: false,
             pill: std::cell::RefCell::new((
@@ -368,7 +373,62 @@ impl StudioWindow {
         } else {
             search.update(cx, |s, cx| s.focus(window, cx));
         }
+        self.look_again(cx);
         cx.notify();
+    }
+
+    /// Looks for iPhones and iPads, or NDI sources, again each second while the step lists them
+    /// (on a thread of its own); the sheet is drawn again only when what it lists changed.
+    fn look_again(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = self.add_object.as_mut().filter(|a| a.looks_again() && a.looking.is_none()) else { return };
+        let token = std::rc::Rc::new(());
+        let alive = std::rc::Rc::downgrade(&token);
+        a.looking = Some(token);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                // (stops when the sheet closes or the step lists something else)
+                let phones = this.update(cx, |this, _| {
+                    let a = this.add_object.as_mut().filter(|_| alive.upgrade().is_some())?;
+                    if !a.looks_again() {
+                        a.looking = None;
+                        return None;
+                    }
+                    // (NDI installed meanwhile: looked at again here, as the sheet may not draw;
+                    // the window draws again when it changes)
+                    if a.step != Step::Phones {
+                        let _ = super::object_props::NDI_AVAILABLE.get();
+                    }
+                    Some(a.step == Step::Phones)
+                });
+                let Ok(Some(phones)) = phones else { break };
+                let found: Vec<(String, String)> = cx
+                    .background_executor()
+                    .spawn(async move {
+                        if phones {
+                            lightair_platform::devices::ios_screens()
+                        } else {
+                            lightair_host::ndi::sources().into_iter().map(|n| (n.clone(), n)).collect()
+                        }
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(a) = this
+                        .add_object
+                        .as_mut()
+                        .filter(|a| alive.upgrade().is_some() && a.looks_again() && (a.step == Step::Phones) == phones)
+                    else {
+                        return;
+                    };
+                    let list = if phones { &mut a.phones } else { &mut a.shared };
+                    if *list != found {
+                        *list = found;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// For screenshots: shows a group ("widgets"), types a search ("?chat") or moves the
@@ -484,7 +544,6 @@ impl StudioWindow {
             Kind::Phone => {
                 if let Some(a) = &mut self.add_object {
                     a.phones = lightair_platform::devices::ios_screens();
-                    a.looked_at = Some(std::time::Instant::now());
                 }
                 self.add_object_step(Step::Phones, window, cx);
                 return;
@@ -614,28 +673,21 @@ impl StudioWindow {
         self.close_add_object(window, cx);
     }
 
-    /// Moves the screen picker on (new captures, stills), and looks for iPhones and iPads, or NDI
-    /// sources (and NDI itself, once it's installed), again each second while they're listed.
-    /// Called each frame from render.
+    /// Moves the screen picker on (new captures, stills). Called each frame from render. (Phones
+    /// and NDI sources are looked for again by `look_again`.)
     pub(super) fn tick_add_object(&mut self) {
         if let Some(pick) = self.add_object.as_mut().and_then(|a| a.screens.as_mut()) {
             pick.tick();
         }
-        if let Some(a) = self.add_object.as_mut().filter(|a| a.looks_again())
-            && a.looked_at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
-        {
-            if a.step == Step::Phones {
-                a.phones = lightair_platform::devices::ios_screens();
-            } else {
-                a.shared = lightair_host::ndi::sources().into_iter().map(|n| (n.clone(), n)).collect();
-            }
-            a.looked_at = Some(std::time::Instant::now());
-        }
     }
 
-    /// Whether the sheet shows something that changes by itself (redrawn meanwhile).
+    /// Whether the sheet shows something that changes by itself (redrawn meanwhile): displays'
+    /// live thumbnails, or windows and apps until they're listed.
     pub(super) fn add_object_moving(&self) -> bool {
-        self.add_object.as_ref().is_some_and(|a| a.screens.is_some() || a.looks_again())
+        self.add_object
+            .as_ref()
+            .and_then(|a| a.screens.as_ref())
+            .is_some_and(|p| p.mode == lightair_model::kinds::DISPLAY || !p.listed)
     }
 
     /// Adds an iPhone's or iPad's screen (and its sound): a capture of it, upright.
@@ -721,9 +773,11 @@ impl StudioWindow {
                     .opacity(shown),
             );
         }
+        // every type matching the search, once (each group's are those of it)
+        let all = entries(&query, Group::All);
         for &(group, name, icon) in GROUPS {
             let on = step == Step::Types && state.group == group;
-            let count = entries(&query, group).len();
+            let count = if group == Group::All { all.len() } else { all.iter().filter(|e| e.group == group).count() };
             rail = rail.child(
                 div()
                     .id(("add-object-group", group as usize))
@@ -777,7 +831,7 @@ impl StudioWindow {
             || div().id("add-object-list").flex().flex_col().flex_1().min_h_0().min_w_0().scroll_y("add-object-list").p_3();
         let content: AnyElement = match step {
             Step::Types => {
-                let shown = entries(&query, state.group);
+                let shown: Vec<Entry> = all.iter().copied().filter(|e| state.group == Group::All || e.group == state.group).collect();
                 let sel = state.sel.min(shown.len().saturating_sub(1));
                 // each type's highlight eases to where it should be (at rest at its first look)
                 let mut lit = state.lit.borrow_mut();
@@ -1124,11 +1178,11 @@ impl StudioWindow {
                     .map(|a| a.shared.iter().filter(|(n, _)| matches(&query, &[n])).cloned().collect())
                     .unwrap_or_default();
                 let mut body = list();
-                if shared.is_empty() && ndi && !query.trim().is_empty() && lightair_host::ndi::available() {
+                if shared.is_empty() && ndi && !query.trim().is_empty() && super::object_props::NDI_AVAILABLE.get() {
                     body = body.child(empty_state("search", format!("Nothing matches “{}”", query.trim()), ""));
                 } else if shared.is_empty() {
                     body = body.child(match ndi {
-                        true if !lightair_host::ndi::available() => {
+                        true if !super::object_props::NDI_AVAILABLE.get() => {
                             empty_state("network", "NDI isn't on this computer", "Install NDI Tools, and sources show up here")
                                 .child(
                                     div().pt_2().child(
@@ -1193,8 +1247,7 @@ impl StudioWindow {
                 let mut grid = div().grid().grid_cols(2).gap(px(4.));
                 for (i, (label, uid)) in cams.into_iter().enumerate() {
                     // (by the device's transport type, not its name)
-                    let hint =
-                        if lightair_platform::devices::camera_is_virtual(&uid) { "Virtual camera" } else { "Camera" };
+                    let hint = if CAMERA_IS_VIRTUAL.get(&uid) { "Virtual camera" } else { "Camera" };
                     grid = grid.child(tile(("camera", i), "camera", label.clone(), Some(hint.into()), None, None).on_click(cx.listener(
                         move |this, _, window, cx| {
                             this.add_camera(&label, &uid, cx);

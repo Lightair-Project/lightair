@@ -135,7 +135,17 @@ impl StudioWindow {
                 let _ = tx.send(s.reconciler.source_options(source, key));
             });
             cx.spawn(async move |this, cx| {
-                let list = rx.await.unwrap_or_default();
+                let mut list = rx.await.unwrap_or_default();
+                // windows not to capture (the system's) left out here, on a thread of its own:
+                // asking takes a window list each
+                if matches!(key, "window" | "app") {
+                    list = cx
+                        .background_executor()
+                        .spawn(async move {
+                            list.into_iter().filter(|(_, v)| !lightair_platform::apps::hide_window(&value_text(v))).collect()
+                        })
+                        .await;
+                }
                 let _ = this.update(cx, |this, cx| {
                     this.source_asked.borrow_mut().remove(&cache_key);
                     this.source_cache.borrow_mut().insert(cache_key, list);
@@ -206,7 +216,7 @@ impl StudioWindow {
     fn current_source(&self, source: &Source, cx: &mut Context<Self>) -> Option<(String, String)> {
         let key = device_key(&source.kind, &source.settings)?;
         let current = source.settings[key].clone();
-        let list = choices(key, &self.source_options(source.id, key, false, cx), |v| lightair_platform::apps::hide_window(&value_text(v)));
+        let list = choices(key, &self.source_options(source.id, key, false, cx), |_| false);
         // the list still coming (asked in the background): not "Not available" meanwhile
         if list.is_empty() && self.source_asked.borrow().contains(&(source.id, key)) {
             return Some(("…".into(), String::new()));
@@ -376,7 +386,7 @@ impl StudioWindow {
         let id = source.id;
         let query = picker.search.read(cx).value().to_lowercase();
         let current = source.settings[key].clone();
-        let mut list: Vec<Choice> = choices(key, &self.source_options(id, key, false, cx), |v| lightair_platform::apps::hide_window(&value_text(v)))
+        let mut list: Vec<Choice> = choices(key, &self.source_options(id, key, false, cx), |_| false)
             .into_iter()
             .filter(|c| {
                 query.is_empty() || c.title.to_lowercase().contains(&query) || c.detail.to_lowercase().contains(&query)

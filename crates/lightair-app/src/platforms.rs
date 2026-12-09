@@ -671,9 +671,14 @@ pub fn matches(p: &Platform, query: &str) -> bool {
 /// The picker's sections in order: popular first, then this Mac's own country (by time zone),
 /// the rest worldwide, the other countries, a custom server last.
 pub fn region_order() -> Vec<Region> {
-    let zone = std::fs::read_link("/etc/localtime").ok().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    region_order_for_zone(&zone)
+    region_order_for_zone(&ZONE.get())
 }
+
+/// This computer's time zone (the link /etc/localtime is), read again now and then off the UI
+/// thread: the picker asks while drawing.
+static ZONE: crate::slow::Slow<String> = crate::slow::Slow::new(std::time::Duration::from_secs(60), |_| {
+    std::fs::read_link("/etc/localtime").ok().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+});
 
 pub fn region_order_for_zone(zone: &str) -> Vec<Region> {
     let zone = zone.rsplit("zoneinfo/").next().unwrap_or(zone);
@@ -910,24 +915,25 @@ pub fn host_of(server: &str) -> String {
 /// Connections), as its chat reader takes it: Twitch's login, YouTube's channel id, Kick's name.
 /// `None` when not signed in that way, or for a platform whose chat isn't read by channel.
 /// Kept after the first look (the sign-in lives in the Keychain, and the chat is synced after
-/// every edit) until [`forget_own_chat_channels`].
+/// every edit), and looked up again by [`forget_own_chat_channels`].
 pub fn own_chat_channel(platform: &str) -> Option<String> {
     let provider = if platform == "youtube-shorts" { "youtube" } else { platform };
     if !matches!(provider, "twitch" | "youtube" | "kick") {
         return None;
     }
     let mut known = OWN_CHANNELS.lock().unwrap_or_else(|e| e.into_inner());
-    known
-        .get_or_insert_with(Default::default)
-        .entry(provider.to_string())
-        .or_insert_with(|| {
-            if !lightair_live::official::signed_in(provider) {
-                return None;
-            }
-            let (id, name) = lightair_live::oauth::account(provider)?;
-            Some(if provider == "youtube" { id } else { name }).filter(|c| !c.is_empty())
-        })
-        .clone()
+    known.get_or_insert_with(Default::default).entry(provider.to_string()).or_insert_with(|| own_channel_now(provider)).clone()
+}
+
+/// The officially signed-in account's chat channel on `provider` (a Keychain read; "" for X).
+fn own_channel_now(provider: &str) -> Option<String> {
+    use lightair_live::oauth;
+    let (id, name) = oauth::available(provider).then(|| oauth::account(provider)).flatten()?;
+    match provider {
+        "x" => Some(String::new()),
+        "youtube" => Some(id).filter(|c| !c.is_empty()),
+        _ => Some(name).filter(|c| !c.is_empty()),
+    }
 }
 
 /// The channel a destination's chat and stream are looked up by: its Chat field, or else the
@@ -940,19 +946,21 @@ pub fn destination_channel(platform: &str, chat: Option<&str>) -> Option<String>
         return own_chat_channel(platform);
     }
     let mut known = OWN_CHANNELS.lock().unwrap_or_else(|e| e.into_inner());
-    known
-        .get_or_insert_with(Default::default)
-        .entry("x".to_string())
-        .or_insert_with(|| lightair_live::official::signed_in("x").then(String::new))
-        .clone()
+    known.get_or_insert_with(Default::default).entry("x".to_string()).or_insert_with(|| own_channel_now("x")).clone()
 }
 
 static OWN_CHANNELS: std::sync::Mutex<Option<std::collections::HashMap<String, Option<String>>>> =
     std::sync::Mutex::new(None);
 
-/// Looks again next time (someone signed in or out).
+/// Looks again (someone signed in or out): now, for every platform looked at before, so the
+/// screens drawn next find them kept.
 pub fn forget_own_chat_channels() {
-    *OWN_CHANNELS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let mut known = OWN_CHANNELS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = known.as_mut() {
+        for (provider, channel) in known.iter_mut() {
+            *channel = own_channel_now(provider);
+        }
+    }
 }
 
 #[cfg(test)]

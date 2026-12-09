@@ -68,6 +68,7 @@ mod keys;
 mod secrets;
 mod shell;
 mod sign_in;
+mod slow;
 mod starter;
 mod storage;
 mod stream_panel;
@@ -203,6 +204,7 @@ fn main() {
         // the preview under the UI shows through where the window leaves room (native_preview)
         gpui_kit::component::set_transparent_roots(native_preview::on());
         ui::motion::init(cx);
+        slow::init(cx);
         ui::set_appearance(appearance, cx);
         shell::bind_keys(cx);
         shell::app_menu::bind(cx);

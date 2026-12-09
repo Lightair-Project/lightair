@@ -6,7 +6,8 @@
 //! and shown in time with the sound on another).
 //!
 //! Nothing here runs at rest: the threads run while it plays, and a frame is made once for a
-//! seek. The Library asks it each frame it draws (`tick`) while its player is open.
+//! seek. The Library asks it each frame it draws (`tick`) while it plays or seeks, and draws
+//! again when it's read (`when_read`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -46,6 +47,8 @@ pub(crate) struct TakePlayer {
     duration: u64,
     /// A frame being made for a seek: the Library draws until then.
     seeking_until: Option<std::time::Instant>,
+    /// Answered once it's read (or couldn't be).
+    read: Option<futures_channel::oneshot::Receiver<()>>,
 }
 
 impl TakePlayer {
@@ -54,6 +57,7 @@ impl TakePlayer {
     pub(crate) fn open(item: Item, looks: Option<PathBuf>) -> TakePlayer {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let into = shared.clone();
+        let (read_tx, read) = futures_channel::oneshot::channel();
         std::thread::spawn(move || {
             let made = compose(&item, looks.as_deref()).and_then(|owned| {
                 let mut r = SequenceRenderer::new_with(owned.view(), Some(PREVIEW)).ok()?;
@@ -71,8 +75,15 @@ impl TakePlayer {
                 }
                 None => s.failed = true,
             }
+            drop(s);
+            let _ = read_tx.send(());
         });
-        TakePlayer { shared, playing: None, speaker: None, autoplay: true, at: 0, duration: 0, seeking_until: None }
+        TakePlayer { shared, playing: None, speaker: None, autoplay: true, at: 0, duration: 0, seeking_until: None, read: Some(read) }
+    }
+
+    /// Answered once it's read (or couldn't be): asked once, by whoever draws it.
+    pub(crate) fn when_read(&mut self) -> Option<futures_channel::oneshot::Receiver<()>> {
+        self.read.take()
     }
 
     /// Each frame the Library draws: starts playing once it's read, and notices the end.
@@ -98,7 +109,7 @@ impl TakePlayer {
         if !seeking {
             self.seeking_until = None;
         }
-        self.playing.is_some() || seeking || !ready && !self.failed()
+        self.playing.is_some() || seeking
     }
 
     pub(crate) fn failed(&self) -> bool {

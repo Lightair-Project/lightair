@@ -28,7 +28,38 @@ pub struct ActivityPanel {
     grown: ui::motion::EasedMap<u64>,
     /// The first draw has been made (what's already there isn't grown in).
     drawn: bool,
+    /// The alerts shown, newest first (read from the chat as it changes, not at each draw), the
+    /// last event read, and how many alerts were waiting then.
+    events: Vec<ChatEvent>,
+    read_to: u64,
+    waiting: usize,
 }
+
+/// The alerts to show after reading the chat past `read_to` (`shown`: those shown now, newest
+/// first), and the last event read; None when nothing new came. A deletion reads it all again
+/// (it hides earlier ones).
+/// (Chats on different threads can store their events a little out of order, so a few before
+/// `read_to` are read again and those already shown left out.)
+fn alerts(chat: &lightair_live::Hub, read_to: u64, shown: &[ChatEvent]) -> Option<(Vec<ChatEvent>, u64)> {
+    let have: std::collections::HashSet<u64> = shown.iter().map(|e| e.id).collect();
+    let new: Vec<ChatEvent> =
+        chat.since(read_to.saturating_sub(READ_AGAIN)).into_iter().filter(|e| e.id > read_to || !have.contains(&e.id)).collect();
+    let newest = new.iter().map(|e| e.id).max()?.max(read_to);
+    if new.iter().all(|e| e.id <= read_to && (e.alert_kind().is_none() || e.deleted)) {
+        return (newest > read_to).then(|| (shown.to_vec(), newest));
+    }
+    let last = newest;
+    let alert = |e: &&ChatEvent| e.alert_kind().is_some() && !e.deleted;
+    let events = if new.iter().any(|e| e.id > read_to && matches!(e.kind, lightair_live::Kind::Deletion { .. })) {
+        chat.history().iter().rev().filter(alert).take(SHOWN).cloned().collect()
+    } else {
+        new.iter().rev().filter(alert).chain(shown.iter()).take(SHOWN).cloned().collect()
+    };
+    Some((events, last))
+}
+
+/// How many events before the last one read are read again (see [`alerts`]).
+const READ_AGAIN: u64 = 64;
 
 fn kind_icon(kind: &str) -> &'static str {
     match kind {
@@ -72,8 +103,17 @@ impl ActivityPanel {
             loop {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 ticks += 1;
-                // new events, or the "2m ago"s every half minute
-                if (dirty.swap(false, Ordering::AcqRel) || ticks.is_multiple_of(120)) && this.update(cx, |_, cx| cx.notify()).is_err() {
+                // new alerts (a chat message alone doesn't redraw), or the "2m ago"s every half minute
+                let tick = ticks.is_multiple_of(120);
+                if (dirty.swap(false, Ordering::AcqRel) || tick)
+                    && this
+                        .update(cx, |this, cx| {
+                            if this.read(cx) || (tick && !this.events.is_empty()) {
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                {
                     break;
                 }
                 if this.upgrade().is_none() {
@@ -82,12 +122,33 @@ impl ActivityPanel {
             }
         })
         .detach();
+        let (events, read_to) = alerts(&studio.read(cx).chat, 0, &[]).unwrap_or_default();
+        let waiting = studio.read(cx).widgets.as_ref().map_or(0, |w| w.waiting());
         ActivityPanel {
             studio,
             focus: cx.focus_handle(),
             grown: ui::motion::EasedMap::new(ui::motion::BASE, ui::motion::Curve::InOut),
             drawn: false,
+            events,
+            read_to,
+            waiting,
         }
+    }
+
+    /// Reads what's new in the chat: whether what the panel shows changed (the alerts, or how
+    /// many are waiting).
+    fn read(&mut self, cx: &App) -> bool {
+        let studio = self.studio.read(cx);
+        let mut changed = false;
+        if let Some((events, last)) = alerts(&studio.chat, self.read_to, &self.events) {
+            self.read_to = last;
+            if events != self.events {
+                self.events = events;
+                changed = true;
+            }
+        }
+        let waiting = studio.widgets.as_ref().map_or(0, |w| w.waiting());
+        changed | (std::mem::replace(&mut self.waiting, waiting) != waiting)
     }
 
     fn totals(&self, cx: &App) -> Option<Div> {
@@ -216,8 +277,9 @@ impl ActivityPanel {
 
 impl Render for ActivityPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let history = self.studio.read(cx).chat.history();
-        let events: Vec<&ChatEvent> = history.iter().rev().filter(|e| e.alert_kind().is_some() && !e.deleted).take(SHOWN).collect();
+        // (taken while the rows are made, put back after)
+        let shown = std::mem::take(&mut self.events);
+        let events: Vec<&ChatEvent> = shown.iter().collect();
         // an alert that arrives grows in at the top (the ones already there stay as they are)
         let now = std::time::Instant::now();
         let mut heights = Vec::with_capacity(events.len());
@@ -253,6 +315,8 @@ impl Render for ActivityPanel {
                 )
             })
             .collect();
+        drop(events);
+        self.events = shown;
         let body = if rows.is_empty() {
             div()
                 .flex()

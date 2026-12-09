@@ -302,8 +302,19 @@ fn local_ipv4() -> Option<std::net::Ipv4Addr> {
     found
 }
 
-/// Every permission, as it stands now. Never waits on macOS (it's read as views draw).
-pub fn all() -> Vec<Permission> {
+/// Screen recording, camera, microphone, input monitoring, accessibility and Bluetooth, as the
+/// system last answered.
+#[derive(Clone, Copy, PartialEq)]
+struct Slow {
+    screen: State,
+    camera: State,
+    microphone: State,
+    input: State,
+    accessibility: State,
+    bluetooth: State,
+}
+
+fn ask_slow() -> Slow {
     use lightair_host::access::{Media, allowed};
     let av = |m| match allowed(m) {
         Some(true) => State::Allowed,
@@ -311,47 +322,96 @@ pub fn all() -> Vec<Permission> {
         None => State::NotAsked,
     };
     #[cfg(target_os = "macos")]
-    let (screen, music, system_audio, network) = {
-        let screen = if mac::screen() { State::Allowed } else { State::Denied };
-        (screen, music_state(), system_audio_state(), local_network_state())
-    };
+    let (screen, bluetooth) = (
+        if mac::screen() { State::Allowed } else { State::Denied },
+        match mac::bluetooth() {
+            3 => State::Allowed,
+            0 => State::AskedOnUse,
+            _ => State::Denied,
+        },
+    );
     #[cfg(not(target_os = "macos"))]
-    let (screen, music, system_audio, network) = (State::Allowed, State::NotNow, State::AskedOnUse, State::AskedOnUse);
+    let (screen, bluetooth) = (State::Allowed, State::AskedOnUse);
+    let yes = |on: bool| if on { State::Allowed } else { State::Denied };
+    Slow {
+        screen,
+        camera: av(Media::Camera),
+        microphone: av(Media::Microphone),
+        input: yes(lightair_platform::input::can_listen()),
+        accessibility: yes(lightair_host::text_focus::allowed()),
+        bluetooth,
+    }
+}
+
+/// Asking the system about these takes tens of milliseconds (67 ms together on a Mac), too
+/// long for a draw. The first call asks; later ones return the last answers at once and ask again
+/// on a thread of their own, at most every second, like [`music_state`].
+fn slow() -> Slow {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    struct Checked {
+        answers: Option<Slow>,
+        at: Option<Instant>,
+        running: bool,
+    }
+    static CHECKED: Mutex<Checked> = Mutex::new(Checked { answers: None, at: None, running: false });
+    let mut c = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(answers) = c.answers else {
+        let answers = ask_slow();
+        *c = Checked { answers: Some(answers), at: Some(Instant::now()), running: false };
+        return answers;
+    };
+    if !c.running && c.at.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+        c.running = true;
+        std::thread::spawn(|| {
+            let answers = ask_slow();
+            let mut c = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+            let new = c.answers != Some(answers);
+            *c = Checked { answers: Some(answers), at: Some(Instant::now()), running: false };
+            drop(c);
+            // (what setup and Settings show draws again)
+            if new {
+                crate::slow::changed();
+            }
+        });
+    }
+    answers
+}
+
+/// Every permission, as it stands now. Never waits on macOS (it's read as views draw).
+pub fn all() -> Vec<Permission> {
+    let Slow { screen, camera, microphone, input, accessibility, bluetooth } = slow();
     #[cfg(target_os = "macos")]
-    let bluetooth = match mac::bluetooth() {
-        3 => State::Allowed,
-        0 => State::AskedOnUse,
-        _ => State::Denied,
-    };
+    let (music, system_audio, network) = (music_state(), system_audio_state(), local_network_state());
     #[cfg(not(target_os = "macos"))]
-    let bluetooth = State::AskedOnUse;
+    let (music, system_audio, network) = (State::NotNow, State::AskedOnUse, State::AskedOnUse);
     // Windows: only camera and microphone have privacy switches for desktop apps (screen and
     // desktop audio capture, input and the network need no permission there)
     #[cfg(windows)]
     {
-        let _ = (screen, music, system_audio, network, bluetooth);
+        let _ = (screen, music, system_audio, network, bluetooth, input, accessibility);
         vec![
-            Permission { key: "camera", name: "Camera", why: "Camera objects and Effects (Settings › Privacy & security › Camera)", state: av(Media::Camera) },
-            Permission { key: "microphone", name: "Microphone", why: "Microphones in the mixer, recording and streaming (Settings › Privacy & security › Microphone)", state: av(Media::Microphone) },
+            Permission { key: "camera", name: "Camera", why: "Camera objects and Effects (Settings › Privacy & security › Camera)", state: camera },
+            Permission { key: "microphone", name: "Microphone", why: "Microphones in the mixer, recording and streaming (Settings › Privacy & security › Microphone)", state: microphone },
         ]
     }
     #[cfg(not(windows))]
     vec![
         Permission { key: "screen", name: "Screen recording", why: "Display, window and app capture, and their thumbnails", state: screen },
-        Permission { key: "camera", name: "Camera", why: "Camera objects and Effects", state: av(Media::Camera) },
-        Permission { key: "microphone", name: "Microphone", why: "Microphones in the mixer, recording and streaming", state: av(Media::Microphone) },
+        Permission { key: "camera", name: "Camera", why: "Camera objects and Effects", state: camera },
+        Permission { key: "microphone", name: "Microphone", why: "Microphones in the mixer, recording and streaming", state: microphone },
         Permission { key: "audio", name: "System audio recording", why: "Desktop and app audio. macOS asks the first time it's captured", state: system_audio },
         Permission {
             key: "input",
             name: "Input monitoring",
             why: "Screen zoom and pointer: following clicks and typing in screen captures",
-            state: if lightair_platform::input::can_listen() { State::Allowed } else { State::Denied },
+            state: input,
         },
         Permission {
             key: "accessibility",
             name: "Accessibility",
             why: "Screen zoom: telling typing into a text field from other keys, and its caret. PiAir: using the computer",
-            state: if lightair_host::text_focus::allowed() { State::Allowed } else { State::Denied },
+            state: accessibility,
         },
         Permission { key: "music", name: "Control Spotify and Music", why: "The Now playing widget (checked while one of them is open)", state: music },
         Permission { key: "bluetooth", name: "Bluetooth", why: "Signing in with a passkey on your phone. macOS asks the first time", state: bluetooth },

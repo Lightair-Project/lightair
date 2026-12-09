@@ -199,6 +199,15 @@ impl Engine {
     }
 }
 
+/// The headphones chosen in Settings (their id; empty: the system's output), read from the
+/// preferences file.
+fn headphones() -> String {
+    crate::prefs::load_from(&crate::prefs::path()).headphones_device.map(|(_, id)| id).unwrap_or_default()
+}
+
+static HEADPHONES: crate::slow::Slow<String> =
+    crate::slow::Slow::new(Duration::from_secs(2), |_| headphones());
+
 impl Speaker {
     /// The sequence's sound from `from_ms` on the monitor (the output the Live mixer's monitor
     /// uses, in the preferences; else the default one); `None` if it has none, or there's
@@ -215,11 +224,22 @@ impl Speaker {
 
     fn open(seq: SeqRef<'_>, from_ms: u64, limit_ms: Option<u64>) -> Option<Speaker> {
         let recipe = Recipe::of(seq, RATE)?;
-        // the headphones chosen in Settings (by their id), else the system's output
-        let chosen =
-            crate::prefs::load_from(&crate::prefs::path()).headphones_device.map(|(_, id)| id).unwrap_or_default();
+        // the headphones chosen in Settings (by their id), else the system's output: read afresh
+        // to play; a scrub's snippets (many a second) keep the output that's open, and take the
+        // choice as last read only when none is
         let mut engine = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-        if engine.as_ref().is_none_or(|e| e.device != chosen || e.broken.load(Ordering::Relaxed)) {
+        let broken = engine.as_ref().is_none_or(|e| e.broken.load(Ordering::Relaxed));
+        let chosen = match limit_ms {
+            Some(_) if !broken => None,
+            Some(_) => Some(HEADPHONES.get()),
+            None => {
+                HEADPHONES.forget();
+                Some(headphones())
+            }
+        };
+        if let Some(chosen) = chosen
+            && (broken || engine.as_ref().is_some_and(|e| e.device != chosen))
+        {
             *engine = None;
             *engine = Some(Engine::open(chosen)?);
         }

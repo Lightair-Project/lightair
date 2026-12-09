@@ -275,7 +275,15 @@ fn art(image: Option<Arc<Image>>, width: f32, name: &str) -> AnyElement {
 
 impl StreamPanel {
     pub fn new(studio: Entity<Studio>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&studio, |_, _, cx| cx.notify()).detach();
+        // drawn again only when the destinations or their outputs changed (not for a selection)
+        let seen = Rc::new(Cell::new(studio.read(cx).outputs_seen()));
+        cx.observe(&studio, move |_, studio, cx| {
+            let now = studio.read(cx).outputs_seen();
+            if seen.replace(now) != now {
+                cx.notify();
+            }
+        })
+        .detach();
         let drawn = Rc::new(Cell::new(Instant::now() - Duration::from_secs(3600)));
         let refresh = Rc::new(Cell::new(false));
         let (seen, again) = (drawn.clone(), refresh.clone());

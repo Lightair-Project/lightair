@@ -287,6 +287,17 @@ pub fn log(plugin: &str) -> Vec<Use> {
         .unwrap_or_default()
 }
 
+/// A plugin's latest `n` uses, the newest first (only those copied: the overlay asks as it draws).
+pub fn latest(plugin: &str, n: usize) -> Vec<Use> {
+    state()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .log
+        .get(plugin)
+        .map(|l| l.iter().rev().take(n).cloned().collect())
+        .unwrap_or_default()
+}
+
 /// Changes whenever something is recorded (the panel redraws on change).
 pub fn generation() -> u64 {
     state().lock().unwrap_or_else(|e| e.into_inner()).generation

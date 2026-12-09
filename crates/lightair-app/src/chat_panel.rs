@@ -48,6 +48,17 @@ pub struct ChatPanel {
     last_error: Option<String>,
     last_reply: Option<ChatEvent>,
     _input_events: Subscription,
+    /// The latest events (at most `SHOWN`, oldest first) and each chat's status, read from the
+    /// chat as it changes (not at each draw), and the last event read.
+    events: Vec<Arc<ChatEvent>>,
+    status: std::collections::HashMap<lightair_live::Channel, Status>,
+    read_to: u64,
+}
+
+/// Whether Lightair can delete, time out and ban on `platform` (as
+/// `lightair_live::moderate::can`, with the official sign-in's Keychain read kept).
+fn can_moderate(platform: &str) -> bool {
+    matches!(platform, "twitch" | "kick") || crate::sign_in::account_name(platform).is_some()
 }
 
 impl ChatPanel {
@@ -93,6 +104,8 @@ impl ChatPanel {
             let dirty = dirty.clone();
             hub.on_change(move || dirty.store(true, Ordering::Release));
         }
+        // the official sign-ins (who can moderate) found again
+        crate::slow::watch(cx);
         let images = Images::new(lightair_platform::paths::data_dir().join("cache").join("emotes"));
         {
             let dirty = dirty.clone();
@@ -101,7 +114,14 @@ impl ChatPanel {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(120)).await;
-                if dirty.swap(false, Ordering::AcqRel) && this.update(cx, |_, cx| cx.notify()).is_err() {
+                if dirty.swap(false, Ordering::AcqRel)
+                    && this
+                        .update(cx, |this, cx| {
+                            this.read(cx);
+                            cx.notify()
+                        })
+                        .is_err()
+                {
                     break;
                 }
                 if this.upgrade().is_none() {
@@ -121,7 +141,7 @@ impl ChatPanel {
                 this.send(text, cx);
             }
         });
-        ChatPanel {
+        let mut panel = ChatPanel {
             studio,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -137,7 +157,35 @@ impl ChatPanel {
             last_error: None,
             last_reply: None,
             _input_events,
+            events: Vec::new(),
+            status: Default::default(),
+            read_to: 0,
+        };
+        panel.read(cx);
+        panel
+    }
+
+    /// Reads what's new in the chat: new events (a deletion reads the latest again: it greys
+    /// earlier ones) and the chats' status.
+    fn read(&mut self, cx: &App) {
+        let hub = self.studio.read(cx).chat.clone();
+        // chats on different threads can store their events a little out of order: a few before
+        // the last one read are read again, and those already here left out
+        let have: std::collections::HashSet<u64> = self.events.iter().map(|e| e.id).collect();
+        let new: Vec<_> = hub.since(self.read_to.saturating_sub(64)).into_iter().filter(|e| !have.contains(&e.id)).collect();
+        if let Some(last) = new.iter().map(|e| e.id).max() {
+            self.read_to = self.read_to.max(last);
+            if new.iter().any(|e| matches!(e.kind, Kind::Deletion { .. })) {
+                let all = hub.history();
+                let start = all.len().saturating_sub(SHOWN);
+                self.events = all.into_iter().skip(start).map(Arc::new).collect();
+            } else {
+                self.events.extend(new.into_iter().map(Arc::new));
+                let over = self.events.len().saturating_sub(SHOWN);
+                self.events.drain(..over);
+            }
         }
+        self.status = hub.status();
     }
 
     /// Sends `text` (as the person signed in on each platform), off the main thread.
@@ -164,7 +212,7 @@ impl ChatPanel {
 
     /// The box to send from, and where it sends.
     fn composer(&self, cx: &mut Context<Self>) -> Div {
-        let mut platforms: Vec<String> = self.studio.read(cx).chat.status().into_keys().map(|c| c.platform).filter(|p| lightair_live::accounts::account(p).is_some()).collect();
+        let mut platforms: Vec<String> = self.status.keys().map(|c| c.platform.clone()).filter(|p| lightair_live::accounts::account(p).is_some()).collect();
         platforms.sort();
         platforms.dedup();
         let label = if self.target.is_empty() { "All".to_string() } else { platforms::by_id(&self.target).map_or(self.target.clone(), |p| p.name.to_string()) };
@@ -220,8 +268,7 @@ impl ChatPanel {
     }
 
     fn header(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let hub = self.studio.read(cx).chat.clone();
-        let mut status: Vec<_> = hub.status().into_iter().collect();
+        let mut status: Vec<_> = self.status.clone().into_iter().collect();
         if status.is_empty() {
             return None;
         }
@@ -294,7 +341,7 @@ impl ChatPanel {
     }
 
     /// One event as a row (deletions aren't shown: they grey what they deleted).
-    fn row(&self, e: &ChatEvent, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn row(&self, e: &Arc<ChatEvent>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = platforms::by_id(&e.platform)?;
         let user = e.user.as_ref();
         let name = user.map_or("", |u| u.display_name.as_str()).to_string();
@@ -329,7 +376,7 @@ impl ChatPanel {
                 .child({
                     let featured = e.clone();
                     let can_reply = e.native_id.is_some() && lightair_live::accounts::account(&e.platform).is_some();
-                    let can_moderate = e.user.is_some() && lightair_live::moderate::can(&e.platform) && lightair_live::accounts::account(&e.platform).is_some();
+                    let can_moderate = e.user.is_some() && can_moderate(&e.platform) && lightair_live::accounts::account(&e.platform).is_some();
                     let target = e.clone();
                     div()
                         .absolute()
@@ -345,7 +392,7 @@ impl ChatPanel {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(w) = this.studio.read(cx).widgets.as_ref() {
                                         // stamped, so featuring it again shows it again
-                                        let mut v = serde_json::to_value(&featured).unwrap_or_default();
+                                        let mut v = serde_json::to_value(&*featured).unwrap_or_default();
                                         v["featured_at"] = lightair_live::event::now_ms().into();
                                         w.set_data("featured", v);
                                     }
@@ -392,7 +439,7 @@ impl ChatPanel {
                                 ui::icon_button(SharedString::from(format!("chat-reply-{}", e.id)), "reply", tok::text_secondary())
                                     .tooltip(ui::tip("Reply"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.reply = Some(target.clone());
+                                        this.reply = Some((*target).clone());
                                         this.input.update(cx, |i, cx| i.focus(window, cx));
                                         cx.notify();
                                     })),
@@ -589,12 +636,10 @@ impl Render for ChatPanel {
         if self.bars.0.moving(now) || self.bars.1.moving(now) {
             window.request_animation_frame();
         }
-        let hub = self.studio.read(cx).chat.clone();
-        let events = hub.history();
         let header = self.header(cx);
-        let start = events.len().saturating_sub(SHOWN);
         let filter = self.filter.clone();
-        let rows: Vec<AnyElement> = events[start..]
+        let rows: Vec<AnyElement> = self
+            .events
             .iter()
             .filter(|e| filter.is_empty() || e.platform == filter)
             .filter_map(|e| {
@@ -605,7 +650,7 @@ impl Render for ChatPanel {
             })
             .collect();
         // new messages: follow them down, unless the reader has scrolled up
-        let newest = events.last().map_or(0, |e| e.id);
+        let newest = self.events.last().map_or(0, |e| e.id);
         if newest != self.last {
             let at_bottom = {
                 let max = self.scroll.max_offset().y;
@@ -628,7 +673,7 @@ impl Render for ChatPanel {
                 .children(rows)
                 .into_any_element()
         };
-        let composer = (!events.is_empty() || !hub.status().is_empty()).then(|| self.composer(cx));
+        let composer = (!self.events.is_empty() || !self.status.is_empty()).then(|| self.composer(cx));
         div().flex().flex_col().size_full().bg(tok::bg_panel()).children(header).child(feed).children(composer)
     }
 }

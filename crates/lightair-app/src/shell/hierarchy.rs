@@ -2,7 +2,7 @@
 //! Empties hold other objects, any object can hold more, and rows drag above, below or into one
 //! another. The list shows the front first, a parent above the objects it holds.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use gpui_kit::component::Sizable;
@@ -44,27 +44,32 @@ fn rows<'a>(scene: &'a Scene, collapsed: &HashSet<Id>) -> Vec<(&'a Object, usize
 /// as far as `fold` says (0 folded, 1 open).
 fn folding_rows<'a>(scene: &'a Scene, fold: &mut dyn FnMut(Id) -> f32) -> Vec<(&'a Object, usize, bool, f32)> {
     fn visit<'a>(
-        scene: &'a Scene,
+        children: &HashMap<Option<Id>, Vec<&'a Object>>,
         parent: Option<Id>,
         depth: usize,
         shown: f32,
         fold: &mut dyn FnMut(Id) -> f32,
         out: &mut Vec<(&'a Object, usize, bool, f32)>,
     ) {
-        let kids: Vec<&Object> = scene.children(parent).collect();
-        for k in kids.into_iter().rev() {
-            let holds = scene.children(Some(k.id)).next().is_some();
+        let Some(kids) = children.get(&parent) else { return };
+        for k in kids.iter().rev() {
+            let holds = children.contains_key(&Some(k.id));
             out.push((k, depth, holds, shown));
             if holds {
                 let open = fold(k.id);
                 if open > 0.0 {
-                    visit(scene, Some(k.id), depth + 1, shown * open, fold, out);
+                    visit(children, Some(k.id), depth + 1, shown * open, fold, out);
                 }
             }
         }
     }
+    // each object's children, in the scene's order (looked up once, not per row)
+    let mut children: HashMap<Option<Id>, Vec<&'a Object>> = HashMap::new();
+    for o in &scene.objects {
+        children.entry(o.parent).or_default().push(o);
+    }
     let mut out = Vec::new();
-    visit(scene, None, 0, 1.0, fold, &mut out);
+    visit(&children, None, 0, 1.0, fold, &mut out);
     out
 }
 
@@ -163,16 +168,17 @@ impl StudioWindow {
                     tm.added.toward(object.id, 1.0, now);
                 }
             }
+            let ids: HashSet<Id> = scene.objects.iter().map(|o| o.id).collect();
             let mut after = None;
             for (id, depth, name, icon) in &tm.last {
-                if scene.object(*id).is_none() && !tm.ghosts.iter().any(|g| g.id == *id) {
+                if !ids.contains(id) && !tm.ghosts.iter().any(|g| g.id == *id) {
                     let mut shown = Eased::new(1.0).with(motion::FAST, Curve::Out);
                     shown.toward(0.0, now);
                     tm.ghosts.push(TreeGhost { id: *id, after, depth: *depth, name: name.clone(), icon, shown });
                 }
                 after = Some(*id);
             }
-            tm.known = scene.objects.iter().map(|o| o.id).collect();
+            tm.known = ids;
         }
         tm.ghosts.retain(|g| g.shown.moving(now));
         tm.added.retain(|_, e| e.moving(now));
@@ -200,6 +206,8 @@ impl StudioWindow {
         };
         items.extend(tm.ghosts.iter().filter(|g| g.after.is_none()).map(ghost));
         let mut last = Vec::with_capacity(list.len());
+        // (shown, locked) by row, worked out from the row's parent (listed before it)
+        let mut chain: HashMap<Id, (bool, bool)> = HashMap::with_capacity(list.len());
         for (i, (object, depth, holds, reveal)) in list.into_iter().enumerate() {
             // how far the row is shown: its group folding, or the object just added
             let reveal = reveal * tm.added.get(&object.id).map_or(1.0, |e| e.value(now));
@@ -214,9 +222,14 @@ impl StudioWindow {
                 crate::piair::icon_for(object.source.and_then(|i| workspace.sources.get(&i)).map(|s| &**s), &kind)
             };
             let own_visible = object.layouts.get(&canvas).is_some_and(|l| l.visible);
-            let shown = scene.shown(id, canvas);
+            let (parent_shown, parent_locked) = match object.parent {
+                None => (true, false),
+                Some(p) => chain.get(&p).copied().unwrap_or_else(|| (scene.shown(p, canvas), scene.locked(p))),
+            };
+            let shown = own_visible && parent_shown;
             let locked = object.locked;
-            let inherited_lock = !locked && scene.locked(id);
+            let inherited_lock = !locked && parent_locked;
+            chain.insert(id, (shown, locked || parent_locked));
             let is_sel = selection.contains(&id);
             let target = RowTarget::Object { scene: scene_id, object: id };
             let dragged = DraggedRow { target, name: object.name.clone().into(), icon };
@@ -519,7 +532,8 @@ impl StudioWindow {
             f(&mut l);
             Command::SetLayout { scene: sid, object: lid, canvas: fid, layout: l }
         };
-        let count = scene.objects.iter().filter(|l| scene.is_under(l.id, lid)).count();
+        // what it holds: the run under it in the list
+        let count = scene.subtree(lid).map_or(0, |r| r.len().saturating_sub(1));
         let header = div()
             .flex()
             .items_center()

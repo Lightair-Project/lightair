@@ -4,10 +4,10 @@
 //! kept per package version. Nothing here blocks the UI thread: downloads run on one worker
 //! thread, and previews are drawn one at a time, stepped by the panel ([`pump`]).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -41,6 +41,28 @@ fn bump() {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+type Known<K> = Mutex<Option<(u64, HashMap<K, Option<PathBuf>>)>>;
+
+/// An answer kept in `known` until a picture is ready (the panel asks as it draws, and looking on
+/// disk for each card is slow), else `ask`ed.
+fn remembered<K: std::hash::Hash + Eq + Clone>(known: &Known<K>, key: &K, now: u64, ask: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    if let Some((g, map)) = lock(known).as_ref()
+        && *g == now
+        && let Some(answer) = map.get(key)
+    {
+        return answer.clone();
+    }
+    let answer = ask();
+    let mut known = lock(known);
+    if known.as_ref().is_none_or(|(g, _)| *g != now) {
+        *known = Some((now, HashMap::new()));
+    }
+    if let Some((_, map)) = known.as_mut() {
+        map.insert(key.clone(), answer.clone());
+    }
+    answer
 }
 
 fn root() -> PathBuf {
@@ -86,9 +108,14 @@ fn catalog_path(url: &str) -> PathBuf {
 /// A catalog picture (an `https://` or `file://` address) on this computer, or `None` while it's
 /// fetched (the panel draws again when it's ready: [`generation`]) or when it can't be.
 pub fn catalog_picture(url: &str) -> Option<PathBuf> {
+    static KNOWN: Known<String> = Mutex::new(None);
     if url.trim().is_empty() {
         return None;
     }
+    remembered(&KNOWN, &url.to_string(), generation(), || find_catalog_picture(url))
+}
+
+fn find_catalog_picture(url: &str) -> Option<PathBuf> {
     let path = catalog_path(url);
     if path.is_file() {
         return Some(path);
@@ -160,6 +187,9 @@ static QUEUED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 static DRAWING: Mutex<Option<Drawing>> = Mutex::new(None);
 /// The widget server's instances for the page being drawn (the studio adds them to the show's).
 static INSTANCES: Mutex<Vec<lightair_widgets::Instance>> = Mutex::new(Vec::new());
+/// The next preview's page and size, read from its folder on a thread of its own.
+static READY: Mutex<Option<(Wanted, lightair_widgets::Instance, (u32, u32))>> = Mutex::new(None);
+static READING: AtomicBool = AtomicBool::new(false);
 
 fn widget_path(id: &PackageId, version: &Version, dir: &Path) -> PathBuf {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -169,7 +199,12 @@ fn widget_path(id: &PackageId, version: &Version, dir: &Path) -> PathBuf {
 /// A widget's preview on this computer, or `None` until it's drawn (asked for here; the panel
 /// draws again when it's ready) or when it draws nothing.
 pub fn widget_picture(id: &PackageId, version: &Version, dir: &Path) -> Option<PathBuf> {
+    static KNOWN: Known<PathBuf> = Mutex::new(None);
     let dest = widget_path(id, version, dir);
+    remembered(&KNOWN, &dest.clone(), generation(), || find_widget_picture(dest, id, version, dir))
+}
+
+fn find_widget_picture(dest: PathBuf, id: &PackageId, version: &Version, dir: &Path) -> Option<PathBuf> {
     if dest.is_file() {
         return Some(dest);
     }
@@ -192,7 +227,7 @@ pub fn preview_instances() -> Vec<lightair_widgets::Instance> {
 /// Steps the previews: takes the one being drawn once it has settled, or starts the next. Called
 /// a few times a second by the Packages panel while it's open.
 pub fn pump(studio: &Entity<Studio>, cx: &mut App) {
-    if lock(&QUEUE).is_empty() && lock(&DRAWING).is_none() {
+    if lock(&QUEUE).is_empty() && lock(&DRAWING).is_none() && lock(&READY).is_none() && !READING.load(Ordering::Acquire) {
         return;
     }
     if !lightair_web::available() {
@@ -246,15 +281,31 @@ pub fn pump(studio: &Entity<Studio>, cx: &mut App) {
         }
         return;
     }
-    let Some(next) = lock(&QUEUE).pop_front() else { return };
-    let instance = match lightair_widgets::from_package(&next.dir) {
-        Ok(i) => i,
-        Err(e) => {
-            tracing::warn!(dir = %next.dir.display(), "widget preview: {e}");
-            return;
+    let ready = lock(&READY).take();
+    let Some((next, instance, (w, h))) = ready else {
+        // the next one's files are read off the UI thread; it opens on a later step
+        if !READING.swap(true, Ordering::AcqRel) {
+            match lock(&QUEUE).pop_front() {
+                Some(next) => {
+                    let spawned = std::thread::Builder::new().name("widget preview".into()).spawn(move || {
+                        match lightair_widgets::from_package(&next.dir) {
+                            Ok(instance) => {
+                                let size = crate::packages::widget_size(&next.dir).unwrap_or((800, 600));
+                                *lock(&READY) = Some((next, instance, size));
+                            }
+                            Err(e) => tracing::warn!(dir = %next.dir.display(), "widget preview: {e}"),
+                        }
+                        READING.store(false, Ordering::Release);
+                    });
+                    if spawned.is_err() {
+                        READING.store(false, Ordering::Release);
+                    }
+                }
+                None => READING.store(false, Ordering::Release),
+            }
         }
+        return;
     };
-    let (w, h) = crate::packages::widget_size(&next.dir).unwrap_or((800, 600));
     let (w, h) = (w.clamp(16, 1920), h.clamp(16, 1920));
     lock(&INSTANCES).push(instance.clone());
     studio.read(cx).sync_chat();
@@ -321,12 +372,33 @@ fn preview_image(bgra: &[u8], w: u32, h: u32) -> Option<image::RgbaImage> {
 
 /// A package's catalog listing, from whichever catalog lists it (Lightair's first).
 pub fn listing_of(id: &str) -> Option<crate::catalogs::Offer> {
-    crate::catalogs::offers().into_iter().find(|o| o.id == id)
+    crate::catalogs::offers_shared().iter().find(|o| o.id == id).cloned()
 }
 
 /// An installed package's cover: its catalog listing's first picture, else its first widget's
-/// preview. `None` while neither is ready (or it has neither).
+/// preview. `None` while neither is ready (or it has neither). Kept until a catalog, the
+/// installed packages or a picture change.
 pub fn cover(installed: &Installed) -> Option<PathBuf> {
+    static KNOWN: Mutex<Option<((u64, u64, u64), HashMap<PathBuf, Option<PathBuf>>)>> = Mutex::new(None);
+    let now = (crate::catalogs::generation(), crate::packages::generation(), generation());
+    if let Some((g, map)) = lock(&KNOWN).as_ref()
+        && *g == now
+        && let Some(answer) = map.get(&installed.path)
+    {
+        return answer.clone();
+    }
+    let answer = find_cover(installed);
+    let mut known = lock(&KNOWN);
+    if known.as_ref().is_none_or(|(g, _)| *g != now) {
+        *known = Some((now, HashMap::new()));
+    }
+    if let Some((_, map)) = known.as_mut() {
+        map.insert(installed.path.clone(), answer.clone());
+    }
+    answer
+}
+
+fn find_cover(installed: &Installed) -> Option<PathBuf> {
     if let Some(url) = listing_of(installed.id().as_str()).and_then(|o| o.listing.previews.first().cloned())
         && let Some(path) = catalog_picture(&url)
     {

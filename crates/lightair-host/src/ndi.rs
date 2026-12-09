@@ -216,6 +216,10 @@ pub fn sources() -> Vec<String> {
     if finder.is_null() {
         return Vec::new();
     }
+    // the list stays valid only until the finder's next call: one caller at a time, its names
+    // copied out before the next
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut n = 0u32;
     let list = unsafe { (l.find_get_current_sources)(finder, &mut n) };
     if list.is_null() {

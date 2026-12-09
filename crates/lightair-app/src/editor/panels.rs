@@ -1,7 +1,9 @@
 //! The Editor's panels: each a view of its own, reading the one `EditSession` (the project,
 //! what's picked, the playhead, undo, the renderer and the background work), and each a dock
 //! panel, so it can be tabbed, split, closed, or put in a window of its own (shell/editor_dock).
-//! Every panel redraws when the session changes.
+//! Every panel redraws when the session changes; what moves without the project changing (a
+//! `Tick`: frames and meters while playing, the preview axis, a look's card playing) reaches only
+//! the panels that show it.
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{BasePanel, Panel, PanelEvent};
@@ -98,7 +100,42 @@ impl Pane {
     pub fn by_name(name: &str) -> Option<Pane> {
         Pane::ALL.into_iter().find(|p| p.name() == name)
     }
+
+    /// Whether it shows what `tick` moved.
+    fn shows(self, tick: Tick) -> bool {
+        match tick {
+            // the frame, the playhead (keys and values at it, the word, marker and angle there),
+            // the meters
+            Tick::Play => matches!(
+                self,
+                Pane::Canvas
+                    | Pane::Timeline
+                    | Pane::Mixer
+                    | Pane::Inspector
+                    | Pane::Words
+                    | Pane::Markers
+                    | Pane::Angles
+            ),
+            Tick::Hover => self == Pane::Timeline,
+            // the looks' grids, and the inspector's Animation
+            Tick::Cards => matches!(self, Pane::Looks | Pane::Inspector),
+        }
+    }
 }
+
+/// What moved without the project changing: only the panels that show it draw again (a
+/// `cx.notify()` on the session draws them all).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tick {
+    /// A frame for the player, the meters, or the playhead dragged.
+    Play,
+    /// The preview axis's moment under the pointer.
+    Hover,
+    /// A look's card playing under the pointer.
+    Cards,
+}
+
+impl EventEmitter<Tick> for EditSession {}
 
 /// A panel of the Editor.
 pub struct EditorPane {
@@ -107,12 +144,44 @@ pub struct EditorPane {
     /// The canvas in a window of its own (the dock's canvas then shows where it went).
     own_window: bool,
     focus: FocusHandle,
+    /// The Words panel: the word it marks as playing (it draws again on a tick only when that
+    /// changes).
+    word: Option<usize>,
 }
 
 impl EditorPane {
     pub fn new(session: Entity<EditSession>, pane: Pane, own_window: bool, cx: &mut Context<Self>) -> Self {
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        EditorPane { session, pane, own_window, focus: cx.focus_handle() }
+        cx.observe(&session, |this: &mut Self, session, cx| {
+            // (the Words pane draws the playing word: what it drew now is the one it compares)
+            if this.pane == Pane::Words {
+                this.word = session.read(cx).playing_word();
+            }
+            cx.notify();
+        })
+        .detach();
+        // (whether the speech model, or voice isolation's, is there is a slow answer: crate::slow)
+        if matches!(pane, Pane::Captions | Pane::Words | Pane::Inspector) {
+            crate::slow::watch(cx);
+        }
+        cx.subscribe(&session, |this: &mut Self, session, tick: &Tick, cx| {
+            if !this.pane.shows(*tick) {
+                return;
+            }
+            let s = session.read(cx);
+            match this.pane {
+                Pane::Canvas if !this.own_window && s.canvas_away => {}
+                Pane::Words => {
+                    let word = s.playing_word();
+                    if word != this.word {
+                        this.word = word;
+                        cx.notify();
+                    }
+                }
+                _ => cx.notify(),
+            }
+        })
+        .detach();
+        EditorPane { session, pane, own_window, focus: cx.focus_handle(), word: None }
     }
 }
 
@@ -199,6 +268,13 @@ pub struct EditorView {
 impl EditorView {
     pub fn new(session: Entity<EditSession>, cx: &mut Context<Self>) -> Self {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        // the export panel's range may start at the playhead
+        cx.subscribe(&session, |_, session, tick: &Tick, cx| {
+            if *tick == Tick::Play && session.read(cx).export_panel.is_some() {
+                cx.notify();
+            }
+        })
+        .detach();
         EditorView { session, dock: None }
     }
 

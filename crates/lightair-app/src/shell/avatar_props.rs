@@ -114,13 +114,27 @@ impl StudioWindow {
         }) else {
             return;
         };
-        let status = studio.engine().call(move |s| s.reconciler.avatar_status(source));
-        if let Some(status) = status
-            && self.avatar_status.get(&source) != Some(&status)
-        {
-            self.avatar_status.insert(source, status);
-            cx.notify();
+        // asked without waiting (the engine may be busy), one question at a time
+        static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
         }
+        let (tx, rx) = futures_channel::oneshot::channel();
+        studio.engine().post(move |s| {
+            let _ = tx.send(s.reconciler.avatar_status(source));
+        });
+        cx.spawn(async move |this, cx| {
+            let status = rx.await.ok().flatten();
+            ASKED.store(false, std::sync::atomic::Ordering::Relaxed);
+            let Some(status) = status else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.avatar_status.get(&source) != Some(&status) {
+                    this.avatar_status.insert(source, status);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// A PNGtuber's push to talk held, or let go.
@@ -1192,7 +1206,7 @@ fn when(ms: i64) -> String {
 /// Why a model didn't load, in people's words, with what to do.
 fn load_problem(file: &str, error: &str) -> String {
     let e = error.to_lowercase();
-    if !std::path::Path::new(file).exists() {
+    if !crate::avatar_library::exists(std::path::Path::new(file)) {
         "The model file isn't there any more: choose it again with Change".into()
     } else if e.contains("not a vrm") {
         "This file has no VRM data: export it as VRM and choose it again".into()

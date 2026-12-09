@@ -272,13 +272,13 @@ impl EditSession {
                 .into_any_element();
         };
         let Some(r) = c.angle else { return div().into_any_element() };
-        let Some(mc) = view.multicams.iter().find(|m| m.id == r.multicam).cloned() else {
+        let Some(mc) = view.multicams.iter().find(|m| m.id == r.multicam) else {
             return div().into_any_element();
         };
         let t = self.playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1));
         let mut grid = div().flex().flex_wrap().gap_2().p_3();
         for (i, a) in mc.angles.iter().enumerate() {
-            let m = view.media(a.media).cloned();
+            let m = view.media(a.media);
             let video = m.as_ref().is_some_and(|m| m.kind == MediaKind::Video);
             // the angle at the playhead: the multicam's time on its medium
             let mut probe = c.clone();

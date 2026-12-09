@@ -38,13 +38,21 @@ impl Entry {
     }
 
     pub fn picture_path(&self) -> Option<PathBuf> {
-        self.picture.as_ref().map(|p| dir().join(p)).filter(|p| p.exists())
+        self.picture.as_ref().map(|p| dir().join(p)).filter(|p| exists(p))
     }
 
     /// The model's type, as people know it.
     pub fn kind(&self) -> &'static str {
         kind_of(&self.file)
     }
+}
+
+/// Whether a file is there (models, pictures), as last looked: drawing reads the last answer,
+/// looked at again on a thread of its own every few seconds.
+pub fn exists(path: &Path) -> bool {
+    static THERE: crate::slow::SlowMap<PathBuf, bool> =
+        crate::slow::SlowMap::new(std::time::Duration::from_secs(2), |p| p.exists());
+    THERE.get(&path.to_path_buf())
 }
 
 /// A model file's type, as people know it.

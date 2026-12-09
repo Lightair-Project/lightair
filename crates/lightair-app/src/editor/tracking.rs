@@ -424,15 +424,18 @@ impl EditSession {
             ),
         };
         let cid = c.id;
+        // the points tracked, taken when a button is clicked (not copied for each as it's drawn)
+        let tracked = move |this: &Self| this.tracking.as_ref().filter(|t| t.clip == cid).map(|t| t.points.clone());
         let mut follow = div().flex().flex_col().gap_1();
         for (n, m) in c.masks.iter().enumerate() {
-            let (mid, points) = (m.id, pts.clone());
+            let mid = m.id;
             follow = follow.child(
                 Button::new(("ed-follow-mask", n))
                     .label(format!("Mask {} follows it", n + 1))
                     .xsmall()
                     .outline()
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        let Some(points) = tracked(this) else { return };
                         this.change(
                             |s| {
                                 if let Some(c) = s.clip_mut(cid) {
@@ -459,13 +462,13 @@ impl EditSession {
                 .map(|o| (o.id, super::docked::clip_name(&seq, o)))
                 .collect();
             for (n, (oid, name)) in over.into_iter().enumerate() {
-                let points = pts.clone();
                 follow = follow.child(
                     Button::new(("ed-follow-clip", n))
                         .label(format!("“{name}” follows it"))
                         .xsmall()
                         .outline()
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            let Some(points) = tracked(this) else { return };
                             let mut ok = false;
                             this.change(|s| ok = s.follow(oid, cid, &points), cx);
                             this.note = Some(if ok {

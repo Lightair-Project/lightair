@@ -7,6 +7,8 @@
 //! with the show; what's running (the pad playing, the segment on, the prompter's place) is
 //! the panel's.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Disableable, Sizable};
@@ -157,32 +159,71 @@ pub struct SoundboardPanel {
     studio: Entity<Studio>,
     focus: FocusHandle,
     playing: Option<Id>,
+    /// Pads pressed so far: an answer about an earlier press is let go.
+    presses: u64,
+    /// The engine was asked whether the board still plays, and hasn't answered yet.
+    asking: bool,
+}
+
+/// Which workspace a panel draws (counts up with every change).
+fn workspace_ptr(studio: &Entity<Studio>, cx: &App) -> u64 {
+    studio.read(cx).workspace_changes()
 }
 
 impl SoundboardPanel {
     pub fn new(studio: Entity<Studio>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&studio, |_, _, cx| cx.notify()).detach();
-        // the pad playing loses its highlight when its sound ends
+        // drawn again only when the workspace changed (not for a selection)
+        let seen = Rc::new(Cell::new(workspace_ptr(&studio, cx)));
+        cx.observe(&studio, move |_, studio, cx| {
+            let now = workspace_ptr(&studio, cx);
+            if seen.replace(now) != now {
+                cx.notify();
+            }
+        })
+        .detach();
+        // the pad playing loses its highlight when its sound ends (the engine asked without
+        // waiting, one question at a time)
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(300)).await;
-                let Ok(()) = this.update(cx, |p, cx| {
-                    if p.playing.is_some() {
-                        let studio = p.studio.read(cx);
-                        let playing = board_source(studio.workspace())
-                            .is_some_and(|src| studio.engine().call(move |s| s.reconciler.soundboard_playing(src)));
-                        if !playing {
-                            p.playing = None;
-                            cx.notify();
-                        }
-                    }
-                }) else {
+                let Ok(()) = this.update(cx, |p, cx| p.ask_playing(cx)) else {
                     break;
                 };
             }
         })
         .detach();
-        Self { studio, focus: cx.focus_handle(), playing: None }
+        Self { studio, focus: cx.focus_handle(), playing: None, presses: 0, asking: false }
+    }
+
+    /// Asks the engine whether the board still plays; the highlight goes when it doesn't.
+    fn ask_playing(&mut self, cx: &mut Context<Self>) {
+        if self.playing.is_none() || self.asking {
+            return;
+        }
+        let studio = self.studio.read(cx);
+        let Some(src) = board_source(studio.workspace()) else {
+            self.playing = None;
+            cx.notify();
+            return;
+        };
+        self.asking = true;
+        let (tx, rx) = futures_channel::oneshot::channel();
+        studio.engine().post(move |s| {
+            let _ = tx.send(s.reconciler.soundboard_playing(src));
+        });
+        let presses = self.presses;
+        cx.spawn(async move |this, cx| {
+            let playing = rx.await.unwrap_or(true);
+            let _ = this.update(cx, |p, cx| {
+                p.asking = false;
+                // (a pad pressed meanwhile: asked again)
+                if !playing && p.presses == presses {
+                    p.playing = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn add_sounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -203,6 +244,7 @@ impl SoundboardPanel {
             self.playing = None;
         } else if play_pad(studio, Some(pad)) {
             self.playing = Some(pad.id);
+            self.presses += 1;
         }
         cx.notify();
     }
@@ -381,7 +423,15 @@ pub struct NotesPanel {
 
 impl NotesPanel {
     pub fn new(studio: Entity<Studio>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&studio, |_, _, cx| cx.notify()).detach();
+        // drawn again only when the workspace or the scene being edited changed
+        let seen = Rc::new(Cell::new((workspace_ptr(&studio, cx), studio.read(cx).selected_scene)));
+        cx.observe(&studio, move |_, studio, cx| {
+            let now = (workspace_ptr(&studio, cx), studio.read(cx).selected_scene);
+            if seen.replace(now) != now {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             studio,
             focus: cx.focus_handle(),
@@ -559,18 +609,31 @@ pub struct RundownPanel {
     started: Option<Instant>,
     /// The segment open for editing, and its title field.
     editing: Option<(Id, Entity<InputState>, Subscription)>,
+    /// The clocks' seconds (the segment's, the show's) when the tick last drew them.
+    ticked: Option<(u64, Option<u64>)>,
 }
 
 impl RundownPanel {
     pub fn new(studio: Entity<Studio>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&studio, |_, _, cx| cx.notify()).detach();
-        // the clocks tick
+        // drawn again only when the workspace changed (not for a selection)
+        let seen = Rc::new(Cell::new(workspace_ptr(&studio, cx)));
+        cx.observe(&studio, move |_, studio, cx| {
+            let now = workspace_ptr(&studio, cx);
+            if seen.replace(now) != now {
+                cx.notify();
+            }
+        })
+        .detach();
+        // the clocks tick: drawn when the seconds they show change
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
                 let Ok(()) = this.update(cx, |p, cx| {
-                    if p.current.is_some() {
-                        cx.notify();
+                    if let Some((_, since)) = p.current {
+                        let shown = (since.elapsed().as_secs(), p.started.map(|t| t.elapsed().as_secs()));
+                        if p.ticked.replace(shown) != Some(shown) {
+                            cx.notify();
+                        }
                     }
                 }) else {
                     break;
@@ -578,7 +641,7 @@ impl RundownPanel {
             }
         })
         .detach();
-        Self { studio, focus: cx.focus_handle(), current: None, started: None, editing: None }
+        Self { studio, focus: cx.focus_handle(), current: None, started: None, editing: None, ticked: None }
     }
 
     /// Puts segment `index` on: its clock starts and its scene goes on air.
@@ -858,7 +921,13 @@ pub struct PtzPanel {
 impl PtzPanel {
     pub fn new(studio: Entity<Studio>, cx: &mut Context<Self>) -> Self {
         let program = studio.read(cx).workspace().program;
-        cx.observe(&studio, |this, studio, cx| {
+        let seen = Rc::new(Cell::new((workspace_ptr(&studio, cx), studio.read(cx).selected_scene)));
+        cx.observe(&studio, move |this, studio, cx| {
+            // drawn again only when the workspace or the selected scene changed
+            let now = (workspace_ptr(&studio, cx), studio.read(cx).selected_scene);
+            if seen.replace(now) == now {
+                return;
+            }
             let w = studio.read(cx).workspace().clone();
             if w.program != this.program {
                 this.program = w.program;

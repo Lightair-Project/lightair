@@ -424,6 +424,8 @@ impl NativePreview {
         let s = self.scale;
         let mut m = self.meters.lock();
         let gone: Vec<Id> = m.strips.keys().copied().filter(|id| !strips.iter().any(|(k, _)| k == id)).collect();
+        // (committed only when a meter came, went or moved)
+        let mut changed = !gone.is_empty();
         for id in gone {
             if let Some(v) = m.strips.remove(&id) {
                 unsafe {
@@ -438,6 +440,7 @@ impl NativePreview {
             if m.strips.get(id).is_some_and(|v| v.place == *place) {
                 continue;
             }
+            changed = true;
             let shown = m.strips.get(id).map(|v| v.shown);
             if let Some(old) = m.strips.remove(id) {
                 unsafe {
@@ -458,8 +461,10 @@ impl NativePreview {
                 Err(e) => tracing::warn!("meter visuals: {e}"),
             }
         }
-        unsafe {
-            let _ = self.device.Commit();
+        if changed {
+            unsafe {
+                let _ = self.device.Commit();
+            }
         }
         drop(m);
         if !self.meter_thread && !strips.is_empty() {

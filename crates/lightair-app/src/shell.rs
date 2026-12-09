@@ -86,9 +86,6 @@ use lightair_host::outputs::{OutputState, runtime};
 use std::time::Instant;
 use crate::ui::ScrollY;
 
-/// Output devices (name, id) and when they were read.
-type OutputDevices = (Instant, Vec<(String, String)>);
-
 actions!(
     lightair,
     [
@@ -455,8 +452,6 @@ pub struct StudioWindow {
     plugin_editors: std::collections::HashMap<Id, crate::plugin_editor::Editor>,
     /// The installed plugins (scanned when the audio catalog first opens).
     plugin_list: Option<std::sync::Arc<Vec<lightair_host::plugins::PluginInfo>>>,
-    /// Audio interfaces (for track channel pickers), and when they were read.
-    interfaces: RefCell<(std::time::Instant, Vec<lightair_host::devices::DeviceInfo>)>,
     /// The transition tile playing its preview (under the pointer), and since when.
     transition_hover: Option<(usize, Instant)>,
     /// The scene's transition being edited is its rule for switching from this scene:
@@ -466,8 +461,6 @@ pub struct StudioWindow {
     collapsed_folders: HashSet<String>,
     /// The scene list on its way: folders folding, scenes added or removed.
     scene_motion: RefCell<SceneMotion>,
-    /// Audio output devices (name, id) for a mix's own output, read now and then.
-    output_devices: RefCell<Option<OutputDevices>>,
     /// MIDI mappings' devices, the next control being learned, what each mapping last sent
     /// back, and a fader move in progress (one undo step).
     pub(super) midi: crate::midi_map::MidiHub,
@@ -521,6 +514,8 @@ pub struct StudioWindow {
     /// The devices connected now (looked at every few seconds) and whether the console is open.
     connected: Option<crate::console::Connected>,
     console_open: bool,
+    /// The console's device items, for the workspace they were looked at in.
+    console_devices: std::cell::RefCell<Option<(std::sync::Weak<lightair_model::Workspace>, Vec<crate::console::Attention>)>>,
     /// The status bar's plugin activity overlay is open.
     plugin_activity_open: bool,
     /// A script plugin's file picker is up.
@@ -569,6 +564,10 @@ pub struct StudioWindow {
     /// Studio mode (docs/07-scenes-objects-canvas.md): the stage shows the selected scene, a
     /// monitor shows Program, and Take puts the selected scene on air.
     cue_scenes: bool,
+    /// What the stage's picture in Studio mode was last asked for: (scene, canvas, workspace).
+    studio_preview_asked: Option<(Option<Id>, Id, u64)>,
+    /// Canvases whose engine canvas is being asked for (their previews come with the answer).
+    canvases_asked: HashSet<Id>,
     program_monitor: Option<Preview>,
     /// Inspector content sections (text field, media status).
     props: object_props::ObjectProps,
@@ -716,13 +715,25 @@ impl StudioWindow {
         // have a frame (docking), meters theirs (mixer).
         cx.spawn(async move |this, cx| {
             let mut n = 0u32;
+            let mut shown = Timed::default();
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(33)).await;
                 n = n.wrapping_add(1);
                 let alive = this.update(cx, |this, cx| {
-                    // (at rest nothing redraws: only while something on screen changes with time)
-                    if this.moving() || (n.is_multiple_of(15) && this.paced(cx)) {
+                    // the Library's stills, as soon as their picture has come (nothing shown)
+                    if this.thumbnail_shot.is_some() {
+                        this.take_thumbnails(cx);
+                    }
+                    // (at rest nothing redraws: only while something on screen changes with time,
+                    // and the clocks when the second they show changes)
+                    if this.moving() {
                         cx.notify();
+                    } else if n.is_multiple_of(3) {
+                        let now = this.timed(cx);
+                        if now != shown || (n.is_multiple_of(15) && this.paced(cx)) {
+                            shown = now;
+                            cx.notify();
+                        }
                     }
                     // the preview under the UI follows its pictures' new sizes (Windows)
                     if let Some(n) = this.native.borrow_mut().as_mut() {
@@ -851,8 +862,19 @@ impl StudioWindow {
             let stream = stream.clone();
             cx.observe(&sign_ins, move |_, _, cx| stream.update(cx, |s, _| s.look_again())).detach();
         }
-        // Its Add destination dialog is drawn over the whole window.
-        cx.observe(&outputs, |_, _, cx| cx.notify()).detach();
+        // Its Add destination dialog is drawn over the whole window: redrawn while it's open,
+        // and once as it closes.
+        {
+            let mut shown = false;
+            cx.observe(&outputs, move |_, outputs, cx| {
+                let open = outputs.read(cx).dialog_open();
+                if open || shown {
+                    cx.notify();
+                }
+                shown = open;
+            })
+            .detach();
+        }
         cx.subscribe(&outputs, |this, _, _: &crate::outputs_panel::AddVerticalCanvas, cx| {
             this.add_canvas(Canvas::vertical(), cx)
         })
@@ -955,6 +977,12 @@ impl StudioWindow {
             let studio = studio.clone();
             cx.new(|cx| storage_readout::StorageReadout::new(studio, cx))
         };
+        // slow answers (devices, accounts, the system) kept for drawing: draw again when one changes
+        crate::slow::watch(cx);
+        // the permissions' first answers asked now, off this thread (the setup draws them)
+        std::thread::spawn(|| {
+            let _ = crate::permissions::all();
+        });
         // Settings' search: typing shows its results, Enter opens the first page with a match
         let settings_search =
             cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Search settings"));
@@ -967,13 +995,7 @@ impl StudioWindow {
             }
         })
         .detach();
-        // the details, if open, show the new reading too
-        cx.subscribe(&studio, |this, _, _: &crate::studio::StatsRead, cx| {
-            if this.perf_open {
-                cx.notify();
-            }
-        })
-        .detach();
+        // (the details are drawn by the footer's readout, which redraws with each reading)
         Self {
             previews: HashMap::from([(primary, preview)]),
             place: Place::Live,
@@ -1067,13 +1089,11 @@ impl StudioWindow {
             canvas_text: None,
             plugin_editors: Default::default(),
             plugin_list: None,
-            interfaces: RefCell::new((std::time::Instant::now(), Vec::new())),
             crop_mode: None,
             transition_hover: None,
             transition_from: None,
             collapsed_folders: HashSet::new(),
             scene_motion: Default::default(),
-            output_devices: RefCell::new(None),
             midi: crate::midi_map::MidiHub::start(),
             midi_learn: false,
             midi_sent: HashMap::new(),
@@ -1104,6 +1124,7 @@ impl StudioWindow {
             place_pill: Default::default(),
             connected: None,
             console_open: false,
+            console_devices: Default::default(),
             plugin_activity_open: false,
             script_pick_open: false,
             panel_windows: Vec::new(),
@@ -1127,6 +1148,8 @@ impl StudioWindow {
             camera_devices: vec![],
             renaming: None,
             cue_scenes: false,
+            studio_preview_asked: None,
+            canvases_asked: HashSet::new(),
             program_monitor: None,
             props: Default::default(),
             safe_landscape: None,
@@ -1493,19 +1516,39 @@ impl StudioWindow {
         let canvas = studio.workspace().primary_canvas().id;
         let Some(preview) = self.previews.get(&canvas) else { return };
         let want = studio.selected_scene.filter(|_| self.cue_scenes);
-        let current = preview.source();
-        let engine = studio.engine().clone();
-        let next = want.and_then(|scene| engine.call(move |s| s.reconciler.scene_source_ref(scene, canvas)));
-        // only when the scene's picture changed (rebuilds replace it)
-        let same = match (&current, &next) {
-            (Some(a), Some(b)) => a == b,
-
-            (None, None) => true,
-            _ => false,
-        };
-        if !same {
-            preview.set_source(next);
+        // asked again only when the scene, the canvas or the workspace changed (rebuilds replace
+        // the scene's picture), without waiting on the engine
+        let key = (want, canvas, studio.workspace_changes());
+        if self.studio_preview_asked == Some(key) {
+            return;
         }
+        self.studio_preview_asked = Some(key);
+        let Some(scene) = want else {
+            if preview.source().is_some() {
+                preview.set_source(None);
+            }
+            return;
+        };
+        let (tx, rx) = futures_channel::oneshot::channel();
+        studio.engine().post(move |s| {
+            let _ = tx.send(s.reconciler.scene_source_ref(scene, canvas));
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(next) = rx.await else { return };
+            let _ = this.update(cx, |this, _| {
+                // (a newer question replaced this one)
+                if this.studio_preview_asked != Some(key) {
+                    return;
+                }
+                // only when the scene's picture changed
+                if let Some(preview) = this.previews.get(&canvas)
+                    && preview.source() != next
+                {
+                    preview.set_source(next);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Studio mode's Take: the selected scene goes on air with the current transition.
@@ -1641,6 +1684,7 @@ impl StudioWindow {
         if self.midi_gesture.is_some_and(|t| t.elapsed() > std::time::Duration::from_millis(500)) {
             self.midi_gesture = None;
             self.studio.update(cx, |s, _| s.end_gesture());
+            cx.notify();
         }
         // feedback: faders' places, mutes and the scene on air, as they change
         let workspace = self.studio.read(cx).workspace().clone();
@@ -1673,21 +1717,40 @@ impl StudioWindow {
         let workspace = self.studio.read(cx).workspace().clone();
         self.previews.retain(|id, _| workspace.canvas(*id).is_some());
         for f in &workspace.canvases {
-            if self.previews.contains_key(&f.id) {
+            if self.previews.contains_key(&f.id) || !self.canvases_asked.insert(f.id) {
                 continue;
             }
+            // the engine's canvas asked without waiting; its preview made when the answer comes
+            // (no answer yet: asked again at a later draw)
             let id = f.id;
-            let canvas = self.studio.read(cx).engine().call(move |s| s.reconciler.canvas_ref(id));
-            if let Some(canvas) = canvas {
-                let preview = Preview::attach_canvas(canvas);
-                preview.set_rate(self.prefs.preview_fps);
-                // Lightair's own compositor draws the canvas's program, as it does its outputs
-                #[cfg(any(target_os = "macos", windows))]
-                if lightair_host::bridge::own() && !preview.compose_program() {
-                    tracing::warn!(canvas = f.name, "the compositor didn't start: the canvas's preview stays empty");
-                }
-                self.previews.insert(id, preview);
-            }
+            let (tx, rx) = futures_channel::oneshot::channel();
+            self.studio.read(cx).engine().post(move |s| {
+                let _ = tx.send(s.reconciler.canvas_ref(id));
+            });
+            cx.spawn(async move |this, cx| {
+                let canvas = rx.await.ok().flatten();
+                let _ = this.update(cx, |this, cx| {
+                    this.canvases_asked.remove(&id);
+                    let Some(canvas) = canvas else { return };
+                    let workspace = this.studio.read(cx).workspace().clone();
+                    let Some(f) = workspace.canvas(id) else { return };
+                    if this.previews.contains_key(&id) {
+                        return;
+                    }
+                    let preview = Preview::attach_canvas(canvas);
+                    preview.set_rate(this.prefs.preview_fps);
+                    // Lightair's own compositor draws the canvas's program, as it does its outputs
+                    #[cfg(any(target_os = "macos", windows))]
+                    if lightair_host::bridge::own() && !preview.compose_program() {
+                        tracing::warn!(canvas = f.name, "the compositor didn't start: the canvas's preview stays empty");
+                    }
+                    #[cfg(not(any(target_os = "macos", windows)))]
+                    let _ = f;
+                    this.previews.insert(id, preview);
+                    cx.notify();
+                });
+            })
+            .detach();
         }
     }
 
@@ -2569,29 +2632,34 @@ impl StudioWindow {
 
     /// Something on screen moves without input: redrawn 30 times a second.
     fn moving(&self) -> bool {
-        self.studio_take_countdown.is_some()
-            || self.thumbnail_shot.is_some()
-            || self.add_object_moving()
+        self.add_object_moving()
     }
 
-    /// Something on screen changes with time by itself, so it's redrawn at a pace (twice a
-    /// second): the clocks while recording or live, a studio take, End live's armed prompt, a
-    /// badge that goes, a MIDI gesture settling, a timer's or a video's state in the Inspector.
-    fn paced(&self, cx: &App) -> bool {
+    /// What the window shows that changes with time by itself: the seconds on the clocks while
+    /// recording, live or taking, the take's countdown, End live's armed prompt (it disarms
+    /// after 3 s) and the dragged files' badge (it goes after 0.4 s). Redrawn when it changes.
+    fn timed(&self, cx: &App) -> Timed {
         let studio = self.studio.read(cx);
-        let inspected = studio.selected_scene.zip(studio.selected_object).and_then(|(s, o)| {
-            let workspace = studio.workspace();
-            let source = workspace.scene(s)?.object(o)?.source?;
-            workspace.sources.get(&source).map(|i| i.kind.clone())
-        });
-        runtime().any_recording_running()
-            || runtime().any_stream_running()
-            || studio.studio_take_elapsed().is_some()
-            // (each only for as long as it shows: the prompt disarms after 3 s, the badge after 0.4 s)
-            || self.confirm_end.is_some_and(|t| t.elapsed().as_secs_f32() < 3.5)
-            || self.file_drag.is_some_and(|(_, t)| t.elapsed().as_secs_f32() < 1.0)
-            || self.midi_gesture.is_some()
-            || inspected.is_some_and(|k| object_props::changes_by_itself(&k))
+        let rec = runtime().recording();
+        let recorded = match rec.state {
+            OutputState::Active { since } | OutputState::Reconnecting { since } => Some(rec.recorded(since).as_secs()),
+            _ => None,
+        };
+        let live = runtime().any_stream_running().then(|| runtime().stream_since().map(|t| t.elapsed().as_secs()));
+        Timed {
+            recording: (Some(std::mem::discriminant(&rec.state)), recorded, rec.paused),
+            live,
+            take: studio.studio_take_elapsed().map(|t| t.as_secs()),
+            countdown: self.studio_take_countdown.map(|t| t.elapsed().as_secs()),
+            armed: self.confirm_end.is_some_and(|t| t.elapsed().as_secs_f32() < 3.0),
+            badge: self.file_drag.is_some_and(|(n, t)| n > 1 && t.elapsed() < std::time::Duration::from_millis(400)),
+        }
+    }
+
+    /// The selected object's Inspector shows state that changes by itself (a video playing):
+    /// redrawn at a pace (twice a second) while it does.
+    fn paced(&self, _: &App) -> bool {
+        self.ticking_now()
     }
 
     /// Frames drawn so far by the live pictures a region shows (it redraws when this changes).
@@ -2973,6 +3041,19 @@ impl Render for StudioWindow {
     }
 }
 
+/// What the window shows that changes with time by itself (`StudioWindow::timed`).
+#[derive(Default, PartialEq)]
+struct Timed {
+    /// The recording's state, the seconds its clock shows, paused.
+    recording: (Option<std::mem::Discriminant<OutputState>>, Option<u64>, bool),
+    /// Live: the seconds its clock shows.
+    live: Option<Option<u64>>,
+    take: Option<u64>,
+    countdown: Option<u64>,
+    armed: bool,
+    badge: bool,
+}
+
 /// "ctrl-1" as the platform shows it: "⌃1", "Alt+1".
 fn key_label(key: &str) -> String {
     let (m, k) = key.split_once('-').unwrap_or(("", key));
@@ -3029,21 +3110,31 @@ impl StudioWindow {
             tracing::warn!("no program frame for the Library's stills");
             return;
         };
-        for r in requests {
-            if let Some(dir) = r.path.parent() {
-                let _ = std::fs::create_dir_all(dir);
+        drop(preview);
+        // written off this thread; the Library looks again once they're on disk
+        let written = cx.background_executor().spawn(async move {
+            for r in requests {
+                if let Some(dir) = r.path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Err(e) = image.save_with_format(&r.path, image::ImageFormat::Png) {
+                    tracing::warn!(%e, path = %r.path.display(), "couldn't write a Library still");
+                }
             }
-            if let Err(e) = image.save_with_format(&r.path, image::ImageFormat::Png) {
-                tracing::warn!(%e, path = %r.path.display(), "couldn't write a Library still");
-            }
-        }
-        self.studio.update(cx, |s, _| s.library_version += 1);
+        });
+        cx.spawn(async move |this, cx| {
+            written.await;
+            let _ = this.update(cx, |this, cx| this.studio.update(cx, |s, _| s.library_version += 1));
+        })
+        .detach();
     }
 
     /// Opens another workspace in this window (saved first; not while recording or live).
     pub(crate) fn open_workspace(&mut self, dir: std::path::PathBuf, cx: &mut Context<Self>) {
         let old = self.studio.read(cx).workspace().primary_canvas().id;
         let result = self.studio.update(cx, |s, cx| s.switch_to(&dir, cx));
+        // the assets kept are the old workspace's: looked at again
+        self.refresh_assets();
         if let Err(e) = result {
             self.studio.update(cx, |s, _| s.issue = Some(e.into()));
             cx.notify();
@@ -3938,20 +4029,8 @@ impl StudioWindow {
             }
             return;
         }
+        // (it plays by asking for frames while it's drawn playing: `transition_picker`)
         self.transition_hover = Some((i, Instant::now()));
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
-                let still = this.update(cx, |this, cx| {
-                    cx.notify();
-                    this.transition_hover.is_some_and(|(k, since)| k == i && since.elapsed().as_secs_f32() < TRANSITION_PLAY)
-                });
-                if !matches!(still, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
         cx.notify();
     }
 
@@ -4036,6 +4115,8 @@ impl StudioWindow {
                 .transition_hover
                 .filter(|(k, since)| *k == i && since.elapsed().as_secs_f32() < TRANSITION_PLAY)
                 .map(|(_, since)| {
+                    // drawn again next frame while it plays
+                    self.motion_frame.set(true);
                     let t = since.elapsed().as_secs_f32();
                 ((t - 0.3) / 1.0).clamp(0.0, 1.0)
             });
@@ -5005,7 +5086,8 @@ impl StudioWindow {
                         .and_then(|id| workspace.scene(id))
                         .and_then(|sc| sc.object(lid))
                         .and_then(|object| object.source);
-                    let size = source.and_then(|i| studio.engine().call(move |s| s.reconciler.source_size(i)));
+                    // (the sizes asked for a few times a second: a redraw when they come)
+                    let size = source.and_then(|i| self.sizes.borrow().1.get(&i).copied());
                     let full = size.map(|(w, h)| geo::outline(&geo::uncropped(&l, (w as f32, h as f32))).map(to_stage));
                     let shape: Vec<(f32, f32)> = geo::shape_outline(&l).into_iter().map(to_stage).collect();
                     let (corners, edges) = geo::crop_handles(&l);

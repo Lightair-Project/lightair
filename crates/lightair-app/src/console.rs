@@ -68,18 +68,27 @@ pub fn repoint(w: &Workspace, source: Id, settings: serde_json::Value, name: &st
     })
 }
 
-/// Whether a source is used: by a track (audio) or an object in some scene.
-fn used(w: &Workspace, source: Id) -> bool {
-    w.tracks.iter().any(|t| t.source == source) || w.scenes.iter().any(|s| s.objects.iter().any(|o| o.source == Some(source)))
+/// The sources that are used: by a track (audio) or an object in some scene.
+fn used(w: &Workspace) -> std::collections::HashSet<Id> {
+    w.tracks.iter().map(|t| t.source).chain(w.scenes.iter().flat_map(|s| s.objects.iter().filter_map(|o| o.source))).collect()
 }
 
 /// What needs attention in `w`, given what's connected (None: not looked yet, no device items).
+#[cfg(test)]
 pub fn look(w: &Workspace, connected: Option<&Connected>) -> Vec<Attention> {
+    let mut out = device_items(w, connected);
+    out.extend(output_items(w));
+    out
+}
+
+/// The used devices that aren't connected (None: not looked yet, none).
+pub fn device_items(w: &Workspace, connected: Option<&Connected>) -> Vec<Attention> {
     let mut out = Vec::new();
     if let Some(c) = connected {
+        let used = used(w);
         for s in w.sources.values() {
             let device = s.settings["device"].as_str().unwrap_or("");
-            if device.is_empty() || !used(w, s.id) {
+            if device.is_empty() || !used.contains(&s.id) {
                 continue;
             }
             let (missing, camera) = match s.kind.as_str() {
@@ -98,6 +107,12 @@ pub fn look(w: &Workspace, connected: Option<&Connected>) -> Vec<Attention> {
             }
         }
     }
+    out
+}
+
+/// The outputs stopped on an error.
+pub fn output_items(w: &Workspace) -> Vec<Attention> {
+    let mut out = Vec::new();
     for d in &w.outputs.destinations {
         if let OutputState::Failed(why) = &runtime().get(OutputKey::Stream(d.id)).state {
             out.push(Attention { key: format!("stream-{}", d.id), title: format!("Streaming to {} stopped", d.name), detail: why.clone(), fix: Fix::None });

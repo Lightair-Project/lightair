@@ -90,6 +90,15 @@ impl EditSession {
 
     /// Follows a drag over the timeline.
     pub(super) fn drag_over(&mut self, drag: &DraggedMedia, pos: Point<Pixels>, inside: bool, cx: &mut Context<Self>) {
+        // (the drop is tried on a copy of the project: only again when where it'd land changed)
+        let key = inside.then(|| {
+            let t = self.time_at(pos.x).map(|t| self.snap(t as i64, None));
+            (self.revision, self.canvas, t, self.track_at(pos.y), drag.label.clone())
+        });
+        if key.is_some() && key == self.ghost_key && self.ghost.is_some() {
+            return;
+        }
+        self.ghost_key = key;
         let ghost = if inside { self.ghost_for(drag, pos) } else { None };
         // the card that follows the pointer gives way to the ghost
         self.drag_hidden.set(ghost.is_some());

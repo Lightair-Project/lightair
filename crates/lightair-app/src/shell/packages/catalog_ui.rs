@@ -230,19 +230,29 @@ impl StudioWindow {
         answer: futures_channel::oneshot::Sender<bool>,
         cx: &mut Context<Self>,
     ) {
-        self.packages.full_access = Some(FullAccessAsk { title, detail, opened: Instant::now(), answer: Some(answer) });
+        let opened = Instant::now();
+        self.packages.full_access = Some(FullAccessAsk { title, detail, opened, answer: Some(answer) });
         cx.notify();
-        // redrawn while the button waits, so it becomes pressable on its own
+        // redrawn as the count on the button changes (each second), so it becomes pressable on
+        // its own
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                let waiting = this
+                let elapsed = opened.elapsed();
+                if elapsed >= FULL_ACCESS_WAIT {
+                    break;
+                }
+                let next = Duration::from_secs(elapsed.as_secs() + 1);
+                cx.background_executor().timer(next - elapsed + Duration::from_millis(5)).await;
+                let open = this
                     .update(cx, |this, cx| {
-                        cx.notify();
-                        this.packages.full_access.as_ref().is_some_and(|a| a.opened.elapsed() < FULL_ACCESS_WAIT)
+                        let open = this.packages.full_access.as_ref().is_some_and(|a| a.opened == opened);
+                        if open {
+                            cx.notify();
+                        }
+                        open
                     })
                     .unwrap_or(false);
-                if !waiting {
+                if !open {
                     break;
                 }
             }
@@ -867,6 +877,20 @@ fn ago(at: u64) -> String {
 
 /// The listing's newest version that isn't withdrawn or gone.
 fn newest_of(o: &Offer) -> Option<String> {
+    // asked for every card as it draws: kept until a catalog changes
+    type Known = Option<(u64, std::collections::HashMap<(String, String), Option<String>>)>;
+    static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(None);
+    let now = catalogs::generation();
+    let key = (o.catalog_url.clone(), o.id.clone());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if known.as_ref().is_none_or(|(g, _)| *g != now) {
+        *known = Some((now, std::collections::HashMap::new()));
+    }
+    let map = &mut known.as_mut().expect("set above").1;
+    map.entry(key).or_insert_with(|| read_newest(o)).clone()
+}
+
+fn read_newest(o: &Offer) -> Option<String> {
     o.listing
         .versions
         .iter()
@@ -909,14 +933,14 @@ impl PackagesPanel {
 
     pub(super) fn catalog_tab(&mut self, cx: &mut Context<Self>) -> (Option<Div>, AnyElement) {
         let query = self.search_catalog.read(cx).value().trim().to_lowercase();
-        let all = catalogs::offers();
+        let all = catalogs::offers_shared();
         let present: std::collections::BTreeSet<super::Shelf> = all
             .iter()
             .flat_map(|o| o.listing.kinds.iter().filter_map(|k| super::Shelf::of(&lightair_packages::Kind::parse(k))))
             .collect();
         let shelf = self.shelf[Tab::Catalog as usize].filter(|s| present.contains(s));
-        let offers: Vec<Offer> = all
-            .into_iter()
+        let offers: Vec<&Offer> = all
+            .iter()
             .filter(|o| {
                 shelf.is_none_or(|s| {
                     o.listing.kinds.iter().any(|k| super::Shelf::of(&lightair_packages::Kind::parse(k)) == Some(s))
@@ -935,7 +959,7 @@ impl PackagesPanel {
                     .any(|t| t.to_lowercase().contains(&query))
             })
             .collect();
-        let installed = pk::by_package();
+        let installed = pk::groups();
         let list = div()
             .id("pkg-catalog")
             .flex()
@@ -1097,12 +1121,12 @@ impl PackagesPanel {
 
     /// A catalog listing's page: its pictures, what it is and asks for, and Install.
     pub(super) fn offer_page(&mut self, catalog: &str, id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let Some(o) = catalogs::offers().into_iter().find(|o| o.catalog_url == catalog && o.id == id) else {
+        let Some(o) = catalogs::offers_shared().iter().find(|o| o.catalog_url == catalog && o.id == id).cloned() else {
             self.view = View::List;
             return div().into_any_element();
         };
         let l = o.listing.clone();
-        let have = pk::by_package().into_iter().find(|v| v[0].id().as_str() == id).map(|v| v[0].clone());
+        let have = pk::groups().iter().find(|v| v[0].id().as_str() == id).map(|v| v[0].clone());
         let standing = self.standing(&o, have.as_ref());
         // what its newest version asks for, read once from its attestation
         let key = (catalog.to_string(), id.to_string());

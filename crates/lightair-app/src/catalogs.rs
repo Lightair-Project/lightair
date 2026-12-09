@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use lightair_packages::catalog::{
@@ -148,17 +148,22 @@ fn lightair_root() -> Option<(String, Vec<u8>)> {
     LIGHTAIR_ROOT.map(|b| (LIGHTAIR_URL.to_string(), b.to_vec()))
 }
 
-/// Whether this build has Lightair's catalog.
+/// Whether this build has Lightair's catalog (asked once: the panel asks as it draws).
 pub fn has_lightair() -> bool {
-    lightair_root().is_some()
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| lightair_root().is_some())
 }
 
 fn read_entries() -> Vec<Entry> {
     std::fs::read(dir().join("catalogs.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-fn write_entries(list: &[Loaded]) {
-    let entries: Vec<&Entry> = list.iter().filter(|l| !l.entry.lightair).map(|l| &l.entry).collect();
+/// The community catalogs, as `catalogs.json` keeps them.
+fn entries_of(list: &[Loaded]) -> Vec<Entry> {
+    list.iter().filter(|l| !l.entry.lightair).map(|l| l.entry.clone()).collect()
+}
+
+fn write_entries(entries: &[Entry]) {
     let _ = std::fs::create_dir_all(dir());
     if let Ok(text) = serde_json::to_vec_pretty(&entries) {
         atomic_write(&dir().join("catalogs.json"), &text);
@@ -232,6 +237,10 @@ pub fn refresh_now() {
     let _ = std::thread::Builder::new().name("catalogs refresh".into()).spawn(refresh_all);
 }
 
+/// Held while a catalog's folder is written or removed, so a refresh never writes into a folder
+/// that was just removed (the list's own lock isn't held for disk work).
+static FOLDERS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn refresh_all() {
     if FETCHING.swap(true, Ordering::Relaxed) {
         return;
@@ -243,16 +252,27 @@ fn refresh_all() {
         let state = lock().iter().find(|l| l.entry.url == url).and_then(|l| l.state.clone());
         let Some(state) = state else { continue };
         let result = fetch(state);
+        // written before the list is locked again (the panel reads it as it draws), unless the
+        // catalog was removed meanwhile; a removal waits for the writing (`FOLDERS`)
+        let _folders = FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+        let listed = lock().iter().any(|l| l.entry.url == url);
+        if let Ok((state, shards, _)) = &result
+            && listed
+        {
+            let base = folder(&url);
+            if let Ok(text) = serde_json::to_vec(state) {
+                atomic_write(&base.join("state.json"), &text);
+            }
+            for (k, (bytes, _)) in shards {
+                atomic_write(&base.join("shards").join(format!("{k}.json")), bytes);
+            }
+        }
+        drop(_folders);
         let mut list = lock();
         let Some(l) = list.iter_mut().find(|l| l.entry.url == url) else { continue };
         match result {
             Ok((state, shards, revoked)) => {
-                let base = folder(&url);
-                if let Ok(text) = serde_json::to_vec(&state) {
-                    atomic_write(&base.join("state.json"), &text);
-                }
-                for (k, (bytes, shard)) in shards {
-                    atomic_write(&base.join("shards").join(format!("{k}.json")), &bytes);
+                for (k, (_, shard)) in shards {
                     l.shards.insert(k, shard);
                 }
                 l.state = Some(state);
@@ -368,6 +388,24 @@ pub fn catalogs() -> Vec<CatalogInfo> {
 
 /// Every package the catalogs offer (yanked and gone versions are still listed in `listing`).
 pub fn offers() -> Vec<Offer> {
+    (*offers_shared()).clone()
+}
+
+/// [`offers`], kept until a catalog changes (for what draws).
+pub fn offers_shared() -> Arc<Vec<Offer>> {
+    static CACHE: Mutex<Option<(u64, Arc<Vec<Offer>>)>> = Mutex::new(None);
+    let now = generation();
+    if let Some((g, list)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && *g == now
+    {
+        return list.clone();
+    }
+    let list = Arc::new(read_offers());
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, list.clone()));
+    list
+}
+
+fn read_offers() -> Vec<Offer> {
     let list = lock();
     let mut out = Vec::new();
     for l in list.iter() {
@@ -416,8 +454,22 @@ fn newest(listing: &Listing) -> Option<(String, Version)> {
         .max_by(|a, b| a.1.cmp(&b.1))
 }
 
-/// Newer versions of installed packages, in the catalogs they came from.
+/// Newer versions of installed packages, in the catalogs they came from (kept until a catalog
+/// or the installed packages change: checking attestations is slow for a draw).
 pub fn updates() -> Vec<Update> {
+    static CACHE: Mutex<Option<((u64, u64), Vec<Update>)>> = Mutex::new(None);
+    let now = (generation(), crate::packages::generation());
+    if let Some((g, list)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && *g == now
+    {
+        return list.clone();
+    }
+    let list = read_updates();
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, list.clone()));
+    list
+}
+
+fn read_updates() -> Vec<Update> {
     let installed = crate::packages::by_package();
     let list = lock();
     let mut out = Vec::new();
@@ -739,7 +791,7 @@ pub fn add(state: CatalogState) {
     if let Ok(text) = serde_json::to_vec(&state) {
         atomic_write(&base.join("state.json"), &text);
     }
-    {
+    let entries = {
         let mut list = lock();
         list.push(Loaded {
             entry: Entry { url: state.base_url.clone(), lightair: false },
@@ -748,19 +800,22 @@ pub fn add(state: CatalogState) {
             error: None,
             fetched: None,
         });
-        write_entries(&list);
-    }
+        entries_of(&list)
+    };
+    write_entries(&entries);
     bump();
     refresh_now();
 }
 
 /// Removes a community catalog: what was installed from it stays (and gets no updates).
 pub fn remove(url: &str) {
-    {
+    let _folders = FOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+    let entries = {
         let mut list = lock();
         list.retain(|l| l.entry.lightair || l.entry.url != url);
-        write_entries(&list);
-    }
+        entries_of(&list)
+    };
+    write_entries(&entries);
     let _ = std::fs::remove_dir_all(folder(url));
     bump();
 }

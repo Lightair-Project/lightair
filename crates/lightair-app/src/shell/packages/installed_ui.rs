@@ -40,7 +40,7 @@ fn package_icon(p: &Installed) -> &'static str {
 
 impl PackagesPanel {
     pub(super) fn installed_tab(&mut self, cx: &mut Context<Self>) -> (Option<Div>, AnyElement) {
-        let groups = pk::by_package();
+        let groups = pk::groups();
         let used = self.used(cx);
         let mut notice_row = self.show_notice(cx);
         if groups.is_empty() {
@@ -132,7 +132,7 @@ impl PackagesPanel {
 
     /// Nothing installed: the catalog, a file, and a few packages from the catalog to start with.
     fn empty_installed(&self, cx: &mut Context<Self>) -> Div {
-        let offers: Vec<catalogs::Offer> = catalogs::offers().into_iter().take(3).collect();
+        let offers: Vec<catalogs::Offer> = catalogs::offers_shared().iter().take(3).cloned().collect();
         let mut picks = div().grid().grid_cols(3).gap_2().px_3().max_w(px(560.));
         for (i, o) in offers.iter().enumerate() {
             let picture = o.listing.previews.first().and_then(|u| pics::catalog_picture(u));
@@ -319,7 +319,8 @@ impl PackagesPanel {
 
     /// An installed package's page.
     pub(super) fn package_page(&mut self, id: &PackageId, cx: &mut Context<Self>) -> AnyElement {
-        let Some(versions) = pk::by_package().into_iter().find(|v| v[0].id() == id) else {
+        let groups = pk::groups();
+        let Some(versions) = groups.iter().find(|v| v[0].id() == id) else {
             self.view = View::List;
             return div().into_any_element();
         };

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lightair_model::Id;
 use serde::{Deserialize, Serialize};
@@ -79,7 +79,13 @@ pub struct MidiHub {
     rx: Receiver<Incoming>,
     wanted: Arc<AtomicBool>,
     outputs: Mutex<HashMap<String, midir::MidiOutputConnection>>,
+    /// Outputs looked for and not found, and when: looked for again only after a while (listing
+    /// the system's MIDI ports is slow, and feedback is sent on every change).
+    absent: Mutex<HashMap<String, Instant>>,
 }
+
+/// How long an output that wasn't there isn't looked for again (as often as inputs are).
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
 impl MidiHub {
     pub fn start() -> MidiHub {
@@ -87,7 +93,7 @@ impl MidiHub {
         let wanted = Arc::new(AtomicBool::new(false));
         let w = wanted.clone();
         std::thread::Builder::new().name("lightair-midi-map".into()).spawn(move || watch(w, tx)).ok();
-        MidiHub { rx, wanted, outputs: Mutex::new(HashMap::new()) }
+        MidiHub { rx, wanted, outputs: Mutex::new(HashMap::new()), absent: Mutex::new(HashMap::new()) }
     }
 
     /// Whether anything listens (mappings exist, or one is being learned).
@@ -95,6 +101,7 @@ impl MidiHub {
         self.wanted.store(on, Ordering::Relaxed);
         if !on {
             self.outputs.lock().map(|mut o| o.clear()).ok();
+            self.absent.lock().map(|mut a| a.clear()).ok();
         }
     }
 
@@ -106,9 +113,19 @@ impl MidiHub {
     pub fn send(&self, device: &str, bytes: &[u8]) {
         let Ok(mut outputs) = self.outputs.lock() else { return };
         if !outputs.contains_key(device) {
-            let Ok(out) = midir::MidiOutput::new("Lightair") else { return };
-            let Some(port) = out.ports().into_iter().find(|p| out.port_name(p).is_ok_and(|n| n == device)) else { return };
-            let Ok(conn) = out.connect(&port, "lightair-feedback") else { return };
+            let Ok(mut absent) = self.absent.lock() else { return };
+            if absent.get(device).is_some_and(|t| t.elapsed() < LOOK_AGAIN) {
+                return;
+            }
+            let found = midir::MidiOutput::new("Lightair").ok().and_then(|out| {
+                let port = out.ports().into_iter().find(|p| out.port_name(p).is_ok_and(|n| n == device))?;
+                out.connect(&port, "lightair-feedback").ok()
+            });
+            let Some(conn) = found else {
+                absent.insert(device.to_string(), Instant::now());
+                return;
+            };
+            absent.remove(device);
             outputs.insert(device.to_string(), conn);
         }
         if let Some(conn) = outputs.get_mut(device) {

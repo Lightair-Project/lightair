@@ -117,8 +117,13 @@ pub fn plain_workspace() -> Workspace {
 
 /// The brand icon: the app's own (macOS: Contents/Resources; Windows: beside lightair.exe), or
 /// the repository's, found from the running executable whether it runs from `target/debug` or
-/// inside the development app bundle.
+/// inside the development app bundle. Looked for once (the setup draws it).
 pub(crate) fn brand_icon() -> std::path::PathBuf {
+    static FOUND: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    FOUND.get_or_init(find_brand_icon).clone()
+}
+
+fn find_brand_icon() -> std::path::PathBuf {
     const ICON: &str = "lightair-icon-512.png";
     std::env::current_exe()
         .ok()

@@ -79,13 +79,50 @@ fn update_profile(id: &str, f: impl FnOnce(&mut Profile)) {
 }
 
 impl StudioWindow {
+    /// What the Voices page shows that changes by itself: the Voice track's queue, the preview
+    /// playing, and the loading of the voice lists its profiles use.
+    fn voices_fingerprint(&self) -> String {
+        // (only the vendors the profiles use: asking for another's list would fetch it)
+        let mut vendors: Vec<&'static str> = crate::voice::profiles().iter().map(|p| p.vendor.id()).collect();
+        vendors.sort_unstable();
+        vendors.dedup();
+        let lists: Vec<String> = vendors
+            .iter()
+            .map(|v| match self.piair.voices(v) {
+                crate::piair::Voices::Loading => "loading".to_string(),
+                crate::piair::Voices::Failed(why) => why,
+                crate::piair::Voices::Ready(list) => list.len().to_string(),
+            })
+            .collect();
+        format!("{:?} {:?} {:?}", crate::voice::status(), self.piair.preview_state(), lists)
+    }
+
     pub(super) fn voices_page(&self, cx: &mut Context<Self>) -> Div {
-        // drawn again every half second while it's open
+        // looked at every half second while it's open (voice lists load and the Voice track's
+        // state changes off the main thread), drawn again only when what it shows changed
         if !super::settings::search::listing() && !REPAINT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            // (what this draw shows: a change from it, even before the first look, draws again)
+            let drawn = self.voices_fingerprint();
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let mut shown = Some(drawn);
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                    let open = this
+                        .update(cx, |this, cx| {
+                            let open = this.settings_open && this.settings_page == super::settings::Page::Voices;
+                            let now = open.then(|| this.voices_fingerprint());
+                            if open && shown.is_some() && now != shown {
+                                cx.notify();
+                            }
+                            shown = now;
+                            open
+                        })
+                        .unwrap_or(false);
+                    if !open {
+                        break;
+                    }
+                }
                 REPAINT.store(false, std::sync::atomic::Ordering::Relaxed);
-                let _ = this.update(cx, |_, cx| cx.notify());
             })
             .detach();
         }

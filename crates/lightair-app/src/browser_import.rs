@@ -30,8 +30,17 @@ fn store(folder: &str) -> Option<std::path::PathBuf> {
     [base.join("Cookies"), base.join("Network/Cookies")].into_iter().find(|p| p.exists())
 }
 
-/// The browsers here that have a cookie store.
+/// The browsers here that have a cookie store (kept: looked for again on a thread of its own
+/// every few seconds, as it's asked while drawing).
 pub fn installed() -> Vec<&'static str> {
+    INSTALLED.get()
+}
+
+static INSTALLED: crate::slow::Slow<Vec<&'static str>> =
+    crate::slow::Slow::new(std::time::Duration::from_secs(10), |_| installed_now());
+
+/// The browsers here that have a cookie store, looked for now (files' existence).
+fn installed_now() -> Vec<&'static str> {
     #[cfg(target_os = "macos")]
     {
         BROWSERS.iter().filter(|b| store(b.1).is_some()).map(|b| b.0).collect()

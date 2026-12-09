@@ -134,8 +134,7 @@ impl StudioWindow {
                 );
             }
             // the latest few uses, so "what did it reach" has an answer
-            let log = pa::log(plugin);
-            let recent: Vec<_> = log.iter().rev().take(6).collect();
+            let recent = pa::latest(plugin, 6);
             let mut detail =
                 div().flex().flex_col().gap_0p5().pl(px(21.)).text_size(px(10.5)).text_color(tok::text_tertiary());
             for u in recent {

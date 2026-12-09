@@ -41,6 +41,8 @@ pub struct VoiceSheet {
     clearing: bool,
     /// What was last drawn of the voices and previews (redrawn when it changes).
     drawn: String,
+    /// The loop that watches for that runs (only while the sheet is open).
+    watching: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -57,26 +59,6 @@ impl VoiceSheet {
             InputEvent::PressEnter { .. } => this.choose_highlighted(window, cx),
             _ => {}
         })];
-        // a list that arrives or a preview that starts or ends shows while it's open
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(150)).await;
-                let ok = this.update(cx, |this, cx| {
-                    if !this.open {
-                        return;
-                    }
-                    let now = this.snapshot();
-                    if now != this.drawn {
-                        this.drawn = now;
-                        cx.notify();
-                    }
-                });
-                if ok.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         VoiceSheet {
             host,
             cohost,
@@ -87,6 +69,7 @@ impl VoiceSheet {
             sel: 0,
             scroll: ScrollHandle::new(),
             drawn: String::new(),
+            watching: false,
             focus_search: false,
             clearing: false,
             _subs: subs,
@@ -95,6 +78,35 @@ impl VoiceSheet {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// While it's open: a list that arrives or a preview that starts or ends shows. The loop ends
+    /// when the sheet closes.
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.watching, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(150)).await;
+                let open = this.update(cx, |this, cx| {
+                    if !this.open {
+                        this.watching = false;
+                        return false;
+                    }
+                    let now = this.snapshot();
+                    if now != this.drawn {
+                        this.drawn = now;
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(open, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn snapshot(&self) -> String {
@@ -116,6 +128,7 @@ impl VoiceSheet {
         self.gender = None;
         self.focus_search = true;
         self.scroll.set_offset(point(px(0.), px(0.)));
+        self.watch(cx);
         cx.notify();
     }
 
@@ -143,7 +156,7 @@ impl VoiceSheet {
     fn shown(&self, cx: &App) -> Vec<voices::VoiceInfo> {
         let Voices::Ready(list) = self.host.voices(self.vendor) else { return Vec::new() };
         let query = self.search.read(cx).value().trim().to_lowercase();
-        list.into_iter()
+        list.iter()
             .filter(|v| self.gender.is_none_or(|g| v.gender.as_deref() == Some(g)))
             .filter(|v| {
                 query.is_empty()
@@ -151,6 +164,7 @@ impl VoiceSheet {
                         v.name.to_lowercase().contains(w) || v.tags.iter().any(|t| t.to_lowercase().contains(w))
                     })
             })
+            .cloned()
             .collect()
     }
 
@@ -360,7 +374,7 @@ impl Render for VoiceSheet {
         let no_key = self.vendor != "system" && self.host.key_state(service) == KeyState::Missing;
         let all = match &voices {
             Voices::Ready(l) => l.clone(),
-            _ => Vec::new(),
+            _ => Default::default(),
         };
         let shown = self.shown(cx);
         self.sel = self.sel.min(shown.len().saturating_sub(1));

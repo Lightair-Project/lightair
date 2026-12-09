@@ -61,6 +61,9 @@ pub(super) struct Entry {
 pub(super) struct Palette {
     input: Entity<InputState>,
     selected: usize,
+    /// The saved layouts and the workspace's Editor projects, read from disk when the palette opens.
+    saved_modes: Vec<String>,
+    projects: Vec<lightair_render::sequence::ProjectInfo>,
     _events: Subscription,
 }
 
@@ -220,7 +223,14 @@ impl StudioWindow {
             InputEvent::Blur => this.close_palette(window, cx),
             _ => {}
         });
-        self.palette = Some(Palette { input, selected: 0, _events: events });
+        let saved_modes = self.saved_modes(cx);
+        let projects = self
+            .studio
+            .read(cx)
+            .workspace_dir()
+            .map(|ws| lightair_render::sequence::Project::list(&ws))
+            .unwrap_or_default();
+        self.palette = Some(Palette { input, selected: 0, saved_modes, projects, _events: events });
         cx.notify();
     }
 
@@ -252,17 +262,15 @@ impl StudioWindow {
             }));
             out
         } else {
-            layout_entries(&self.saved_modes(cx))
+            layout_entries(&p.saved_modes)
         };
         // the workspace's Editor projects, by name
-        if let Some(ws) = self.studio.read(cx).workspace_dir() {
-            extra.extend(lightair_render::sequence::Project::list(&ws).into_iter().map(|p| Entry {
-                label: if p.newer { format!("Editor: open {} (read-only)", p.name) } else { format!("Editor: open {}", p.name) },
-                hint: "",
-                icon: "film",
-                action: PaletteAction::EditorProject(p.id),
-            }));
-        }
+        extra.extend(p.projects.iter().map(|p| Entry {
+            label: if p.newer { format!("Editor: open {} (read-only)", p.name) } else { format!("Editor: open {}", p.name) },
+            hint: "",
+            icon: "film",
+            action: PaletteAction::EditorProject(p.id),
+        }));
         matches_with(self.studio.read(cx).workspace(), self.cue_scenes, extra, &query)
     }
 

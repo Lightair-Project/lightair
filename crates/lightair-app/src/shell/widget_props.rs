@@ -106,15 +106,51 @@ pub(super) fn widget_of(source: &Source) -> Option<Instance> {
     Instance::from_settings(&source.settings)
 }
 
+/// A widget's settings as the Inspector reads them: its instance, its fields' descriptions and
+/// their values. Parsed again only when its settings change.
+pub(super) struct Parsed {
+    widget: Value,
+    instance: Instance,
+    list: Vec<Field>,
+    values: serde_json::Map<String, Value>,
+}
+
+/// The widgets kept in a folder: (source, its folder, its code).
+fn folder_widgets(workspace: &lightair_model::Workspace) -> Vec<(Id, std::path::PathBuf, Custom)> {
+    workspace
+        .sources
+        .values()
+        .filter_map(|s| {
+            let c = widget_of(s)?.custom?;
+            let dir = std::path::PathBuf::from(c.folder.as_deref()?);
+            Some((s.id, dir, c))
+        })
+        .collect()
+}
+
 impl StudioWindow {
+    /// `source`'s widget, parsed (kept while its settings stay the same).
+    pub(super) fn parsed_widget(&self, source: &Source) -> Option<std::rc::Rc<Parsed>> {
+        let widget = source.settings.get("widget")?;
+        let mut kept = self.props.widget_parsed.borrow_mut();
+        if let Some(p) = kept.as_ref().filter(|p| p.widget == *widget) {
+            return Some(p.clone());
+        }
+        let instance = widget_of(source)?;
+        let list = fields::parse(instance.schema());
+        let values = fields::values(&list, &instance.fields);
+        let p = std::rc::Rc::new(Parsed { widget: widget.clone(), instance, list, values });
+        *kept = Some(p.clone());
+        Some(p)
+    }
+
     /// Keeps the selected widget's inputs in step (called from render, with the selection).
     pub(super) fn sync_widget_props(&mut self, source: Option<&Source>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((source, instance)) = source.and_then(|s| widget_of(s).map(|i| (s, i))) else {
+        let Some((source, parsed)) = source.and_then(|s| self.parsed_widget(s).map(|p| (s, p))) else {
             self.props.widget = None;
             return;
         };
-        let list = fields::parse(instance.schema());
-        let values = fields::values(&list, &instance.fields);
+        let (instance, list, values) = (&parsed.instance, &parsed.list, &parsed.values);
         if !self.props.widget.as_ref().is_some_and(|w| w.source == source.id) {
             let mut inputs = Vec::new();
             let mut events = Vec::new();
@@ -317,15 +353,47 @@ impl StudioWindow {
         Some(dir)
     }
 
-    /// Starts looking at widgets' folders (once).
+    /// Starts looking at widgets' folders (once): every 0.7 s, their files read on a thread of
+    /// their own.
     pub(super) fn watch_widget_folders(&mut self, cx: &mut Context<Self>) {
         if self.folder_watch.is_some() {
             return;
         }
         self.folder_watch = Some(cx.spawn(async move |this, cx| {
+            // the widgets kept in folders, found again when the workspace changes
+            let mut found: Option<(std::sync::Arc<lightair_model::Workspace>, std::rc::Rc<Vec<(Id, std::path::PathBuf, Custom)>>)> = None;
+            let mut find = |this: &mut StudioWindow, cx: &mut Context<StudioWindow>| {
+                let workspace = this.studio.read(cx).workspace().clone();
+                if !found.as_ref().is_some_and(|(w, _)| std::sync::Arc::ptr_eq(w, &workspace)) {
+                    let list = std::rc::Rc::new(folder_widgets(&workspace));
+                    found = Some((workspace, list));
+                }
+                found.as_ref().map(|(_, l)| l.clone()).unwrap_or_default()
+            };
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
-                if this.update(cx, |this, cx| this.sync_widget_folders(cx)).is_err() {
+                let Ok(dirs) = this.update(cx, |this, cx| {
+                    let list = find(this, cx);
+                    if list.is_empty() {
+                        this.widget_folders.clear();
+                    }
+                    list.iter().map(|(id, dir, _)| (*id, dir.clone())).collect::<Vec<_>>()
+                }) else {
+                    break;
+                };
+                if dirs.is_empty() {
+                    continue;
+                }
+                let disk = cx
+                    .background_executor()
+                    .spawn(async move { dirs.into_iter().map(|(id, dir)| (id, dir.clone(), lightair_widgets::import_folder(&dir).ok())).collect::<Vec<_>>() })
+                    .await;
+                if this.update(cx, |this, cx| {
+                    let list = find(this, cx);
+                    this.sync_widget_folders(&list, disk, cx)
+                })
+                .is_err()
+                {
                     break;
                 }
             }
@@ -333,30 +401,34 @@ impl StudioWindow {
     }
 
     /// Each widget kept in a folder, in step with it both ways: files edited there come in;
-    /// changes made here (typed, undone) are written there.
-    fn sync_widget_folders(&mut self, cx: &mut Context<Self>) {
-        let workspace = self.studio.read(cx).workspace().clone();
-        let mut kept = HashSet::new();
-        for s in workspace.sources.values() {
-            let Some(c) = widget_of(s).and_then(|i| i.custom) else { continue };
-            let Some(dir) = c.folder.as_deref().map(std::path::PathBuf::from) else { continue };
-            kept.insert(s.id);
-            let disk = lightair_widgets::import_folder(&dir).ok();
-            let last = self.widget_folders.get(&s.id);
+    /// changes made here (typed, undone) are written there. `disk`: what each folder held
+    /// (read before `list`, the widgets kept in folders now, was found).
+    fn sync_widget_folders(
+        &mut self,
+        list: &[(Id, std::path::PathBuf, Custom)],
+        disk: Vec<(Id, std::path::PathBuf, Option<Custom>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let kept: HashSet<Id> = list.iter().map(|(id, ..)| *id).collect();
+        for (id, dir, disk) in disk {
+            // (moved to another folder, or no longer kept in one, since it was read)
+            let Some((_, _, c)) = list.iter().find(|(i, d, _)| *i == id && *d == dir) else { continue };
+            let c = c.clone();
+            let last = self.widget_folders.get(&id);
             match disk {
                 // edited there
                 Some(d) if last.is_none_or(|l| !l.same_code(&d)) && !d.same_code(&c) => {
-                    self.widget_folders.insert(s.id, d.clone());
-                    self.set_widget_code(s.id, Some(d), cx);
+                    self.widget_folders.insert(id, d.clone());
+                    self.set_widget_code(id, Some(d), cx);
                 }
                 // in step
                 Some(d) if d.same_code(&c) => {
-                    self.widget_folders.insert(s.id, d);
+                    self.widget_folders.insert(id, d);
                 }
                 // changed here (or its files are gone): written there
                 _ => {
                     if lightair_widgets::write_folder(&c, &dir).is_ok() {
-                        self.widget_folders.insert(s.id, c);
+                        self.widget_folders.insert(id, c);
                     }
                 }
             }
@@ -370,10 +442,9 @@ impl StudioWindow {
     }
 
     pub(super) fn widget_section(&self, source: &Source, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let instance = widget_of(source)?;
+        let parsed = self.parsed_widget(source)?;
         let widgets = self.studio.read(cx).widgets.clone()?;
-        let list = fields::parse(instance.schema());
-        let values = fields::values(&list, &instance.fields);
+        let (instance, list, values) = (&parsed.instance, &parsed.list, &parsed.values);
         let builtin = catalog::by_kind(&instance.kind);
         let title: &'static str = builtin.map_or("Widget", |b| b.name);
         let about = builtin.map_or("A widget you brought in", |b| b.about);
@@ -398,12 +469,26 @@ impl StudioWindow {
         // a page of its own (a package's, an imported one): by what its page listens to, once it
         // has said (it may never look at events)
         let listens = (instance.kind == "custom").then(|| widgets.listens(&instance.id)).flatten();
-        // (its page hasn't said yet: looked at again in a moment)
+        // (its page hasn't said yet: looked at again every half second while a page of its own
+        // is selected, and drawn again once it has said)
         if instance.kind == "custom" && listens.is_none() && !LISTENS_ASKED.swap(true, Ordering::Relaxed) {
+            let w = widgets.clone();
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                    let waiting = this.update(cx, |this, cx| {
+                        let id = this.props.widget.as_ref()?.source;
+                        let workspace = this.studio.read(cx).workspace().clone();
+                        let p = this.parsed_widget(workspace.sources.get(&id)?)?;
+                        (p.instance.kind == "custom").then(|| p.instance.id.clone())
+                    });
+                    let Ok(Some(wid)) = waiting else { break };
+                    if w.listens(&wid).is_some() {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                        break;
+                    }
+                }
                 LISTENS_ASKED.store(false, Ordering::Relaxed);
-                let _ = this.update(cx, |_, cx| cx.notify());
             })
             .detach();
         }
@@ -469,9 +554,11 @@ impl StudioWindow {
             .children(test)
             .child(div().flex_1())
             .children(placeholder);
-        body = body.child(self.widget_platforms(source, &instance, cx)).child(actions);
+        body = body.child(self.widget_platforms(source, instance, cx)).child(actions);
 
-        // the fields, in their groups (a group named like the widget needs no heading)
+        // the fields, in their groups (a group named like the widget needs no heading); the
+        // source shared by the fields' controls
+        let shared = std::rc::Rc::new(source.clone());
         let mut group = String::new();
         for f in list.iter().filter(|f| f.is_shown()) {
             if !f.group.is_empty() && f.group != group {
@@ -487,9 +574,9 @@ impl StudioWindow {
                     );
                 }
             }
-            body = body.child(self.widget_field(source, &instance, f, values.get(&f.key).cloned().unwrap_or(Value::Null), cx));
+            body = body.child(self.widget_field(&shared, instance, f, values.get(&f.key).cloned().unwrap_or(Value::Null), cx));
         }
-        Some(body.child(self.widget_code(source, &instance, builtin.is_some(), cx)).into_any_element())
+        Some(body.child(self.widget_code(source, instance, builtin.is_some(), cx)).into_any_element())
     }
 
     /// Where its events come from: each platform set up (in Outputs) with how its chat
@@ -812,9 +899,10 @@ impl StudioWindow {
         let w = self.props.widget.as_ref()?;
         let code = w.code.as_ref().filter(|c| c.expanded)?;
         let workspace = self.studio.read(cx).workspace().clone();
-        let source = workspace.sources.get(&w.source)?.clone();
-        let instance = widget_of(&source)?;
-        let custom = instance.custom.clone()?;
+        let source = workspace.sources.get(&w.source)?;
+        let parsed = self.parsed_widget(source)?;
+        let instance = &parsed.instance;
+        let custom = instance.custom.as_ref()?;
         let builtin = catalog::by_kind(&instance.kind).is_some();
         let editor = code.editors.get(code.tab)?.clone();
         let id = source.id;
@@ -859,7 +947,7 @@ impl StudioWindow {
                                 .child(div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(source.name.clone()))
                                 .child(div().flex_none().text_size(px(12.)).text_color(tok::text_tertiary()).child("code")),
                         )
-                        .child(self.code_bar(&source, &custom, builtin, true, cx)),
+                        .child(self.code_bar(source, custom, builtin, true, cx)),
                 )
                 .child(div().flex_1().min_h_0().p_1().child(Editor::new(&editor).h(relative(1.)).bordered(false).text_size(px(12.5))))
                 .child(
@@ -869,13 +957,13 @@ impl StudioWindow {
                         .border_t_1()
                         .border_color(tok::border())
                         .flex()
-                        .child(ui::info("code-footer-tip", code_hint(code.tab, &custom))),
+                        .child(ui::info("code-footer-tip", code_hint(code.tab, custom))),
                 )
             .into_any_element(),
         )
     }
 
-    fn widget_field(&self, source: &Source, instance: &Instance, f: &Field, value: Value, cx: &mut Context<Self>) -> AnyElement {
+    fn widget_field(&self, source: &std::rc::Rc<Source>, instance: &Instance, f: &Field, value: Value, cx: &mut Context<Self>) -> AnyElement {
         let id = source.id;
         let key = f.key.clone();
         // its name at the left (wrapped when long), its control at the right: a small control

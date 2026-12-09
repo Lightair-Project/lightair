@@ -94,9 +94,19 @@ fn entry_of(i: &Installed) -> Option<PathBuf> {
         .filter(|p| p.exists())
 }
 
-/// Whether PiAir can be started at all (for the co-host's "isn't installed" state).
+/// Whether PiAir can be started at all (for the co-host's "isn't installed" state). Looked for on
+/// disk again only when packages are installed or removed: the Inspector asks as it draws.
 pub fn available() -> bool {
-    dev_command().is_some() || installed().is_some() || bundled().is_some()
+    static CACHE: std::sync::Mutex<Option<(u64, bool)>> = std::sync::Mutex::new(None);
+    let now = crate::packages::generation();
+    if let Some((g, yes)) = *CACHE.lock().unwrap_or_else(|e| e.into_inner())
+        && g == now
+    {
+        return yes;
+    }
+    let yes = dev_command().is_some() || installed().is_some() || bundled().is_some();
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, yes));
+    yes
 }
 
 /// Starts PiAir.

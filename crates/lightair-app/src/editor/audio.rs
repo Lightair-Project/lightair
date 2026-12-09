@@ -48,14 +48,21 @@ impl EditSession {
     /// A clip's sound, as peaks of its sources added together (as they're mixed); `None` until
     /// they've been read (or when it has none).
     fn clip_peaks(&self, seq: lightair_render::sequence::SeqRef, c: &Clip) -> Option<Peaks> {
-        let all: Vec<Peaks> = lightair_render::sound::sources(seq, c, false)
-            .iter()
-            .map(|k| self.peaks.get(k).cloned().flatten())
-            .collect::<Option<Vec<_>>>()?;
+        let sources = lightair_render::sound::sources(seq, c, false);
+        let all: Vec<Peaks> = sources.iter().map(|k| self.peaks.get(k).cloned().flatten()).collect::<Option<Vec<_>>>()?;
         match all.len() {
             0 => None,
             1 => Some(all[0].clone()),
-            _ => Some(Arc::new(lightair_render::sound::combine(&all.iter().map(|p| p.as_slice()).collect::<Vec<_>>()))),
+            // added together once (a file's peaks don't change once read)
+            _ => Some(
+                self.combined_peaks
+                    .borrow_mut()
+                    .entry(sources)
+                    .or_insert_with(|| {
+                        Arc::new(lightair_render::sound::combine(&all.iter().map(|p| p.as_slice()).collect::<Vec<_>>()))
+                    })
+                    .clone(),
+            ),
         }
     }
 

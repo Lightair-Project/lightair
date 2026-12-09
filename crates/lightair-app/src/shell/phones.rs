@@ -87,6 +87,9 @@ pub(crate) struct Phones {
     pub cameras: super::phone_camera::Cameras,
     /// Each scene's last told thumbnail: (content hash, when, version).
     thumbs: std::collections::HashMap<lightair_model::Id, (u64, std::time::Instant, u64)>,
+    /// Each scene as last hashed (its `Arc`'s address): a scene that hasn't changed isn't
+    /// serialized again to hash it.
+    thumb_seen: std::collections::HashMap<lightair_model::Id, (std::sync::Weak<lightair_model::Scene>, u64)>,
     /// Debug builds with `LIGHTAIR_DEV_PAIRING=1`: keeps a fresh control link written out.
     dev_link: Option<Task<()>>,
     /// Lightair Editor's round trip (`editor_sync`).
@@ -280,6 +283,7 @@ impl StudioWindow {
             cameras,
             editor_sync: Default::default(),
             thumbs: Default::default(),
+            thumb_seen: Default::default(),
             dev_link: None,
         }
     }
@@ -646,6 +650,29 @@ fn seen_ago(unix: u64) -> String {
     }
 }
 
+/// The free space where recordings go (a disk query: kept, looked at again every 10 seconds).
+static RECORDING_SPACE: crate::slow::SlowMap<std::path::PathBuf, Option<(u64, u64)>> =
+    crate::slow::SlowMap::new(std::time::Duration::from_secs(10), |p| lightair_platform::files::space(p));
+
+/// A link's QR code: its width and which modules are dark. Made once per link (it's drawn on
+/// every draw while a pairing code shows).
+fn qr_modules(link: &str) -> Option<(usize, std::rc::Rc<Vec<bool>>)> {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(String, usize, std::rc::Rc<Vec<bool>>)>> = const { std::cell::RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|last| {
+        if let Some((l, w, d)) = last.as_ref()
+            && l == link
+        {
+            return Some((*w, d.clone()));
+        }
+        let code = qrcode::QrCode::new(link.as_bytes()).ok()?;
+        let dark = std::rc::Rc::new(code.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect::<Vec<_>>());
+        *last = Some((link.to_string(), code.width(), dark.clone()));
+        Some((code.width(), dark))
+    })
+}
+
 /// The QR code the phone scans, with where to find it in Lightair Live (`camera`: for a Phone
 /// camera layer).
 pub(super) fn pairing_code(link: &str, offer: &Offer, camera: bool) -> Div {
@@ -655,11 +682,9 @@ pub(super) fn pairing_code(link: &str, offer: &Offer, camera: bool) -> Div {
             div().text_size(px(12.)).text_color(tok::text_secondary()).child("Making this computer's identity…"),
         );
     }
-    let Ok(code) = qrcode::QrCode::new(link.as_bytes()) else {
+    let Some((width, dark)) = qr_modules(link) else {
         return body.child(div().text_size(px(12.)).child("The pairing code didn't fit in a QR code."));
     };
-    let width = code.width();
-    let dark: Vec<bool> = code.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect();
     let side = 220.0f32;
     let quiet = 4.0;
     let module = side / (width as f32 + 2.0 * quiet);
@@ -1178,12 +1203,20 @@ impl StudioWindow {
         let p = &mut self.remote.phones;
         let mut out = vec![];
         p.thumbs.retain(|id, _| w.scene(*id).is_some());
+        p.thumb_seen.retain(|id, _| w.scene(*id).is_some());
         for scene in &w.scenes {
-            let hash = {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                serde_json::to_string(&**scene).unwrap_or_default().hash(&mut h);
-                h.finish()
+            // (a weak handle keeps the old scene's address from being reused by a new one)
+            let at = std::sync::Arc::downgrade(scene);
+            let hash = match p.thumb_seen.get(&scene.id) {
+                Some((a, h)) if a.ptr_eq(&at) => *h,
+                _ => {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    serde_json::to_string(&**scene).unwrap_or_default().hash(&mut h);
+                    let h = h.finish();
+                    p.thumb_seen.insert(scene.id, (at, h));
+                    h
+                }
             };
             let on_air = w.program == Some(scene.id);
             let t = p.thumbs.entry(scene.id).or_insert((hash, now, 0));
@@ -1422,7 +1455,7 @@ impl StudioWindow {
                 "The computer can't draw every frame in time. Fewer sources or a lower frame rate helps.".into(),
             ));
         }
-        if let Some((free, _)) = lightair_platform::files::space(&studio.recording_folder()) {
+        if let Some((free, _)) = RECORDING_SPACE.get(&studio.recording_folder()) {
             let gb = free as f64 / (1u64 << 30) as f64;
             if gb < 5.0 {
                 out.push(issue(

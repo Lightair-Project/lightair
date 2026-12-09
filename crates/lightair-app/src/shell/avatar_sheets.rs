@@ -354,7 +354,7 @@ impl StudioWindow {
             let id = e.id;
             let selected = current == Some(id);
             let renaming = sheet.renaming.as_ref().filter(|(r, _)| *r == id).map(|(_, input)| input.clone());
-            let missing = !Path::new(&e.file).exists();
+            let missing = !lib::exists(Path::new(&e.file));
             let picture = match e.picture_path() {
                 // its own shape, fitted in (never stretched)
                 Some(p) => {

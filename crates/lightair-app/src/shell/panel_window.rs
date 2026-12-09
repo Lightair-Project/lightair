@@ -294,8 +294,19 @@ impl StudioWindow {
                 enter_fullscreen(window);
                 let focus = cx.focus_handle();
                 cx.new(|cx| {
-                    let observed = me2.upgrade().map(|me| cx.observe(&me, |_, _, cx| cx.notify()));
-                    CanvasScreen { me: me2, native, focus, focused: false, bare: false, _observe: observed }
+                    // redrawn only when the canvas it shows changes (or its size), not with
+                    // every redraw of the main window
+                    let observed = me2.upgrade().map(|me| {
+                        cx.observe(&me, |this: &mut CanvasScreen, me, cx| {
+                            let shown = me.read(cx).presented(cx);
+                            if this.shown != Some(shown) {
+                                this.shown = Some(shown);
+                                cx.notify();
+                            }
+                        })
+                    });
+                    let shown = me2.upgrade().map(|me| me.read(cx).presented(cx));
+                    CanvasScreen { me: me2, native, focus, focused: false, bare: false, shown, _observe: observed }
                 })
             });
             this.update(cx, |s, cx| match opened {
@@ -393,6 +404,13 @@ impl StudioWindow {
 
     /// The canvas as the full screen shows it: only the picture, fitted, on black (drawn under
     /// the window's UI, which draws nothing here).
+    /// The canvas the full-screen window shows: (id, width, height).
+    fn presented(&self, cx: &App) -> (lightair_model::Id, u32, u32) {
+        let workspace = self.studio.read(cx).workspace();
+        let shown = self.current_canvas(workspace);
+        (shown.id, shown.width, shown.height)
+    }
+
     pub(super) fn canvas_presentation(&self, cx: &mut Context<Self>) -> AnyElement {
         let workspace = self.studio.read(cx).workspace().clone();
         let shown = self.current_canvas(&workspace).clone();
@@ -430,6 +448,8 @@ pub(super) struct CanvasScreen {
     focused: bool,
     /// The menu bar and Dock hidden outright.
     bare: bool,
+    /// The canvas shown: (id, width, height).
+    shown: Option<(lightair_model::Id, u32, u32)>,
     _observe: Option<Subscription>,
 }
 
@@ -491,6 +511,7 @@ impl Render for CanvasScreen {
                 // then doesn't draw), and this window draws the picture
                 if n.is_some() {
                     let me = self.me.clone();
+                    let screen = cx.entity().downgrade();
                     cx.defer(move |cx| {
                         if let Some(me) = me.upgrade() {
                             me.update(cx, |s, cx| {
@@ -498,6 +519,8 @@ impl Render for CanvasScreen {
                                 cx.notify();
                             });
                         }
+                        // (placed in its layer again, now that they're there)
+                        let _ = screen.update(cx, |_, cx| cx.notify());
                     });
                     cx.notify();
                 }

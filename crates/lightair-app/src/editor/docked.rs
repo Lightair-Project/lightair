@@ -264,9 +264,14 @@ impl EditSession {
             self.ghost = None;
             self.drag_hidden.set(false);
         }
-        self.want_peaks();
-        self.want_strips();
-        self.want_checks();
+        // what the clips want read (once per change, not on every draw)
+        let key = self.project.as_ref().map(|p| (p.id, self.canvas, self.revision));
+        if key.is_some() && key != self.wants_for {
+            self.wants_for = key;
+            self.want_peaks();
+            self.want_strips();
+            self.want_checks();
+        }
         self.duck_for_canvas();
         div()
             .flex()
@@ -319,15 +324,24 @@ impl EditSession {
 
     /// Every change since the project opened, by name: one picked goes back (or forward) to it.
     pub(super) fn history_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(current) = self.version() else { return empty("No project open") };
-        // the states in order: the undo stack, now, then the redo stack (its top is next)
-        let mut states: Vec<&Version> = self.undo.iter().collect();
-        let now = states.len();
-        states.push(&current);
-        states.extend(self.redo.iter().rev());
+        let Some(project) = self.project.as_ref().map(|p| p.id) else { return empty("No project open") };
+        // the steps' names, worked out again only when a step is made, undone or redone
+        let key = (project, self.canvas, self.revision, self.undo.len(), self.redo.len());
+        if self.history_names.as_ref().is_none_or(|(k, _)| *k != key) {
+            let Some(current) = self.version() else { return empty("No project open") };
+            // the states in order: the undo stack, now, then the redo stack (its top is next)
+            let mut states: Vec<&Version> = self.undo.iter().collect();
+            states.push(&current);
+            states.extend(self.redo.iter().rev());
+            let names = std::iter::once(SharedString::from("Opened"))
+                .chain(states.windows(2).map(|w| change_name(w[0], w[1]).into()))
+                .collect();
+            self.history_names = Some((key, names));
+        }
+        let now = self.undo.len();
+        let names = self.history_names.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
         let mut list = div().flex().flex_col().py_1();
-        for (i, seq) in states.iter().enumerate() {
-            let name = if i == 0 { "Opened".to_string() } else { change_name(states[i - 1], seq) };
+        for (i, name) in names.into_iter().enumerate() {
             let (current, ahead) = (i == now, i > now);
             let steps = i as i64 - now as i64;
             list = list.child(

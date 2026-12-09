@@ -19,6 +19,11 @@ pub(super) fn model() -> PathBuf {
     lightair_render::speech::model_path(&lightair_platform::paths::data_dir())
 }
 
+/// Whether the speech model is there, for drawing (looked for off the window's thread; asked
+/// again after a download).
+pub(super) static MODEL_THERE: crate::slow::Slow<bool> =
+    crate::slow::Slow::new(std::time::Duration::from_secs(10), |_| model().is_file());
+
 /// The text styles offered, sized for a sequence of `size`: (name, style, where it goes).
 pub(super) fn text_presets(size: (u32, u32)) -> Vec<(&'static str, TextStyle, Transform)> {
     let (w, h) = (size.0 as f32, size.1 as f32);
@@ -190,7 +195,7 @@ impl EditSession {
             Button::new("ed-cap").label("Listening…").small().outline().loading(true).into_any_element()
         } else if self.downloading {
             Button::new("ed-cap").label("Downloading the speech model…").small().outline().loading(true).into_any_element()
-        } else if !model().is_file() {
+        } else if !MODEL_THERE.get() {
             Button::new("ed-cap")
                 .label("Get speech model")
                 .icon(ui::icon("download"))

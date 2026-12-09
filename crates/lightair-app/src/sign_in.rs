@@ -28,10 +28,10 @@ pub fn provider(platform: &str) -> &str {
     if platform == "youtube-shorts" { "youtube" } else { platform }
 }
 
-/// The signed-in account's name on `platform`'s sign-in, if any.
+/// The signed-in account's name on `platform`'s sign-in, if any (kept: a Keychain read, asked
+/// again after a sign-in changes).
 pub fn account_name(platform: &str) -> Option<String> {
-    let p = provider(platform);
-    (lightair_live::oauth::available(p)).then(|| lightair_live::oauth::account(p)).flatten().map(|(_, name)| name)
+    crate::slow::ACCOUNT_NAME.get(&provider(platform).to_string())
 }
 
 impl SignIns {
@@ -104,6 +104,7 @@ impl SignIns {
     /// Someone signed in or out: outputs with no chat channel read this account's now.
     fn changed(&mut self, cx: &mut Context<Self>) {
         crate::platforms::forget_own_chat_channels();
+        crate::slow::ACCOUNT_NAME.forget();
         self.studio.update(cx, |s, _| s.sync_chat());
         cx.notify();
     }

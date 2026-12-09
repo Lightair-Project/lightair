@@ -24,6 +24,7 @@ impl EditSession {
     }
 
     pub(super) fn take_proxy(&mut self, file: PathBuf, r: Result<(), String>, cx: &mut Context<Self>) {
+        self.proxies_made.set(None);
         let name = self.proxying.take().map(|p| p.0).unwrap_or_default();
         match r {
             Ok(()) => {
@@ -46,7 +47,15 @@ impl EditSession {
     pub(super) fn proxies_section(&self, body: Div, cx: &mut Context<Self>) -> Div {
         let Some(p) = &self.project else { return body };
         let wanting: Vec<&Media> = p.media.iter().filter(|m| m.wants_proxy()).collect();
-        let made = wanting.iter().filter(|m| m.proxy().is_some()).count();
+        // (whether a proxy is there is a look at the disk: once per change, or per proxy made)
+        let made = match self.proxies_made.get() {
+            Some((rev, n)) if rev == self.revision => n,
+            _ => {
+                let n = wanting.iter().filter(|m| m.proxy().is_some()).count();
+                self.proxies_made.set(Some((self.revision, n)));
+                n
+            }
+        };
         let status = match (&self.proxying, p.proxies) {
             (_, false) => "Off: the player reads the original files.".to_string(),
             (Some((name, f)), _) => format!("Making a proxy for “{name}”… {:.0}%", f * 100.0),

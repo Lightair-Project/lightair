@@ -122,8 +122,8 @@ impl EditSession {
         let wanted: Vec<PathBuf> = p
             .media
             .iter()
+            .filter(|m| !m.path.as_os_str().is_empty() && !self.cant_read.asked.contains(&m.path))
             .map(|m| m.path.clone())
-            .filter(|path| !path.as_os_str().is_empty() && !self.cant_read.asked.contains(path))
             .collect();
         let mut seen = HashSet::new();
         let wanted: Vec<PathBuf> = wanted.into_iter().filter(|p| seen.insert(p.clone())).collect();

@@ -71,6 +71,64 @@ pub(super) fn page_named(name: &str) -> Option<Page> {
     PAGES.iter().find(|(_, l, _)| l.to_ascii_lowercase() == name).map(|(p, ..)| *p)
 }
 
+// What the pages show that's slow to find out (the disk, the network, the system): kept, and asked
+// again on a thread of their own (`crate::slow`), never while drawing.
+
+/// The paired Hue bridge (hue.json): forgotten when one is paired or forgotten.
+pub(super) static HUE_BRIDGE: crate::slow::Slow<Option<(String, String)>> =
+    crate::slow::Slow::new(std::time::Duration::from_secs(30), |_| lightair_live::integrations::hue_bridge());
+/// Lightair's camera in other apps: what sets it up or takes it away (a device search).
+static VCAM_SETUP: crate::slow::Slow<Vec<lightair_host::vcam::Setup>> =
+    crate::slow::Slow::new(std::time::Duration::from_secs(2), |_| lightair_host::vcam::setup());
+/// Windows: Lightair's camera is registered (a registry read).
+static VCAM_INSTALLED: crate::slow::Slow<bool> =
+    crate::slow::Slow::new(std::time::Duration::from_secs(2), |_| cfg!(windows) && lightair_host::vcam::installed());
+/// Where players open the program over RTSP (finds this computer's address).
+static RTSP_ADDRESS: crate::slow::Slow<Option<String>> =
+    crate::slow::Slow::new(std::time::Duration::from_secs(5), |_| lightair_host::rtsp::address());
+/// Elgato's Stream Deck app is installed, and the plugin packed into Lightair (if any).
+static STREAM_DECK: crate::slow::Slow<(bool, Option<std::path::PathBuf>)> = crate::slow::Slow::new(std::time::Duration::from_secs(10), |_| {
+    // Elgato's app, and the plugin packed into Lightair (macOS: in its Resources; Windows:
+    // beside lightair.exe)
+    let app = if cfg!(windows) {
+        std::env::var_os("ProgramFiles").is_some_and(|p| std::path::Path::new(&p).join(r"Elgato\StreamDeck\StreamDeck.exe").exists())
+    } else {
+        std::path::Path::new("/Applications/Elgato Stream Deck.app").exists()
+    };
+    let plugin = std::env::current_exe()
+        .ok()
+        .and_then(|e| {
+            if cfg!(windows) {
+                Some(e.parent()?.join("Lightair.streamDeckPlugin"))
+            } else {
+                Some(e.parent()?.parent()?.join("Resources/Lightair.streamDeckPlugin"))
+            }
+        })
+        .filter(|p| p.exists());
+    (app, plugin)
+});
+
+/// The apps open now (their ids and names), looked at again at most every 5 seconds: asking the
+/// system takes milliseconds, and the AI co-host page is drawn on every hover.
+#[cfg(target_os = "macos")]
+fn running_apps() -> Vec<(String, String)> {
+    thread_local! {
+        static APPS: std::cell::RefCell<Option<(std::time::Instant, Vec<(String, String)>)>> = const { std::cell::RefCell::new(None) };
+    }
+    APPS.with_borrow_mut(|a| {
+        if a.as_ref().is_none_or(|(t, _)| t.elapsed() >= std::time::Duration::from_secs(5)) {
+            *a = Some((std::time::Instant::now(), crate::piair::input_mac::running_apps()));
+        }
+        a.as_ref().map(|(_, v)| v.clone()).unwrap_or_default()
+    })
+}
+
+/// This program's path, as agents launch it.
+fn this_exe() -> String {
+    static EXE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "lightair".into())).clone()
+}
+
 /// Every keyboard shortcut, as the Shortcuts page lists them.
 const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
@@ -120,6 +178,7 @@ impl StudioWindow {
         self.settings_arrive = self.settings_open;
         self.settings_results = false;
         NAV_PILL.with(|p| p.set(None));
+        FOUND.with(|f| f.borrow_mut().take());
         cx.notify();
     }
 
@@ -130,6 +189,7 @@ impl StudioWindow {
         self.settings_page = page;
         self.settings_results = false;
         NAV_PILL.with(|p| p.set(None));
+        FOUND.with(|f| f.borrow_mut().take());
         cx.notify();
     }
 
@@ -155,8 +215,10 @@ impl StudioWindow {
     /// The search changed: its results show (a page's inputs made first, as opening it would).
     pub(super) fn settings_search_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let searching = !self.settings_query(cx).is_empty();
+        let started = searching && !self.settings_results;
         self.settings_results = searching;
-        if searching {
+        FOUND.with(|f| f.borrow_mut().take());
+        if started {
             for p in [Page::Streaming, Page::CoHost, Page::Audio] {
                 self.prepare_settings_page(p, window, cx);
             }
@@ -433,15 +495,24 @@ impl StudioWindow {
         let searching = !query.is_empty();
         let in_results = searching && self.settings_results;
         let me = cx.entity().downgrade();
-        // what each page holds that matches (found by building it with the search set)
+        // what each page holds that matches: found by building every page with the search set,
+        // once per query (not on every draw: a caret blink or a hover draws again)
         let found: Vec<(Page, search::Found)> = if searching {
-            PAGES
-                .iter()
-                .map(|(p, ..)| {
-                    let p = *p;
-                    (p, search::run(search::Mode::Collect, &query, p, Default::default(), me.clone(), || self.page_content(p, cx)).1)
-                })
-                .collect()
+            // (kept a second at most: a setting changed, a sign-in or a device can change what matches)
+            let kept = FOUND.with(|f| {
+                f.borrow().as_ref().filter(|(q, at, _)| *q == query && at.elapsed() < std::time::Duration::from_secs(1)).map(|(_, _, v)| v.clone())
+            });
+            kept.unwrap_or_else(|| {
+                let v: Vec<(Page, search::Found)> = PAGES
+                    .iter()
+                    .map(|(p, ..)| {
+                        let p = *p;
+                        (p, search::run(search::Mode::Collect, &query, p, Default::default(), me.clone(), || self.page_content(p, cx)).1)
+                    })
+                    .collect();
+                FOUND.with(|f| *f.borrow_mut() = Some((query.clone(), std::time::Instant::now(), v.clone())));
+                v
+            })
         } else {
             Vec::new()
         };
@@ -965,7 +1036,7 @@ impl StudioWindow {
         let drives = self.piair.ai_drives();
         let allowed = self.piair.allowed();
         #[cfg(target_os = "macos")]
-        let apps = crate::piair::input_mac::running_apps();
+        let apps = running_apps();
         #[cfg(not(target_os = "macos"))]
         let apps: Vec<(String, String)> = Vec::new();
         let name_of = |id: &str| apps.iter().find(|a| a.0 == id).map_or_else(|| id.rsplit('.').next().unwrap_or(id).to_string(), |a| a.1.clone());
@@ -1191,9 +1262,9 @@ impl StudioWindow {
         let studio_on = cam.studio_on;
         // Lightair's camera in other apps: its state, and what sets it up or takes it away
         use lightair_host::vcam::Setup;
-        let setup = super::vcam_panel::setup_now();
+        let setup = VCAM_SETUP.get();
         // (macOS: there while it can be removed; it's set up the first time it's turned on)
-        let installed = if cfg!(windows) { lightair_host::vcam::installed() } else { setup.contains(&Setup::Remove) };
+        let installed = if cfg!(windows) { VCAM_INSTALLED.get() } else { setup.contains(&Setup::Remove) };
         let state = if setup.contains(&Setup::Allow) {
             "Waiting for your approval"
         } else if installed {
@@ -1784,7 +1855,7 @@ impl StudioWindow {
             })
             .child({
                 let on = self.prefs.rtsp_output;
-                let address = on.then(lightair_host::rtsp::address).flatten();
+                let address = on.then(|| RTSP_ADDRESS.get()).flatten();
                 group_tip("RTSP", "Players on your network (VLC, a hardware decoder, a video wall) open the program by its address.")
                     .child(row(
                         "Serve the program over RTSP",
@@ -2154,17 +2225,23 @@ impl StudioWindow {
     fn permissions_page(&self, cx: &mut Context<Self>) -> Div {
         use crate::permissions::State;
         // looked at again every second while this page is open (an answer in System Settings
-        // shows without coming back)
+        // shows without coming back), drawn again only when one changed
         if !search::listing() && !self.permissions_watch.get() {
             self.permissions_watch.set(true);
             cx.spawn(async move |this, cx| {
+                let states = || crate::permissions::all().into_iter().map(|p| p.state).collect::<Vec<_>>();
+                let mut shown = states();
                 loop {
                     cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
                     let open = this
                         .update(cx, |this, cx| {
                             let open = this.settings_open && this.settings_page == Page::Permissions;
                             if open {
-                                cx.notify();
+                                let now = states();
+                                if now != shown {
+                                    shown = now;
+                                    cx.notify();
+                                }
                             } else {
                                 this.permissions_watch.set(false);
                             }
@@ -2282,7 +2359,7 @@ impl StudioWindow {
                 .child(Button::new("pulsoid-paste").label(if heart { "Paste new token" } else { "Paste token" }).xsmall().outline().on_click(cx.listener(|this, _, _, cx| this.paste_pulsoid(cx))))
                 .when(heart, |d| d.child(Button::new("pulsoid-forget").label("Disconnect").xsmall().ghost().on_click(cx.listener(|this, _, _, cx| this.forget_pulsoid(cx))))),
         ));
-        let hue = lightair_live::integrations::hue_bridge();
+        let hue = HUE_BRIDGE.get();
         let pairing = self.hue_note.as_deref().is_some_and(|n| n.ends_with('…'));
         let devices = devices.child(row_status(
             "Philips Hue",
@@ -2307,14 +2384,14 @@ impl StudioWindow {
             ("kick", "Kick", "title and category; chat; timeouts and bans"),
             ("x", "X", "going live with your title when you stream, ending it after; chat (X's approval needed)"),
         ] {
-            let account = lightair_live::oauth::account(provider);
+            let account = crate::sign_in::account_name(provider);
             let available = lightair_live::oauth::available(provider);
             let note = self.sign_ins.read(cx).note(provider).cloned();
             let busy = matches!(note, Some(crate::sign_in::Note::Waiting(_)));
             let status = match (note, &account, available) {
                 (Some(crate::sign_in::Note::Waiting(n)), _, _) => n,
                 (Some(crate::sign_in::Note::Failed(e)), None, _) => crate::sign_in::reason(&e),
-                (_, Some((_, who)), _) => format!("Signed in as {who}"),
+                (_, Some(who), _) => format!("Signed in as {who}"),
                 (_, None, true) => "Not signed in".to_string(),
                 (_, None, false) => "Not in this copy of Lightair".to_string(),
             };
@@ -2350,7 +2427,7 @@ impl StudioWindow {
         let r = self.prefs.remote;
         let server = self.remote.running();
         let port = server.map_or(r.port, |s| s.addr().port());
-        let host = if r.lan { lightair_platform::net::local_ip().unwrap_or_else(|| "this-mac".into()) } else { "127.0.0.1".into() };
+        let host = if r.lan { crate::slow::LOCAL_IP.get().unwrap_or_else(|| "this-mac".into()) } else { "127.0.0.1".into() };
         let asks = r.require_password || r.lan;
         let status = match (&self.remote.error, server) {
             (Some(e), _) => e.clone(),
@@ -2451,29 +2528,14 @@ impl StudioWindow {
                 )),
             );
         }
-        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "lightair".into());
+        let exe = this_exe();
         let agent = format!("claude mcp add lightair -- \"{exe}\" mcp");
         let obs = format!("ws://{host}:{port}");
         let mcp_url = format!("http://{host}:{port}/mcp");
         let rpc = format!("ws://{host}:{port}/rpc");
         // Elgato's app, and the plugin packed into Lightair (macOS: in its Resources; Windows:
         // beside lightair.exe)
-        let deck_app = if cfg!(windows) {
-            std::env::var_os("ProgramFiles")
-                .is_some_and(|p| std::path::Path::new(&p).join(r"Elgato\StreamDeck\StreamDeck.exe").exists())
-        } else {
-            std::path::Path::new("/Applications/Elgato Stream Deck.app").exists()
-        };
-        let deck_plugin = std::env::current_exe()
-            .ok()
-            .and_then(|e| {
-                if cfg!(windows) {
-                    Some(e.parent()?.join("Lightair.streamDeckPlugin"))
-                } else {
-                    Some(e.parent()?.parent()?.join("Resources/Lightair.streamDeckPlugin"))
-                }
-            })
-            .filter(|p| p.exists());
+        let (deck_app, deck_plugin) = STREAM_DECK.get();
         let deck_note = match (deck_app, &deck_plugin) {
             (false, _) => "Lightair's plugin: keys for scenes, going live, recording, clips, automations and mute, lit with what's on. Install Elgato's Stream Deck app first.".to_string(),
             (true, None) => "This copy of Lightair has no plugin to install (it's packed into the app when built).".to_string(),
@@ -2582,10 +2644,12 @@ impl StudioWindow {
             State::Installing => ("Restarting into the new version…".into(), None),
             State::Failed(e) => (format!("Couldn't update: {e}"), Some(("Check now", Do::Check))),
         };
-        // while it works, look again shortly
-        if matches!(state, State::Checking | State::Downloading(_)) {
+        // while it works, look again shortly (one look at a time: this runs on every draw)
+        static LOOKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if matches!(state, State::Checking | State::Downloading(_)) && !search::listing() && !LOOKING.swap(true, std::sync::atomic::Ordering::Relaxed) {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                LOOKING.store(false, std::sync::atomic::Ordering::Relaxed);
                 let _ = this.update(cx, |_, cx| cx.notify());
             })
             .detach();
@@ -2801,6 +2865,9 @@ fn value(text: &str) -> Div {
 }
 
 thread_local! {
+    /// What the search last found, for which query and when (`settings_overlay`); forgotten when
+    /// the query changes or Settings opens, and found again after a second.
+    static FOUND: std::cell::RefCell<Option<(String, std::time::Instant, Vec<(Page, search::Found)>)>> = const { std::cell::RefCell::new(None) };
     /// The Settings nav's selection pill; forgotten when Settings opens so it starts in place.
     static NAV_PILL: std::cell::Cell<Option<ui::motion::Eased>> = const { std::cell::Cell::new(None) };
 }
@@ -2940,24 +3007,29 @@ pub(super) fn keystroke_keys(k: &Keystroke) -> Option<String> {
 /// (written by `cargo xtask bundle` and `dist`): in Lightair.app's Resources/Licences on macOS,
 /// in Licences beside lightair.exe on Windows. Show opens one.
 fn licences_group() -> Div {
-    let place = if cfg!(windows) { "Licences" } else { "../Resources/Licences" };
-    let dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|m| m.join(place)))
-        .and_then(|d| d.canonicalize().ok());
-    let mut files: Vec<std::path::PathBuf> = dir
-        .iter()
-        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
-    // Lightair's own licence and its source first, then the rest by name
-    let rank = |p: &std::path::PathBuf| match p.file_stem().and_then(|s| s.to_str()) {
-        Some("Lightair") => 0,
-        Some("Source code") => 1,
-        _ => 2,
-    };
-    files.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+    // the files don't change while Lightair runs: listed once
+    static FILES: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let files = FILES.get_or_init(|| {
+        let place = if cfg!(windows) { "Licences" } else { "../Resources/Licences" };
+        let dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|m| m.join(place)))
+            .and_then(|d| d.canonicalize().ok());
+        let mut files: Vec<std::path::PathBuf> = dir
+            .iter()
+            .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .collect();
+        // Lightair's own licence and its source first, then the rest by name
+        let rank = |p: &std::path::PathBuf| match p.file_stem().and_then(|s| s.to_str()) {
+            Some("Lightair") => 0,
+            Some("Source code") => 1,
+            _ => 2,
+        };
+        files.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+        files
+    });
     let mut g = group_tip(
         "Licences",
         "Lightair is free software under the GNU GPL, version 3 or later, with no warranty; its copyright holder also offers it under commercial terms. These are the licences of Lightair and of everything it includes, and where the source is.",

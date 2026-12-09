@@ -1149,7 +1149,16 @@ impl StudioWindow {
     /// it are left alone. (Portrait, for blur, stays the user's: macOS lets an app switch it
     /// only when the app controls it, and throws otherwise.)
     pub(super) fn sync_macos_effects(&mut self, cx: &mut Context<Self>) {
-        let want = macos_effects_wanted(self.studio.read(cx).workspace());
+        // (looked at again only when the workspace changed: this runs 25 times a second)
+        thread_local! {
+            static SEEN: std::cell::RefCell<std::sync::Weak<lightair_model::Workspace>> = const { std::cell::RefCell::new(std::sync::Weak::new()) };
+        }
+        let workspace = self.studio.read(cx).workspace().clone();
+        if self.macos_fx.is_some() && SEEN.with(|s| std::ptr::eq(s.borrow().as_ptr(), std::sync::Arc::as_ptr(&workspace))) {
+            return;
+        }
+        SEEN.with(|s| *s.borrow_mut() = std::sync::Arc::downgrade(&workspace));
+        let want = macos_effects_wanted(&workspace);
         if self.macos_fx == Some(want) {
             return;
         }
@@ -1208,14 +1217,27 @@ impl StudioWindow {
         if !wants {
             return;
         }
-        let p = studio.engine().call(move |s| Presence {
-            face: s.reconciler.face_present(source),
-            person: s.reconciler.person_present(source),
-        });
-        if self.presence.get(&source) != Some(&p) {
-            self.presence.insert(source, p);
-            cx.notify();
+        // asked without waiting (the engine may be busy), one question at a time
+        static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
         }
+        let (tx, rx) = futures_channel::oneshot::channel();
+        studio.engine().post(move |s| {
+            let _ = tx.send(Presence { face: s.reconciler.face_present(source), person: s.reconciler.person_present(source) });
+        });
+        cx.spawn(async move |this, cx| {
+            let p = rx.await;
+            ASKED.store(false, std::sync::atomic::Ordering::Relaxed);
+            let Ok(p) = p else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.presence.get(&source) != Some(&p) {
+                    this.presence.insert(source, p);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     // ------------------------------------------------------------ the catalog sheet
@@ -1701,11 +1723,15 @@ fn choice_hint(key: &str, chosen: usize) -> Option<&'static str> {
     hints.get(chosen).copied()
 }
 
+/// Whether Portrait is on in Control Center (an AVFoundation query), kept for drawing.
+static PORTRAIT_ON: crate::slow::Slow<Option<bool>> =
+    crate::slow::Slow::new(std::time::Duration::from_secs(1), |_| crate::system_effects::portrait_on());
+
 /// macOS's own effect where Video Effects has the say: Background replace's picture (Lightair
 /// switches Backgrounds itself), and Portrait for blur (which macOS lets only the user switch).
 fn system_effect_row(kind: &str, cx: &mut Context<StudioWindow>) -> Div {
     let (label, action) = if kind == "studio.bg_blur" {
-        match crate::system_effects::portrait_on() {
+        match PORTRAIT_ON.get() {
             Some(true) => ("Portrait is on", "Video Effects…"),
             _ => ("Portrait is off", "Turn on in Video Effects…"),
         }

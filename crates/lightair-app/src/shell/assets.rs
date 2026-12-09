@@ -86,7 +86,7 @@ impl AssetKind {
 }
 
 /// A file in the assets folder.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Asset {
     pub path: PathBuf,
     pub kind: AssetKind,
@@ -102,7 +102,6 @@ impl Asset {
         let stem = self.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         match self.kind {
             AssetKind::Prefab | AssetKind::Scene => stem,
-            _ if self.path.is_dir() => self.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(stem),
             _ => self.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(stem),
         }
     }
@@ -153,39 +152,133 @@ pub(super) fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     (2..).map(|n| dir.join(format!("{stem} {n}{dot}"))).find(|p| !p.exists()).unwrap_or(first)
 }
 
+/// The assets in a folder: folders, then prefabs, then by name.
+fn list_assets(dir: &Path) -> Vec<Asset> {
+    let mut list: Vec<Asset> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+                .map(|path| Asset { kind: AssetKind::of(&path), path })
+                .collect()
+        })
+        .unwrap_or_default();
+    list.sort_by_key(|a| (a.kind != AssetKind::Folder, a.kind != AssetKind::Prefab, a.name().to_lowercase()));
+    list
+}
+
+/// The folder shown: `folder` when it's a folder in `root`, else `root`.
+fn shown_dir(root: PathBuf, folder: Option<PathBuf>) -> PathBuf {
+    folder.filter(|f| f.starts_with(&root) && *f != root && f.is_dir()).unwrap_or(root)
+}
+
+thread_local! {
+    /// The assets folder and the folder Assets shows, as last found (found again with the list).
+    static DIRS: std::cell::RefCell<Option<(Option<PathBuf>, Option<PathBuf>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The assets list is being read again.
+static RELISTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Where an instance's prefab file is (by the assets folder, its file, its prefab's id), kept for
+/// drawing its Inspector.
+static PREFAB_FILES: crate::slow::SlowMap<(PathBuf, String, Option<Id>), Option<PathBuf>> =
+    crate::slow::SlowMap::new(Duration::from_secs(2), |(dir, file, id)| find_prefab_in(dir, Some(file.as_str()), *id).map(|(p, _)| p));
+
+/// A prefab in the assets folder `dir`: its file `file` where it was last, else (renamed) the
+/// file with its id `prefab_id`; its path and contents.
+fn find_prefab_in(dir: &Path, file: Option<&str>, prefab_id: Option<Id>) -> Option<(PathBuf, Clip)> {
+    let read = |p: &Path| -> Option<Clip> { serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok() };
+    if let Some(file) = file
+        && let Some(clip) = read(&dir.join(file))
+        && (prefab_id.is_none() || clip.prefab_id == prefab_id)
+    {
+        return Some((dir.join(file), clip));
+    }
+    let id = prefab_id?;
+    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "prefab")).find_map(|p| {
+        let clip = read(&p)?;
+        (clip.prefab_id == Some(id)).then_some((p, clip))
+    })
+}
+
 impl StudioWindow {
-    /// The assets folder's files (read at most once a second).
+    /// The assets folder's files (read again by the panel each second, and at once after
+    /// `refresh_assets`).
     pub(super) fn assets(&self, cx: &App) -> Vec<Asset> {
         let mut cache = self.asset_cache.borrow_mut();
-        if cache.0.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
-            return cache.1.clone();
+        if cache.0.is_none() {
+            let list = self.asset_dir(cx).map(|dir| list_assets(&dir)).unwrap_or_default();
+            *cache = (Some(Instant::now()), list);
         }
-        let mut list: Vec<Asset> = self
-            .asset_dir(cx)
-            .and_then(|dir| std::fs::read_dir(dir).ok())
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
-                    .map(|path| Asset { kind: AssetKind::of(&path), path })
-                    .collect()
-            })
-            .unwrap_or_default();
-        // Folders, then prefabs, then by name.
-        list.sort_by_key(|a| (a.kind != AssetKind::Folder, a.kind != AssetKind::Prefab, a.name().to_lowercase()));
-        *cache = (Some(Instant::now()), list.clone());
-        list
+        cache.1.clone()
+    }
+
+    /// Reads the folder shown again, on a thread of its own, when its list is a second old;
+    /// the panel is drawn again only if it changed.
+    fn relist_assets(&self, cx: &mut Context<Self>) {
+        let asked = self.asset_cache.borrow().0;
+        if !asked.is_some_and(|t| t.elapsed() >= Duration::from_secs(1))
+            || RELISTING.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        let root = self.studio.read(cx).assets_dir();
+        let folder = self.asset_folder.clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    let here = root.clone().map(|r| shown_dir(r, folder));
+                    let list = here.as_deref().map(list_assets).unwrap_or_default();
+                    ((root, here), list)
+                })
+                .await;
+            RELISTING.store(false, std::sync::atomic::Ordering::Relaxed);
+            let _ = this.update(cx, |this, cx| {
+                let (dirs, list) = found;
+                let mut cache = this.asset_cache.borrow_mut();
+                // (read again at once meanwhile)
+                if cache.0 != asked {
+                    return;
+                }
+                cache.0 = Some(Instant::now());
+                let moved = DIRS.with(|d| d.borrow().as_ref() != Some(&dirs));
+                if moved {
+                    DIRS.with(|d| *d.borrow_mut() = Some(dirs));
+                }
+                if moved || cache.1 != list {
+                    cache.1 = list;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn refresh_assets(&self) {
         self.asset_cache.borrow_mut().0 = None;
+        DIRS.with(|d| *d.borrow_mut() = None);
+        PREFAB_FILES.forget();
+    }
+
+    /// The assets folder and the folder Assets shows (the assets folder, or a folder in it).
+    fn asset_dirs(&self, cx: &App) -> (Option<PathBuf>, Option<PathBuf>) {
+        DIRS.with(|d| {
+            d.borrow_mut()
+                .get_or_insert_with(|| {
+                    let root = self.studio.read(cx).assets_dir();
+                    let here = root.clone().map(|r| shown_dir(r, self.asset_folder.clone()));
+                    (root, here)
+                })
+                .clone()
+        })
     }
 
     /// The folder Assets shows: the assets folder, or a folder in it.
     pub(super) fn asset_dir(&self, cx: &App) -> Option<PathBuf> {
-        let root = self.studio.read(cx).assets_dir()?;
-        Some(self.asset_folder.clone().filter(|f| f.starts_with(&root) && *f != root && f.is_dir()).unwrap_or(root))
+        self.asset_dirs(cx).1
     }
 
     fn open_asset_folder(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -197,6 +290,7 @@ impl StudioWindow {
 
     pub(super) fn assets_panel(&self, _workspace: &Workspace, cx: &mut Context<Self>) -> impl IntoElement {
         let assets = self.assets(cx);
+        self.relist_assets(cx);
         let selected = self.selected_asset.clone();
         let shell = cx.entity().downgrade();
         let mut grid = div().flex().flex_wrap().gap_2().p_2().content_start();
@@ -299,8 +393,7 @@ impl StudioWindow {
         }
         let empty = assets.is_empty();
         // in a folder: back up to the one holding it
-        let root = self.studio.read(cx).assets_dir();
-        let here = self.asset_dir(cx);
+        let (root, here) = self.asset_dirs(cx);
         if moving {
             self.motion_frame.set(true);
         }
@@ -479,18 +572,7 @@ impl StudioWindow {
     /// by its file name alone.
     fn find_prefab(&self, object: &Object, cx: &App) -> Option<(std::path::PathBuf, Clip)> {
         let dir = self.studio.read(cx).assets_dir()?;
-        let read = |p: &Path| -> Option<Clip> { serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok() };
-        if let Some(file) = &object.prefab
-            && let Some(clip) = read(&dir.join(file))
-            && (object.prefab_id.is_none() || clip.prefab_id == object.prefab_id)
-        {
-            return Some((dir.join(file), clip));
-        }
-        let id = object.prefab_id?;
-        std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "prefab")).find_map(|p| {
-            let clip = read(&p)?;
-            (clip.prefab_id == Some(id)).then_some((p, clip))
-        })
+        find_prefab_in(&dir, object.prefab.as_deref(), object.prefab_id)
     }
 
     /// Adds an asset to the scene: a prefab instance, or a object for an image, video, sound or
@@ -678,8 +760,8 @@ impl StudioWindow {
     /// The bar on an instance's Inspector: which prefab, and what to do with the link.
     pub(super) fn prefab_bar(&self, scene: Id, object: &Object, cx: &mut Context<Self>) -> Option<AnyElement> {
         let file = object.prefab.clone()?;
-        let found = self.find_prefab(object, cx);
-        let shown = found.as_ref().map_or(Path::new(&file).to_path_buf(), |(p, _)| p.clone());
+        let found = self.asset_dirs(cx).0.and_then(|dir| PREFAB_FILES.get(&(dir, file.clone(), object.prefab_id)));
+        let shown = found.clone().unwrap_or_else(|| Path::new(&file).to_path_buf());
         let name = shown.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(file.clone());
         let missing = found.is_none();
         let id = object.id;

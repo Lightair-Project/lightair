@@ -190,16 +190,17 @@ impl EditSession {
             self.fields.inputs.insert(key, input);
             self.fields._subs.push(sub);
         }
-        let seq = self.seq().cloned();
+        // (the canvas's size and rate: all the fields need of it)
+        let seq = self.seq().map(|s| (s.size, s.fps));
         let fresh = self.export_panel.as_ref().is_some_and(|p| p.fresh);
         for &key in FIELDS {
-            let want = match (key, &seq, &self.export_panel) {
-                ("proj-w", Some(s), _) => s.size.0.to_string(),
-                ("proj-h", Some(s), _) => s.size.1.to_string(),
-                ("proj-fps", Some(s), _) => fps_label(s.fps),
+            let want = match (key, seq, &self.export_panel) {
+                ("proj-w", Some((size, _)), _) => size.0.to_string(),
+                ("proj-h", Some((size, _)), _) => size.1.to_string(),
+                ("proj-fps", Some((_, fps)), _) => fps_label(fps),
                 ("exp-name", _, Some(_)) if fresh => self.project.as_ref().map_or("Export".into(), |p| p.name.clone()),
-                ("exp-w", Some(s), Some(p)) => p.settings.size_for(s.size).0.to_string(),
-                ("exp-h", Some(s), Some(p)) => p.settings.size_for(s.size).1.to_string(),
+                ("exp-w", Some((size, _)), Some(p)) => p.settings.size_for(size).0.to_string(),
+                ("exp-h", Some((size, _)), Some(p)) => p.settings.size_for(size).1.to_string(),
                 ("exp-kbps", _, Some(p)) => match p.settings.rate {
                     Rate::Bitrate(k) => fps_label(k as f64 / 1000.0),
                     Rate::Quality(_) => "16".into(),

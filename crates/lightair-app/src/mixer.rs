@@ -103,12 +103,30 @@ pub struct MixerPanel {
     /// When a click outside last closed the add menu (that click on + mustn't reopen it).
     menu_closed: Option<Instant>,
     focus: FocusHandle,
+    /// The workspace (its pointer) and the selected track as last drawn.
+    seen: (u64, Option<Id>),
 }
 
 impl MixerPanel {
     pub fn new(studio: Entity<Studio>, native: crate::native_preview::Shared, cx: &mut Context<Self>) -> Self {
-        cx.observe(&studio, |_, _, cx| cx.notify()).detach();
+        // drawn again only when what it shows changed: the workspace or the selected track (the
+        // studio also notifies every second while live)
+        cx.observe(&studio, |this, studio, cx| {
+            let s = studio.read(cx);
+            let seen = (s.workspace_changes(), s.selected_track);
+            if std::mem::replace(&mut this.seen, seen) != seen {
+                cx.notify();
+            }
+        })
+        .detach();
+        // a device's name (the strips' sources) found again
+        crate::slow::watch(cx);
+        let seen = {
+            let s = studio.read(cx);
+            (s.workspace_changes(), s.selected_track)
+        };
         Self {
+            seen,
             studio,
             faders: Rc::default(),
             dragging: None,
@@ -1637,7 +1655,7 @@ fn redraw(me: WeakEntity<MixerPanel>, cx: &mut App) {
 /// Stream loudness (EBU R128): short-term and integrated, against the common −14 LUFS target.
 /// Click to start integrated loudness over.
 fn loudness_readout<T: 'static>(cx: &mut Context<T>) -> Option<impl IntoElement> {
-    let r = lightair_host::loudness::stream_loudness()?;
+    let r = stream_loudness()?;
     let show = |v: f64| if v.is_finite() { format!("{v:.1}") } else { "—".into() };
     // Against the loudness target (Settings › Audio): within 2 LU is on target; well below
     // sounds quiet; above gets turned down by the platform.
@@ -1672,9 +1690,25 @@ fn loudness_readout<T: 'static>(cx: &mut Context<T>) -> Option<impl IntoElement>
             })
             .on_click(cx.listener(|_, _, _, cx| {
                 lightair_host::loudness::reset_stream_loudness();
+                LOUDNESS.lock().1 = None;
                 cx.notify();
             })),
     )
+}
+
+/// The stream's loudness as last read, and when.
+static LOUDNESS: parking_lot::Mutex<(Option<lightair_host::loudness::LoudnessReading>, Option<Instant>)> =
+    parking_lot::Mutex::new((None, None));
+
+/// The stream's loudness, read again at most a few times a second: the dock's title is drawn
+/// with every frame the mixer's meters draw, and a reading goes through every 400 ms block since
+/// the last reset with the audio thread's meter locked.
+fn stream_loudness() -> Option<lightair_host::loudness::LoudnessReading> {
+    let mut last = LOUDNESS.lock();
+    if last.1.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(250)) {
+        *last = (lightair_host::loudness::stream_loudness(), Some(Instant::now()));
+    }
+    last.0
 }
 
 // ---------------------------------------------------------------- dock panel
@@ -1811,6 +1845,11 @@ pub struct MeterOverlay {
     last_frame: Instant,
     /// When the meters last moved.
     moved: Instant,
+    /// The last frame drew every meter silent (empty bars, no hold, "-inf"): drawn again only
+    /// once a level comes.
+    silent: bool,
+    /// The strips that frame drew (a strip laid out since, or added, isn't silent until drawn).
+    painted: Vec<Id>,
 }
 
 impl MeterOverlay {
@@ -1821,7 +1860,7 @@ impl MeterOverlay {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(33)).await;
                 let alive = this.update(cx, |m, cx| {
-                    if m.moved.elapsed() >= std::time::Duration::from_millis(meter_ms() + 17) {
+                    if m.moved.elapsed() >= std::time::Duration::from_millis(meter_ms() + 17) && !m.still() {
                         m.moved = Instant::now();
                         cx.notify();
                     }
@@ -1832,12 +1871,23 @@ impl MeterOverlay {
             }
         })
         .detach();
-        Self { spots, display: HashMap::new(), last_frame: Instant::now(), moved: Instant::now() }
+        Self { spots, display: HashMap::new(), last_frame: Instant::now(), moved: Instant::now(), silent: false, painted: Vec::new() }
+    }
+
+    /// Nothing would move: the meters were drawn silent and every level still is.
+    fn still(&self) -> bool {
+        let spots = self.spots.borrow();
+        self.silent
+            && spots.len() == self.painted.len()
+            && spots.keys().all(|id| self.painted.contains(id))
+            && spots.keys().all(|id| {
+                meters().get(*id).is_none_or(|c| c.levels().peak.iter().all(|p| !(*p > -90.0)))
+            })
     }
 
     /// The canvas drew a frame: the meters move with it if they're due (same redraw).
     fn tick(&mut self, cx: &mut Context<Self>) {
-        if self.moved.elapsed() >= std::time::Duration::from_millis(meter_ms() - 3) {
+        if self.moved.elapsed() >= std::time::Duration::from_millis(meter_ms() - 3) && !self.still() {
             self.moved = Instant::now();
             cx.notify();
         }
@@ -1851,6 +1901,7 @@ impl Render for MeterOverlay {
         self.last_frame = now;
         let ids: Vec<Id> = self.spots.borrow().keys().copied().collect();
         self.display.retain(|id, _| ids.contains(id));
+        self.painted = ids.clone();
         let mut paint = Vec::with_capacity(ids.len());
         for id in ids {
             let levels = meters().get(id).map(|c| c.levels());
@@ -1880,6 +1931,10 @@ impl Render for MeterOverlay {
             }
             paint.push((id, *shown));
         }
+        let quiet = |v: f32| !(v > -90.0);
+        self.silent = paint.iter().all(|(_, s)| {
+            s.bars.iter().all(|v| quiet(*v)) && s.hold.iter().all(|h| quiet(h.0)) && quiet(s.readout.0)
+        });
         // where each meter is, read as this frame paints: the strips were laid out just before
         // (read at render, a strip laid out again would leave the levels where it was a frame ago)
         let at = self.spots.clone();
@@ -2556,7 +2611,7 @@ fn source_item(
 
 /// A desktop audio source from one output: "Desktop audio · <its name>".
 fn desktop_label(device: &str) -> String {
-    match lightair_host::devices::device_name(device) {
+    match crate::slow::DEVICE_NAME.get(&device.to_string()) {
         Some(name) => format!("Desktop audio · {name}"),
         None => "Desktop audio".into(),
     }
@@ -2627,7 +2682,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
         let i = p.sources.get(&t.source)?;
         let current = TrackSource::of(i);
         let (icon, label) = match &current {
-            TrackSource::Device(d) => ("mic", lightair_host::devices::device_name(d).unwrap_or_else(|| SYSTEM_DEFAULT.into())),
+            TrackSource::Device(d) => ("mic", crate::slow::DEVICE_NAME.get(d).unwrap_or_else(|| SYSTEM_DEFAULT.into())),
             TrackSource::Desktop(d) if d.is_empty() => ("volume-2", "Desktop audio".into()),
             TrackSource::Desktop(d) => ("volume-2", desktop_label(d)),
             TrackSource::App(b) if b.is_empty() => ("app-window", "Pick an app".into()),

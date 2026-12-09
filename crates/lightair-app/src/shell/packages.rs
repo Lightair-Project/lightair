@@ -126,9 +126,9 @@ pub(crate) struct PackagesPanel {
     /// Each tab's filter (`None`: everything).
     shelf: [Option<Shelf>; 2],
     show: ShowCheck,
-    /// Packages something in the show comes from, and when that was last looked at (at most
-    /// once a second, while the panel is drawn).
-    used: (Option<Instant>, BTreeSet<PackageId>),
+    /// Packages something in the show comes from, and the show they were looked for in (looked
+    /// at again only when the show changes).
+    used: (Option<std::sync::Weak<lightair_model::Workspace>>, BTreeSet<PackageId>),
     /// Each tab's search.
     search_installed: Entity<InputState>,
     search_catalog: Entity<InputState>,
@@ -373,10 +373,16 @@ impl PackagesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // another show opened, or packages installed or removed: the show checked again
-        cx.observe_in(&studio, window, |this, _, window, cx| {
+        // another show opened, or packages installed or removed: the show checked again; drawn
+        // again only when the workspace changed (the studio also notifies for clocks and meters)
+        let mut seen = 0u64;
+        cx.observe_in(&studio, window, move |this, studio, window, cx| {
             this.check_show(window, cx);
-            cx.notify();
+            let now = studio.read(cx).workspace_changes();
+            if now != seen {
+                seen = now;
+                cx.notify();
+            }
         })
         .detach();
         cx.defer_in(window, |this, window, cx| this.check_show(window, cx));
@@ -563,11 +569,11 @@ impl PackagesPanel {
         .detach();
     }
 
-    /// What in the show comes from a package (looked at again at most once a second).
+    /// What in the show comes from a package (looked at again when the show changes).
     fn used(&mut self, cx: &App) -> BTreeSet<PackageId> {
-        if self.used.0.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
-            let workspace = self.studio.read(cx).workspace().clone();
-            self.used = (Some(Instant::now()), pk::used_by(&workspace).into_keys().collect());
+        let workspace = self.studio.read(cx).workspace().clone();
+        if self.used.0.as_ref().is_none_or(|w| !std::ptr::eq(w.as_ptr(), std::sync::Arc::as_ptr(&workspace))) {
+            self.used = (Some(std::sync::Arc::downgrade(&workspace)), pk::used_by(&workspace).into_keys().collect());
         }
         self.used.1.clone()
     }

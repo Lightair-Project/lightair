@@ -29,15 +29,21 @@ pub fn supported() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// Whether model `i` is downloaded (kept: drawn often; looked at again after a download or a
+/// removal, and every 10 seconds).
 pub fn present(i: usize) -> bool {
-    MODELS[i].present(&lightair_platform::paths::data_dir())
+    PRESENT.get(&i)
 }
+
+static PRESENT: crate::slow::SlowMap<usize, bool> =
+    crate::slow::SlowMap::new(std::time::Duration::from_secs(10), |i| MODELS[*i].present(&lightair_platform::paths::data_dir()));
 
 pub fn state(i: usize) -> State {
     STATE.lock().unwrap()[i].clone()
 }
 
 fn set(i: usize, s: State) {
+    PRESENT.forget();
     STATE.lock().unwrap()[i] = s;
 }
 
@@ -108,5 +114,6 @@ fn sha256(_path: &std::path::Path) -> Result<String, String> {
 /// Deletes model `i` (a track using it falls back to the dry sound until it's back).
 pub fn remove(i: usize) {
     let _ = std::fs::remove_file(MODELS[i].path(&lightair_platform::paths::data_dir()));
+    PRESENT.forget();
     set(i, State::Idle);
 }

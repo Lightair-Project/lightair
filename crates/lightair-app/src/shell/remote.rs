@@ -88,7 +88,7 @@ struct Told {
     tracks: HashMap<Id, (Id, f32, bool)>,
     /// (scene, object): visible in the primary canvas.
     visible: HashMap<(Id, Id), bool>,
-    workspace: usize,
+    workspace: u64,
     /// Each output's state ("stream:<id>", "record:<canvas>", "clips", "vcam") and, for a stream
     /// trying to get back, which try it's on.
     outputs: HashMap<String, (&'static str, u32)>,
@@ -459,23 +459,45 @@ impl StudioWindow {
         let w = studio.workspace().clone();
         let canvas = w.primary_canvas().id;
         let rec = runtime().recording();
-        let now = Told {
-            program: w.program,
-            scenes: w.scenes.iter().map(|s| (s.id, s.name.clone())).collect(),
-            recording: (rec.state.is_running(), rec.paused),
-            streaming: runtime().any_stream_running(),
-            vcam: studio.virtual_camera().is_running(),
-            clips_saved: runtime().clips().saved_clips,
-            tracks: w.tracks.iter().map(|t| (t.id, (t.source, t.volume_db, t.muted))).collect(),
-            visible: w
-                .scenes
-                .iter()
-                .flat_map(|s| s.objects.iter().map(move |o| ((s.id, o.id), o.layouts.get(&canvas).is_some_and(|l| l.visible))))
-                .collect(),
-            workspace: Arc::as_ptr(&w) as usize,
-            outputs: output_states(&w),
-            canvases: w.canvases.iter().map(|c| (c.id, c.name.clone(), c.width, c.height)).collect(),
-            editor: self.editor.read(cx).told(),
+        let recording = (rec.state.is_running(), rec.paused);
+        let streaming = runtime().any_stream_running();
+        let vcam = studio.virtual_camera().is_running();
+        let clips_saved = runtime().clips().saved_clips;
+        let outputs = output_states(&w);
+        let editor = self.editor.read(cx).told();
+        let workspace = studio.workspace_changes();
+        let now = match &self.remote.told {
+            // the same workspace: what comes from it is as it was
+            Some(before) if before.workspace == workspace => {
+                if before.recording == recording
+                    && before.streaming == streaming
+                    && before.vcam == vcam
+                    && before.clips_saved == clips_saved
+                    && before.outputs == outputs
+                    && before.editor == editor
+                {
+                    return;
+                }
+                Told { recording, streaming, vcam, clips_saved, outputs, editor, ..before.clone() }
+            }
+            _ => Told {
+                program: w.program,
+                scenes: w.scenes.iter().map(|s| (s.id, s.name.clone())).collect(),
+                recording,
+                streaming,
+                vcam,
+                clips_saved,
+                tracks: w.tracks.iter().map(|t| (t.id, (t.source, t.volume_db, t.muted))).collect(),
+                visible: w
+                    .scenes
+                    .iter()
+                    .flat_map(|s| s.objects.iter().map(move |o| ((s.id, o.id), o.layouts.get(&canvas).is_some_and(|l| l.visible))))
+                    .collect(),
+                workspace,
+                outputs,
+                canvases: w.canvases.iter().map(|c| (c.id, c.name.clone(), c.width, c.height)).collect(),
+                editor,
+            },
         };
         let Some(before) = self.remote.told.replace(now.clone()) else { return };
         if before == now {
@@ -614,12 +636,20 @@ impl StudioWindow {
                 }
                 cx.background_executor().timer(Duration::from_millis(250)).await;
             }
-            let thumbnail = found.as_ref().and_then(|i| i.thumbnail.clone()).and_then(|t| small_jpeg(&t, 240));
-            let duration = match (&found, &path) {
-                (Some(i), _) if i.duration_ms.is_some() => i.duration_ms,
-                (_, Some(p)) => lightair_store::recordings::mp4_duration_ms(p),
-                _ => None,
-            };
+            // (the picture made and the file read off this thread)
+            let (f, p) = (found.clone(), path.clone());
+            let (thumbnail, duration) = cx
+                .background_executor()
+                .spawn(async move {
+                    let thumbnail = f.as_ref().and_then(|i| i.thumbnail.clone()).and_then(|t| small_jpeg(&t, 240));
+                    let duration = match (&f, &p) {
+                        (Some(i), _) if i.duration_ms.is_some() => i.duration_ms,
+                        (_, Some(p)) => lightair_store::recordings::mp4_duration_ms(p),
+                        _ => None,
+                    };
+                    (thumbnail, duration)
+                })
+                .await;
             let mut data = json!({
                 "path": path.as_ref().map(|p| p.to_string_lossy().into_owned()),
                 "id": found.as_ref().map(|i| i.id),

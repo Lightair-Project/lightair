@@ -502,7 +502,7 @@ impl EditSession {
         }
         self.hover = t;
         self.request(t.unwrap_or(self.playhead));
-        cx.notify();
+        cx.emit(super::Tick::Hover);
     }
 
     // ------------------------------------------------------------ keys

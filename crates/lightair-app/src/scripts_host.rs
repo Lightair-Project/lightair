@@ -495,6 +495,16 @@ pub fn settings_changed(id: &str) {
 
 /// Every running script's overlays: (package id, version, overlay, its widget folder).
 pub fn overlays() -> Vec<(String, String, lightair_script::OverlayDecl, PathBuf)> {
+    type List = Vec<(String, String, lightair_script::OverlayDecl, PathBuf)>;
+    // menus ask on every draw: the pages are looked for on disk once per change of the scripts
+    static CACHE: Mutex<Option<(u64, List)>> = Mutex::new(None);
+    let now = generation();
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((g, list)) = cache.as_ref()
+        && *g == now
+    {
+        return list.clone();
+    }
     let mut out = Vec::new();
     for r in all() {
         for o in r.script.declared().overlays {
@@ -504,6 +514,7 @@ pub fn overlays() -> Vec<(String, String, lightair_script::OverlayDecl, PathBuf)
             }
         }
     }
+    *cache = Some((now, out.clone()));
     out
 }
 

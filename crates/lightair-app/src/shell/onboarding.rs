@@ -229,7 +229,8 @@ impl StudioWindow {
         let at = STEPS.iter().position(|s| *s == o.step).unwrap_or(0);
         let busy = lightair_host::outputs::runtime().any_stream_running()
             || lightair_host::outputs::runtime().any_recording_running();
-        let advice = self.advice(cx);
+        // (worked out only where it's shown)
+        let advice = if o.step == Step::Recommended { self.advice(cx) } else { None };
 
         let body = match o.step {
             Step::Questions => self.setup_questions(o, cx),

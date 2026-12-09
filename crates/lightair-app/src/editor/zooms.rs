@@ -121,18 +121,17 @@ impl EditSession {
     /// The player with or without the zooms: without while a zoom's region is being set.
     pub(super) fn sync_zoom_view(&mut self) {
         let hide = self.region_zoom().is_some();
-        let changed = {
-            let mut p = self.pending.lock().unwrap();
-            let changed = p.zooms_hidden != hide;
-            p.zooms_hidden = hide;
-            if changed {
-                p.seq = self.owned();
-            }
-            changed
-        };
-        if changed {
-            self.request(self.playhead);
+        // (the renderer's copy, locked only when it changes: the render thread holds it too)
+        if hide == self.player_zooms_hidden {
+            return;
         }
+        self.player_zooms_hidden = hide;
+        {
+            let mut p = self.pending.lock().unwrap();
+            p.zooms_hidden = hide;
+            p.seq = self.owned();
+        }
+        self.request(self.playhead);
     }
 
     /// The box a zoom's region is measured in (result pixels): the whole frame.

@@ -90,6 +90,12 @@ pub fn log(method: &str, what: &str, cause: &str, allowed: bool, reason: &str) {
         allowed,
         reason: reason.into(),
     };
+    with_recent(|list| {
+        list.push_back(e.clone());
+        while list.len() > RECENT_KEPT {
+            list.pop_front();
+        }
+    });
     let path = log_path();
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
@@ -115,11 +121,24 @@ fn trim_log(path: &PathBuf) {
     }
 }
 
-/// The last `n` actions, newest last.
+/// The newest actions, kept in memory for Settings (which draws them often): read from the log
+/// the first time, then added to as they're logged.
+static RECENT: std::sync::Mutex<Option<std::collections::VecDeque<Entry>>> = std::sync::Mutex::new(None);
+const RECENT_KEPT: usize = 50;
+
+fn with_recent<R>(f: impl FnOnce(&mut std::collections::VecDeque<Entry>) -> R) -> R {
+    let mut r = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    let list = r.get_or_insert_with(|| {
+        let text = std::fs::read_to_string(log_path()).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        lines[lines.len().saturating_sub(RECENT_KEPT)..].iter().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    });
+    f(list)
+}
+
+/// The last `n` actions (at most 50), newest last.
 pub fn recent(n: usize) -> Vec<Entry> {
-    let text = std::fs::read_to_string(log_path()).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    lines[lines.len().saturating_sub(n)..].iter().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    with_recent(|list| list.iter().skip(list.len().saturating_sub(n)).cloned().collect())
 }
 
 /// What caused a call, as PiAir reports it (the streamer when it doesn't say).

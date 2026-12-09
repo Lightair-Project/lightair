@@ -35,6 +35,12 @@ pub struct AutomationsPanel {
     error_shown: ui::motion::Eased,
     last_error: Option<String>,
     _events: Vec<Subscription>,
+    /// The automation the inputs and the JSON were last filled from (all of them: none was
+    /// being typed in): filled again only when it changes.
+    synced: Option<Automation>,
+    /// What the panel showed when the automations last changed: the list, and the selected
+    /// one's latest runs (as JSON). A change elsewhere (another's run, points) doesn't redraw.
+    shown: Option<(Vec<Automation>, String)>,
 }
 
 /// Fields edited in place: (key, label, number?).
@@ -186,8 +192,12 @@ fn move_step(a: &Automation, from: &str, i: usize, to: &str) -> Option<Automatio
 }
 
 fn get(a: &Automation, key: &str) -> String {
-    let v = serde_json::to_value(a).unwrap_or(Value::Null);
-    let mut cur = &v;
+    get_in(&serde_json::to_value(a).unwrap_or(Value::Null), key)
+}
+
+/// A field of an automation already turned into JSON.
+fn get_in(v: &Value, key: &str) -> String {
+    let mut cur = v;
     for part in key.split('.') {
         cur = match part.parse::<usize>() {
             Ok(i) => &cur[i],
@@ -309,18 +319,32 @@ impl AutomationsPanel {
                 if dirty.swap(false, Ordering::AcqRel)
                     && this
                         .update(cx, |this, cx| {
-                            let keys = this
-                                .automations
-                                .list()
-                                .into_iter()
+                            let list = this.automations.list();
+                            let keys = list
+                                .iter()
                                 .filter(|a| a.enabled)
-                                .filter_map(|a| match a.trigger {
-                                    Trigger::Hotkey { keys } if crate::shortcuts::parse(&keys).is_some() => Some((a.id, keys)),
+                                .filter_map(|a| match &a.trigger {
+                                    Trigger::Hotkey { keys } if crate::shortcuts::parse(keys).is_some() => {
+                                        Some((a.id.clone(), keys.clone()))
+                                    }
                                     _ => None,
                                 })
                                 .collect();
                             crate::shortcuts::set_automation_keys(keys);
-                            cx.notify()
+                            // drawn again only for what it shows
+                            let runs: Vec<_> = this
+                                .automations
+                                .history()
+                                .into_iter()
+                                .rev()
+                                .filter(|r| this.selected.as_ref() == Some(&r.automation))
+                                .take(8)
+                                .collect();
+                            let shown = Some((list, serde_json::to_string(&runs).unwrap_or_default()));
+                            if this.shown != shown {
+                                this.shown = shown;
+                                cx.notify()
+                            }
                         })
                         .is_err()
                 {
@@ -346,6 +370,8 @@ impl AutomationsPanel {
             error_shown: ui::motion::Eased::new(0.0),
             last_error: None,
             _events: Vec::new(),
+            synced: None,
+            shown: None,
         }
     }
 
@@ -391,6 +417,7 @@ impl AutomationsPanel {
         let Some(a) = self.current() else {
             self.inputs.clear();
             self.built_for = None;
+            self.synced = None;
             return;
         };
         // rebuilt when the fields change (steps added, moved into an If, a trigger changed)
@@ -411,9 +438,15 @@ impl AutomationsPanel {
                         let text = state.read(cx).value().to_string();
                         if let Some(a) = this.current()
                             && get(&a, &k) != text
-                            && let Some(next) = set(&a, &k, &text, number)
                         {
-                            this.save(next, cx);
+                            match set(&a, &k, &text, number) {
+                                Some(next) => this.save(next, cx),
+                                // not taken: the field shows the saved value again
+                                None => {
+                                    this.synced = None;
+                                    cx.notify();
+                                }
+                            }
                         }
                     }
                 }));
@@ -434,6 +467,7 @@ impl AutomationsPanel {
                         }
                         Err(e) => {
                             this.error = Some(format!("Not saved: {e}"));
+                            this.synced = None;
                             cx.notify();
                         }
                     }
@@ -441,20 +475,36 @@ impl AutomationsPanel {
             }));
             self.json = Some(editor);
             self.built_for = Some(shape);
+            self.synced = None;
         }
+        if self.synced.as_ref() == Some(&a) {
+            return;
+        }
+        // (one that's being typed in is left as it is, and filled at a later draw)
+        let mut all = true;
+        let v = serde_json::to_value(&a).unwrap_or(Value::Null);
         for (key, state) in &self.inputs {
-            let value = get(&a, key);
-            if !state.read(cx).focus_handle(cx).is_focused(window) && state.read(cx).value() != value.as_str() {
-                state.update(cx, |s, cx| s.set_value(value, window, cx));
+            let value = get_in(&v, key);
+            if state.read(cx).value() != value.as_str() {
+                if state.read(cx).focus_handle(cx).is_focused(window) {
+                    all = false;
+                } else {
+                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                }
             }
         }
-        if let Some(editor) = &self.json
-            && !editor.read(cx).focus_handle(cx).is_focused(window)
-        {
+        if let Some(editor) = &self.json {
             let doc = serde_json::to_string_pretty(&a).unwrap_or_default();
             if editor.read(cx).value() != doc.as_str() {
-                editor.update(cx, |s, cx| s.set_value(doc, window, cx));
+                if editor.read(cx).focus_handle(cx).is_focused(window) {
+                    all = false;
+                } else {
+                    editor.update(cx, |s, cx| s.set_value(doc, window, cx));
+                }
             }
+        }
+        if all {
+            self.synced = Some(a);
         }
     }
 

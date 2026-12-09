@@ -70,6 +70,24 @@ pub fn installed() -> Arc<Vec<Installed>> {
 /// The installed versions grouped by package, newest version first in each group, groups by
 /// name.
 pub fn by_package() -> Vec<Vec<Installed>> {
+    (*groups()).clone()
+}
+
+/// [`by_package`], kept until something is installed or removed (for what draws).
+pub fn groups() -> Arc<Vec<Vec<Installed>>> {
+    static CACHE: Mutex<Option<(u64, Arc<Vec<Vec<Installed>>>)>> = Mutex::new(None);
+    let now = generation();
+    if let Some((g, list)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && *g == now
+    {
+        return list.clone();
+    }
+    let list = Arc::new(read_groups());
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, list.clone()));
+    list
+}
+
+fn read_groups() -> Vec<Vec<Installed>> {
     let mut groups: BTreeMap<PackageId, Vec<Installed>> = BTreeMap::new();
     for i in installed().iter() {
         groups.entry(i.id().clone()).or_default().push(i.clone());
@@ -286,8 +304,29 @@ fn main_file(path: &Path, name: &str, ext: &str) -> Option<PathBuf> {
     files_in(path, &|p| ext_of(p) == ext).into_iter().next()
 }
 
-/// What a package's contents are and how the app uses each.
+/// What a package's contents are and how the app uses each (read from its folder once until
+/// something is installed or removed: the panel asks as it draws).
 pub fn items(installed: &Installed) -> Vec<Item> {
+    static CACHE: Mutex<Option<(u64, std::collections::HashMap<PathBuf, Vec<Item>>)>> = Mutex::new(None);
+    let now = generation();
+    if let Some((g, map)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+        && *g == now
+        && let Some(list) = map.get(&installed.path)
+    {
+        return list.clone();
+    }
+    let list = read_items(installed);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.as_ref().is_none_or(|(g, _)| *g != now) {
+        *cache = Some((now, std::collections::HashMap::new()));
+    }
+    if let Some((_, map)) = cache.as_mut() {
+        map.insert(installed.path.clone(), list.clone());
+    }
+    list
+}
+
+fn read_items(installed: &Installed) -> Vec<Item> {
     installed
         .manifest
         .contents
@@ -857,7 +896,34 @@ pub fn used_in(value: &Value) -> BTreeMap<PackageId, Option<Version>> {
 /// resolved again (dependencies included). Entries nothing uses any more stay until Remove
 /// unused. A show that uses no packages and never had the files gets none. Called when the
 /// show is saved.
+/// Writes which packages the show uses (packages.json, packages-lock.json), one writer at a time:
+/// a show's newest state always lands last (`compact` writes on a thread of its own).
 pub fn record_show(dir: &Path, workspace: &Workspace) {
+    record_show_as(next_show_record(), dir, workspace)
+}
+
+/// The order show records were asked for in: one asked earlier never overwrites a later one.
+static SHOW_RECORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SHOW_WRITTEN: parking_lot::Mutex<Option<std::collections::HashMap<std::path::PathBuf, u64>>> = parking_lot::Mutex::new(None);
+
+/// A number for a show record asked for now.
+pub fn next_show_record() -> u64 {
+    SHOW_RECORDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// [`record_show`] for a record numbered `n` (by [`next_show_record`] when it was asked for):
+/// skipped when a later one was written already.
+pub fn record_show_as(n: u64, dir: &Path, workspace: &Workspace) {
+    let mut written = SHOW_WRITTEN.lock();
+    let last = written.get_or_insert_with(Default::default).entry(dir.to_path_buf()).or_insert(0);
+    if n < *last {
+        return;
+    }
+    *last = n;
+    write_show_record(dir, workspace);
+}
+
+fn write_show_record(dir: &Path, workspace: &Workspace) {
     let had = dir.join(lightair_packages::PROJECT_FILE).exists();
     let used = used_by(workspace);
     if used.is_empty() && !had {

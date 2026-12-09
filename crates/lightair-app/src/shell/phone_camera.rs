@@ -312,6 +312,9 @@ impl lightair_phone_camera::Feeds for Host {
 }
 
 /// The Phone camera layers' state in the window.
+/// A layer's Inspector: (layer, live, rate shown, health fresh, code showing, latency line).
+type Shown = (Id, bool, String, bool, bool, Option<String>);
+
 #[derive(Default)]
 pub(crate) struct Cameras {
     pub host: Arc<Host>,
@@ -321,6 +324,8 @@ pub(crate) struct Cameras {
     /// Bytes received when last looked at, and the rate worked out (kb/s).
     rates: HashMap<Id, (u64, Instant, u32)>,
     ticking: Option<Task<()>>,
+    /// What the selected layer's Inspector showed when last looked at.
+    shown: Option<Shown>,
     error: Option<String>,
     /// Phones by USB (iPhones through usbmuxd, Android accessories) and, for developers, at TCP
     /// addresses (`LIGHTAIR_PHONE_LINK=127.0.0.1:4457`: the iOS simulator, `adb forward`).
@@ -499,9 +504,33 @@ impl StudioWindow {
                 *e = (bytes, now, e.2);
             }
         }
-        if c.host.changed.swap(false, Ordering::AcqRel) || self.selected_phone_camera(cx).is_some() {
+        // the selected layer's Inspector redraws when what it shows changes: its rate, the
+        // picture coming or going, the health going stale, a code expiring, the latency
+        let shown = self.selected_phone_camera(cx).map(|id| self.phone_camera_shown(id));
+        let c = &mut self.remote.phones.cameras;
+        let changed = c.host.changed.swap(false, Ordering::AcqRel);
+        if changed || shown != c.shown {
+            c.shown = shown;
             cx.notify();
         }
+    }
+
+    /// What a layer's Inspector shows that changes by itself.
+    fn phone_camera_shown(&self, id: Id) -> Shown {
+        let key = id.to_string();
+        let c = &self.remote.phones.cameras;
+        let feed = lightair_host::phone_camera::feed(&key);
+        let live = feed.live();
+        let (fresh, latency) = match c.host.cams.lock().get(&key) {
+            Some(cam) => (
+                cam.health_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3)),
+                live.then(|| latency_line(&feed.latency(), &cam.health)).flatten(),
+            ),
+            None => (false, None),
+        };
+        let rate = format!("{:.1}", c.rates.get(&id).map_or(0, |r| r.2) as f64 / 1000.0);
+        let offer = c.offers.get(&id).is_some_and(|(o, _)| o.expires_at > unix_now());
+        (id, live, rate, fresh, offer, latency)
     }
 
     fn selected_phone_camera(&self, cx: &App) -> Option<Id> {

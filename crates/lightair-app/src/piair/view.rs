@@ -107,6 +107,9 @@ pub struct CohostView {
     /// The voice picker (a sheet over the window), and the preview last drawn.
     sheet: Entity<VoiceSheet>,
     shown_preview: (Option<String>, Option<String>),
+    /// The host's change count this view last saw, and (the card) what of it the card last drew.
+    seen: u64,
+    card_shown: Option<(Option<String>, Value, Value)>,
     _subs: Vec<Subscription>,
 }
 
@@ -170,14 +173,37 @@ impl CohostView {
                     {
                         area.update(cx, |s, cx| s.set_value(want, window, cx));
                     }
-                    // a preview started or ended: its button shows it
+                    // drawn again only for what this view shows: the window while it's open (it's
+                    // drawn afresh when it opens), the card when its question or settings changed
+                    let window_open = this.mode == Mode::Window && this.open;
+                    // a preview started or ended: the window's button shows it
                     let preview = this.host.preview_state();
                     if preview != this.shown_preview {
                         this.shown_preview = preview;
-                        cx.notify();
+                        if window_open {
+                            cx.notify();
+                        }
                     }
-                    if this.host.0.dirty.swap(false, Ordering::Relaxed) {
-                        cx.notify();
+                    let changes = this.host.0.changes.load(Ordering::Relaxed);
+                    if changes != this.seen {
+                        this.seen = changes;
+                        match this.mode {
+                            Mode::Window if window_open => cx.notify(),
+                            Mode::Window => {}
+                            Mode::Card => {
+                                let st = this.host.state();
+                                let now = (
+                                    st.question.as_ref().map(|q| q.text.clone()),
+                                    st.providers.clone(),
+                                    st.settings.clone(),
+                                );
+                                drop(st);
+                                if this.card_shown.as_ref() != Some(&now) {
+                                    this.card_shown = Some(now);
+                                    cx.notify();
+                                }
+                            }
+                        }
                     }
                 });
                 if ok.is_err() {
@@ -201,6 +227,8 @@ impl CohostView {
             personality,
             sheet,
             shown_preview: (None, None),
+            seen: 0,
+            card_shown: None,
             _subs: subs,
         }
     }

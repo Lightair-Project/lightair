@@ -204,7 +204,10 @@ pub struct NativePreview {
     meter_jobs: std::sync::Arc<parking_lot::Mutex<HashMap<Id, MeterJob>>>,
     meters_shown: bool,
     meters_active: bool,
-    meter_thread: bool,
+    /// The meter thread (once a meter is placed): it sleeps while the meters are hidden
+    /// (`meters_on`) and is woken when they show.
+    meter_thread: Option<std::thread::Thread>,
+    meters_on: std::sync::Arc<std::sync::atomic::AtomicBool>,
     scale: f64,
     /// The background's and the well's colours, as painted.
     colours: (Hsla, Hsla),
@@ -255,7 +258,8 @@ impl NativePreview {
                 meter_jobs: Default::default(),
                 meters_shown: true,
                 meters_active: true,
-                meter_thread: false,
+                meter_thread: None,
+                meters_on: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 scale: window.scale_factor() as f64,
                 colours: (background, well),
             })
@@ -470,6 +474,10 @@ impl NativePreview {
         };
         let (scale, well) = (self.scale, self.well);
         let gone: Vec<Id> = self.meters.keys().copied().filter(|id| !strips.iter().any(|(s, _)| s == id)).collect();
+        // every meter where it was (its job made with it): nothing to lock or commit
+        if gone.is_empty() && strips.iter().all(|(id, place)| self.meters.get(id).is_some_and(|m| m.place == *place)) {
+            return;
+        }
         let mut jobs = self.meter_jobs.lock();
         quietly(|| unsafe {
             for id in gone {
@@ -607,10 +615,13 @@ impl NativePreview {
             }
         });
         drop(jobs);
-        if !self.meter_thread && !strips.is_empty() {
-            self.meter_thread = true;
-            let jobs = self.meter_jobs.clone();
-            let _ = std::thread::Builder::new().name("lightair-meters".into()).spawn(move || meter_thread(jobs));
+        if self.meter_thread.is_none() && !strips.is_empty() {
+            let (jobs, on) = (self.meter_jobs.clone(), self.meters_on.clone());
+            self.meter_thread = std::thread::Builder::new()
+                .name("lightair-meters".into())
+                .spawn(move || meter_thread(jobs, on))
+                .ok()
+                .map(|t| t.thread().clone());
         }
     }
 
@@ -626,6 +637,10 @@ impl NativePreview {
             return;
         }
         self.meters_shown = shown;
+        self.meters_on.store(shown, std::sync::atomic::Ordering::Relaxed);
+        if shown && let Some(t) = &self.meter_thread {
+            t.unpark();
+        }
         quietly(|| unsafe {
             for m in self.meters.values() {
                 send_bool(m.clip, c"setHidden:", !shown);
@@ -634,17 +649,29 @@ impl NativePreview {
     }
 }
 
-/// Draws every meter at the display's rate, straight from the audio levels, without the UI.
-fn meter_thread(shared: std::sync::Arc<parking_lot::Mutex<HashMap<Id, MeterJob>>>) {
+/// Draws every meter at the display's rate, straight from the audio levels, without the UI;
+/// while they're hidden (`on` false) it sleeps until woken, looking now and then whether the
+/// window's gone.
+fn meter_thread(
+    shared: std::sync::Arc<parking_lot::Mutex<HashMap<Id, MeterJob>>>,
+    on: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
     let colours = [OK, WARN, ERROR].map(|c| {
         let (r, g, b) = rgb(c);
         unsafe { CGColorCreateSRGB(r, g, b, 1.0) }
     });
     loop {
-        std::thread::sleep(std::time::Duration::from_micros(16_667));
+        if on.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_micros(16_667));
+        } else {
+            std::thread::park_timeout(std::time::Duration::from_secs(1));
+        }
         // the window gone: the thread goes too
         if std::sync::Arc::strong_count(&shared) == 1 {
             break;
+        }
+        if !on.load(std::sync::atomic::Ordering::Relaxed) {
+            continue;
         }
         let pool = unsafe { objc_autoreleasePoolPush() };
         let mut jobs = shared.lock();

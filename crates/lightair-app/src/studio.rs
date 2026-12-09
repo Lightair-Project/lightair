@@ -50,6 +50,8 @@ struct StudioTakeRun {
     /// How the recorded screen zoomed live when the take began (its scene's screen look; `None`:
     /// it didn't), so the take's zooms are made the same way.
     zoom: Option<lightair_model::ScreenZoomPointer>,
+    /// Its videos' size so far (read on the studio's tick).
+    bytes: u64,
 }
 
 impl StudioTakeRun {
@@ -320,6 +322,8 @@ pub struct Studio {
     /// The widgets' server (docs/plans/live-integrations.md, 2.5): `None` if it couldn't start.
     pub widgets: Option<lightair_widgets::Widgets>,
     doc: Document,
+    /// The workspace last looked at, and how many it was (`workspace_changes`).
+    workspace_seen: std::cell::RefCell<(std::sync::Weak<Workspace>, u64)>,
     package: Option<Package>,
     engine: Arc<Engine>,
     /// The scene selected for editing (the program scene unless studio mode stages another).
@@ -361,6 +365,10 @@ pub struct Studio {
     refit: Option<(Vec<lightair_store::EstimatedObject>, std::time::Instant)>,
     /// The engine was asked which countdowns ended, and hasn't answered yet.
     timers_asked: bool,
+    /// The engine was asked which replays ended, and hasn't answered yet.
+    replays_asked: bool,
+    /// The engine was asked the imported objects' source sizes, and hasn't answered yet.
+    refit_asked: bool,
     /// The recording on its way into the Library.
     pending: Option<Pending>,
     /// The Studio studio_take being recorded.
@@ -411,6 +419,7 @@ impl Studio {
             services: Vec::new(),
             widgets,
             doc: Document::new(workspace),
+            workspace_seen: Default::default(),
             package,
             engine,
             selected_scene,
@@ -427,6 +436,8 @@ impl Studio {
             sequence: None,
             refit: None,
             timers_asked: false,
+            replays_asked: false,
+            refit_asked: false,
             pending: None,
             studio_take: None,
             last_studio_take: None,
@@ -486,6 +497,17 @@ impl Studio {
 
     pub fn engine(&self) -> &Arc<Engine> {
         &self.engine
+    }
+
+    /// How many times the workspace has changed, as far as anyone has looked: each change is a
+    /// new `Arc`, and the last one looked at is held weakly, so its address can't come back as a
+    /// newer one's (a redraw that compared addresses could miss a change).
+    pub fn workspace_changes(&self) -> u64 {
+        let mut seen = self.workspace_seen.borrow_mut();
+        if !std::ptr::eq(seen.0.as_ptr(), Arc::as_ptr(self.workspace())) {
+            *seen = (Arc::downgrade(self.workspace()), seen.1 + 1);
+        }
+        seen.1
     }
 
     pub fn workspace(&self) -> &Arc<Workspace> {
@@ -586,19 +608,39 @@ impl Studio {
         }
     }
 
-    /// Removes replays whose clip has finished (called on the stats tick).
+    /// Removes replays whose clip has finished (called on the stats tick). Asked without
+    /// waiting (as `run_timer_ends`); acted on as the answer comes.
     pub fn end_replays(&mut self, cx: &mut Context<Self>) {
-        let mut finished = Vec::new();
-        for (scene, object, source) in &self.replays {
-            let id = *source;
-            let state = self.engine.call(move |s| s.reconciler.media_status(id)).map(|s| s.state);
-            if matches!(
-                state,
-                None | Some(lightair_host::media::MediaState::Ended | lightair_host::media::MediaState::Error)
-            ) {
-                finished.push((*scene, *object, *source));
-            }
+        if self.replays.is_empty() || self.replays_asked {
+            return;
         }
+        self.replays_asked = true;
+        let sources: Vec<Id> = self.replays.iter().map(|r| r.2).collect();
+        let (tx, rx) = futures_channel::oneshot::channel();
+        self.engine.post(move |s| {
+            let ended: Vec<Id> = sources
+                .into_iter()
+                .filter(|id| {
+                    matches!(
+                        s.reconciler.media_status(*id).map(|m| m.state),
+                        None | Some(lightair_host::media::MediaState::Ended | lightair_host::media::MediaState::Error)
+                    )
+                })
+                .collect();
+            let _ = tx.send(ended);
+        });
+        cx.spawn(async move |this, cx| {
+            let ended = rx.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                this.replays_asked = false;
+                this.replays_ended(&ended, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn replays_ended(&mut self, ended: &[Id], cx: &mut Context<Self>) {
+        let finished: Vec<(Id, Id, Id)> = self.replays.iter().copied().filter(|r| ended.contains(&r.2)).collect();
         if finished.is_empty() {
             return;
         }
@@ -668,10 +710,37 @@ impl Studio {
     /// Corrects imported objects whose source size was guessed, once the sources report their
     /// real size (or after a few seconds, with whatever is known). Objects changed since the
     /// import are left alone. One undo step.
+    /// Asked without waiting (as `run_timer_ends`); acted on as the answer comes.
     pub fn refit_imported(&mut self, cx: &mut Context<Self>) {
-        let Some((pending, started)) = &self.refit else { return };
+        let Some((pending, _)) = &self.refit else { return };
+        if self.refit_asked {
+            return;
+        }
+        self.refit_asked = true;
         let sources: Vec<Id> = pending.iter().map(|e| e.source).collect();
-        let sizes = self.engine.call(move |s| sources.iter().map(|id| s.reconciler.source_size(*id)).collect::<Vec<_>>());
+        let (tx, rx) = futures_channel::oneshot::channel();
+        self.engine.post(move |s| {
+            let sizes = sources.iter().map(|id| s.reconciler.source_size(*id)).collect::<Vec<_>>();
+            let _ = tx.send((sources, sizes));
+        });
+        cx.spawn(async move |this, cx| {
+            let answer = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                this.refit_asked = false;
+                if let Ok((sources, sizes)) = answer {
+                    this.refit_sized(&sources, sizes, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn refit_sized(&mut self, sources: &[Id], sizes: Vec<Option<(u32, u32)>>, cx: &mut Context<Self>) {
+        let Some((pending, started)) = &self.refit else { return };
+        // (another import since it was asked: asked again on the next tick)
+        if !pending.iter().map(|e| e.source).eq(sources.iter().copied()) {
+            return;
+        }
         if sizes.iter().any(Option::is_none) && started.elapsed() < std::time::Duration::from_secs(8) {
             return;
         }
@@ -800,20 +869,30 @@ impl Studio {
     }
 
     pub fn compact(&mut self) {
+        self.compact_package();
+        // the packages the show uses, beside it (packages.json, packages-lock.json): read and
+        // written on a thread of its own (the store's packages are looked through)
+        if let Some(dir) = self.workspace_dir() {
+            let workspace = self.doc.workspace().clone();
+            let n = crate::packages::next_show_record();
+            std::thread::spawn(move || crate::packages::record_show_as(n, &dir, &workspace));
+        }
+    }
+
+    fn compact_package(&mut self) {
         if let Some(pkg) = &mut self.package
             && let Err(e) = pkg.compact(self.doc.workspace())
         {
             tracing::error!(%e, "compaction failed");
         }
-        // the packages the show uses, beside it (packages.json, packages-lock.json)
-        if let Some(dir) = self.workspace_dir() {
-            crate::packages::record_show(&dir, self.doc.workspace());
-        }
     }
 
     /// Compacts and waits for it to be on disk (the package writes on its own thread): on quit.
     pub fn save_and_wait(&mut self) {
-        self.compact();
+        self.compact_package();
+        if let Some(dir) = self.workspace_dir() {
+            crate::packages::record_show(&dir, self.doc.workspace());
+        }
         if let Some(pkg) = &self.package {
             pkg.wait();
         }
@@ -1155,11 +1234,10 @@ impl Studio {
     }
 
     /// The Studio take being recorded, for the Outputs panel: how long it has recorded, whether
-    /// it's paused, how many videos it records and their size so far.
+    /// it's paused, how many videos it records and their size so far (as the last tick read it).
     pub fn studio_take_status(&self) -> Option<(std::time::Duration, bool, usize, u64)> {
         let t = self.studio_take.as_ref().filter(|t| !t.stopping)?;
-        let bytes = t.tracks.iter().filter_map(|k| std::fs::metadata(&k.file).ok()).map(|m| m.len()).sum();
-        Some((t.elapsed(), t.paused(), t.tracks.len(), bytes))
+        Some((t.elapsed(), t.paused(), t.tracks.len(), t.bytes))
     }
 
     /// How long the studio_take has run.
@@ -1254,6 +1332,7 @@ impl Studio {
             thumbnail_due: Some(std::time::Instant::now() + std::time::Duration::from_secs(3)),
             pauses: Vec::new(),
             zoom,
+            bytes: 0,
         });
         cx.notify();
     }
@@ -1335,6 +1414,9 @@ impl Studio {
     /// once its files have stopped.
     fn track_studio_take(&mut self) {
         let Some(t) = &mut self.studio_take else { return };
+        if !t.stopping {
+            t.bytes = t.tracks.iter().filter_map(|k| std::fs::metadata(&k.file).ok()).map(|m| m.len()).sum();
+        }
         if let Some(r) = &t.recorder {
             let records = t.records(r.take());
             if let Some(w) = &mut t.log {
@@ -1788,9 +1870,23 @@ impl Studio {
 
     /// Whether anything the window shows changed since the last time this was asked (the 1 Hz tick
     /// redraws the window only then): an output starting, stopping or failing, a message, a clip,
-    /// the workspace. While something records or streams the tick always says yes, as its live
-    /// numbers (time, bytes, dropped frames) change every second.
+    /// the workspace. Live numbers (time, bytes, dropped frames) aren't in it: the views showing
+    /// them redraw at their own pace while something runs (the window's, the Outputs panel's),
+    /// so a live studio doesn't redraw everything that watches it every second.
     pub fn ui_changed(&mut self) -> bool {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.outputs_seen().hash(&mut h);
+        (&self.issue, &self.last_clip, self.replays.len(), self.library_version).hash(&mut h);
+        let seen = h.finish();
+        std::mem::replace(&mut self.ui_seen, seen) != seen
+    }
+
+    /// What the outputs show now, in one number (it changes when they do): each output's state,
+    /// pause, clips, markers and files, the workspace, the Studio take, a recording on its way
+    /// into the Library and a go-live sequence. Panels that show outputs draw again only when it
+    /// changed.
+    pub fn outputs_seen(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let mut keys = vec![OutputKey::VirtualCamera];
@@ -1802,13 +1898,10 @@ impl Studio {
             let s = runtime().get(key);
             (format!("{:?}", s.state), s.paused, s.saved_clips, s.markers, s.files, &s.path).hash(&mut h);
         }
-        (Arc::as_ptr(self.workspace()) as usize, &self.issue, &self.last_clip, self.replays.len()).hash(&mut h);
-        (self.library_version, self.studio_take.is_some(), self.pending.is_some(), self.sequence.is_some())
-            .hash(&mut h);
-        let seen = h.finish();
-        let moved = std::mem::replace(&mut self.ui_seen, seen) != seen;
-        let running = self.is_recording() || runtime().any_stream_running() || self.studio_take.is_some();
-        moved || running
+        self.workspace_changes().hash(&mut h);
+        let take = self.studio_take.as_ref().map(|t| (t.stopping, t.paused()));
+        (take, self.pending.is_some(), self.sequence.is_some()).hash(&mut h);
+        h.finish()
     }
 
     fn mic_tracks(&self) -> Vec<(Id, String)> {
@@ -1975,8 +2068,14 @@ impl Studio {
 }
 
 /// Free space on the volume holding `path` (or its nearest existing parent), in GB.
+/// The free space where recordings go, in GB (a disk query: kept, looked at again every 10
+/// seconds; the Go Live sheet reads it as it draws).
 fn free_gb(path: &std::path::Path) -> Option<f64> {
-    lightair_platform::files::free_bytes(path).map(|b| b as f64 / 1e9)
+    static FREE: crate::slow::SlowMap<std::path::PathBuf, Option<f64>> = crate::slow::SlowMap::new(
+        std::time::Duration::from_secs(10),
+        |p| lightair_platform::files::free_bytes(p).map(|b| b as f64 / 1e9),
+    );
+    FREE.get(&path.to_path_buf())
 }
 
 /// The virtual cameras Lightair sends to, by their device ids, and what apps call them: its own

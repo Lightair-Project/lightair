@@ -48,6 +48,14 @@ fn heading(text: &'static str, tip: &'static str) -> Div {
         .child(ui::info(text, tip))
 }
 
+/// Whether macOS lets Lightair see clicks (Input Monitoring), kept for drawing.
+static CAN_LISTEN: crate::slow::Slow<bool> =
+    crate::slow::Slow::new(std::time::Duration::from_secs(1), |_| lightair_platform::input::can_listen());
+
+/// Whether Lightair has Accessibility (to tell a text field from other keys), kept for drawing.
+static TEXT_FOCUS_ALLOWED: crate::slow::Slow<bool> =
+    crate::slow::Slow::new(std::time::Duration::from_secs(1), |_| lightair_host::text_focus::allowed());
+
 fn note(text: &'static str) -> Div {
     // (min_w_0: in a row, it wraps instead of running past the edge)
     div().min_w_0().text_size(px(11.)).text_color(tok::text_tertiary()).child(text)
@@ -80,7 +88,7 @@ impl StudioWindow {
         }
         // clicks (for the zoom and their effects) need the OS to let Lightair see them
         let wants_clicks = look.zoom == ScreenZoomPointer::ZOOM_CLICKS || (look.pointer_drawn && !look.pointer_hidden && look.clicks > 0);
-        if wants_clicks && !lightair_platform::input::can_listen() {
+        if wants_clicks && !CAN_LISTEN.get() {
             body = body.child(
                 div()
                     .flex()
@@ -152,7 +160,7 @@ impl StudioWindow {
                     .on_click(cx.listener(move |this, _, _, cx| this.exec(set(ScreenZoomPointer { zoom_typing: !look.zoom_typing, ..look }), cx)));
                 body = body.child(tip_row("Typing", "Typing into a text field zooms in too, at its caret, and stays in while the keys keep coming. Keys pressed anywhere else don't.", div().flex().child(typing)));
                 // telling a text field from other keys needs Accessibility
-                if look.zoom_typing && !lightair_host::text_focus::allowed() {
+                if look.zoom_typing && !TEXT_FOCUS_ALLOWED.get() {
                     body = body.child(
                         div()
                             .flex()

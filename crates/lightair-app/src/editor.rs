@@ -64,7 +64,7 @@ mod zooms;
 use lightair_render::sequence::Content;
 use looks::{heading, heading_hint, label, label_hint, line};
 use crate::ui::ScrollY;
-pub use panels::{EditorPane, EditorView, Pane};
+pub use panels::{EditorPane, EditorView, Pane, Tick};
 
 /// What the background work sends back.
 enum Done {
@@ -330,6 +330,8 @@ pub struct EditSession {
     /// The workspace's Library, as the media panel lists it (read when it changes).
     library: Vec<Item>,
     library_seen: Option<u64>,
+    /// The Library items' thumbnails that are there (looked for as the Library is read).
+    library_thumbs: std::collections::HashMap<Id, Option<PathBuf>>,
     /// A canvas's name being typed in its tab.
     canvas_naming: Option<(Id, Entity<InputState>)>,
     /// The project when a drag began (its undo step).
@@ -467,6 +469,28 @@ pub struct EditSession {
     /// A marker's name being typed (its time); a new bin or a medium's tags being typed.
     marker_naming: Option<(u64, Entity<InputState>)>,
     media_naming: Option<(Id, bool, Entity<InputState>)>,
+    /// The History panel's step names, and what they were worked out for (project, canvas,
+    /// revision, undo and redo steps).
+    history_names: Option<((Id, Id, u64, usize, usize), Vec<SharedString>)>,
+    /// Studio takes' looks as last read or saved, by file (for a revision of the project).
+    looks_read: std::cell::RefCell<(u64, std::collections::HashMap<PathBuf, Edit>)>,
+    /// How many large videos have their proxy, for a revision (forgotten when one is made).
+    proxies_made: std::cell::Cell<Option<(u64, usize)>>,
+    /// The sequence changed by a drag since the renderer was last given it.
+    seq_stale: bool,
+    /// What the renderer was last told of the zooms (hidden while a zoom's region is set).
+    player_zooms_hidden: bool,
+    /// The Words panel's cuts to tighten and fillers (by word), for a medium's clip range at a
+    /// revision.
+    words_made: std::cell::RefCell<Option<((Id, u64, u64, u64), std::rc::Rc<(Vec<(u64, u64)>, Vec<bool>)>)>>,
+    /// What the timeline's clips want read (waveforms, filmstrips, checks) was asked for this
+    /// (project, canvas, revision).
+    wants_for: Option<(Id, Id, u64)>,
+    /// Clips' waveforms of several sources, added together, by their sources.
+    combined_peaks: std::cell::RefCell<std::collections::HashMap<Vec<(PathBuf, Option<u32>)>, Peaks>>,
+    /// Where a dragged medium's ghost was last worked out for (revision, canvas, time, track,
+    /// what's dragged).
+    ghost_key: Option<(u64, Id, Option<u64>, Option<usize>, SharedString)>,
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
     _subscriptions: Vec<Subscription>,
@@ -695,6 +719,7 @@ impl EditSession {
             model: model::Model::default(),
             library: Vec::new(),
             library_seen: None,
+            library_thumbs: Default::default(),
             canvas_naming: None,
             drag_before: None,
             renderer: Arc::new(Mutex::new(None)),
@@ -782,6 +807,15 @@ impl EditSession {
             inspector_for: None,
             duck: ducking::DuckState::default(),
             media_naming: None,
+            history_names: None,
+            looks_read: Default::default(),
+            proxies_made: Default::default(),
+            seq_stale: false,
+            player_zooms_hidden: false,
+            words_made: Default::default(),
+            wants_for: None,
+            combined_peaks: Default::default(),
+            ghost_key: None,
             tx,
             rx,
             _subscriptions: Vec::new(),
@@ -851,9 +885,14 @@ impl EditSession {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
                 let alive = this.update(cx, |this, cx| {
-                    let mut changed = false;
+                    // a frame or the meters: only the panels that show them (a Tick)
+                    let (mut changed, mut ticked) = (false, false);
                     while let Ok(done) = this.rx.try_recv() {
-                        changed = true;
+                        if matches!(done, Done::Frame(..) | Done::Levels(..)) {
+                            ticked = true;
+                        } else {
+                            changed = true;
+                        }
                         match done {
                             Done::Frame(t, image, placed) => {
                                 this.busy = false;
@@ -933,6 +972,7 @@ impl EditSession {
                             Done::Relinked(id, r) => this.take_relinked(id, r, cx),
                             Done::Downloaded(r) => {
                                 this.downloading = false;
+                                looks::MODEL_THERE.forget();
                                 this.note = Some(match r {
                                     Ok(()) => "The speech model is ready: make captions now.".into(),
                                     Err(e) => format!("The speech model couldn't be downloaded: {e}").into(),
@@ -943,6 +983,8 @@ impl EditSession {
                     this.pump();
                     if changed {
                         cx.notify();
+                    } else if ticked {
+                        cx.emit(Tick::Play);
                     }
                 });
                 if alive.is_err() {
@@ -964,6 +1006,9 @@ impl EditSession {
         self.stop(cx);
         self.undo.clear();
         self.redo.clear();
+        // another project (or this one again, changed on disk): what's worked out per revision
+        // is worked out again
+        self.revision += 1;
         self.pick_only(None);
         self.playhead = 0;
         self.scroll_ms = 0.0;
@@ -1131,6 +1176,7 @@ impl EditSession {
             pending.seq = self.owned();
             pending.proxies = proxies;
         }
+        self.seq_stale = false;
         self.request(self.playhead);
         self.clean_voices(cx);
         self.make_proxies(cx);
@@ -1323,6 +1369,10 @@ impl EditSession {
             return;
         }
         let Some(t) = self.wanted.take() else { return };
+        // a drag's changes: the sequence as it is now, for the renderer
+        if std::mem::take(&mut self.seq_stale) {
+            self.pending.lock().unwrap().seq = self.owned();
+        }
         let (r, tx, pending) = (self.renderer.clone(), self.tx.clone(), self.pending.clone());
         self.busy = true;
         std::thread::spawn(move || {
@@ -1355,6 +1405,9 @@ impl EditSession {
         let end = self.seq().map_or(0, |s| s.duration_ms());
         if self.playhead + 100 >= end {
             self.playhead = 0;
+        }
+        if std::mem::take(&mut self.seq_stale) {
+            self.pending.lock().unwrap().seq = self.owned();
         }
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (r, tx, from, flag, pending) = (self.renderer.clone(), self.tx.clone(), self.playhead, stop.clone(), self.pending.clone());
@@ -1574,6 +1627,8 @@ impl EditSession {
                 self.playhead = t.min(self.seq().map_or(0, |s| s.duration_ms()));
                 self.request(self.playhead);
                 self.scrub_sound(self.playhead, cx);
+                cx.emit(Tick::Play);
+                return;
             }
             Drag::Move { clip, grab_ms } => {
                 let len = self.seq().and_then(|s| s.clip(clip)).map_or(0, |c| c.len_ms());
@@ -1721,7 +1776,8 @@ impl EditSession {
 
     /// The renderer takes a change made by dragging (one undo step when the drag ends).
     fn after_drag_change(&mut self) {
-        self.pending.lock().unwrap().seq = self.owned();
+        // (copied for the renderer as its next frame is made, not on every move)
+        self.seq_stale = true;
         self.request(self.playhead);
     }
 
@@ -1763,6 +1819,7 @@ impl EditSession {
             let _ = std::fs::create_dir_all(d);
         }
         let _ = e.save(&path);
+        self.looks_read.borrow_mut().1.insert(path, e);
         // playback holds the renderer: stopped first
         self.stop(cx);
         if let Some(r) = self.renderer.lock().unwrap().as_mut() {
@@ -1772,13 +1829,20 @@ impl EditSession {
         cx.notify();
     }
 
+    /// A studio_take's look: read from its file once per change to the project (and kept as
+    /// `change_look` saves it), not on every draw.
     fn look_of(&self, media: &Media) -> Edit {
-        media
-            .look
+        let Some(path) = media.look.clone().or_else(|| media.studio_take.as_ref().map(|t| t.join("edit.json"))) else {
+            return Edit::new(media.duration_ms.max(1));
+        };
+        let mut read = self.looks_read.borrow_mut();
+        if read.0 != self.revision {
+            *read = (self.revision, Default::default());
+        }
+        read.1
+            .entry(path)
+            .or_insert_with_key(|p| Edit::load(p).unwrap_or_else(|_| Edit::new(media.duration_ms.max(1))))
             .clone()
-            .or_else(|| media.studio_take.as_ref().map(|t| t.join("edit.json")))
-            .and_then(|p| Edit::load(&p).ok())
-            .unwrap_or_else(|| Edit::new(media.duration_ms.max(1)))
     }
 
     // ------------------------------------------------------------ view
@@ -1965,7 +2029,7 @@ impl EditSession {
                         use lightair_render::sequence::PartKind;
                         let thumb = match (&p.media, p.kind()) {
                             (Some(m), Some(PartKind::Picture)) => Some(m.path.clone()),
-                            (_, Some(PartKind::Screen)) => studio_take.thumbnail.clone().filter(|t| t.exists()),
+                            (_, Some(PartKind::Screen)) => self.library_thumb(&studio_take),
                             _ => None,
                         };
                         let icon = crate::library::part_icon(&p);
@@ -1979,7 +2043,7 @@ impl EditSession {
             let kind = self.media_kind;
             for (n, item) in self.library.iter().enumerate().filter(|(_, i)| kind.item(i.kind, i.files.first().map(|f| f.path.as_path())) && (query.is_empty() || i.title.to_lowercase().contains(&query))) {
                 let detail = format!("{} · {}", item.kind.label(), item.duration_ms.map_or("—".into(), short));
-                let thumb = item.thumbnail.clone().filter(|t| t.exists());
+                let thumb = self.library_thumb(item);
                 let studio_take = (item.kind == Kind::StudioTake).then(|| item.clone());
                 grid = grid.child(
                     div()
@@ -2484,10 +2548,17 @@ impl EditSession {
         let ed = cx.entity().downgrade();
         let pps = self.pps();
         let bounds = self.timeline_bounds.clone();
-        let media: Vec<Media> = self.project.as_ref().map(|p| p.media.clone()).unwrap_or_default();
-        let Some(seq) = self.seq().cloned() else {
+        let media: &[Media] = self.project.as_ref().map_or(&[], |p| &p.media);
+        let Some(seq) = self.seq() else {
             return div().h(px(200.)).flex().items_center().justify_center().text_color(tok::text_tertiary()).child("Make a project to start editing.").into_any_element();
         };
+        // the clips by their link (each one's linked partners found once a draw)
+        let mut by_link: std::collections::HashMap<Id, Vec<&lightair_render::sequence::Clip>> = Default::default();
+        for c in seq.tracks.iter().flat_map(|t| t.clips.iter()) {
+            if let Some(link) = c.link {
+                by_link.entry(link).or_default().push(c);
+            }
+        }
         // the ruler: a label every ~90 px
         let step_s = [0.5f32, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0].into_iter().find(|s| s * pps >= 90.0).unwrap_or(600.0);
         let mut ruler = div().relative().h(px(RULER_H)).flex_1().overflow_hidden();
@@ -2580,7 +2651,7 @@ impl EditSession {
             let mut lane = div().relative().flex_1().h_full().overflow_hidden().when(self.tool == tools::Tool::Split, |d| d.cursor(CursorStyle::ResizeColumn));
             let mut badges = Vec::new();
             for c in &track.clips {
-                let m = lightair_render::sequence::media_of(&media, c.media);
+                let m = lightair_render::sequence::media_of(media, c.media);
                 let left = self.x_of(c.start_ms);
                 let width = (c.len_ms() as f32 / 1000.0 * pps).max(4.0);
                 if left > 4000.0 || left + width < 0.0 {
@@ -2600,7 +2671,8 @@ impl EditSession {
                 };
                 // linked: a link before its name (underlined), and how far out of step it is with
                 // its partner of the same file, if it is
-                let partners: Vec<lightair_render::sequence::Clip> = seq.linked(c.id).into_iter().filter(|p| *p != c.id).filter_map(|p| seq.clip(p).cloned()).collect();
+                let partners: Vec<&lightair_render::sequence::Clip> =
+                    c.link.and_then(|l| by_link.get(&l)).map(|all| all.iter().copied().filter(|p| p.id != c.id).collect()).unwrap_or_default();
                 let linked = !partners.is_empty();
                 let slip: Option<i64> = partners.iter().find(|p| p.media == c.media).map(|p| (c.start_ms as i64 - (c.in_ms as f64 / c.speed.max(0.05) as f64) as i64) - (p.start_ms as i64 - (p.in_ms as f64 / p.speed.max(0.05) as f64) as i64)).filter(|d| d.abs() > 20);
                 let title = match (&c.content, m) {
@@ -3043,13 +3115,46 @@ impl EditSession {
 }
 
 impl EditSession {
+    /// A Library item's thumbnail, if it's there (as found when the Library was read).
+    fn library_thumb(&self, item: &Item) -> Option<PathBuf> {
+        match self.library_thumbs.get(&item.id) {
+            Some(t) => t.clone(),
+            None => item.thumbnail.clone().filter(|t| t.exists()),
+        }
+    }
+
     /// The media panel lists the workspace's Library as it is now.
     fn read_library(&mut self, cx: &mut Context<Self>) {
         let v = self.studio.read(cx).library_version;
-        if self.library_seen != Some(v) {
-            self.library_seen = Some(v);
-            self.library = self.workspace.as_ref().map(|ws| Index::load(ws).newest_first().into_iter().cloned().collect()).unwrap_or_default();
+        if self.library_seen == Some(v) {
+            return;
         }
+        self.library_seen = Some(v);
+        let Some(ws) = self.workspace.clone() else {
+            self.library = Vec::new();
+            return;
+        };
+        // read off the window's thread; the list shown meanwhile is the last one
+        // (with the thumbnails that are there)
+        let read = cx.background_executor().spawn({
+            let ws = ws.clone();
+            async move {
+                let items = Index::load(&ws).newest_first().into_iter().cloned().collect::<Vec<Item>>();
+                let thumbs = items.iter().map(|i| (i.id, i.thumbnail.clone().filter(|t| t.exists()))).collect();
+                (items, thumbs)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (items, thumbs) = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.library_seen == Some(v) && this.workspace.as_ref() == Some(&ws) {
+                    this.library = items;
+                    this.library_thumbs = thumbs;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 

@@ -23,6 +23,7 @@ impl StudioWindow {
                     .update(cx, |this, cx| {
                         if this.connected.as_ref() != Some(&now) {
                             this.connected = Some(now);
+                            this.console_devices.borrow_mut().take();
                             cx.notify();
                         }
                     })
@@ -36,9 +37,21 @@ impl StudioWindow {
         .detach();
     }
 
+    /// What needs attention: the devices' items kept until the workspace or what's connected
+    /// changes, the outputs' asked each time.
+    fn console_items(&self, workspace: &std::sync::Arc<lightair_model::Workspace>) -> Vec<console::Attention> {
+        let mut kept = self.console_devices.borrow_mut();
+        if !kept.as_ref().is_some_and(|(w, _)| std::ptr::eq(w.as_ptr(), std::sync::Arc::as_ptr(workspace))) {
+            *kept = Some((std::sync::Arc::downgrade(workspace), console::device_items(workspace, self.connected.as_ref())));
+        }
+        let mut items = kept.as_ref().map(|(_, items)| items.clone()).unwrap_or_default();
+        items.extend(console::output_items(workspace));
+        items
+    }
+
     /// The footer's left: what needs attention (a click opens the console).
     pub(super) fn console_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let n = console::look(self.studio.read(cx).workspace(), self.connected.as_ref()).len();
+        let n = self.console_items(self.studio.read(cx).workspace()).len();
         let open = self.console_open;
         // (it widens in as the first thing needs attention, and narrows away after the last)
         if n == 0 && !open && !self.chip_seen("console-chip") {
@@ -78,7 +91,7 @@ impl StudioWindow {
 
     fn console_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         let workspace = self.studio.read(cx).workspace().clone();
-        let items = console::look(&workspace, self.connected.as_ref());
+        let items = self.console_items(&workspace);
         let connected = self.connected.clone().unwrap_or_default();
         let mut list = div().flex().flex_col().gap_2();
         if items.is_empty() {
@@ -142,7 +155,7 @@ impl StudioWindow {
                                     }
                                 };
                                 let mut menu = menu.item(PopupMenuItem::new("Start it again").icon(ui::icon("play")).on_click(act(|s, cx| s.toggle_virtual_camera(cx))));
-                                for setup in lightair_host::vcam::setup() {
+                                for setup in super::vcam_panel::SETUP.get() {
                                     let me = me.clone();
                                     menu = menu.item(PopupMenuItem::new(setup.label()).icon(ui::icon(setup.icon())).on_click(move |_, _, cx| {
                                         if let Some(me) = me.upgrade() {

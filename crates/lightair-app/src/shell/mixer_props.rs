@@ -10,6 +10,11 @@ use lightair_model::{AudioMix, Bus, Command, Id, MixerStrip, Workspace, Route, S
 use super::StudioWindow;
 use crate::ui::{self, tok};
 
+/// The outputs a mix can also play on (name, id), the system's listed again every few seconds
+/// on a thread of their own (listing them takes milliseconds per device).
+static OUTPUT_DEVICES: crate::slow::Slow<Vec<(String, String)>> =
+    crate::slow::Slow::new(std::time::Duration::from_secs(5), |_| lightair_host::monitoring::devices());
+
 /// A row of choices: (label, chosen, what choosing runs).
 fn choices(id: &'static str, options: Vec<(String, bool, Command)>, cx: &mut Context<StudioWindow>) -> Div {
     let mut row = div().flex().flex_wrap().gap_1();
@@ -319,12 +324,7 @@ impl StudioWindow {
                     })
                     .child({
                         // also on a device of its own (a second pair of headphones, a room speaker)
-                        let stale = self.output_devices.borrow().as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() > 5);
-                        if stale {
-                            let list = self.studio.read(cx).engine().call(|_| lightair_host::monitoring::devices());
-                            *self.output_devices.borrow_mut() = Some((std::time::Instant::now(), list));
-                        }
-                        let devices = self.output_devices.borrow().as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
+                        let devices = OUTPUT_DEVICES.get();
                         let mut chips = div().flex().flex_wrap().gap_1();
                         let mut options: Vec<(String, Option<String>)> = vec![("Nowhere else".into(), None)];
                         options.extend(devices.into_iter().map(|(name, dev)| (name, Some(dev))));

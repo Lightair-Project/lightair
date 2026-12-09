@@ -111,8 +111,8 @@ pub struct Shared {
     /// exactly as MCP clients' are.
     handler: Mutex<Option<lightair_remote::Handler>>,
     hub: lightair_live::Hub,
-    /// Something changed for the panel.
-    pub dirty: AtomicBool,
+    /// Counts changes for the co-host's views (each view keeps the count it last saw).
+    pub changes: AtomicU64,
     /// Bumped on every start, so threads of an old run stop.
     generation: AtomicU64,
     /// The mic tracks' ids (for "the streamer is talking"), kept fresh by the panel.
@@ -313,7 +313,8 @@ pub enum KeyState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Voices {
     Loading,
-    Ready(Vec<voices::VoiceInfo>),
+    /// Shared, so asking for the list (as views draw) doesn't copy it.
+    Ready(Arc<Vec<voices::VoiceInfo>>),
     Failed(String),
 }
 
@@ -348,7 +349,7 @@ impl Host {
             jobs,
             handler: Mutex::new(None),
             hub,
-            dirty: AtomicBool::new(true),
+            changes: AtomicU64::new(1),
             generation: AtomicU64::new(0),
             mics: Mutex::new(Vec::new()),
             wanted: AtomicBool::new(false),
@@ -391,7 +392,7 @@ impl Host {
     }
 
     pub(crate) fn touch(&self) {
-        self.0.dirty.store(true, Ordering::Relaxed);
+        self.0.changes.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn running(&self) -> bool {
@@ -608,6 +609,20 @@ impl Host {
     // ---------------------------------------------------------------- from PiAir
 
     fn on_message(&self, m: Incoming) {
+        // the voice's audio, the face and calls change nothing the views show (say() and the
+        // calls say so themselves when they do)
+        let shown = !matches!(
+            m,
+            Incoming::Voice { .. }
+                | Incoming::VoiceEnd { .. }
+                | Incoming::VoiceCancel { .. }
+                | Incoming::Say { .. }
+                | Incoming::SayEnd { .. }
+                | Incoming::SayCancel { .. }
+                | Incoming::Face { .. }
+                | Incoming::Call { .. }
+                | Incoming::Other(_)
+        );
         match m {
             Incoming::Voice { utterance, rate, pcm, marks } => piair_voice::push(piair_voice::Channel::Cohost, &utterance, rate, &pcm, &marks),
             Incoming::VoiceEnd { utterance } => piair_voice::end(piair_voice::Channel::Cohost, &utterance),
@@ -685,7 +700,9 @@ impl Host {
             }
             Incoming::Other(_) => {}
         }
-        self.touch();
+        if shown {
+            self.touch();
+        }
     }
 
     /// Says a piece of PiAir's text with the co-host's voice, on its track (a new utterance
@@ -1502,11 +1519,14 @@ impl Host {
                     c.wait();
                 }
                 let on = keys::signed_in(&provider);
+                // the Keychain is read before the lock is taken (the views take it as they draw)
+                let key = keys::SERVICES.iter().map(|s| s.0).find(|s| *s == provider).map(|id| {
+                    (id, if keys::get(id).is_some() { KeyState::Saved } else { KeyState::Missing })
+                });
                 {
                     let mut ai = host.0.ai.lock().unwrap_or_else(|e| e.into_inner());
                     ai.subs.insert(provider.clone(), on);
-                    if let Some(id) = keys::SERVICES.iter().map(|s| s.0).find(|s| *s == provider) {
-                        let state = if keys::get(id).is_some() { KeyState::Saved } else { KeyState::Missing };
+                    if let Some((id, state)) = key {
                         ai.keys.insert(id.to_string(), state);
                     }
                     if !finished && !on {
@@ -1590,7 +1610,7 @@ impl Host {
         let (host, vendor) = (self.clone(), vendor.to_string());
         std::thread::spawn(move || {
             let v = match voices::list(&vendor) {
-                Ok(list) => Voices::Ready(list),
+                Ok(list) => Voices::Ready(Arc::new(list)),
                 Err(e) => Voices::Failed(e),
             };
             host.0.ai.lock().unwrap_or_else(|e| e.into_inner()).voices.insert(vendor, v);
@@ -1657,18 +1677,28 @@ impl Host {
         let (host, vendor) = (self.clone(), vendor.to_string());
         std::thread::spawn(move || {
             let r = voices::preview(&vendor, &voice);
+            let asked = |ai: &AiState| ai.previewing.as_deref() == Some(voice.id.as_str());
             let mut ai = host.0.ai.lock().unwrap_or_else(|e| e.into_inner());
             // another was asked for meanwhile: that one plays
-            if ai.previewing.as_deref() != Some(voice.id.as_str()) {
+            if !asked(&ai) {
                 return;
             }
-            ai.previewing = None;
             match r {
                 Ok(file) => {
+                    // started without the lock (the views take it as they draw); still loading
+                    // until it plays
+                    drop(ai);
                     voices::play(&file);
-                    ai.playing = Some(voice.id.clone());
+                    ai = host.0.ai.lock().unwrap_or_else(|e| e.into_inner());
+                    if asked(&ai) {
+                        ai.previewing = None;
+                        ai.playing = Some(voice.id.clone());
+                    }
                 }
-                Err(e) => ai.preview_error = Some(e),
+                Err(e) => {
+                    ai.previewing = None;
+                    ai.preview_error = Some(e);
+                }
             }
             drop(ai);
             host.touch();

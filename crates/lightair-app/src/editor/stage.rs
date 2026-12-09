@@ -244,7 +244,8 @@ impl EditSession {
                 }
             }
         }
-        self.pending.lock().unwrap().seq = self.owned();
+        // (copied for the renderer as its next frame is made, not on every move)
+        self.seq_stale = true;
         self.request(t);
         cx.notify();
     }

@@ -46,50 +46,73 @@ pub(super) struct Picture {
     /// When the scene's picture was last looked up (a rebuild replaces it).
     looked: Option<Instant>,
     scene: Option<Id>,
+    /// A lookup is on its way (asked without waiting on the engine).
+    asking: bool,
 }
+
+/// The answer to a scene's picture lookup: (the scene, its picture).
+type Looked = futures_channel::oneshot::Receiver<(Id, Option<(Id, Id)>)>;
 
 impl Picture {
     /// `slot` showing `shown`: a new preview for another canvas, another scene in place. The
-    /// scene's picture is looked up again at most once a second. True when the preview is new.
+    /// scene's picture is looked up again at most once a second, without waiting: the answer
+    /// comes on the receiver returned, for [`Picture::looked`]. True when the preview is new.
     fn follow(
         slot: &mut Option<Picture>,
         studio: &Studio,
         shown: Shown,
         size: Option<(u32, u32)>,
         rate: Option<u32>,
-    ) -> bool {
+    ) -> (bool, Option<Looked>) {
         if slot.as_ref().is_some_and(|p| p.canvas != shown.canvas) {
             *slot = None;
         }
         let mut made = false;
         if slot.is_none() {
             let canvas = shown.canvas;
-            let Some(r) = studio.engine().call(move |s| s.reconciler.canvas_ref(canvas)) else { return false };
+            let Some(r) = studio.engine().call(move |s| s.reconciler.canvas_ref(canvas)) else { return (false, None) };
             let preview = Preview::attach_canvas(r);
             #[cfg(any(target_os = "macos", windows))]
             if lightair_host::bridge::own() && !preview.compose_program() {
                 tracing::warn!("the compositor didn't start: the virtual camera's picture stays empty");
             }
-            *slot = Some(Picture { preview, canvas, source: None, looked: None, scene: None });
+            *slot = Some(Picture { preview, canvas, source: None, looked: None, scene: None, asking: false });
             made = true;
         }
-        let Some(p) = slot.as_mut() else { return false };
+        let Some(p) = slot.as_mut() else { return (false, None) };
         p.preview.set_size(size);
         p.preview.set_rate(rate);
-        let stale = p.looked.is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+        let stale = p.looked.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) && !p.asking;
         if p.scene != shown.scene || stale {
             p.looked = Some(Instant::now());
             p.scene = shown.scene;
             let canvas = shown.canvas;
-            let next = shown
-                .scene
-                .and_then(|scene| studio.engine().call(move |s| s.reconciler.scene_source_ref(scene, canvas)));
-            if next != p.source {
-                p.preview.set_source(next);
-                p.source = next;
-            }
+            let Some(scene) = shown.scene else {
+                if p.source.is_some() {
+                    p.preview.set_source(None);
+                    p.source = None;
+                }
+                return (made, None);
+            };
+            p.asking = true;
+            let (tx, rx) = futures_channel::oneshot::channel();
+            studio.engine().post(move |s| {
+                let _ = tx.send((scene, s.reconciler.scene_source_ref(scene, canvas)));
+            });
+            return (made, Some(rx));
         }
-        made
+        (made, None)
+    }
+
+    /// A lookup's answer (`None`: none came): shown if its scene is still the one shown.
+    fn looked(slot: &mut Option<Picture>, answer: Option<(Id, Option<(Id, Id)>)>) {
+        let Some(p) = slot.as_mut() else { return };
+        p.asking = false;
+        let Some((scene, next)) = answer else { return };
+        if p.scene == Some(scene) && next != p.source {
+            p.preview.set_source(next);
+            p.source = next;
+        }
     }
 }
 
@@ -99,9 +122,6 @@ pub(super) struct VcamUi {
     open: bool,
     /// When a click outside last closed it (that click on ⌄ mustn't open it again).
     closed: Option<Instant>,
-    /// Allow or Install, when the camera needs it (read as the panel opens: it looks for the
-    /// camera's device).
-    setup: Vec<Setup>,
     /// The list of scenes open under Shows.
     shows_open: bool,
     /// Its picture: a view of its own, so a new frame redraws only it.
@@ -115,19 +135,13 @@ impl VcamUi {
     }
 }
 
-/// Lightair's camera's set-up, as Settings shows it: read at most every two seconds (on macOS
-/// it looks for the camera's device).
-pub(super) fn setup_now() -> Vec<Setup> {
-    thread_local! {
-        static LAST: std::cell::RefCell<Option<(Instant, Vec<Setup>)>> = const { std::cell::RefCell::new(None) };
-    }
-    LAST.with_borrow_mut(|last| {
-        if last.as_ref().is_none_or(|(t, _)| t.elapsed() >= Duration::from_secs(2)) {
-            *last = Some((Instant::now(), lightair_host::vcam::setup()));
-        }
-        last.as_ref().map(|(_, s)| s.clone()).unwrap_or_default()
-    })
-}
+/// Lightair's camera's set-up: what sets it up (a device search on macOS), kept for the panel
+/// and the console.
+pub(super) static SETUP: crate::slow::Slow<Vec<Setup>> =
+    crate::slow::Slow::new(Duration::from_secs(2), |_| lightair_host::vcam::setup());
+/// Windows: Lightair's camera is registered (a registry read).
+static INSTALLED: crate::slow::Slow<bool> =
+    crate::slow::Slow::new(Duration::from_secs(2), |_| lightair_host::vcam::installed());
 
 impl StudioWindow {
     /// Opens the panel, or closes it.
@@ -141,13 +155,9 @@ impl StudioWindow {
         }
         self.vcam.open = true;
         self.vcam.shows_open = false;
-        // what it offers to set up, without Remove (Settings › Camera has it)
-        // (Windows: Install only while there's no camera at all; one already there still works)
-        let installed = lightair_host::vcam::installed();
-        self.vcam.setup = lightair_host::vcam::setup()
-            .into_iter()
-            .filter(|s| *s == Setup::Allow || (*s == Setup::Install && !installed))
-            .collect();
+        // what it offers to set up, looked at again as it opens (the last answer meanwhile)
+        SETUP.forget();
+        INSTALLED.forget();
         let studio = self.studio.clone();
         self.vcam.picture = Some(cx.new(|cx| CardPicture::new(studio, cx)));
         cx.notify();
@@ -387,7 +397,10 @@ impl StudioWindow {
         });
 
         // the two ways out: the camera (or what it needs first) and the window
-        let setup = self.vcam.setup.first().copied();
+        // Allow or Install, when the camera needs it, without Remove (Settings › Camera has it)
+        // (Windows: Install only while there's no camera at all; one already there still works)
+        let installed = INSTALLED.get();
+        let setup = SETUP.get().into_iter().find(|s| *s == Setup::Allow || (*s == Setup::Install && !installed));
         let camera_control = match setup {
             Some(setup) => {
                 let (label, why) = match setup {
@@ -603,7 +616,14 @@ impl CardPicture {
         let (ww, wh) = ((CARD_W - 24.) as u32 * 2, (CARD_W - 24.) as u32 * 2 * 9 / 16);
         let (cw, ch) = (canvas.width.max(1), canvas.height.max(1));
         let fit = if cw * wh > ch * ww { (ww, (ww * ch / cw).max(2)) } else { ((wh * cw / ch).max(2), wh) };
-        Picture::follow(&mut self.picture, studio, shown, Some(fit), Some(CARD_FPS));
+        let (_, asked) = Picture::follow(&mut self.picture, studio, shown, Some(fit), Some(CARD_FPS));
+        if let Some(rx) = asked {
+            cx.spawn(async move |this, cx| {
+                let answer = rx.await.ok();
+                let _ = this.update(cx, |this, _| Picture::looked(&mut this.picture, answer));
+            })
+            .detach();
+        }
     }
 }
 
@@ -638,6 +658,8 @@ pub(super) struct VcamWindow {
     buttons: bool,
     focus: FocusHandle,
     frames: u64,
+    /// The title set on the window (set again only when it changes).
+    title: Option<String>,
     _observe: Subscription,
 }
 
@@ -661,6 +683,7 @@ impl VcamWindow {
             buttons: false,
             focus,
             frames: 0,
+            title: None,
             _observe: observe,
         };
         this.follow(cx);
@@ -692,9 +715,16 @@ impl VcamWindow {
         let shown = Shown::of(studio.workspace());
         let changed = shown != self.shown;
         self.shown = shown;
-        let made = Picture::follow(&mut self.picture, studio, shown, None, None);
+        let (made, asked) = Picture::follow(&mut self.picture, studio, shown, None, None);
         if made {
             self.layer();
+        }
+        if let Some(rx) = asked {
+            cx.spawn(async move |this, cx| {
+                let answer = rx.await.ok();
+                let _ = this.update(cx, |this, _| Picture::looked(&mut this.picture, answer));
+            })
+            .detach();
         }
         changed || made
     }
@@ -746,8 +776,11 @@ impl Render for VcamWindow {
         let (cw, ch) =
             workspace.canvas(self.shown.canvas).map_or((16., 9.), |c| (c.width.max(1) as f32, c.height.max(1) as f32));
         let title = workspace.canvas(self.shown.canvas).map(|c| window_title(&c.name));
-        if let Some(t) = title {
+        if let Some(t) = title
+            && self.title.as_ref() != Some(&t)
+        {
             window.set_window_title(&t);
+            self.title = Some(t);
         }
         let layer = self.native.clone();
         let key = self.key;

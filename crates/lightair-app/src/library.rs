@@ -33,6 +33,27 @@ pub(crate) use inside::part_icon;
 /// Where each card is drawn (for picking with a box).
 type CardBounds = std::rc::Rc<std::cell::RefCell<HashMap<(PathBuf, Id), Bounds<Pixels>>>>;
 
+/// What the items shown depend on: `indexes_gen`, the selection, the kind and the search.
+type ShownKey = (u64, Option<PathBuf>, Option<Kind>, String);
+
+/// The workspaces and what's in them, as read from disk.
+struct Read {
+    workspaces: Vec<WorkspaceEntry>,
+    indexes: HashMap<PathBuf, Index>,
+    sizes: HashMap<PathBuf, u64>,
+    checkouts: HashMap<PathBuf, HashMap<String, String>>,
+}
+
+impl Read {
+    fn from_disk(current: Option<&Path>) -> Read {
+        let workspaces = list_workspaces(current);
+        let indexes: HashMap<PathBuf, Index> = workspaces.iter().map(|p| (p.dir.clone(), Index::load(&p.dir))).collect();
+        let sizes = indexes.iter().map(|(d, i)| (d.clone(), i.bytes())).collect();
+        let checkouts = workspaces.iter().map(|p| (p.dir.clone(), checkouts(&p.dir))).collect();
+        Read { workspaces, indexes, sizes, checkouts }
+    }
+}
+
 /// A workspace in the side list.
 #[derive(Clone)]
 pub(crate) struct WorkspaceEntry {
@@ -46,6 +67,10 @@ struct Playing {
     title: String,
     /// The seek bar's place on screen, for clicks.
     bar: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    /// A file's player: what it last said (playing, time, length, picture size), and when that
+    /// last changed (it's drawn each frame while it plays, and for a moment after a change).
+    last: Option<(bool, u64, u64, (u32, u32))>,
+    changed: std::time::Instant,
 }
 
 /// A file as it is, or a Studio take as it'll look once edited (its layers, zooms and pointer).
@@ -55,6 +80,31 @@ enum Source {
 }
 
 impl Playing {
+    fn new(source: Source, title: String) -> Playing {
+        Playing { source, title, bar: Default::default(), last: None, changed: std::time::Instant::now() }
+    }
+
+    /// Whether it should be drawn again next frame: a take while it loads its frame, plays or
+    /// seeks; a file while it plays, and for a moment after anything about it changed (a seek's
+    /// frame comes a little after).
+    fn moving(&mut self) -> bool {
+        match &mut self.source {
+            Source::File { player, .. } => {
+                let s = player.status();
+                // (opening or buffering: its first picture or the playing comes by itself)
+                use lightair_host::media::MediaState;
+                let playing = matches!(s.state, MediaState::Playing | MediaState::Opening | MediaState::Buffering);
+                let now = (playing, s.time_ms.max(0) as u64, s.duration_ms.max(0) as u64, player.size());
+                if self.last != Some(now) {
+                    self.last = Some(now);
+                    self.changed = std::time::Instant::now();
+                }
+                playing || self.changed.elapsed() < std::time::Duration::from_secs(1)
+            }
+            Source::Take(t) => t.tick(),
+        }
+    }
+
     /// Whether it plays, where it is and how long it is (ms).
     fn status(&self) -> (bool, u64, u64) {
         match &self.source {
@@ -70,6 +120,7 @@ impl Playing {
     }
 
     fn toggle(&mut self) {
+        self.changed = std::time::Instant::now();
         match &mut self.source {
             Source::File { player, .. } => player.toggle(),
             Source::Take(t) => t.toggle(),
@@ -77,6 +128,7 @@ impl Playing {
     }
 
     fn seek(&mut self, ms: u64) {
+        self.changed = std::time::Instant::now();
         match &mut self.source {
             Source::File { player, .. } => player.seek(ms as i64),
             Source::Take(t) => t.seek(ms),
@@ -96,6 +148,18 @@ pub struct Library {
     /// Bytes per workspace (counted on reload).
     sizes: HashMap<PathBuf, u64>,
     seen_version: Option<u64>,
+    /// Reads of the workspaces so far (the last one counts), and the Library version being read
+    /// off the window's thread.
+    reads: u64,
+    reading: Option<u64>,
+    /// Counts changes to `indexes` (a read, a save); the items shown, worked out once per change
+    /// of them or of the search, kind or selection; and per item whether files are missing and its
+    /// thumbnail (if it's there), looked at once per change of `indexes`.
+    indexes_gen: u64,
+    shown_cache: std::cell::RefCell<Option<(ShownKey, std::rc::Rc<Vec<(PathBuf, Item)>>)>>,
+    on_disk: std::cell::RefCell<(u64, HashMap<(PathBuf, Id), (bool, Option<PathBuf>)>)>,
+    /// When `on_disk` was last emptied.
+    on_disk_at: std::cell::Cell<Option<std::time::Instant>>,
     search: Entity<InputState>,
     kind: Option<Kind>,
     renaming: Option<(PathBuf, Id, Entity<InputState>)>,
@@ -230,6 +294,12 @@ impl Library {
             checkouts: HashMap::new(),
             sizes: HashMap::new(),
             seen_version: None,
+            reads: 0,
+            reading: None,
+            indexes_gen: 0,
+            shown_cache: Default::default(),
+            on_disk: Default::default(),
+            on_disk_at: Default::default(),
             search,
             kind: None,
             renaming: None,
@@ -260,18 +330,57 @@ impl Library {
     /// Reads the workspaces and their indexes again (when shown, and when a recording finishes).
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let current = self.studio.read(cx).workspace_dir();
-        self.workspaces = list_workspaces(current.as_deref());
-        self.indexes = self.workspaces.iter().map(|p| (p.dir.clone(), Index::load(&p.dir))).collect();
-        self.sizes = self.indexes.iter().map(|(d, i)| (d.clone(), i.bytes())).collect();
-        self.checkouts = self.workspaces.iter().map(|p| (p.dir.clone(), checkouts(&p.dir))).collect();
+        let version = self.studio.read(cx).library_version;
+        self.reads += 1;
+        self.reading = None;
+        self.take_read(Read::from_disk(current.as_deref()), version, cx);
+    }
+
+    /// As `reload`, read off the window's thread (the Library changed while it shows); what's
+    /// shown meanwhile is the last read.
+    fn reload_later(&mut self, cx: &mut Context<Self>) {
+        let version = self.studio.read(cx).library_version;
+        if self.reading == Some(version) {
+            return;
+        }
+        let current = self.studio.read(cx).workspace_dir();
+        self.reads += 1;
+        self.reading = Some(version);
+        let read_no = self.reads;
+        let read = cx.background_executor().spawn(async move { Read::from_disk(current.as_deref()) });
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                // (a later read, made since, counts instead)
+                if this.reads == read_no {
+                    this.reading = None;
+                    this.take_read(read, version, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn take_read(&mut self, read: Read, version: u64, cx: &mut Context<Self>) {
+        self.workspaces = read.workspaces;
+        self.indexes = read.indexes;
+        self.sizes = read.sizes;
+        self.checkouts = read.checkouts;
+        self.indexes_gen += 1;
         if self.selected.as_ref().is_some_and(|s| !self.workspaces.iter().any(|p| &p.dir == s)) {
             self.selected = None;
         }
-        self.seen_version = Some(self.studio.read(cx).library_version);
+        self.seen_version = Some(version);
         cx.notify();
     }
 
     fn save(&mut self, workspace: &Path) {
+        // (every change to an index is saved: what's shown is worked out again)
+        self.indexes_gen += 1;
+        // a read from disk under way began before this change: let go of it (the next draw reads
+        // again, the change included)
+        self.reads += 1;
+        self.reading = None;
         if let Some(index) = self.indexes.get(workspace)
             && let Err(e) = index.save(workspace)
         {
@@ -282,16 +391,46 @@ impl Library {
 
     /// The items shown: the selection's, filtered, newest first, with their workspace.
     fn shown(&self, cx: &App) -> Vec<(PathBuf, Item)> {
+        self.shown_now(cx).as_ref().clone()
+    }
+
+    /// `shown`, worked out again only when the indexes, the selection, the kind or the search
+    /// changed.
+    fn shown_now(&self, cx: &App) -> std::rc::Rc<Vec<(PathBuf, Item)>> {
         let query = self.search.read(cx).value().to_string();
+        let key: ShownKey = (self.indexes_gen, self.selected.clone(), self.kind, query);
+        if let Some((k, items)) = &*self.shown_cache.borrow()
+            && *k == key
+        {
+            return items.clone();
+        }
+        let query = &key.3;
         let mut out: Vec<(PathBuf, Item)> = self
             .indexes
             .iter()
             .filter(|(dir, _)| self.selected.as_ref().is_none_or(|s| s == *dir))
             .flat_map(|(dir, index)| index.items.iter().map(move |i| (dir.clone(), i.clone())))
-            .filter(|(_, i)| self.kind.is_none_or(|k| i.kind == k) && i.matches(&query))
+            .filter(|(_, i)| self.kind.is_none_or(|k| i.kind == k) && i.matches(query))
             .collect();
         out.sort_by_key(|(_, i)| std::cmp::Reverse(i.started_ms));
+        let out = std::rc::Rc::new(out);
+        *self.shown_cache.borrow_mut() = Some((key, out.clone()));
         out
+    }
+
+    /// Whether some of an item's files are missing, and its thumbnail if it's there (looked at
+    /// once per change of the indexes, and again every 10 seconds: a drive unplugged or back).
+    fn on_disk(&self, workspace: &Path, item: &Item) -> (bool, Option<PathBuf>) {
+        let mut seen = self.on_disk.borrow_mut();
+        let due = self.on_disk_at.get().is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10));
+        if seen.0 != self.indexes_gen || due {
+            *seen = (self.indexes_gen, HashMap::new());
+            self.on_disk_at.set(Some(std::time::Instant::now()));
+        }
+        seen.1
+            .entry((workspace.to_path_buf(), item.id))
+            .or_insert_with(|| (!item.missing().is_empty(), item.thumbnail.clone().filter(|t| t.exists())))
+            .clone()
     }
 
     // ------------------------------------------------------------ actions
@@ -322,7 +461,17 @@ impl Library {
         self.close_player(cx);
         let title = item.title.clone();
         let take = crate::editor::take_player::TakePlayer::open(item, looks);
-        self.playing = Some(Playing { source: Source::Take(Box::new(take)), title, bar: Default::default() });
+        let mut take = Box::new(take);
+        // drawn again once it's read (it then plays)
+        if let Some(read) = take.when_read() {
+            cx.spawn(async move |this, cx| {
+                if read.await.is_ok() {
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                }
+            })
+            .detach();
+        }
+        self.playing = Some(Playing::new(Source::Take(take), title));
         cx.notify();
     }
 
@@ -338,7 +487,7 @@ impl Library {
         preview.set_own_size(true);
         preview.set_size(Some((1280, 720)));
         preview.set_source(player.source_ref());
-        self.playing = Some(Playing { source: Source::File { player, preview }, title: title.into(), bar: Default::default() });
+        self.playing = Some(Playing::new(Source::File { player, preview }, title.into()));
         cx.notify();
     }
 
@@ -703,8 +852,7 @@ impl Library {
     fn card(&self, workspace: &Path, item: &Item, n: usize, cx: &mut Context<Self>) -> AnyElement {
         let (dir, id) = (workspace.to_path_buf(), item.id);
         let checked_out = self.checkouts.get(workspace).and_then(|c| c.get(&item.id.to_string())).cloned();
-        let missing = !item.missing().is_empty();
-        let thumbnail = item.thumbnail.clone().filter(|t| t.exists());
+        let (missing, thumbnail) = self.on_disk(workspace, item);
         let when = Local.timestamp_millis_opt(item.started_ms).single().map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
         // its canvases (a recording of several), or what a studio_take recorded (screen, camera)
         let canvases: Vec<String> = item.files.iter().filter_map(|f| f.canvas.clone().or_else(|| f.track.clone())).collect();
@@ -1208,16 +1356,11 @@ impl Render for Library {
         // the cards drawn this time say where they are
         self.card_bounds.borrow_mut().clear();
         if self.seen_version != Some(self.studio.read(cx).library_version) {
-            self.reload(cx);
+            self.reload_later(cx);
         }
-        // a file's player draws on its own clock: drawn each frame while it's open; a take only
-        // while it loads, plays or seeks
-        let moving = match self.playing.as_mut().map(|p| &mut p.source) {
-            Some(Source::File { .. }) => true,
-            Some(Source::Take(t)) => t.tick(),
-            None => false,
-        };
-        if moving {
+        // a player draws on its own clock: drawn each frame while it plays (or a moment after a
+        // change), not while it's paused
+        if self.playing.as_mut().is_some_and(Playing::moving) {
             window.request_animation_frame();
         }
         // the selection bar and the note bar reveal their height as they come and go
@@ -1262,7 +1405,7 @@ impl Render for Library {
                 reveal(shown, NOTE_BAR_H, bar)
             })
         };
-        let shown = self.shown(cx);
+        let shown = self.shown_now(cx);
         let searching = !self.search.read(cx).value().is_empty() || self.kind.is_some();
         let title = match &self.selected {
             None => "All recordings".to_string(),
