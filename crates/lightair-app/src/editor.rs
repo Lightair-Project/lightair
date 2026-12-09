@@ -1510,6 +1510,14 @@ impl EditSession {
         (rows - room).max(0.0)
     }
 
+    /// How far the timeline can scroll along time (px): to half a view past the end.
+    fn max_scroll_x(&self) -> f32 {
+        let Some((l, _, r, _)) = self.lanes_rect() else { return 0.0 };
+        let shown = (r - l) / self.pps() * 1000.0;
+        let end = self.seq().map_or(0, |s| s.duration_ms()) as f32 + shown * 0.5;
+        ((end - shown).max(0.0) / 1000.0 * self.pps()).max(0.0)
+    }
+
     /// Where the first track's top is, from the timeline's top (scrolled).
     fn rows_top(&self) -> f32 {
         self.tracks_top() - self.scroll_y()
@@ -2973,6 +2981,9 @@ impl EditSession {
                 this.drag_end(cx)
             }))
             .children(self.marquee_overlay())
+            // its scrollbars: through the tracks at the right edge, along time at the bottom
+            .child(ui::scrollbar::scroll_bar_for("ed-timeline", TimelineScroll(ed.clone()), false))
+            .child(ui::scrollbar::scroll_bar_for("ed-timeline", TimelineScroll(ed.clone()), true))
             // while a box is dragged, the pointer is followed anywhere in the window (past the
             // timeline's edge, the tracks scroll on)
             .when(self.marquee.is_some(), |d| {
@@ -3038,6 +3049,42 @@ impl EditSession {
         if self.library_seen != Some(v) {
             self.library_seen = Some(v);
             self.library = self.workspace.as_ref().map(|ws| Index::load(ws).newest_first().into_iter().cloned().collect()).unwrap_or_default();
+        }
+    }
+}
+
+/// The timeline's scrolling, for its scrollbars: up and down through the tracks (under the
+/// ruler and the zoom track), and along time (the lanes, right of the track headers).
+#[derive(Clone)]
+struct TimelineScroll(WeakEntity<EditSession>);
+
+impl ui::scrollbar::ScrollSource for TimelineScroll {
+    fn bounds(&self, cx: &App) -> Bounds<Pixels> {
+        let rect = self.0.upgrade().and_then(|e| e.read(cx).lanes_rect());
+        rect.map_or_else(Bounds::default, |(l, t, r, b)| Bounds::new(point(px(l), px(t)), size(px(r - l), px(b - t))))
+    }
+
+    fn max_offset(&self, cx: &App) -> Point<Pixels> {
+        self.0.upgrade().map_or_else(Point::default, |e| {
+            let e = e.read(cx);
+            point(px(e.max_scroll_x()), px(e.max_scroll_y()))
+        })
+    }
+
+    fn offset(&self, cx: &App) -> Point<Pixels> {
+        self.0.upgrade().map_or_else(Point::default, |e| {
+            let e = e.read(cx);
+            point(px(-e.scroll_ms / 1000.0 * e.pps()), px(-e.scroll_y()))
+        })
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>, cx: &mut App) {
+        if let Some(e) = self.0.upgrade() {
+            e.update(cx, |this, cx| {
+                this.scroll_ms = (-f32::from(offset.x) / this.pps() * 1000.0).max(0.0);
+                this.scroll_y = (-f32::from(offset.y)).clamp(0.0, this.max_scroll_y());
+                cx.notify();
+            });
         }
     }
 }

@@ -149,7 +149,7 @@ impl EditSession {
     }
 
     /// Where the tracks show, in window points: (left, top, right, bottom).
-    fn lanes_rect(&self) -> Option<(f32, f32, f32, f32)> {
+    pub(super) fn lanes_rect(&self) -> Option<(f32, f32, f32, f32)> {
         let b = (*self.timeline_bounds.borrow())?;
         let (x, y) = (f32::from(b.origin.x), f32::from(b.origin.y));
         Some((x + HEADER_W, y + self.tracks_top(), x + f32::from(b.size.width), y + f32::from(b.size.height)))

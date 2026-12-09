@@ -163,27 +163,64 @@ impl Track {
     }
 }
 
+/// Where a bar reads an area's scrolling from, and moves it: a GPUI [`ScrollHandle`], or a view
+/// that scrolls its own way (the Editor's timeline). Offsets are GPUI's: 0 at the start, less
+/// than nothing further on.
+pub trait ScrollSource: Clone + 'static {
+    /// The area that shows (window px).
+    fn bounds(&self, cx: &App) -> Bounds<Pixels>;
+    /// How far it can scroll, each way.
+    fn max_offset(&self, cx: &App) -> Point<Pixels>;
+    /// How far it's scrolled.
+    fn offset(&self, cx: &App) -> Point<Pixels>;
+    /// Scrolls it there (and has it drawn again).
+    fn set_offset(&self, offset: Point<Pixels>, cx: &mut App);
+}
+
+impl ScrollSource for ScrollHandle {
+    fn bounds(&self, _: &App) -> Bounds<Pixels> {
+        ScrollHandle::bounds(self)
+    }
+
+    fn max_offset(&self, _: &App) -> Point<Pixels> {
+        ScrollHandle::max_offset(self)
+    }
+
+    fn offset(&self, _: &App) -> Point<Pixels> {
+        ScrollHandle::offset(self)
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>, _: &mut App) {
+        ScrollHandle::set_offset(self, offset)
+    }
+}
+
 /// Lightair's scrollbar over the area that `handle` tracks, up and down (put it inside that
 /// area). `key` keeps its state between frames: one per area.
 pub fn scroll_bar(key: impl Into<SharedString>, handle: &ScrollHandle) -> impl IntoElement {
-    bar(key.into(), handle, Axis::Y)
+    bar(key.into(), handle.clone(), Axis::Y)
 }
 
 /// Lightair's scrollbar over the area that `handle` tracks, sideways (at its bottom edge).
 pub fn scroll_bar_x(key: impl Into<SharedString>, handle: &ScrollHandle) -> impl IntoElement {
-    bar(key.into(), handle, Axis::X)
+    bar(key.into(), handle.clone(), Axis::X)
 }
 
-fn bar(key: SharedString, handle: &ScrollHandle, axis: Axis) -> Clipped {
+/// Lightair's scrollbar over an area that scrolls its own way, up and down (`sideways`: at its
+/// bottom edge).
+pub fn scroll_bar_for(key: impl Into<SharedString>, source: impl ScrollSource, sideways: bool) -> impl IntoElement {
+    bar(key.into(), source, if sideways { Axis::X } else { Axis::Y })
+}
+
+fn bar<S: ScrollSource>(key: SharedString, handle: S, axis: Axis) -> Clipped {
     let key: SharedString = if axis == Axis::X { format!("{key}#x").into() } else { key };
-    let handle = handle.clone();
     let paint_handle = handle.clone();
     let bar = canvas(
         // (deferred: after the area and everything in the window was laid out, so its handle
         // says this frame's size and reach)
-        move |_, window, _| {
-            let view = handle.bounds();
-            let max = axis.along(handle.max_offset());
+        move |_, window, cx| {
+            let view = handle.bounds(cx);
+            let max = axis.along(handle.max_offset(cx));
             let track = Track::new(axis, view, max);
             if max < 1.0 || axis.span(view).1 < MIN_LEN {
                 return None;
@@ -199,7 +236,7 @@ fn bar(key: SharedString, handle: &ScrollHandle, axis: Axis) -> Clipped {
             let strip = window.insert_hitbox(axis.strip(view, HIT_W), behaviour);
             Some((state, track, strip))
         },
-        move |_, laid, window, _| {
+        move |_, laid, window, cx| {
             let Some((state, track, strip)) = laid else { return };
             let handle = paint_handle;
             let now = Instant::now();
@@ -207,7 +244,7 @@ fn bar(key: SharedString, handle: &ScrollHandle, axis: Axis) -> Clipped {
             {
                 let mut s = state.borrow_mut();
                 s.on_bar = strip.is_hovered(window);
-                s.on_thumb = s.on_bar && track.on_thumb(window.mouse_position(), handle.offset());
+                s.on_thumb = s.on_bar && track.on_thumb(window.mouse_position(), handle.offset(cx));
                 // at once when wanted; fading out when not
                 if s.wanted() {
                     s.shown.jump(1.0);
@@ -220,7 +257,7 @@ fn bar(key: SharedString, handle: &ScrollHandle, axis: Axis) -> Clipped {
                 if shown > 0.0 {
                     let w = THUMB_W + (THUMB_W_HOT - THUMB_W) * hot;
                     let edge = axis.strip(track.view, INSET + w);
-                    let a = track.thumb_at(handle.offset());
+                    let a = track.thumb_at(handle.offset(cx));
                     let rect = match axis {
                         Axis::Y => Bounds::new(point(edge.left(), px(a)), size(px(w), px(track.thumb))),
                         Axis::X => Bounds::new(point(px(a), edge.top()), size(px(track.thumb), px(w))),
@@ -245,7 +282,8 @@ fn bar(key: SharedString, handle: &ScrollHandle, axis: Axis) -> Clipped {
                     if let Some(grab) = s.grab {
                         if ev.pressed_button == Some(MouseButton::Left) {
                             let v = track.offset_for(track.axis.along(ev.position) - grab);
-                            handle.set_offset(track.axis.with(handle.offset(), v));
+                            let to = track.axis.with(handle.offset(cx), v);
+                            handle.set_offset(to, cx);
                         } else {
                             // let go where this bar didn't hear it
                             s.grab = None;
@@ -253,7 +291,7 @@ fn bar(key: SharedString, handle: &ScrollHandle, axis: Axis) -> Clipped {
                         redraw = true;
                     }
                     let on_bar = strip.is_hovered(window);
-                    let on_thumb = on_bar && track.on_thumb(ev.position, handle.offset());
+                    let on_thumb = on_bar && track.on_thumb(ev.position, handle.offset(cx));
                     if on_bar != s.on_bar || on_thumb != s.on_thumb {
                         s.on_bar = on_bar;
                         s.on_thumb = on_thumb;
@@ -274,12 +312,13 @@ fn bar(key: SharedString, handle: &ScrollHandle, axis: Axis) -> Clipped {
                     }
                     cx.stop_propagation();
                     let at = track.axis.along(ev.position);
-                    let a = track.thumb_at(handle.offset());
+                    let a = track.thumb_at(handle.offset(cx));
                     let grab = if at >= a && at <= a + track.thumb {
                         at - a
                     } else {
                         let grab = track.thumb / 2.0;
-                        handle.set_offset(track.axis.with(handle.offset(), track.offset_for(at - grab)));
+                        let to = track.axis.with(handle.offset(cx), track.offset_for(at - grab));
+                        handle.set_offset(to, cx);
                         grab
                     };
                     let mut s = state.borrow_mut();
