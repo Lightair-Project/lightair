@@ -776,6 +776,15 @@ impl StudioWindow {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_appearance(a, cx))),
             );
         }
+        // Windows: the menus behind a button at the title bar's left, or in a row under it
+        let in_row = self.prefs.menu_row;
+        let mut menus = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+        for (i, (row, label)) in [(false, "Menu button"), (true, "Menu bar")].into_iter().enumerate() {
+            menus = menus.child(
+                pref_chip(("menus", i), label.into(), in_row == row)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_pref(|p| p.menu_row = row, cx))),
+            );
+        }
         pages()
             .child(group(&format!("This {}", ui::MACHINE)).child(row(
                 "Set up for this computer",
@@ -788,6 +797,7 @@ impl StudioWindow {
             .child(
                 group("Window")
                     .child(row("Appearance", None, themes))
+                    .when(cfg!(windows), |g| g.child(row("Menus", None, menus)))
                     .child(row(
                         "Preview frame rate",
                         Some("Fewer frames in the window cost less graphics work, on laptops with two graphics chips above all. Recording and streaming keep the canvas's rate."),

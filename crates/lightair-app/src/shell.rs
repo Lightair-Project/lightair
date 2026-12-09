@@ -3007,7 +3007,7 @@ impl Render for StudioWindow {
             .text_size(px(13.))
             .child(self.title_bar(&workspace, f32::from(window.viewport_size().width), window.is_maximized(), cx))
             // Windows: the menu bar, under the title bar
-            .when(cfg!(windows), |d| d.child(self.windows_menu_bar()))
+            .when(cfg!(windows) && self.prefs.menu_row, |d| d.child(self.windows_menu_bar()))
             .child(match self.place {
                 Place::Live => div().flex().flex_1().min_h_0().children(self.dock.clone()),
                 Place::Library => div().flex().flex_1().min_h_0().child(div().flex().flex_1().min_w_0().child(self.library.clone())),
@@ -3776,7 +3776,8 @@ impl StudioWindow {
         let half = (width - 170.0) / 2.0;
         // Windows: Settings and the virtual camera sit on the left (the right has the window's
         // buttons), before the workspace
-        let moved_left = if cfg!(windows) { 28.0 + if editor { 0.0 } else { 64.0 } + 24.0 } else { 0.0 };
+        let menu_button = cfg!(windows) && !self.prefs.menu_row;
+        let moved_left = if cfg!(windows) { 28.0 + if editor { 0.0 } else { 64.0 } + 24.0 } else { 0.0 } + if menu_button { 40.0 } else { 0.0 };
         let left = TITLE_BAR_LEFT + moved_left + 7.5 * workspace.name.chars().count() as f32 + 40.0 + if streaming_now { 52.0 } else { 0.0 } + if editor { 160.0 } else { 0.0 };
         let right = |compact: bool| -> f32 {
             if editor {
@@ -3882,7 +3883,9 @@ impl StudioWindow {
             .pr_3()
             .gap_3()
             .window_control_area(WindowControlArea::Drag)
-            // Windows: Settings, then the virtual camera, then the workspace
+            // Windows: the menus (unless they're in a row under the bar), Settings, then the
+            // virtual camera, then the workspace
+            .when(menu_button, |d| d.child(div().flex_none().occlude().child(app_menu::menu_button())))
             .when_some(settings_left, |d, s| d.child(div().flex_none().occlude().child(s)))
             .when(cfg!(windows) && !editor, |d| d.child(div().flex_none().occlude().child(self.virtual_camera_control(cx))))
             .child(div().min_w_0().flex_shrink_1().overflow_hidden().occlude().child(self.workspace_picker(workspace, cx)))

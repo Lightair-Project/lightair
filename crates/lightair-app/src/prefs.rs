@@ -68,6 +68,9 @@ pub struct Preferences {
     pub setup: crate::setup::Remembered,
     /// Dark, light, or as the system is (Settings › General).
     pub appearance: Appearance,
+    /// Windows: the menus in a row under the title bar, instead of behind the menu button at its
+    /// left (Settings › General).
+    pub menu_row: bool,
     /// Windows: the graphics card's encoder driven through Media Foundation instead of its
     /// maker's own interface (NVENC, AMF, oneVPL), for recordings, streams and exports
     /// (Settings › Recording). For a driver whose own interface misbehaves.
@@ -205,6 +208,7 @@ impl Default for Preferences {
             editor: EditorDefaults::default(),
             setup: crate::setup::Remembered::default(),
             appearance: Appearance::System,
+            menu_row: false,
             media_foundation_encoders: false,
             dns: lightair_model::Dns::System,
         }

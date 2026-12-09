@@ -1,11 +1,13 @@
-//! The menu bar: macOS's; on Windows, one drawn in a row under each main window's title bar
-//! ([`menu_bar`]), with the same menus less macOS's own (Settings and Exit in File, About in
-//! Help). Items use the window's actions, so each shows its shortcut.
+//! The menu bar: macOS's; on Windows, the same menus less macOS's own (Settings and Exit in File,
+//! About in Help), behind a menu button at the left of each main window's title bar
+//! ([`menu_button`]) or, as Settings › General chooses, in a row under it ([`menu_bar`]). Items
+//! use the window's actions, so each shows its shortcut.
 
 use super::*;
 
 #[cfg(windows)]
 use gpui_kit::component::menu::AppMenuBar;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
 
 #[cfg(windows)]
 thread_local! {
@@ -35,6 +37,51 @@ pub fn menu_bar(cx: &mut App) -> Entity<AppMenuBar> {
     let bar = AppMenuBar::new(cx);
     MENU_BARS.with(|b| b.borrow_mut().push(bar.downgrade()));
     bar
+}
+
+/// Windows: the menu button for the left of a title bar, three lines with the last one half as
+/// long. A click lists the menus, each opening to its items.
+pub(super) fn menu_button() -> impl IntoElement {
+    let line = |w: f32| div().w(px(w)).h(px(1.5)).rounded(px(1.)).bg(tok::text_secondary());
+    Button::new("app-menu")
+        .ghost()
+        .small()
+        .accessibility_label("Menu")
+        .child(div().flex().flex_col().items_start().gap(px(3.5)).child(line(14.)).child(line(14.)).child(line(7.)))
+        // built on each opening, from the menus as they are then
+        .dropdown_menu(|mut menu, window, cx| {
+            let menus = gpui_kit::component::GlobalState::global(cx).app_menus().to_vec();
+            for m in menus {
+                let items = m.items;
+                menu =
+                    menu.submenu(m.name, window, cx, move |sub, window, cx| with_items(sub, items.clone(), window, cx));
+            }
+            menu
+        })
+}
+
+/// A popup menu with an app menu's items.
+fn with_items(
+    mut menu: PopupMenu,
+    items: Vec<OwnedMenuItem>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    for item in items {
+        match item {
+            OwnedMenuItem::Action { name, action, checked, disabled, .. } => {
+                menu = menu.item(PopupMenuItem::new(name).action(action).checked(checked).disabled(disabled));
+            }
+            OwnedMenuItem::Separator => menu = menu.separator(),
+            OwnedMenuItem::Submenu(sub) => {
+                let items = sub.items;
+                menu =
+                    menu.submenu(sub.name, window, cx, move |m, window, cx| with_items(m, items.clone(), window, cx));
+            }
+            OwnedMenuItem::SystemMenu(_) => {}
+        }
+    }
+    menu
 }
 
 actions!(
