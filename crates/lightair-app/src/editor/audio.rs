@@ -173,50 +173,6 @@ impl EditSession {
         cx.notify();
     }
 
-    // ------------------------------------------------------------ the media panel's Audio tab
-
-    pub(super) fn audio_tab(&self, cx: &mut Context<Self>) -> Div {
-        let sounds: Vec<Media> = self.view().map(|s| s.media.iter().filter(|m| m.kind == MediaKind::Audio).cloned().collect()).unwrap_or_default();
-        let mut list = div().flex().flex_col().gap_1();
-        for (n, m) in sounds.iter().enumerate() {
-            let (id, name) = (m.id, m.name.clone());
-            let drag = DraggedMedia::new(name.clone(), MediaSource::Media(id), None, "music", &self.drag_hidden);
-            list = list.child(
-                div()
-                    .id(("ed-snd", n))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1p5()
-                    .rounded(px(6.))
-                    .bg(tok::bg_app())
-                    .cursor_pointer()
-                    .hover(|d| d.bg(tok::bg_selected()))
-                    .child(ui::icon("music").size(px(14.)).text_color(tok::text_secondary()))
-                    .child(div().flex_1().min_w_0().text_size(px(12.)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-                    .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(short(m.duration_ms)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let at = this.playhead;
-                        this.add(MediaSource::Media(id), Some(at), None, cx)
-                    }))
-                    .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone())),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(div().flex_1().child(heading_hint("MUSIC AND SOUNDS", "Import music, voice-overs or sound effects: they're added at the playhead on an audio track.")))
-                    .child(Button::new("ed-import-snd").label("Import").icon(ui::icon("plus")).xsmall().outline().on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
-            )
-            .child(if sounds.is_empty() { line("Music and sounds you import appear here.") } else { list })
-    }
-
     // ------------------------------------------------------------ the inspector
 
     pub(super) fn audio_section(&self, c: &Clip, m: Option<&Media>, body: Div, cx: &mut Context<Self>) -> Div {
@@ -350,7 +306,7 @@ impl EditSession {
         );
         self.pick_only(sound);
         self.tab = InspectorTab::Audio;
-        self.left = LeftTab::Audio;
+        self.media_kind = MediaFilter::Sound;
         self.seek(3_000, cx);
     }
 }

@@ -64,7 +64,7 @@ mod voiceover;
 mod words;
 mod zooms;
 use lightair_render::sequence::Content;
-use looks::{heading, heading_hint, label, label_hint, line};
+use looks::{heading, label, label_hint, line};
 use crate::ui::ScrollY;
 pub use panels::{EditorPane, EditorView, Pane, Tick};
 
@@ -297,7 +297,6 @@ impl MediaFilter {
 /// What the Looks panel shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LeftTab {
-    Audio,
     Text,
     Shapes,
     Effects,
@@ -1168,14 +1167,13 @@ impl EditSession {
     }
 
     /// For the check driver: the Looks panel showing one kind ("effects", "transitions",
-    /// "filters", "text", "shapes", "sound").
+    /// "filters", "frames", "text", "shapes").
     pub fn check_kind(&mut self, name: &str, cx: &mut Context<Self>) {
         self.left = match name {
             "transitions" => LeftTab::Transitions,
             "filters" => LeftTab::Filters,
             "text" => LeftTab::Text,
             "shapes" => LeftTab::Shapes,
-            "sound" => LeftTab::Audio,
             "frames" => LeftTab::Frames,
             _ => LeftTab::Effects,
         };
@@ -2199,12 +2197,13 @@ impl EditSession {
     }
 
     /// The looks to put on the timeline, one kind at a time: what changes a clip (effects,
-    /// filters, frames, transitions) and what adds one (text, shapes, sound); a search over the
+    /// filters, frames, transitions) and what adds one (text, shapes; sound is media, in the
+    /// media panel); a search over the
     /// kind's cards; for effects, chips that jump to each category; and what a click changes.
     fn looks_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let rows: [&[(&'static str, LeftTab)]; 2] = [
             &[("Effects", LeftTab::Effects), ("Filters", LeftTab::Filters), ("Frames", LeftTab::Frames), ("Transitions", LeftTab::Transitions)],
-            &[("Text", LeftTab::Text), ("Shapes", LeftTab::Shapes), ("Sound", LeftTab::Audio)],
+            &[("Text", LeftTab::Text), ("Shapes", LeftTab::Shapes)],
         ];
         let mut kinds = div().flex().flex_col().gap(px(2.)).p(px(2.)).rounded(px(8.)).bg(tok::bg_app());
         for (r, row) in rows.into_iter().enumerate() {
@@ -2219,7 +2218,7 @@ impl EditSession {
                     div()
                         .id(id)
                         // the first row by its labels (none cut at the narrowest panel), the
-                        // second in equal thirds
+                        // second in equal halves
                         .when(r == 0, |d| d.flex_grow(1.0).flex_shrink_0().px_1())
                         .when(r == 1, |d| d.flex_1())
                         .h(px(24.))
@@ -2305,7 +2304,6 @@ impl EditSession {
         });
         let cols = if self.looks_width.get() < 250.0 { 2 } else { 3 };
         let body = match self.left {
-            LeftTab::Audio => self.audio_tab(cx),
             LeftTab::Text => self.text_tab(cx),
             LeftTab::Shapes => self.shapes_tab(cx),
             LeftTab::Transitions => self.transitions_tab(&query, cols, cx),
