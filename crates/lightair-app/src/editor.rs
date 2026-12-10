@@ -301,7 +301,6 @@ enum LeftTab {
     Shapes,
     Effects,
     Transitions,
-    Filters,
     Frames,
 }
 
@@ -1167,11 +1166,10 @@ impl EditSession {
     }
 
     /// For the check driver: the Looks panel showing one kind ("effects", "transitions",
-    /// "filters", "frames", "text", "shapes").
+    /// "frames", "text", "shapes").
     pub fn check_kind(&mut self, name: &str, cx: &mut Context<Self>) {
         self.left = match name {
             "transitions" => LeftTab::Transitions,
-            "filters" => LeftTab::Filters,
             "text" => LeftTab::Text,
             "shapes" => LeftTab::Shapes,
             "frames" => LeftTab::Frames,
@@ -2196,13 +2194,13 @@ impl EditSession {
         div().flex().flex_col().size_full().child(div().id("ed-media").flex_1().min_h_0().scroll_y("ed-media").px_3().pb_3().pt_1().child(body)).child(self.cant_read_note(cx))
     }
 
-    /// The looks to put on the timeline, one kind at a time: what changes a clip (effects,
-    /// filters, frames, transitions) and what adds one (text, shapes; sound is media, in the
-    /// media panel); a search over the
-    /// kind's cards; for effects, chips that jump to each category; and what a click changes.
+    /// The looks to put on the timeline, one kind at a time: what changes a clip (effects, with
+    /// the colour looks first; frames; transitions) and what adds one (text, shapes; sound is
+    /// media, in the media panel); a search over the kind's cards; for effects, chips that jump
+    /// to each section; and what a click changes.
     fn looks_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let rows: [&[(&'static str, LeftTab)]; 2] = [
-            &[("Effects", LeftTab::Effects), ("Filters", LeftTab::Filters), ("Frames", LeftTab::Frames), ("Transitions", LeftTab::Transitions)],
+            &[("Effects", LeftTab::Effects), ("Frames", LeftTab::Frames), ("Transitions", LeftTab::Transitions)],
             &[("Text", LeftTab::Text), ("Shapes", LeftTab::Shapes)],
         ];
         let mut kinds = div().flex().flex_col().gap(px(2.)).p(px(2.)).rounded(px(8.)).bg(tok::bg_app());
@@ -2249,7 +2247,8 @@ impl EditSession {
         // effects: the categories as chips, each scrolling to its section
         let chips = (self.left == LeftTab::Effects && query.is_empty()).then(|| {
             let mut row = div().id("ed-looks-chips").flex().gap_1().overflow_x_scroll();
-            for (n, cat) in self.effect_categories("").into_iter().enumerate() {
+            let names = std::iter::once("Colour looks").chain(self.effect_categories("").into_iter().map(|c| c.name()));
+            for (n, name) in names.enumerate() {
                 row = row.child(
                     div()
                         .id(("ed-looks-chip", n))
@@ -2265,7 +2264,7 @@ impl EditSession {
                         .text_color(tok::text_secondary())
                         .cursor_pointer()
                         .hover(|d| d.text_color(tok::text()).border_color(tok::border_strong()))
-                        .child(cat.name())
+                        .child(name)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.looks_scroll.scroll_to_item(n);
                             cx.notify();
@@ -2280,8 +2279,7 @@ impl EditSession {
         });
         // what a click changes, for the kinds that change a clip, with how it works in the ⓘ
         let hint = match self.left {
-            LeftTab::Effects => Some("Click to add one to the clip (again to take it off), or drag it onto a clip, or onto a track's header for the whole track."),
-            LeftTab::Filters => Some("Click to put one on the clip, or drag it onto a clip. Fine-tune it in Adjust."),
+            LeftTab::Effects => Some("Click to add one to the clip (again to take it off), or drag it onto a clip, or onto a track's header for the whole track. A clip has one colour look at a time: fine-tune it in Adjust."),
             LeftTab::Frames => Some("Click to put the clip's picture in a frame, or drag it onto a clip. Set its finish, shadow and theme in the inspector's Frame tab."),
             LeftTab::Transitions => Some("Across the cut before the clip: click one, or drag it onto the clip after a cut."),
             _ => None,
@@ -2307,12 +2305,11 @@ impl EditSession {
             LeftTab::Text => self.text_tab(cx),
             LeftTab::Shapes => self.shapes_tab(cx),
             LeftTab::Transitions => self.transitions_tab(&query, cols, cx),
-            LeftTab::Filters => self.filters_tab(&query, cols, cx),
             LeftTab::Effects => self.effects_tab(&query, cols, cx),
             LeftTab::Frames => self.frames_tab(&query, cols, cx),
         };
-        let empty = !query.is_empty() && matches!(self.left, LeftTab::Effects | LeftTab::Filters | LeftTab::Frames | LeftTab::Transitions) && match self.left {
-            LeftTab::Effects => self.effect_categories(&query).is_empty(),
+        let empty = !query.is_empty() && matches!(self.left, LeftTab::Effects | LeftTab::Frames | LeftTab::Transitions) && match self.left {
+            LeftTab::Effects => !self.effects_match(&query),
             _ => false,
         };
         // the panel's width, measured as it's laid out: crossing 250 points draws it again with

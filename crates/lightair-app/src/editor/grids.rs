@@ -362,14 +362,16 @@ impl EditSession {
 
     // ------------------------------------------------------------ the media panel's tabs
 
-    /// The Filters: None, then each preset.
-    pub(super) fn filters_tab(&self, query: &str, cols: usize, cx: &mut Context<Self>) -> Div {
+    /// The colour looks (the clip's filter presets: one at a time, fine-tuned in Adjust), None
+    /// first, as the Effects tab's first section; `None` when none match `query`.
+    fn colour_looks(&self, query: &str, cols: usize, cx: &mut Context<Self>) -> Option<Div> {
         let current = self.picked_picture().map(|c| c.filter);
         let mut grid = cards(cols);
         let mut n = 0;
+        let section = "colour looks";
         for (i, (name, f)) in Filter::PRESETS.iter().enumerate() {
             let name = if i == 0 { "None" } else { *name };
-            if !query.is_empty() && !name.to_lowercase().contains(query) {
+            if !query.is_empty() && !name.to_lowercase().contains(query) && !section.contains(query) {
                 continue;
             }
             n += 1;
@@ -381,8 +383,13 @@ impl EditSession {
             };
             grid = grid.child(card);
         }
-        let body = div().flex().flex_col().gap_2();
-        if n == 0 { body } else { body.child(section_head("Filters", Some(n))).child(grid) }
+        (n > 0).then(|| div().flex().flex_col().gap_2().pb_2().child(section_head("Colour looks", Some(n))).child(grid))
+    }
+
+    /// Whether the Effects tab has anything for `query` (its colour looks or a category).
+    pub(super) fn effects_match(&self, query: &str) -> bool {
+        let section = "colour looks";
+        section.contains(query) || Filter::PRESETS.iter().any(|(n, _)| n.to_lowercase().contains(query)) || !self.effect_categories(query).is_empty()
     }
 
     /// The Effects categories that have cards for `query`, in order.
@@ -394,12 +401,12 @@ impl EditSession {
             .collect()
     }
 
-    /// The Effects, by category (each section one child, so the category chips can scroll to
-    /// it); the adjustment layer first, in the cards' style.
+    /// The Effects: the colour looks first, then the catalog's effects by category (each
+    /// section one child, so the chips can scroll to it), the adjustment layer the first card.
     pub(super) fn effects_tab(&self, query: &str, cols: usize, cx: &mut Context<Self>) -> Div {
         let has: Vec<String> = self.picked_picture().map(|c| c.effects.iter().map(|e| e.kind.clone()).collect()).unwrap_or_default();
         let all = thumbs::effects();
-        let mut body = div().flex().flex_col();
+        let mut body = div().flex().flex_col().children(self.colour_looks(query, cols, cx));
         let adjustment = query.is_empty() || "adjustment layer".contains(query);
         for (n, cat) in self.effect_categories(query).into_iter().enumerate() {
             let defs: Vec<_> = all.iter().filter(|d| d.category == cat && (query.is_empty() || d.name.to_lowercase().contains(query) || cat.name().to_lowercase().contains(query))).collect();
