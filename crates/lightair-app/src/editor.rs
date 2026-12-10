@@ -297,8 +297,6 @@ impl MediaFilter {
 /// What the Looks panel shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LeftTab {
-    Text,
-    Shapes,
     Effects,
     Transitions,
     Frames,
@@ -1165,13 +1163,11 @@ impl EditSession {
         cx.notify();
     }
 
-    /// For the check driver: the Looks panel showing one kind ("effects", "transitions",
-    /// "frames", "text", "shapes").
+    /// For the check driver: the Effects panel showing one kind ("effects", "transitions",
+    /// "frames").
     pub fn check_kind(&mut self, name: &str, cx: &mut Context<Self>) {
         self.left = match name {
             "transitions" => LeftTab::Transitions,
-            "text" => LeftTab::Text,
-            "shapes" => LeftTab::Shapes,
             "frames" => LeftTab::Frames,
             _ => LeftTab::Effects,
         };
@@ -2194,15 +2190,12 @@ impl EditSession {
         div().flex().flex_col().size_full().child(div().id("ed-media").flex_1().min_h_0().scroll_y("ed-media").px_3().pb_3().pt_1().child(body)).child(self.cant_read_note(cx))
     }
 
-    /// The looks to put on the timeline, one kind at a time: what changes a clip (effects, with
-    /// the colour looks first; frames; transitions) and what adds one (text, shapes; sound is
-    /// media, in the media panel); a search over the kind's cards; for effects, chips that jump
-    /// to each section; and what a click changes.
+    /// The Effects panel: what changes a clip, one kind at a time (Video: the colour looks and
+    /// the effects; Frames; Transitions); a search over the kind's cards; for Video, chips that
+    /// jump to each section; and what a click changes. (Text has its panel; sound is media.)
     fn looks_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows: [&[(&'static str, LeftTab)]; 2] = [
-            &[("Effects", LeftTab::Effects), ("Frames", LeftTab::Frames), ("Transitions", LeftTab::Transitions)],
-            &[("Text", LeftTab::Text), ("Shapes", LeftTab::Shapes)],
-        ];
+        let rows: [&[(&'static str, LeftTab)]; 1] =
+            [&[("Video", LeftTab::Effects), ("Frames", LeftTab::Frames), ("Transitions", LeftTab::Transitions)]];
         let mut kinds = div().flex().flex_col().gap(px(2.)).p(px(2.)).rounded(px(8.)).bg(tok::bg_app());
         for (r, row) in rows.into_iter().enumerate() {
             let mut line = div().flex().gap(px(2.));
@@ -2215,10 +2208,9 @@ impl EditSession {
                 line = line.child(
                     div()
                         .id(id)
-                        // the first row by its labels (none cut at the narrowest panel), the
-                        // second in equal halves
-                        .when(r == 0, |d| d.flex_grow(1.0).flex_shrink_0().px_1())
-                        .when(r == 1, |d| d.flex_1())
+                        // in equal thirds
+                        .flex_1()
+                        .min_w_0()
                         .h(px(24.))
                         .flex()
                         .items_center()
@@ -2282,7 +2274,6 @@ impl EditSession {
             LeftTab::Effects => Some("Click to add one to the clip (again to take it off), or drag it onto a clip, or onto a track's header for the whole track. A clip has one colour look at a time: fine-tune it in Adjust."),
             LeftTab::Frames => Some("Click to put the clip's picture in a frame, or drag it onto a clip. Set its finish, shadow and theme in the inspector's Frame tab."),
             LeftTab::Transitions => Some("Across the cut before the clip: click one, or drag it onto the clip after a cut."),
-            _ => None,
         };
         let applies = hint.map(|hint| {
             let target = self.look_targets_label();
@@ -2302,8 +2293,6 @@ impl EditSession {
         });
         let cols = if self.looks_width.get() < 250.0 { 2 } else { 3 };
         let body = match self.left {
-            LeftTab::Text => self.text_tab(cx),
-            LeftTab::Shapes => self.shapes_tab(cx),
             LeftTab::Transitions => self.transitions_tab(&query, cols, cx),
             LeftTab::Effects => self.effects_tab(&query, cols, cx),
             LeftTab::Frames => self.frames_tab(&query, cols, cx),

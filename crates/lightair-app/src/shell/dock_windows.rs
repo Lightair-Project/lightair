@@ -432,6 +432,7 @@ actions!(
         WindowEditorHistory,
         WindowEditorExports,
         WindowEditorAngles,
+        WindowEditorText,
         EditorCanvasDisplay
     ]
 );
@@ -455,6 +456,7 @@ fn panel_item(name: &str, title: &str, checked: bool) -> MenuItem {
         "ptz" => MenuItem::action(title.to_string(), WindowPtz),
         "plugin-panels" => MenuItem::action(title.to_string(), WindowPluginPanels),
         "editor-media" => MenuItem::action(title.to_string(), WindowEditorMedia),
+        "editor-text" => MenuItem::action(title.to_string(), WindowEditorText),
         "editor-looks" => MenuItem::action(title.to_string(), WindowEditorLooks),
         "editor-canvas" => MenuItem::action(title.to_string(), WindowEditorCanvas),
         "editor-inspector" => MenuItem::action(title.to_string(), WindowEditorInspector),
@@ -510,6 +512,7 @@ pub(super) fn bind(cx: &mut App) {
     show!(WindowPackages, "packages");
     show!(WindowPluginPanels, "plugin-panels");
     show!(WindowEditorMedia, "editor-media");
+    show!(WindowEditorText, "editor-text");
     show!(WindowEditorLooks, "editor-looks");
     show!(WindowEditorCanvas, "editor-canvas");
     show!(WindowEditorInspector, "editor-inspector");

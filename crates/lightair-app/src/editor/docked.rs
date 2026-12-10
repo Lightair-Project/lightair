@@ -213,6 +213,16 @@ impl EditSession {
         self.media_panel(cx).into_any_element()
     }
 
+    /// The Text panel: the text styles to add.
+    pub(super) fn text_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(self.text_tab(cx).id("ed-text").flex_1().min_h_0().px_3().pb_3().pt_2().scroll_y("ed-text"))
+            .into_any_element()
+    }
+
     pub(super) fn looks_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // its search, made once (it needs the window); typing filters as it goes
         if self.looks_search.is_none() {

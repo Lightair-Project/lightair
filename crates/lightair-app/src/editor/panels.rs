@@ -16,6 +16,10 @@ use crate::ui;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pane {
     Media,
+    /// Text to add (its styles).
+    Text,
+    /// Effects: what changes a clip's picture (the colour looks and effects, frames,
+    /// transitions). Its saved name stays "editor-looks".
     Looks,
     Canvas,
     Inspector,
@@ -30,8 +34,9 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 12] = [
+    pub const ALL: [Pane; 13] = [
         Pane::Media,
+        Pane::Text,
         Pane::Looks,
         Pane::Canvas,
         Pane::Inspector,
@@ -49,6 +54,7 @@ impl Pane {
     pub fn name(self) -> &'static str {
         match self {
             Pane::Media => "editor-media",
+            Pane::Text => "editor-text",
             Pane::Looks => "editor-looks",
             Pane::Canvas => "editor-canvas",
             Pane::Inspector => "editor-inspector",
@@ -66,7 +72,8 @@ impl Pane {
     pub fn title(self) -> &'static str {
         match self {
             Pane::Media => "Media",
-            Pane::Looks => "Looks",
+            Pane::Text => "Text",
+            Pane::Looks => "Effects",
             Pane::Canvas => "Canvas",
             Pane::Inspector => "Inspector",
             Pane::History => "History",
@@ -83,6 +90,7 @@ impl Pane {
     fn icon(self) -> &'static str {
         match self {
             Pane::Media => "film",
+            Pane::Text => "type",
             Pane::Looks => "sparkles",
             Pane::Canvas => "monitor",
             Pane::Inspector => "sliders-horizontal",
@@ -191,6 +199,7 @@ impl Render for EditorPane {
         self.session.update(cx, |s, cx| match pane {
             Pane::Canvas if s.canvas_away && !own_window => s.canvas_away_pane(cx),
             Pane::Media => s.media_pane(window, cx),
+            Pane::Text => s.text_pane(cx),
             Pane::Looks => s.looks_pane(window, cx),
             Pane::Canvas => s.canvas_pane(cx),
             Pane::Inspector => s.inspector_pane(window, cx),

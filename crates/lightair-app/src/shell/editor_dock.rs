@@ -80,7 +80,8 @@ impl EditorLayout {
 pub(super) const EDITOR_PANELS: &[&[(&str, &str, DockPlacement)]] = &[
     &[
         ("editor-media", "Media", DockPlacement::Center),
-        ("editor-looks", "Looks", DockPlacement::Center),
+        ("editor-text", "Text", DockPlacement::Center),
+        ("editor-looks", "Effects", DockPlacement::Center),
         ("editor-canvas", "Canvas", DockPlacement::Center),
         ("editor-inspector", "Inspector", DockPlacement::Center),
         ("editor-timeline", "Timeline", DockPlacement::Center),
@@ -101,7 +102,7 @@ pub(super) const EDITOR_PANELS: &[&[(&str, &str, DockPlacement)]] = &[
 /// The panels a panel is tabbed with when it comes back to the dock, nearest first.
 fn siblings(pane: Pane) -> &'static [Pane] {
     match pane {
-        Pane::Media | Pane::Looks => &[Pane::Media, Pane::Looks],
+        Pane::Media | Pane::Text | Pane::Looks => &[Pane::Media, Pane::Text, Pane::Looks],
         Pane::Canvas => &[Pane::Canvas],
         Pane::Inspector | Pane::History => &[Pane::Inspector, Pane::History, Pane::Mixer],
         Pane::Mixer => &[Pane::Mixer, Pane::Timeline, Pane::Inspector],
@@ -149,7 +150,7 @@ fn populate(
         EditorLayout::Edit => DockLayout::v_split()
             .child(
                 DockLayout::h_split()
-                    .child(tabs(&[Pane::Media, Pane::Looks], cx), Some(px(300.)))
+                    .child(tabs(&[Pane::Media, Pane::Text, Pane::Looks], cx), Some(px(300.)))
                     .child(tabs(&[Pane::Canvas], cx), None)
                     .child(tabs(&[Pane::Inspector, Pane::History], cx), Some(px(330.))),
                 None,

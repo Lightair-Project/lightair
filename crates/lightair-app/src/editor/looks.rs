@@ -8,12 +8,6 @@ use lightair_render::sequence::{Clip, Content, Filter, Keyframe, ShapeKind, Shap
 /// Colours offered for words and shapes.
 const PALETTE: [u32; 9] = [0xFFFFFF, 0x111111, 0xFACC15, 0xF97316, 0xF43F5E, 0xA855F7, 0x3B82F6, 0x22C55E, 0x67E8F9];
 
-/// Stickers offered (emoji, in the system's colour emoji font).
-const STICKERS: [&str; 40] = [
-    "😀", "😂", "😍", "🥳", "😎", "🤯", "😱", "🤔", "👍", "👎", "👏", "🙌", "🙏", "💪", "👀", "🔥", "✨", "⭐", "💯", "❤️", "💡", "✅", "❌", "⚠️",
-    "❓", "❗", "➡️", "⬅️", "⬆️", "⬇️", "🎉", "🎯", "🚀", "📌", "📣", "🔔", "💬", "🎬", "📸", "🏆",
-];
-
 /// Where the speech model is kept.
 pub(super) fn model() -> PathBuf {
     lightair_render::speech::model_path(&lightair_platform::paths::data_dir())
@@ -135,58 +129,8 @@ impl EditSession {
                 .into_any_element();
             grid = grid.child(self.look_card(SharedString::from(format!("ed-txt-{n}")), name, sample, MediaSource::Content(Content::Text(style), place), cx));
         }
-        div().flex().flex_col().gap_2().child(heading_hint("TEXT", "Click to add at the playhead, or drag onto a track.")).child(grid)
-    }
-
-    pub(super) fn shapes_tab(&self, cx: &mut Context<Self>) -> Div {
-        let size = self.seq().map_or((1920, 1080), |s| s.size);
-        let k = size.1 as f32 / 1080.0;
-        // emoji stickers: big, with a white edge
-        let mut stickers = div().flex().flex_wrap().gap_1();
-        for (n, e) in STICKERS.iter().enumerate() {
-            let style = TextStyle { text: (*e).into(), size: 220.0 * k, color: 0xFFFFFF, bold: false, align: 1, background: None, outline: Some(0xFFFFFF), width: size.0 as f32, font: None };
-            let source = MediaSource::Content(Content::Text(style), Transform::default());
-            let drag = DraggedMedia::new("Sticker", source.clone(), None, *e, &self.drag_hidden);
-            stickers = stickers.child(
-                div()
-                    .id(("ed-stk", n))
-                    .size(px(38.))
-                    .rounded(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(24.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(tok::bg_selected()))
-                    .child(*e)
-                    .on_click(cx.listener(move |this, _, _, cx| this.add(source.clone(), None, None, cx)))
-                    .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone())),
-            );
-        }
-        let mut grid = div().flex().flex_wrap().gap_2();
-        for (n, (name, style)) in shape_presets(size).into_iter().enumerate() {
-            let (w, h) = if style.width >= style.height { (44.0, 44.0 * style.height / style.width) } else { (44.0 * style.width / style.height, 44.0) };
-            let sample = match style.shape {
-                ShapeKind::Arrow => ui::icon("arrow-right").size(px(36.)).text_color(hex(style.fill.map_or(0xFFFFFF, |f| f.0))).into_any_element(),
-                _ => div()
-                    .w(px(w))
-                    .h(px(h))
-                    .when(style.shape == ShapeKind::Ellipse, |d| d.rounded_full())
-                    .when(style.shape == ShapeKind::Rectangle, |d| d.rounded(px(style.radius / 16.0)))
-                    .when_some(style.fill, |d, (c, a)| d.bg(Rgba { a, ..hex(c) }))
-                    .when_some(style.stroke, |d, (c, _)| d.border_2().border_color(hex(c)))
-                    .into_any_element(),
-            };
-            grid = grid.child(self.look_card(SharedString::from(format!("ed-shape-{n}")), name, sample, MediaSource::Content(Content::Shape(style), Transform::default()), cx));
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(heading_hint("STICKERS", "Click to add at the playhead, or drag onto a track. A sticker is text: its size and edge are in the inspector."))
-            .child(stickers)
-            .child(heading_hint("SHAPES", "Click to add at the playhead, or drag onto a track."))
-            .child(grid)
+        let n = text_presets(size).len();
+        div().flex().flex_col().gap_2().child(with_hint(super::grids::section_head("Text", Some(n)), "Click to add at the playhead, or drag onto a track. Its words, font and look are in the inspector.")).child(grid)
     }
 
     pub(super) fn captions_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -711,7 +655,6 @@ impl EditSession {
         } else {
             self.pick_only(made);
             self.tab = InspectorTab::Text;
-            self.left = LeftTab::Text;
             self.seek(2_500, cx);
         }
     }
