@@ -66,6 +66,7 @@ fn clip_json(c: &Clip, name: String, track: usize) -> Value {
         "muted": c.muted,
         "media": c.content.is_none().then_some(c.media),
         "text": match &c.content { Some(Content::Text(t)) => Some(t.text.clone()), _ => None },
+        "frame": c.frame.as_ref().map(more::frame_json),
     })
 }
 

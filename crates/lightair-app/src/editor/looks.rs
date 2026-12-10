@@ -418,7 +418,7 @@ impl EditSession {
         );
     }
 
-    fn swatches(&self, id: &'static str, current: Option<u32>, none: bool, on: impl Fn(&mut Self, Option<u32>, &mut Context<Self>) + Copy + 'static, cx: &mut Context<Self>) -> Div {
+    pub(super) fn swatches(&self, id: &'static str, current: Option<u32>, none: bool, on: impl Fn(&mut Self, Option<u32>, &mut Context<Self>) + Copy + 'static, cx: &mut Context<Self>) -> Div {
         let mut row = div().flex().flex_wrap().gap_1p5();
         let mut options: Vec<Option<u32>> = PALETTE.iter().map(|c| Some(*c)).collect();
         if none {

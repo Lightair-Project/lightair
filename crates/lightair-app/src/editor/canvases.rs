@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::Id;
 use lightair_render::exporter::PRESETS;
-use lightair_render::sequence::{Background, Refit, SafeArea};
+use lightair_render::sequence::{Refit, SafeArea};
 
 use super::EditSession;
 use super::export::offered_here;
@@ -397,68 +397,6 @@ impl EditSession {
     pub(super) fn canvas_section(&self, body: Div, cx: &mut Context<Self>) -> Div {
         let Some(seq) = self.seq() else { return body };
         let body = self.project_section(body, cx);
-        // what's behind the pictures: nothing, a colour, the picture blurred, a backdrop
-        let mut options: Vec<(Option<Background>, &'static str)> = vec![
-            (None, "None"),
-            (Some(Background::Color { color: 0x000000 }), "Black"),
-            (Some(Background::Color { color: 0xFFFFFF }), "White"),
-            (Some(Background::Blur { amount: 0.6, dim: 0.3 }), "The picture, blurred"),
-        ];
-        options.extend(
-            Background::BACKDROPS
-                .iter()
-                .map(|(name, _, _)| (Some(Background::Backdrop { name: name.to_string() }), *name)),
-        );
-        let current = seq.background.clone();
-        let mut swatches = div().flex().flex_wrap().gap_1p5();
-        for (n, (bg, name)) in options.into_iter().enumerate() {
-            let on = match (&bg, &current) {
-                (Some(Background::Blur { .. }), Some(Background::Blur { .. })) => true,
-                (a, b) => a == b,
-            };
-            let face = match &bg {
-                None => div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ui::icon("ban").size(px(13.)).text_color(tok::text_tertiary())),
-                Some(Background::Color { color }) => div().size_full().bg(rgb(*color)),
-                Some(Background::Blur { .. }) => div()
-                    .size_full()
-                    .bg(tok::bg_raised())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(ui::icon("droplet").size(px(13.)).text_color(tok::text_secondary())),
-                Some(Background::Backdrop { name }) => {
-                    let (top, bottom) =
-                        Background::BACKDROPS.iter().find(|(n, _, _)| n == name).map_or((0, 0), |(_, t, b)| (*t, *b));
-                    div()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .child(div().flex_1().bg(rgb(top)))
-                        .child(div().flex_1().bg(rgb(bottom)))
-                }
-            };
-            swatches = swatches.child(
-                div()
-                    .id(("ed-canvas-bg", n))
-                    .size(px(26.))
-                    .rounded(px(6.))
-                    .overflow_hidden()
-                    .border_2()
-                    .border_color(if on { tok::text() } else { tok::border() })
-                    .cursor_pointer()
-                    .tooltip(ui::tip(name))
-                    .child(face)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let bg = bg.clone();
-                        this.change(|s| s.background = bg, cx)
-                    })),
-            );
-        }
         let export = seq.export.unwrap_or_default();
         let preset = PRESETS.iter().position(|(_, _, s)| *s == export);
         let me = cx.entity().downgrade();
@@ -489,8 +427,7 @@ impl EditSession {
             |this, v, cx| this.change(|s| s.safe_area = (v > 0).then(|| SafeArea::ALL[v as usize - 1].1), cx),
             cx,
         );
-        body.child(label("BEHIND THE PICTURES"))
-            .child(swatches)
+        body.child(self.background_section(cx))
             .child(label("EXPORT"))
             .child(presets)
             .child(label("SAFE AREAS"))

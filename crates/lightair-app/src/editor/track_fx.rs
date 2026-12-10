@@ -29,7 +29,7 @@ impl EditSession {
                 );
             }
             Look::Effect(kind) => self.toggle_track_effect(track, kind, cx),
-            Look::Transition(_) => {}
+            Look::Transition(_) | Look::Frame(_) => {}
         }
     }
 

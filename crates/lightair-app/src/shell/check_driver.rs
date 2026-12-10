@@ -17,7 +17,7 @@
 //! `full-access-ask` (the full-access question with sample text; nothing installs),
 //! `streamer-policy <json>` (AI streamer mode's policy), `streamer-log` (the action log, logged),
 //! `permission-allow` / `permission-deny` (answer the optional-permission sheet), `api <method> <json>`,
-//! `grants <package id>`, `editor`, `editor-add <paths…>`, `editor-item <Library item id>`, `editor-kind <kind>` (the Looks panel's), `export-all [preset]`, `layout <name>`, `reset-layout`,
+//! `grants <package id>`, `editor`, `editor-add <paths…>`, `editor-item <Library item id>`, `editor-kind <kind>` (the Looks panel's), `editor-bg <more|edit|close|preset>`, `editor-frame <kind|off> [dark]`, `export-all [preset]`, `layout <name>`, `reset-layout`,
 //! `window <panel>` (Window › a panel), `float <panel>`, `dock <panel>` (back in the main window), `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `stream <platform|presets>` (the Stream panel's card open), `dock-log`, `window-menu` (the menus logged),
 //! `dest <platform>` (Add destination at its details), `dest-sign-in` (its Sign in button),
@@ -446,6 +446,16 @@ impl StudioWindow {
             }
             // the Looks panel showing one kind: `editor-kind <effects|transitions|filters|…>`
             "editor-kind" => self.editor.update(cx, |e, cx| e.check_kind(rest.trim(), cx)),
+            // a frame on the first video clip: `editor-frame <Phone|Laptop|Browser window|…|off> [dark]`
+            "editor-frame" => {
+                let what = rest.trim().to_string();
+                self.editor.update(cx, |e, cx| e.check_frame(&what, cx));
+            }
+            // the canvas inspector's backgrounds: `editor-bg <more|edit|close|preset name>`
+            "editor-bg" => {
+                let what = rest.trim().to_string();
+                self.editor.update(cx, |e, cx| e.check_backgrounds(&what, window, cx));
+            }
             "editor-pick" => {
                 let (n, tab) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
                 self.editor.update(cx, |e, cx| e.check_pick(n.parse().unwrap_or(0), tab, cx));

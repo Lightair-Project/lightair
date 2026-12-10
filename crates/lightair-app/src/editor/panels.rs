@@ -191,7 +191,7 @@ impl Render for EditorPane {
         self.session.update(cx, |s, cx| match pane {
             Pane::Canvas if s.canvas_away && !own_window => s.canvas_away_pane(cx),
             Pane::Media => s.media_pane(window, cx),
-            Pane::Looks => s.looks_pane(cx),
+            Pane::Looks => s.looks_pane(window, cx),
             Pane::Canvas => s.canvas_pane(cx),
             Pane::Inspector => s.inspector_pane(window, cx),
             Pane::History => s.history_pane(cx),

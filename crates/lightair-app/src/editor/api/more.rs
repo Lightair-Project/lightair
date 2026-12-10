@@ -13,6 +13,7 @@ use lightair_render::sequence::{
 };
 
 use super::*;
+use lightair_render::sequence::Frame;
 
 /// The methods answered here.
 pub(super) const METHODS: [&str; 29] = [
@@ -82,6 +83,53 @@ fn colour_of(v: &Value) -> Option<u32> {
         Value::String(s) => u32::from_str_radix(s.trim().trim_start_matches('#'), 16).ok().filter(|c| *c <= 0xFF_FFFF),
         Value::Number(n) => n.as_u64().filter(|c| *c <= 0xFF_FFFF).map(|c| c as u32),
         _ => None,
+    }
+}
+
+/// `{"kind": "linear"|"radial", "angle": degrees, "stops": [[place 0..1, "#RRGGBB"], …]}` (2 to 4
+/// stops) → the gradient.
+fn gradient_of(v: &Value) -> Result<lightair_render::sequence::Gradient, Refusal> {
+    use lightair_render::sequence::{Gradient, GradientKind};
+    let bad = || Refusal::Invalid("`gradient` is {\"kind\": \"linear\" or \"radial\", \"angle\": degrees, \"stops\": [[0..1, \"#RRGGBB\"], …] (2 to 4)}".into());
+    let kind = match v.get("kind").and_then(Value::as_str) {
+        None | Some("linear") => GradientKind::Linear,
+        Some("radial") => GradientKind::Radial,
+        Some(_) => return Err(bad()),
+    };
+    let angle = v.get("angle").and_then(Value::as_f64).unwrap_or(180.0) as f32;
+    let stops = v.get("stops").and_then(Value::as_array).ok_or_else(bad)?;
+    if !(2..=Gradient::MAX_STOPS).contains(&stops.len()) {
+        return Err(bad());
+    }
+    let stops = stops
+        .iter()
+        .map(|s| {
+            let at = s.get(0).and_then(Value::as_f64).filter(|a| (0.0..=1.0).contains(a)).ok_or_else(bad)? as f32;
+            let c = s.get(1).and_then(colour_of).ok_or_else(bad)?;
+            Ok((at, c))
+        })
+        .collect::<Result<Vec<_>, Refusal>>()?;
+    Ok(Gradient { kind, angle, stops }.tidy())
+}
+
+/// A canvas's background as the API shows it: none, a colour, blur, or a gradient (with its
+/// preset's name when it is one).
+fn background_json(b: Option<&Background>) -> Value {
+    match b {
+        None => Value::Null,
+        Some(Background::Color { color }) => json!(hex(*color)),
+        Some(Background::Blur { amount, dim }) => json!({"blur": amount, "dim": dim}),
+        Some(b) => match b.gradient() {
+            Some(g) => json!({
+                "gradient": {
+                    "kind": if g.kind == lightair_render::sequence::GradientKind::Radial { "radial" } else { "linear" },
+                    "angle": g.angle,
+                    "stops": g.stops.iter().map(|(p, c)| json!([p, hex(*c)])).collect::<Vec<_>>(),
+                },
+                "preset": b.preset_name(),
+            }),
+            None => Value::Null,
+        },
     }
 }
 
@@ -213,6 +261,90 @@ pub(super) struct Extras {
     border: Option<Option<(u32, f32)>>,
     flip_h: Option<bool>,
     flip_v: Option<bool>,
+    /// `Some(None)`: the frame taken off; else what's asked of it.
+    frame: Option<Option<FrameAsk>>,
+}
+
+/// A frame as a call asks for it: a kind, and any of its settings (each kept as the clip's
+/// frame has it when not given).
+#[derive(Default, Clone)]
+pub(super) struct FrameAsk {
+    kind: Option<lightair_render::sequence::FrameKind>,
+    colour: Option<u32>,
+    shadow: Option<lightair_render::sequence::FrameShadow>,
+    dark: Option<bool>,
+    address: Option<String>,
+}
+
+impl FrameAsk {
+    /// `"Phone"` (a kind's name), or `{kind, colour, shadow, dark, address}`.
+    fn of(v: &Value) -> Result<FrameAsk, Refusal> {
+        use lightair_render::sequence::{FrameKind, FrameShadow};
+        let kinds = || FrameKind::ALL.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ");
+        let kind_of = |s: &str| {
+            FrameKind::ALL
+                .iter()
+                .find(|(n, k)| same_name(n, s) || same_name(&format!("{k:?}"), s))
+                .map(|(_, k)| *k)
+                .ok_or_else(|| Refusal::Invalid(format!("no frame {s} ({})", kinds())))
+        };
+        if let Value::String(s) = v {
+            return Ok(FrameAsk { kind: Some(kind_of(s)?), ..FrameAsk::default() });
+        }
+        if !v.is_object() {
+            return Err(Refusal::Invalid("`frame` is a frame's name, {\"kind\", \"colour\", \"shadow\": off|soft|strong, \"dark\", \"address\"}, or null".into()));
+        }
+        let kind = v.get("kind").and_then(Value::as_str).map(kind_of).transpose()?;
+        let colour = match v.get("colour").or_else(|| v.get("color")) {
+            None => None,
+            Some(Value::String(s)) if Frame::FINISHES.iter().any(|(n, _)| same_name(n, s)) => {
+                Frame::FINISHES.iter().find(|(n, _)| same_name(n, s)).map(|(_, c)| *c)
+            }
+            Some(c) => Some(colour_of(c).ok_or_else(|| Refusal::Invalid("a frame's `colour` is \"#RRGGBB\" or a finish: black, silver, white, blue".into()))?),
+        };
+        let shadow = match v.get("shadow").and_then(Value::as_str) {
+            None => None,
+            Some(s) if same_name(s, "off") || same_name(s, "none") => Some(FrameShadow::Off),
+            Some(s) if same_name(s, "soft") => Some(FrameShadow::Soft),
+            Some(s) if same_name(s, "strong") => Some(FrameShadow::Strong),
+            Some(_) => return Err(Refusal::Invalid("a frame's `shadow` is off, soft or strong".into())),
+        };
+        let dark = v.get("dark").and_then(Value::as_bool);
+        let address = v.get("address").and_then(Value::as_str).map(|a| a.trim().chars().take(200).collect());
+        Ok(FrameAsk { kind, colour, shadow, dark, address })
+    }
+
+    /// Onto the frame a clip has (or a new one: a phone, unless a kind was asked).
+    fn onto(&self, had: Option<Frame>) -> Frame {
+        let mut f = had.unwrap_or_else(|| Frame::new(self.kind.unwrap_or(lightair_render::sequence::FrameKind::Phone)));
+        if let Some(k) = self.kind {
+            f.kind = k;
+        }
+        if let Some(c) = self.colour {
+            f.colour = c;
+        }
+        if let Some(s) = self.shadow {
+            f.shadow = s;
+        }
+        if let Some(d) = self.dark {
+            f.dark = d;
+        }
+        if let Some(a) = &self.address {
+            f.address = a.clone();
+        }
+        f
+    }
+}
+
+/// A clip's frame as the API shows it.
+pub(super) fn frame_json(f: &Frame) -> Value {
+    json!({
+        "kind": f.kind.name(),
+        "colour": hex(f.colour),
+        "shadow": match f.shadow { lightair_render::sequence::FrameShadow::Off => "off", lightair_render::sequence::FrameShadow::Soft => "soft", lightair_render::sequence::FrameShadow::Strong => "strong" },
+        "dark": f.dark,
+        "address": f.address,
+    })
 }
 
 impl Extras {
@@ -259,7 +391,13 @@ impl Extras {
             }
         };
         let (fh, fv) = (flag(p, "flip_h"), flag(p, "flip_v"));
-        Ok(Extras { crop, radius, border, flip_h: fh, flip_v: fv })
+        let frame = match p.get("frame") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(Value::String(s)) if same_name(s, "none") => Some(None),
+            Some(v) => Some(Some(FrameAsk::of(v)?)),
+        };
+        Ok(Extras { crop, radius, border, flip_h: fh, flip_v: fv, frame })
     }
 
     /// Whether it asks for any.
@@ -269,6 +407,7 @@ impl Extras {
             || self.border.is_some()
             || self.flip_h.is_some()
             || self.flip_v.is_some()
+            || self.frame.is_some()
     }
 
     pub(super) fn apply(&self, c: &mut Clip) {
@@ -286,6 +425,9 @@ impl Extras {
         }
         if let Some(v) = self.flip_v {
             c.flip_v = v;
+        }
+        if let Some(f) = &self.frame {
+            c.frame = f.as_ref().map(|ask| ask.onto(c.frame.take()));
         }
     }
 }
@@ -345,7 +487,10 @@ impl Model {
                 "transitions": TransitionKind::ALL.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
                 "animations": {"in": motion::IN.iter().map(|(n, _)| *n).collect::<Vec<_>>(), "out": motion::IN.iter().map(|(n, _)| *n).collect::<Vec<_>>(), "combo": motion::COMBO.iter().map(|(n, _)| *n).collect::<Vec<_>>()},
                 "blend_modes": BlendMode::ALL.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
-                "backgrounds": Background::BACKDROPS.iter().map(|(n, ..)| *n).collect::<Vec<_>>(),
+                "frames": lightair_render::sequence::FrameKind::ALL.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+                "frame_finishes": Frame::FINISHES.iter().map(|(n, c)| json!({"name": n, "colour": hex(*c)})).collect::<Vec<_>>(),
+                "backgrounds": Background::PRESETS.iter().map(|g| g.name).collect::<Vec<_>>(),
+                "background_groups": Background::GROUPS.iter().map(|grp| json!({"group": grp, "presets": Background::PRESETS.iter().filter(|g| g.group == *grp).map(|g| g.name).collect::<Vec<_>>()})).collect::<Vec<_>>(),
                 "export_presets": lightair_render::exporter::PRESETS.iter().map(|(n, ..)| *n).collect::<Vec<_>>(),
             })),
             "editor.looks.filter" => {
@@ -1111,16 +1256,17 @@ impl Model {
                     }
                     Some(v @ Value::String(s)) => match colour_of(v) {
                         Some(c) if s.starts_with('#') => Some(Some(Background::Color { color: c })),
-                        _ => match Background::BACKDROPS.iter().find(|(n, ..)| same_name(n, s)) {
-                            Some((n, ..)) => Some(Some(Background::Backdrop { name: n.to_string() })),
+                        _ => match Background::PRESETS.iter().find(|g| same_name(g.name, s)) {
+                            Some(g) => Some(Some(Background::Gradient { gradient: g.gradient() })),
                             None => {
                                 return Err(Refusal::Invalid(format!(
-                                    "`background` is none, \"#RRGGBB\", blur ({{\"blur\": amount, \"dim\": dim}}), or a backdrop: {}",
-                                    Background::BACKDROPS.iter().map(|(n, ..)| *n).collect::<Vec<_>>().join(", ")
+                                    "`background` is none, \"#RRGGBB\", blur ({{\"blur\": amount, \"dim\": dim}}), a gradient ({{\"gradient\": {{\"kind\": \"linear\", \"angle\": 135, \"stops\": [[0, \"#112233\"], [1, \"#445566\"]]}}}}), or a preset: {}",
+                                    Background::PRESETS.iter().map(|g| g.name).collect::<Vec<_>>().join(", ")
                                 )));
                             }
                         },
                     },
+                    Some(v) if v.get("gradient").is_some() => Some(Some(Background::Gradient { gradient: gradient_of(&v["gradient"])? })),
                     Some(v) if v.get("blur").is_some() => {
                         let amount = v.get("blur").and_then(Value::as_f64).unwrap_or(0.6).clamp(0.0, 1.0) as f32;
                         let dim = v.get("dim").and_then(Value::as_f64).unwrap_or(0.3).clamp(0.0, 1.0) as f32;
@@ -1128,7 +1274,7 @@ impl Model {
                     }
                     Some(_) => {
                         return Err(Refusal::Invalid(
-                            "`background` is none, \"#RRGGBB\", blur or a backdrop's name".into(),
+                            "`background` is none, \"#RRGGBB\", blur, a gradient or a preset's name".into(),
                         ));
                     }
                 };
@@ -1203,7 +1349,7 @@ impl Model {
                     "name": self.canvas_label(),
                     "size": [s.size.0, s.size.1],
                     "fps": s.fps,
-                    "background": s.background,
+                    "background": background_json(s.background.as_ref()),
                     "safe_area": s.safe_area.map(SafeArea::name),
                     "proxies": self.project.as_ref().map(|p| p.proxies),
                 }))

@@ -29,6 +29,8 @@ use crate::ui::{self, tok};
 
 pub mod api;
 mod audio;
+mod backgrounds;
+mod frames;
 mod canvases;
 mod cant_read;
 mod compose;
@@ -109,6 +111,8 @@ enum Done {
     Proxied(PathBuf, Result<(), String>),
     /// The looks' thumbnails made.
     Thumbs(Result<(), String>),
+    /// Background swatches made (their keys).
+    Swatches(Vec<u64>),
     /// A multicam lined up (the clips it was made from).
     Multicam(Result<Multicam, String>, Vec<Id>),
     /// Motion tracked: each point as it's found (with how far it's got), then them all.
@@ -250,6 +254,8 @@ enum InspectorTab {
     /// Blend, key and masks (editor/compose).
     Compose,
     Animation,
+    /// The frame around its picture (editor/frames).
+    Frame,
 }
 
 /// What the media panel shows: everything, or one kind.
@@ -297,6 +303,7 @@ enum LeftTab {
     Effects,
     Transitions,
     Filters,
+    Frames,
 }
 
 /// Pixels per second at zoom 1.
@@ -427,6 +434,15 @@ pub struct EditSession {
     left: LeftTab,
     /// The looks' thumbnails; the Animation tab's slot (in, out, combo).
     thumbs: grids::Thumbs,
+    backgrounds: backgrounds::Backgrounds,
+    /// The Looks panel's search (made once: it needs the window), its scroll (the category chips
+    /// scroll it), and its width as last laid out (two cards a row when it's narrow).
+    looks_search: Option<Entity<InputState>>,
+    looks_scroll: ScrollHandle,
+    looks_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The Frame tab's own colours shown; the browser frame's address being typed.
+    frame_colours: bool,
+    frame_address: Option<(Id, Entity<InputState>)>,
     anim_slot: lightair_render::thumbs::Slot,
     /// The selected text clip's words, being edited, and the sequence before typing began.
     text_edit: Option<(Id, Entity<InputState>)>,
@@ -784,6 +800,12 @@ impl EditSession {
             tab: InspectorTab::Video,
             left: LeftTab::Effects,
             thumbs: grids::Thumbs::new(),
+            backgrounds: backgrounds::Backgrounds::new(),
+            looks_search: None,
+            looks_scroll: ScrollHandle::new(),
+            looks_width: std::rc::Rc::new(std::cell::Cell::new(300.0)),
+            frame_colours: false,
+            frame_address: None,
             anim_slot: lightair_render::thumbs::Slot::In,
             text_edit: None,
             text_before: None,
@@ -966,6 +988,7 @@ impl EditSession {
                             }
                             Done::Proxied(file, r) => this.take_proxy(file, r, cx),
                             Done::Thumbs(r) => this.take_thumbs(r, cx),
+                            Done::Swatches(keys) => this.take_swatches(keys, cx),
                             Done::Strip(f, s) => {
                                 this.strips.insert(f, s);
                             }
@@ -1153,6 +1176,7 @@ impl EditSession {
             "text" => LeftTab::Text,
             "shapes" => LeftTab::Shapes,
             "sound" => LeftTab::Audio,
+            "frames" => LeftTab::Frames,
             _ => LeftTab::Effects,
         };
         cx.notify();
@@ -2174,49 +2198,157 @@ impl EditSession {
         div().flex().flex_col().size_full().child(div().id("ed-media").flex_1().min_h_0().scroll_y("ed-media").px_3().pb_3().pt_1().child(body)).child(self.cant_read_note(cx))
     }
 
-    /// The looks to put on the timeline: effects, transitions, filters, text, shapes and sound,
-    /// one kind at a time.
+    /// The looks to put on the timeline, one kind at a time: what changes a clip (effects,
+    /// filters, frames, transitions) and what adds one (text, shapes, sound); a search over the
+    /// kind's cards; for effects, chips that jump to each category; and what a click changes.
     fn looks_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let kinds: [(&'static str, LeftTab); 6] = [
-            ("Effects", LeftTab::Effects),
-            ("Transitions", LeftTab::Transitions),
-            ("Filters", LeftTab::Filters),
-            ("Text", LeftTab::Text),
-            ("Shapes", LeftTab::Shapes),
-            ("Sound", LeftTab::Audio),
+        let rows: [&[(&'static str, LeftTab)]; 2] = [
+            &[("Effects", LeftTab::Effects), ("Filters", LeftTab::Filters), ("Frames", LeftTab::Frames), ("Transitions", LeftTab::Transitions)],
+            &[("Text", LeftTab::Text), ("Shapes", LeftTab::Shapes), ("Sound", LeftTab::Audio)],
         ];
-        let mut bar = div().id("ed-looks-kinds").flex().flex_none().flex_wrap().items_center().gap_1().px_3().pt_2().pb_1();
-        for (n, (name, tab)) in kinds.into_iter().enumerate() {
-            let on = self.left == tab;
-            bar = bar.child(
-                div()
-                    .id(("ed-looks-kind", n))
-                    .flex_none()
-                    .h(px(24.))
-                    .px_2p5()
-                    .flex()
-                    .items_center()
-                    .rounded(px(12.))
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .when(on, |d| d.bg(tok::text()).text_color(tok::bg_app()))
-                    .when(!on, |d| d.bg(tok::bg_raised()).text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.left = tab;
-                        cx.notify();
-                    })),
-            );
+        let mut kinds = div().flex().flex_col().gap(px(2.)).p(px(2.)).rounded(px(8.)).bg(tok::bg_app());
+        for (r, row) in rows.into_iter().enumerate() {
+            let mut line = div().flex().gap(px(2.));
+            for (n, (name, tab)) in row.iter().copied().enumerate() {
+                let on = self.left == tab;
+                let id = ElementId::Name(SharedString::from(format!("ed-looks-kind-{r}-{n}")));
+                let now = std::time::Instant::now();
+                let e = ui::motion::remembered(&id, if on { 1.0 } else { 0.0 }, now);
+                let v = e.value(now);
+                line = line.child(
+                    div()
+                        .id(id)
+                        // the first row by its labels (none cut at the narrowest panel), the
+                        // second in equal thirds
+                        .when(r == 0, |d| d.flex_grow(1.0).flex_shrink_0().px_1())
+                        .when(r == 1, |d| d.flex_1())
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                        .bg(ui::motion::mix_color(tok::bg_app().opacity(0.0), tok::bg_selected(), v))
+                        .text_color(ui::motion::mix_color(tok::text_secondary(), tok::text(), v))
+                        .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .when(!on, |d| d.hover(|d| d.text_color(tok::text())))
+                        .child(name)
+                        .child(ui::motion::ticking(e.moving(now)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.left = tab;
+                            this.looks_scroll.set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        })),
+                );
+            }
+            kinds = kinds.child(line);
         }
+        let query = self.looks_search.as_ref().map(|i| i.read(cx).value().trim().to_lowercase()).unwrap_or_default();
+        let search = self.looks_search.as_ref().map(|i| TextInput::new(i).small().cleanable(true).prefix(ui::icon("search").size(px(13.)).text_color(tok::text_tertiary())));
+        // effects: the categories as chips, each scrolling to its section
+        let chips = (self.left == LeftTab::Effects && query.is_empty()).then(|| {
+            let mut row = div().id("ed-looks-chips").flex().gap_1().overflow_x_scroll();
+            for (n, cat) in self.effect_categories("").into_iter().enumerate() {
+                row = row.child(
+                    div()
+                        .id(("ed-looks-chip", n))
+                        .flex_none()
+                        .h(px(22.))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .rounded(px(11.))
+                        .border_1()
+                        .border_color(tok::border())
+                        .text_size(px(11.))
+                        .text_color(tok::text_secondary())
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(tok::text()).border_color(tok::border_strong()))
+                        .child(cat.name())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.looks_scroll.scroll_to_item(n);
+                            cx.notify();
+                        })),
+                );
+            }
+            row
+        });
+        // what a click changes, for the kinds that change a clip, with how it works in the ⓘ
+        let hint = match self.left {
+            LeftTab::Effects => Some("Click to add one to the clip (again to take it off), or drag it onto a clip, or onto a track's header for the whole track."),
+            LeftTab::Filters => Some("Click to put one on the clip, or drag it onto a clip. Fine-tune it in Adjust."),
+            LeftTab::Frames => Some("Click to put the clip's picture in a frame, or drag it onto a clip. Set its finish, shadow and theme in the inspector's Frame tab."),
+            LeftTab::Transitions => Some("Across the cut before the clip: click one, or drag it onto the clip after a cut."),
+            _ => None,
+        };
+        let applies = hint.map(|hint| {
+            let target = self.look_targets_label();
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_size(px(11.))
+                .text_color(tok::text_tertiary())
+                .child("Applies to")
+                .child(match target {
+                    Some(name) => div().min_w_0().h(px(18.)).px_1p5().flex().items_center().rounded(px(4.)).bg(tok::bg_selected()).text_color(tok::text()).child(div().min_w_0().truncate().child(name)),
+                    None => div().child("nothing at the playhead"),
+                })
+                .child(div().flex_1())
+                .child(crate::ui::info(SharedString::from(format!("ed-looks-hint-{:?}", self.left as u8)), hint))
+        });
+        let cols = if self.looks_width.get() < 250.0 { 2 } else { 3 };
         let body = match self.left {
             LeftTab::Audio => self.audio_tab(cx),
             LeftTab::Text => self.text_tab(cx),
             LeftTab::Shapes => self.shapes_tab(cx),
-            LeftTab::Transitions => self.transitions_tab(cx),
-            LeftTab::Filters => self.filters_tab(cx),
-            LeftTab::Effects => self.effects_tab(cx),
+            LeftTab::Transitions => self.transitions_tab(&query, cols, cx),
+            LeftTab::Filters => self.filters_tab(&query, cols, cx),
+            LeftTab::Effects => self.effects_tab(&query, cols, cx),
+            LeftTab::Frames => self.frames_tab(&query, cols, cx),
         };
-        div().flex().flex_col().size_full().child(bar).child(div().id("ed-looks").flex_1().min_h_0().scroll_y("ed-looks").px_3().pb_3().pt_1().child(body))
+        let empty = !query.is_empty() && matches!(self.left, LeftTab::Effects | LeftTab::Filters | LeftTab::Frames | LeftTab::Transitions) && match self.left {
+            LeftTab::Effects => self.effect_categories(&query).is_empty(),
+            _ => false,
+        };
+        // the panel's width, measured as it's laid out: crossing 250 points draws it again with
+        // the other number of columns
+        let width = self.looks_width.clone();
+        let me = cx.entity().downgrade();
+        let measure = canvas(
+            move |b, _, cx| {
+                let w = f32::from(b.size.width);
+                let before = width.replace(w);
+                if (before < 250.0) != (w < 250.0) {
+                    let me = me.clone();
+                    cx.defer(move |cx| {
+                        let _ = me.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(measure)
+            .child(div().flex_none().flex().flex_col().gap_2().px_3().pt_2().pb_1().child(kinds).children(search).children(chips).children(applies))
+            .child(
+                body.id("ed-looks")
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .pb_3()
+                    .pt_1()
+                    .when(empty, |d| d.child(line(format!("No looks match “{query}”."))))
+                    .scroll_y_with("ed-looks", &self.looks_scroll),
+            )
     }
 
     fn player(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2373,6 +2505,9 @@ impl EditSession {
                 if !c.effects.is_empty() {
                     tabs.push(("Effects", InspectorTab::Effects));
                 }
+                if c.frame.is_some() {
+                    tabs.push(("Frame", InspectorTab::Frame));
+                }
                 if c.transition.is_some() {
                     tabs.push(("Transition", InspectorTab::Transition));
                 }
@@ -2385,6 +2520,7 @@ impl EditSession {
                     InspectorTab::Effects => self.effects_section(&c, body, cx),
                     InspectorTab::Transition => self.transition_section(&c, body, cx),
                     InspectorTab::Animation => self.animation_section(&c, body, cx),
+                    InspectorTab::Frame => self.frame_section(&c, body, cx),
                     _ => self.content_section(&c, body, cx),
                 };
             }
@@ -2409,6 +2545,9 @@ impl EditSession {
                     }
                     if c.transition.is_some() {
                         tabs.push(("Transition", InspectorTab::Transition));
+                    }
+                    if c.frame.is_some() {
+                        tabs.push(("Frame", InspectorTab::Frame));
                     }
                 }
                 if studio_take {
@@ -2448,6 +2587,7 @@ impl EditSession {
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
                     InspectorTab::Transition => body = self.transition_section(&c, body, cx),
                     InspectorTab::Animation => body = self.animation_section(&c, body, cx),
+                    InspectorTab::Frame => body = self.frame_section(&c, body, cx),
                     InspectorTab::Audio => body = self.audio_section(&c, Some(&m), body, cx),
                     InspectorTab::Speed => {
                         let speed_title = label("SPEED").when(c.speed_ramped(), |d| looks::with_hint(d, "Ramped: its keys set the speed. Choosing a speed here replaces the ramp."));

@@ -213,7 +213,17 @@ impl EditSession {
         self.media_panel(cx).into_any_element()
     }
 
-    pub(super) fn looks_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn looks_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // its search, made once (it needs the window); typing filters as it goes
+        if self.looks_search.is_none() {
+            let input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Search"));
+            let sub = cx.subscribe(&input, |this, _, _: &gpui_kit::component::input::InputEvent, cx| {
+                this.looks_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            });
+            self._subscriptions.push(sub);
+            self.looks_search = Some(input);
+        }
         self.looks_panel(cx).into_any_element()
     }
 

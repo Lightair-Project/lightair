@@ -5,7 +5,7 @@
 
 use super::*;
 use lightair_render::motion::Motion;
-use lightair_render::sequence::{Clip, ClipEffect, Filter, Transition, TransitionKind};
+use lightair_render::sequence::{Clip, ClipEffect, Filter, FrameKind, Transition, TransitionKind};
 use lightair_render::thumbs::{self, Slot, FRAMES, STILL};
 
 /// A look a card puts on clips.
@@ -15,6 +15,8 @@ pub(super) enum Look {
     Effect(&'static str),
     /// A transition from the clip before (`None`: none).
     Transition(Option<TransitionKind>),
+    /// A frame around the picture (`None`: none).
+    Frame(Option<FrameKind>),
 }
 
 /// A look being dragged onto a clip.
@@ -64,9 +66,23 @@ impl Thumbs {
     }
 }
 
-/// Cards, three a row (as wide as the panel lets them be).
-fn cards() -> Div {
-    div().grid().grid_cols(3).gap_2()
+/// Cards, `cols` a row (three, two when the panel is narrow), as wide as the panel lets them be.
+pub(super) fn cards(cols: usize) -> Div {
+    div().grid().grid_cols(cols as u16).gap_2()
+}
+
+/// A section's heading in the Looks panel: its name, and how many cards it has.
+pub(super) fn section_head(name: &'static str, count: Option<usize>) -> Div {
+    div()
+        .pt_2()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(tok::text())
+        .child(name)
+        .children(count.map(|n| div().text_size(px(11.)).font_weight(FontWeight::NORMAL).text_color(tok::text_tertiary()).child(n.to_string())))
 }
 
 impl EditSession {
@@ -146,6 +162,21 @@ impl EditSession {
         let picture = frames.get(frame).cloned().filter(|_| self.thumbs.ready);
         let thumb = frames.get(still.min(frames.len().saturating_sub(1))).cloned().filter(|_| self.thumbs.ready);
         let hover_key = key.clone();
+        self.card_with(key, name, picture, thumb, on, drag, click, cx)
+            .when(moving, |d| d.on_hover(cx.listener(move |this, over: &bool, _, cx| this.hover_card(hover_key.clone(), *over, cx))))
+    }
+
+    /// A card with one picture (made elsewhere: the Frames cards).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn picture_card(&self, key: impl Into<SharedString>, name: &'static str, picture: Option<PathBuf>, on: bool, drag: Option<Look>, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.card_with(key.into(), name, picture.clone(), picture, on, drag, click, cx)
+    }
+
+    /// Every card's look: a 16:9 picture (a spinner until it's made) with the ring and a check
+    /// when it's on, its name under it; click puts it on, drag puts it on a clip.
+    #[allow(clippy::too_many_arguments)]
+    fn card_with(&self, key: SharedString, name: &'static str, picture: Option<PathBuf>, thumb: Option<PathBuf>, on: bool, drag: Option<Look>, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (ring, moving) = super::backgrounds::ring(&ElementId::Name(SharedString::from(format!("{key}-ring"))), on);
         div()
             .id(key.clone())
             .flex()
@@ -160,10 +191,10 @@ impl EditSession {
                     .aspect_ratio(16.0 / 9.0)
                     .rounded(px(6.))
                     .overflow_hidden()
-                    .bg(tok::bg_canvas_well())
+                    .bg(tok::bg_raised())
                     .border_2()
-                    .border_color(if on { tok::accent_primary() } else { rgba(0x00000000).into() })
-                    .hover(|d| d.border_color(tok::accent_primary()))
+                    .border_color(if on { ring } else { rgba(0x00000000).into() })
+                    .when(!on, |d| d.hover(|d| d.border_color(tok::border_strong())))
                     .map(|d| match picture {
                         Some(p) => d.child(img(p).size_full().object_fit(ObjectFit::Cover)),
                         None => d.flex().items_center().justify_center().child(ui::icon("loader").size(px(14.)).text_color(tok::text_tertiary())),
@@ -180,12 +211,13 @@ impl EditSession {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child(ui::icon("check").size(px(10.)).text_color(rgb(0xFFFFFF))),
+                                .child(ui::icon("check").size(px(10.)).text_color(tok::text_inverse())),
                         )
-                    }),
+                    })
+                    .child(ui::motion::ticking(moving)),
             )
-            .child(div().text_size(px(11.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(if on { tok::accent_primary() } else { tok::text_secondary() }).child(name))
-            .when(moving, |d| d.on_hover(cx.listener(move |this, over: &bool, _, cx| this.hover_card(hover_key.clone(), *over, cx))))
+            .child(div().text_size(px(11.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(if on { tok::text() } else { tok::text_secondary() }).child(name))
+            .tooltip(ui::tip(name))
             .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
             .when_some(drag, |d, look| {
                 let dragged = DraggedLook { look, name: name.into(), thumb };
@@ -193,8 +225,14 @@ impl EditSession {
             })
     }
 
-    /// A "none" card (takes it off).
-    fn none_card(&self, key: &'static str, on: bool, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// A "none" card (takes it off), in the cards' style.
+    pub(super) fn none_card(&self, key: &'static str, on: bool, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.glyph_card(key, "None", "ban", on, click, cx)
+    }
+
+    /// A card showing a glyph rather than a picture (None, Adjustment layer).
+    fn glyph_card(&self, key: &'static str, name: &'static str, glyph: &'static str, on: bool, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (ring, moving) = super::backgrounds::ring(&ElementId::Name(SharedString::from(format!("{key}-ring"))), on);
         div()
             .id(key)
             .flex()
@@ -207,36 +245,67 @@ impl EditSession {
                     .w_full()
                     .aspect_ratio(16.0 / 9.0)
                     .rounded(px(6.))
-                    .bg(tok::bg_canvas_well())
+                    .bg(tok::bg_raised())
                     .border_2()
-                    .border_color(if on { tok::accent_primary() } else { rgba(0x00000000).into() })
-                    .hover(|d| d.border_color(tok::accent_primary()))
+                    .border_color(if on { ring } else { rgba(0x00000000).into() })
+                    .when(!on, |d| d.hover(|d| d.border_color(tok::border_strong())))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(ui::icon("ban").size(px(20.)).text_color(tok::text_secondary())),
+                    .child(ui::icon(glyph).size(px(18.)).text_color(tok::text_secondary()))
+                    .child(ui::motion::ticking(moving)),
             )
-            .child(div().text_size(px(11.)).text_color(if on { tok::accent_primary() } else { tok::text_secondary() }).child("None"))
+            .child(div().text_size(px(11.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(if on { tok::text() } else { tok::text_secondary() }).child(name))
+            .tooltip(ui::tip(name))
             .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
     }
 
+    /// What a click on a look changes: the picked clips with pictures, else the top clip with a
+    /// picture at the playhead.
+    pub(super) fn look_targets(&self) -> Vec<Id> {
+        let picked = self.picked_pictures();
+        if !picked.is_empty() {
+            return picked;
+        }
+        let Some(seq) = self.seq() else { return Vec::new() };
+        let t = self.playhead;
+        seq.tracks
+            .iter()
+            .rev()
+            .filter(|tr| tr.kind == TrackKind::Video && !tr.hidden)
+            .find_map(|tr| tr.clips.iter().find(|c| !c.adjustment && c.start_ms <= t && t < c.end_ms()).map(|c| c.id))
+            .into_iter()
+            .collect()
+    }
+
+    /// "Applies to" names them: a clip's name, "3 clips", or nothing at the playhead.
+    pub(super) fn look_targets_label(&self) -> Option<String> {
+        let targets = self.look_targets();
+        let seq = self.view()?;
+        match targets.as_slice() {
+            [] => None,
+            [one] => seq.seq.clip(*one).map(|c| docked::clip_name(&seq, c)),
+            many => Some(format!("{} clips", many.len())),
+        }
+    }
+
     /// The picked clips that have pictures.
-    fn picked_pictures(&self) -> Vec<Id> {
+    pub(super) fn picked_pictures(&self) -> Vec<Id> {
         let Some(seq) = self.seq() else { return Vec::new() };
         self.picked_clips().into_iter().filter(|c| seq.find(*c).is_some_and(|(t, _)| seq.tracks[t].kind == TrackKind::Video)).collect()
     }
 
     /// The first picked clip with a picture.
-    fn picked_picture(&self) -> Option<Clip> {
-        let id = *self.picked_pictures().first()?;
+    pub(super) fn picked_picture(&self) -> Option<Clip> {
+        let id = *self.look_targets().first()?;
         self.seq()?.clip(id).cloned()
     }
 
     /// Puts `look` on `clips` (the picked ones if empty).
     pub(super) fn apply_look(&mut self, look: Look, clips: Vec<Id>, cx: &mut Context<Self>) {
-        let clips = if clips.is_empty() { self.picked_pictures() } else { clips };
+        let clips = if clips.is_empty() { self.look_targets() } else { clips };
         if clips.is_empty() {
-            self.note = Some("Pick a clip on the timeline first (or drag this onto one).".into());
+            self.note = Some("Pick a clip, or move the playhead over one (or drag this onto one).".into());
             cx.notify();
             return;
         }
@@ -266,6 +335,7 @@ impl EditSession {
                     self.tab = InspectorTab::Effects;
                 }
             }
+            Look::Frame(kind) => self.put_frame(kind, &clips, cx),
             Look::Transition(kind) => {
                 let ok: Vec<Id> = self.seq().map(|s| clips.iter().copied().filter(|c| s.before(*c).is_some()).collect()).unwrap_or_default();
                 if ok.is_empty() && kind.is_some() {
@@ -291,15 +361,17 @@ impl EditSession {
 
     // ------------------------------------------------------------ the media panel's tabs
 
-    /// A tab's body: a column, its heading (with the ⓘ) first.
-    fn grid_head(&self, title: &'static str, text: &'static str) -> Div {
-        div().flex().flex_col().gap_2().child(heading_hint(title, text))
-    }
-
-    pub(super) fn filters_tab(&self, cx: &mut Context<Self>) -> Div {
+    /// The Filters: None, then each preset.
+    pub(super) fn filters_tab(&self, query: &str, cols: usize, cx: &mut Context<Self>) -> Div {
         let current = self.picked_picture().map(|c| c.filter);
-        let mut grid = cards();
+        let mut grid = cards(cols);
+        let mut n = 0;
         for (i, (name, f)) in Filter::PRESETS.iter().enumerate() {
+            let name = if i == 0 { "None" } else { *name };
+            if !query.is_empty() && !name.to_lowercase().contains(query) {
+                continue;
+            }
+            n += 1;
             let on = current == Some(*f);
             let card = if i == 0 {
                 self.none_card("ed-filter-0", on, move |this, cx| this.apply_look(Look::Filter(0), Vec::new(), cx), cx)
@@ -308,58 +380,63 @@ impl EditSession {
             };
             grid = grid.child(card);
         }
-        self.grid_head("FILTERS", "Click to put one on the picked clips, or drag it onto a clip. Fine-tune it in Adjust.").child(grid)
+        let body = div().flex().flex_col().gap_2();
+        if n == 0 { body } else { body.child(section_head("Filters", Some(n))).child(grid) }
     }
 
-    pub(super) fn effects_tab(&self, cx: &mut Context<Self>) -> Div {
-        let has: Vec<String> = self.picked_picture().map(|c| c.effects.iter().map(|e| e.kind.clone()).collect()).unwrap_or_default();
-        let mut body = self.grid_head("EFFECTS", "Click to add one to the picked clips (again to take it off), or drag it onto a clip, or onto a track's header for the whole track.");
-        // an adjustment layer: effects, a filter and a grade over everything under it
-        body = body.child(
-            div()
-                .id("ed-adjustment-card")
-                .flex()
-                .items_center()
-                .gap_2()
-                .p_2()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(tok::border())
-                .cursor_pointer()
-                .hover(|d| d.bg(tok::bg_raised()))
-                .child(div().size(px(30.)).rounded(px(6.)).bg(rgb(0x52525B)).flex().items_center().justify_center().child(ui::icon("layers").size(px(16.)).text_color(rgb(0xFFFFFF))))
-                .child(div().flex_1().min_w_0().text_size(px(12.)).font_weight(FontWeight::MEDIUM).child("Adjustment layer"))
-                .child(ui::icon("plus").size(px(14.)).text_color(tok::text_secondary()))
-                .tooltip(ui::tip("Effects, a filter and a grade over everything under it. Added at the playhead, or between the in and out marks."))
-                .on_click(cx.listener(|this, _, _, cx| this.add_adjustment_layer(cx))),
-        );
+    /// The Effects categories that have cards for `query`, in order.
+    pub(super) fn effect_categories(&self, query: &str) -> Vec<lightair_model::catalog::Category> {
         let all = thumbs::effects();
-        for cat in lightair_model::catalog::Category::ALL {
-            let defs: Vec<_> = all.iter().filter(|d| d.category == cat).collect();
-            if defs.is_empty() {
-                continue;
+        lightair_model::catalog::Category::ALL
+            .into_iter()
+            .filter(|cat| all.iter().any(|d| d.category == *cat && (query.is_empty() || d.name.to_lowercase().contains(query) || cat.name().to_lowercase().contains(query))))
+            .collect()
+    }
+
+    /// The Effects, by category (each section one child, so the category chips can scroll to
+    /// it); the adjustment layer first, in the cards' style.
+    pub(super) fn effects_tab(&self, query: &str, cols: usize, cx: &mut Context<Self>) -> Div {
+        let has: Vec<String> = self.picked_picture().map(|c| c.effects.iter().map(|e| e.kind.clone()).collect()).unwrap_or_default();
+        let all = thumbs::effects();
+        let mut body = div().flex().flex_col();
+        let adjustment = query.is_empty() || "adjustment layer".contains(query);
+        for (n, cat) in self.effect_categories(query).into_iter().enumerate() {
+            let defs: Vec<_> = all.iter().filter(|d| d.category == cat && (query.is_empty() || d.name.to_lowercase().contains(query) || cat.name().to_lowercase().contains(query))).collect();
+            let mut grid = cards(cols);
+            if n == 0 && adjustment {
+                grid = grid.child(self.glyph_card("ed-adjustment-card", "Adjustment layer", "layers", false, |this, cx| this.add_adjustment_layer(cx), cx).tooltip(ui::tip("Adjustment layer: effects, a filter and a grade over everything under it. Added at the playhead, or between the in and out marks.")));
             }
-            let mut grid = cards();
-            for d in defs {
+            for d in &defs {
                 let kind = d.kind;
                 let on = has.iter().any(|k| k == kind);
                 grid = grid.child(self.thumb_card(format!("ed-fx-{kind}"), d.name, (vec![thumbs::effect(&self.thumbs.dir, kind)], 0), on, Some(Look::Effect(kind)), move |this, cx| this.apply_look(Look::Effect(kind), Vec::new(), cx), cx));
             }
-            body = body.child(label(cat.name())).child(grid);
+            body = body.child(div().flex().flex_col().gap_2().pb_2().child(section_head(cat.name(), Some(defs.len()))).child(grid));
         }
         body
     }
 
-    pub(super) fn transitions_tab(&self, cx: &mut Context<Self>) -> Div {
+    /// The Transitions: None, then each kind (they play while the pointer's over them).
+    pub(super) fn transitions_tab(&self, query: &str, cols: usize, cx: &mut Context<Self>) -> Div {
         let current = self.picked_picture().and_then(|c| c.transition.map(|t| t.kind));
         let has_clip = self.picked_picture().is_some();
-        let mut grid = cards().child(self.none_card("ed-tr-none", has_clip && current.is_none(), |this, cx| this.apply_look(Look::Transition(None), Vec::new(), cx), cx));
+        let mut grid = cards(cols);
+        let mut n = 0;
+        if query.is_empty() || "none".contains(query) {
+            n += 1;
+            grid = grid.child(self.none_card("ed-tr-none", has_clip && current.is_none(), |this, cx| this.apply_look(Look::Transition(None), Vec::new(), cx), cx));
+        }
         for (i, (name, kind)) in TransitionKind::ALL.iter().enumerate() {
+            if !query.is_empty() && !name.to_lowercase().contains(query) {
+                continue;
+            }
+            n += 1;
             let kind = *kind;
             let frames = (0..FRAMES).map(|f| thumbs::transition(&self.thumbs.dir, i, f)).collect();
             grid = grid.child(self.thumb_card(format!("ed-tr-{i}"), name, (frames, STILL), current == Some(kind), Some(Look::Transition(Some(kind))), move |this, cx| this.apply_look(Look::Transition(Some(kind)), Vec::new(), cx), cx));
         }
-        self.grid_head("TRANSITIONS", "Across the cut before the picked clip: click one, or drag it onto the clip after a cut.").child(grid)
+        let body = div().flex().flex_col().gap_2();
+        if n == 0 { body } else { body.child(section_head("Transitions", Some(n))).child(grid) }
     }
 
     // ------------------------------------------------------------ the inspector's Animation
@@ -395,7 +472,7 @@ impl EditSession {
             )
         };
         let len = c.len_ms();
-        let mut grid = cards().child(self.none_card("ed-anim-none", current.is_none(), move |this, cx| set(this, None, cx), cx));
+        let mut grid = cards(3).child(self.none_card("ed-anim-none", current.is_none(), move |this, cx| set(this, None, cx), cx));
         for (i, (name, kind)) in slot.kinds().iter().enumerate() {
             let kind = *kind;
             let frames = (0..FRAMES).map(|f| thumbs::animation(&self.thumbs.dir, slot, i, f)).collect();
