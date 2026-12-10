@@ -291,8 +291,9 @@ impl EditSession {
 
     // ------------------------------------------------------------ the media panel's tabs
 
+    /// A tab's body: a column, its heading (with the ⓘ) first.
     fn grid_head(&self, title: &'static str, text: &'static str) -> Div {
-        heading_hint(title, text)
+        div().flex().flex_col().gap_2().child(heading_hint(title, text))
     }
 
     pub(super) fn filters_tab(&self, cx: &mut Context<Self>) -> Div {
@@ -307,12 +308,12 @@ impl EditSession {
             };
             grid = grid.child(card);
         }
-        self.grid_head("FILTERS", "Click to put one on the picked clips, or drag it onto a clip. Fine-tune it in Adjust.").gap_2().child(grid)
+        self.grid_head("FILTERS", "Click to put one on the picked clips, or drag it onto a clip. Fine-tune it in Adjust.").child(grid)
     }
 
     pub(super) fn effects_tab(&self, cx: &mut Context<Self>) -> Div {
         let has: Vec<String> = self.picked_picture().map(|c| c.effects.iter().map(|e| e.kind.clone()).collect()).unwrap_or_default();
-        let mut body = self.grid_head("EFFECTS", "Click to add one to the picked clips (again to take it off), or drag it onto a clip, or onto a track's header for the whole track.").gap_2();
+        let mut body = self.grid_head("EFFECTS", "Click to add one to the picked clips (again to take it off), or drag it onto a clip, or onto a track's header for the whole track.");
         // an adjustment layer: effects, a filter and a grade over everything under it
         body = body.child(
             div()
@@ -358,7 +359,7 @@ impl EditSession {
             let frames = (0..FRAMES).map(|f| thumbs::transition(&self.thumbs.dir, i, f)).collect();
             grid = grid.child(self.thumb_card(format!("ed-tr-{i}"), name, (frames, STILL), current == Some(kind), Some(Look::Transition(Some(kind))), move |this, cx| this.apply_look(Look::Transition(Some(kind)), Vec::new(), cx), cx));
         }
-        self.grid_head("TRANSITIONS", "Across the cut before the picked clip: click one, or drag it onto the clip after a cut.").gap_2().child(grid)
+        self.grid_head("TRANSITIONS", "Across the cut before the picked clip: click one, or drag it onto the clip after a cut.").child(grid)
     }
 
     // ------------------------------------------------------------ the inspector's Animation

@@ -1144,6 +1144,20 @@ impl EditSession {
         cx.notify();
     }
 
+    /// For the check driver: the Looks panel showing one kind ("effects", "transitions",
+    /// "filters", "text", "shapes", "sound").
+    pub fn check_kind(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.left = match name {
+            "transitions" => LeftTab::Transitions,
+            "filters" => LeftTab::Filters,
+            "text" => LeftTab::Text,
+            "shapes" => LeftTab::Shapes,
+            "sound" => LeftTab::Audio,
+            _ => LeftTab::Effects,
+        };
+        cx.notify();
+    }
+
     /// A change to the project as a whole (its media, its canvases): saved, undoable.
     fn change_project(&mut self, f: impl FnOnce(&mut Project), cx: &mut Context<Self>) {
         // (a newer Lightair's project: read-only)
