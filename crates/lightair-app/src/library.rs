@@ -35,6 +35,10 @@ type CardBounds = std::rc::Rc<std::cell::RefCell<HashMap<(PathBuf, Id), Bounds<P
 
 /// What the items shown depend on: `indexes_gen`, the selection, the kind and the search.
 type ShownKey = (u64, Option<PathBuf>, Option<Kind>, String);
+/// The items shown: each one's index folder and the item.
+type Shown = std::rc::Rc<Vec<(PathBuf, Item)>>;
+/// Per item (by index folder and id), whether files are missing and its thumbnail, if it's there.
+type OnDisk = HashMap<(PathBuf, Id), (bool, Option<PathBuf>)>;
 
 /// The workspaces and what's in them, as read from disk.
 struct Read {
@@ -156,8 +160,8 @@ pub struct Library {
     /// of them or of the search, kind or selection; and per item whether files are missing and its
     /// thumbnail (if it's there), looked at once per change of `indexes`.
     indexes_gen: u64,
-    shown_cache: std::cell::RefCell<Option<(ShownKey, std::rc::Rc<Vec<(PathBuf, Item)>>)>>,
-    on_disk: std::cell::RefCell<(u64, HashMap<(PathBuf, Id), (bool, Option<PathBuf>)>)>,
+    shown_cache: std::cell::RefCell<Option<(ShownKey, Shown)>>,
+    on_disk: std::cell::RefCell<(u64, OnDisk)>,
     /// When `on_disk` was last emptied.
     on_disk_at: std::cell::Cell<Option<std::time::Instant>>,
     search: Entity<InputState>,

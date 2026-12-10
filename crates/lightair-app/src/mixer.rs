@@ -1881,7 +1881,7 @@ impl MeterOverlay {
             && spots.len() == self.painted.len()
             && spots.keys().all(|id| self.painted.contains(id))
             && spots.keys().all(|id| {
-                meters().get(*id).is_none_or(|c| c.levels().peak.iter().all(|p| !(*p > -90.0)))
+                meters().get(*id).is_none_or(|c| c.levels().peak.iter().all(|p| is_quiet(*p)))
             })
     }
 
@@ -1931,9 +1931,8 @@ impl Render for MeterOverlay {
             }
             paint.push((id, *shown));
         }
-        let quiet = |v: f32| !(v > -90.0);
         self.silent = paint.iter().all(|(_, s)| {
-            s.bars.iter().all(|v| quiet(*v)) && s.hold.iter().all(|h| quiet(h.0)) && quiet(s.readout.0)
+            s.bars.iter().all(|v| is_quiet(*v)) && s.hold.iter().all(|h| is_quiet(h.0)) && is_quiet(s.readout.0)
         });
         // where each meter is, read as this frame paints: the strips were laid out just before
         // (read at render, a strip laid out again would leave the levels where it was a frame ago)
@@ -2832,6 +2831,11 @@ fn mute_cmd(p: &Workspace, kind: MixerStrip, muted: bool) -> Option<Command> {
         MixerStrip::Mix(id) => Command::UpdateMix { mix: AudioMix { muted, ..p.audio.mix(id)?.clone() } },
         MixerStrip::Master => Command::UpdateMaster { master: Master { muted, ..p.audio.master.clone() } },
     })
+}
+
+/// A level that shows nothing: at or under −90 dB, or no reading at all (not a number).
+fn is_quiet(db: f32) -> bool {
+    db <= -90.0 || db.is_nan()
 }
 
 #[cfg(test)]

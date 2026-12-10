@@ -312,6 +312,17 @@ const ROW_MIN: f32 = 20.0;
 
 /// A sound's waveform (shared with the threads that read it).
 type Peaks = Arc<Vec<f32>>;
+/// One source of a waveform: a file, and which of its sound tracks.
+type PeaksSource = (PathBuf, Option<u32>);
+/// What the History panel's step names were worked out for: project, canvas, revision, undo and
+/// redo steps.
+type HistoryFor = (Id, Id, u64, usize, usize);
+/// What the Words panel's lists were worked out for: a medium, its clip range and a revision.
+type WordsFor = (Id, u64, u64, u64);
+/// The Words panel's cuts to tighten (start and end) and, by word, whether each is a filler.
+type WordsMade = (Vec<(u64, u64)>, Vec<bool>);
+/// What a dragged medium's ghost was worked out for: revision, canvas, time, track, what's dragged.
+type GhostFor = (u64, Id, Option<u64>, Option<usize>, SharedString);
 
 /// A track's height on the timeline.
 fn track_h(t: &lightair_render::sequence::Track) -> f32 {
@@ -471,7 +482,7 @@ pub struct EditSession {
     media_naming: Option<(Id, bool, Entity<InputState>)>,
     /// The History panel's step names, and what they were worked out for (project, canvas,
     /// revision, undo and redo steps).
-    history_names: Option<((Id, Id, u64, usize, usize), Vec<SharedString>)>,
+    history_names: Option<(HistoryFor, Vec<SharedString>)>,
     /// Studio takes' looks as last read or saved, by file (for a revision of the project).
     looks_read: std::cell::RefCell<(u64, std::collections::HashMap<PathBuf, Edit>)>,
     /// How many large videos have their proxy, for a revision (forgotten when one is made).
@@ -482,15 +493,15 @@ pub struct EditSession {
     player_zooms_hidden: bool,
     /// The Words panel's cuts to tighten and fillers (by word), for a medium's clip range at a
     /// revision.
-    words_made: std::cell::RefCell<Option<((Id, u64, u64, u64), std::rc::Rc<(Vec<(u64, u64)>, Vec<bool>)>)>>,
+    words_made: std::cell::RefCell<Option<(WordsFor, std::rc::Rc<WordsMade>)>>,
     /// What the timeline's clips want read (waveforms, filmstrips, checks) was asked for this
     /// (project, canvas, revision).
     wants_for: Option<(Id, Id, u64)>,
     /// Clips' waveforms of several sources, added together, by their sources.
-    combined_peaks: std::cell::RefCell<std::collections::HashMap<Vec<(PathBuf, Option<u32>)>, Peaks>>,
+    combined_peaks: std::cell::RefCell<std::collections::HashMap<Vec<PeaksSource>, Peaks>>,
     /// Where a dragged medium's ghost was last worked out for (revision, canvas, time, track,
     /// what's dragged).
-    ghost_key: Option<(u64, Id, Option<u64>, Option<usize>, SharedString)>,
+    ghost_key: Option<GhostFor>,
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
     _subscriptions: Vec<Subscription>,
@@ -2587,7 +2598,7 @@ impl EditSession {
         for (ti, track) in seq.tracks.iter().enumerate() {
             let h = self.row_h(track);
             // its name (or what it is: "Video 2", "Sound 1"; captions say so)
-            let name = if track.captions { "Captions".to_string() } else { docked::track_name(&seq, ti) };
+            let name = if track.captions { "Captions".to_string() } else { docked::track_name(seq, ti) };
             let toggle = |icon: &'static str, on: bool, id: usize, f: fn(&mut lightair_render::sequence::Track), cx: &mut Context<Self>| {
                 ui::icon_button(("ed-tr", ti * 4 + id), icon, if on { tok::text_tertiary() } else { tok::text_secondary() })
                     .on_click(cx.listener(move |this, _, _, cx| this.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx)))

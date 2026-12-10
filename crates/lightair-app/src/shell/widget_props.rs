@@ -361,7 +361,9 @@ impl StudioWindow {
         }
         self.folder_watch = Some(cx.spawn(async move |this, cx| {
             // the widgets kept in folders, found again when the workspace changes
-            let mut found: Option<(std::sync::Arc<lightair_model::Workspace>, std::rc::Rc<Vec<(Id, std::path::PathBuf, Custom)>>)> = None;
+            // the workspace they were found for, and each widget's id, folder and settings
+            type Found = Option<(std::sync::Arc<lightair_model::Workspace>, std::rc::Rc<Vec<(Id, std::path::PathBuf, Custom)>>)>;
+            let mut found: Found = None;
             let mut find = |this: &mut StudioWindow, cx: &mut Context<StudioWindow>| {
                 let workspace = this.studio.read(cx).workspace().clone();
                 if !found.as_ref().is_some_and(|(w, _)| std::sync::Arc::ptr_eq(w, &workspace)) {

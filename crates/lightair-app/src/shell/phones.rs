@@ -657,8 +657,10 @@ static RECORDING_SPACE: crate::slow::SlowMap<std::path::PathBuf, Option<(u64, u6
 /// A link's QR code: its width and which modules are dark. Made once per link (it's drawn on
 /// every draw while a pairing code shows).
 fn qr_modules(link: &str) -> Option<(usize, std::rc::Rc<Vec<bool>>)> {
+    /// The last link, and its code's width and modules.
+    type Last = Option<(String, usize, std::rc::Rc<Vec<bool>>)>;
     thread_local! {
-        static LAST: std::cell::RefCell<Option<(String, usize, std::rc::Rc<Vec<bool>>)>> = const { std::cell::RefCell::new(None) };
+        static LAST: std::cell::RefCell<Last> = const { std::cell::RefCell::new(None) };
     }
     LAST.with_borrow_mut(|last| {
         if let Some((l, w, d)) = last.as_ref()

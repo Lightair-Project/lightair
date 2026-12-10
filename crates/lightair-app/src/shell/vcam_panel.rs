@@ -872,9 +872,8 @@ impl Render for VcamWindow {
                     this.actual_size(window, cx);
                 } else if (k.key == "f" && k.modifiers.control && k.modifiers.platform)
                     || (cfg!(windows) && k.key == "f11")
+                    || (k.key == "escape" && window.is_fullscreen())
                 {
-                    window.toggle_fullscreen();
-                } else if k.key == "escape" && window.is_fullscreen() {
                     window.toggle_fullscreen();
                 }
             }))

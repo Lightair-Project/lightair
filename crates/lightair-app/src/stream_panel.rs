@@ -933,8 +933,7 @@ impl StreamPanel {
     }
 
     fn reveal_id(&self, key: &Key) -> &'static str {
-        *self
-            .reveal_ids
+        self.reveal_ids
             .borrow_mut()
             .entry(key.clone())
             .or_insert_with(|| Box::leak(format!("stream-card-{}", key_name(key)).into_boxed_str()))

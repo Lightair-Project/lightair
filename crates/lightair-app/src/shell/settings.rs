@@ -112,8 +112,10 @@ static STREAM_DECK: crate::slow::Slow<(bool, Option<std::path::PathBuf>)> = crat
 /// system takes milliseconds, and the AI co-host page is drawn on every hover.
 #[cfg(target_os = "macos")]
 fn running_apps() -> Vec<(String, String)> {
+    /// When the running apps were last listed, and the list.
+    type Listed = Option<(std::time::Instant, Vec<(String, String)>)>;
     thread_local! {
-        static APPS: std::cell::RefCell<Option<(std::time::Instant, Vec<(String, String)>)>> = const { std::cell::RefCell::new(None) };
+        static APPS: std::cell::RefCell<Listed> = const { std::cell::RefCell::new(None) };
     }
     APPS.with_borrow_mut(|a| {
         if a.as_ref().is_none_or(|(t, _)| t.elapsed() >= std::time::Duration::from_secs(5)) {
@@ -2874,10 +2876,13 @@ fn value(text: &str) -> Div {
     div().text_size(px(12.)).font_family(crate::ui::MONO).text_color(tok::text_secondary()).child(text.to_string())
 }
 
+/// A search's query, when it ran, and what it found on each page.
+type LastSearch = Option<(String, std::time::Instant, Vec<(Page, search::Found)>)>;
+
 thread_local! {
     /// What the search last found, for which query and when (`settings_overlay`); forgotten when
     /// the query changes or Settings opens, and found again after a second.
-    static FOUND: std::cell::RefCell<Option<(String, std::time::Instant, Vec<(Page, search::Found)>)>> = const { std::cell::RefCell::new(None) };
+    static FOUND: std::cell::RefCell<LastSearch> = const { std::cell::RefCell::new(None) };
     /// The Settings nav's selection pill; forgotten when Settings opens so it starts in place.
     static NAV_PILL: std::cell::Cell<Option<ui::motion::Eased>> = const { std::cell::Cell::new(None) };
 }
@@ -3052,7 +3057,7 @@ fn licences_group() -> Div {
         };
         return g.child(row("Licences", Some(shipped), div()));
     }
-    for (i, path) in files.into_iter().enumerate() {
+    for (i, path) in files.iter().enumerate() {
         let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         // (Windows opens a path as it is; canonicalize gave it a \\?\ prefix, which it doesn't take)
         let url = if cfg!(windows) {

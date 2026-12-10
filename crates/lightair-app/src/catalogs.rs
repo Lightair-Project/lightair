@@ -457,7 +457,9 @@ fn newest(listing: &Listing) -> Option<(String, Version)> {
 /// Newer versions of installed packages, in the catalogs they came from (kept until a catalog
 /// or the installed packages change: checking attestations is slow for a draw).
 pub fn updates() -> Vec<Update> {
-    static CACHE: Mutex<Option<((u64, u64), Vec<Update>)>> = Mutex::new(None);
+    /// The updates, and the catalogs' and the installed packages' generations they're for.
+    type Kept = Option<((u64, u64), Vec<Update>)>;
+    static CACHE: Mutex<Kept> = Mutex::new(None);
     let now = (generation(), crate::packages::generation());
     if let Some((g, list)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
         && *g == now

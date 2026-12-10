@@ -75,7 +75,9 @@ pub fn by_package() -> Vec<Vec<Installed>> {
 
 /// [`by_package`], kept until something is installed or removed (for what draws).
 pub fn groups() -> Arc<Vec<Vec<Installed>>> {
-    static CACHE: Mutex<Option<(u64, Arc<Vec<Vec<Installed>>>)>> = Mutex::new(None);
+    /// The groups, and the generation they're for.
+    type Kept = Option<(u64, Arc<Vec<Vec<Installed>>>)>;
+    static CACHE: Mutex<Kept> = Mutex::new(None);
     let now = generation();
     if let Some((g, list)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
         && *g == now
@@ -307,7 +309,9 @@ fn main_file(path: &Path, name: &str, ext: &str) -> Option<PathBuf> {
 /// What a package's contents are and how the app uses each (read from its folder once until
 /// something is installed or removed: the panel asks as it draws).
 pub fn items(installed: &Installed) -> Vec<Item> {
-    static CACHE: Mutex<Option<(u64, std::collections::HashMap<PathBuf, Vec<Item>>)>> = Mutex::new(None);
+    /// Each package folder's items, and the generation they're for.
+    type Kept = Option<(u64, std::collections::HashMap<PathBuf, Vec<Item>>)>;
+    static CACHE: Mutex<Kept> = Mutex::new(None);
     let now = generation();
     if let Some((g, map)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
         && *g == now

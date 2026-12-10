@@ -187,8 +187,10 @@ static QUEUED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
 static DRAWING: Mutex<Option<Drawing>> = Mutex::new(None);
 /// The widget server's instances for the page being drawn (the studio adds them to the show's).
 static INSTANCES: Mutex<Vec<lightair_widgets::Instance>> = Mutex::new(Vec::new());
+/// A preview read and ready to draw: what was wanted, its page and its size.
+type Ready = (Wanted, lightair_widgets::Instance, (u32, u32));
 /// The next preview's page and size, read from its folder on a thread of its own.
-static READY: Mutex<Option<(Wanted, lightair_widgets::Instance, (u32, u32))>> = Mutex::new(None);
+static READY: Mutex<Option<Ready>> = Mutex::new(None);
 static READING: AtomicBool = AtomicBool::new(false);
 
 fn widget_path(id: &PackageId, version: &Version, dir: &Path) -> PathBuf {
@@ -379,7 +381,10 @@ pub fn listing_of(id: &str) -> Option<crate::catalogs::Offer> {
 /// preview. `None` while neither is ready (or it has neither). Kept until a catalog, the
 /// installed packages or a picture change.
 pub fn cover(installed: &Installed) -> Option<PathBuf> {
-    static KNOWN: Mutex<Option<((u64, u64, u64), HashMap<PathBuf, Option<PathBuf>>)>> = Mutex::new(None);
+    /// Each package folder's cover, and the generations (catalogs, installed packages, pictures)
+    /// they're for.
+    type Covers = Option<((u64, u64, u64), HashMap<PathBuf, Option<PathBuf>>)>;
+    static KNOWN: Mutex<Covers> = Mutex::new(None);
     let now = (crate::catalogs::generation(), crate::packages::generation(), generation());
     if let Some((g, map)) = lock(&KNOWN).as_ref()
         && *g == now
