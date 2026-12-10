@@ -227,11 +227,12 @@ impl EditSession {
 
     /// A "none" card (takes it off), in the cards' style.
     pub(super) fn none_card(&self, key: &'static str, on: bool, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.glyph_card(key, "None", "ban", on, click, cx)
+        self.glyph_card(key, "None", "None", "ban", on, click, cx)
     }
 
     /// A card showing a glyph rather than a picture (None, Adjustment layer).
-    fn glyph_card(&self, key: &'static str, name: &'static str, glyph: &'static str, on: bool, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
+    #[allow(clippy::too_many_arguments)]
+    fn glyph_card(&self, key: &'static str, name: &'static str, tip: &'static str, glyph: &'static str, on: bool, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
         let (ring, moving) = super::backgrounds::ring(&ElementId::Name(SharedString::from(format!("{key}-ring"))), on);
         div()
             .id(key)
@@ -256,7 +257,7 @@ impl EditSession {
                     .child(ui::motion::ticking(moving)),
             )
             .child(div().text_size(px(11.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(if on { tok::text() } else { tok::text_secondary() }).child(name))
-            .tooltip(ui::tip(name))
+            .tooltip(ui::tip(tip))
             .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
     }
 
@@ -404,7 +405,7 @@ impl EditSession {
             let defs: Vec<_> = all.iter().filter(|d| d.category == cat && (query.is_empty() || d.name.to_lowercase().contains(query) || cat.name().to_lowercase().contains(query))).collect();
             let mut grid = cards(cols);
             if n == 0 && adjustment {
-                grid = grid.child(self.glyph_card("ed-adjustment-card", "Adjustment layer", "layers", false, |this, cx| this.add_adjustment_layer(cx), cx).tooltip(ui::tip("Adjustment layer: effects, a filter and a grade over everything under it. Added at the playhead, or between the in and out marks.")));
+                grid = grid.child(self.glyph_card("ed-adjustment-card", "Adjustment layer", "Adjustment layer: effects, a filter and a grade over everything under it. Added at the playhead, or between the in and out marks.", "layers", false, |this, cx| this.add_adjustment_layer(cx), cx));
             }
             for d in &defs {
                 let kind = d.kind;

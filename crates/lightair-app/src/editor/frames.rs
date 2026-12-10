@@ -123,7 +123,7 @@ impl EditSession {
                 }
                 menu
             });
-        let remove = ui::icon_button("ed-frame-remove", "x", tok::text_secondary())
+        let remove = ui::icon_button("ed-frame-remove", "x", tok::text_secondary()).mb(px(-4.))
             .tooltip(ui::tip("Remove frame"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.put_frame(None, &[cid], cx);
@@ -145,7 +145,7 @@ impl EditSession {
             cx,
         );
         let mut body = body
-            .child(div().flex().items_center().gap_1().child(div().flex_1().child(label_hint("FRAME", "The picture fills the frame's screen; crop the clip to choose what shows. The frame moves, scales and animates with the clip."))).child(remove))
+            .child(div().flex().items_end().gap_1().child(div().flex_1().child(label_hint("FRAME", "The picture fills the frame's screen; crop the clip to choose what shows. The frame moves, scales and animates with the clip."))).child(remove))
             .child(kind);
         if frame.kind.is_window() {
             let theme = self.segmented(
@@ -266,9 +266,9 @@ impl EditSession {
         });
         let Some(first) = first else { return };
         self.pick_only(Some(first));
-        let (kind, dark) = match kind.split_once(' ') {
-            Some((k, "dark")) => (k, true),
-            _ => (kind, false),
+        let (kind, dark) = match kind.trim().strip_suffix(" dark") {
+            Some(k) => (k.trim(), true),
+            None => (kind.trim(), false),
         };
         let k = FrameKind::ALL
             .iter()

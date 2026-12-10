@@ -14,7 +14,7 @@ use lightair_render::sequence::{Background, Frame, Gradient, GradientKind};
 
 /// The swatches' cache (the version: made anew when how they're drawn changes).
 fn swatch_dir() -> PathBuf {
-    lightair_platform::paths::data_dir().join("cache").join("backgrounds").join("v1")
+    lightair_platform::paths::data_dir().join("cache").join("backgrounds").join("v2")
 }
 
 /// Where My backgrounds and the last used are kept (per user, beside the preferences).
@@ -202,7 +202,7 @@ fn make_swatches(dir: PathBuf, wanted: Vec<Wanted>) -> Vec<u64> {
                     Job::Gradient(g) => g.raster(w, h),
                     Job::Frame(f) => {
                         let sample = Background::preset("Aurora").unwrap_or_else(|| Gradient::two(0x4D5BF0, 0xA040F0));
-                        lightair_render::frames::preview(f, 16.0 / 9.0, &sample, w, h)?
+                        lightair_render::frames::preview(f, card_aspect(f.kind), &sample, w, h)?
                     }
                 };
                 let img = image::RgbaImage::from_raw(w, h, px)?;
@@ -213,6 +213,12 @@ fn make_swatches(dir: PathBuf, wanted: Vec<Wanted>) -> Vec<u64> {
             Some(key)
         })
         .collect()
+}
+
+/// The sample picture's shape in a Frames card: phones upright, the rest wide.
+fn card_aspect(kind: lightair_render::sequence::FrameKind) -> f32 {
+    use lightair_render::sequence::FrameKind;
+    if matches!(kind, FrameKind::Phone | FrameKind::PhonePlain) { 9.0 / 16.0 } else { 16.0 / 9.0 }
 }
 
 fn rgb_of(c: u32) -> Hsla {
@@ -816,41 +822,43 @@ impl EditSession {
                     }))
             });
             let at = stops.get(picked).map_or(0.0, |s| s.0);
-            body = body.child(div().flex().flex_col().gap_1().child(bar).child(dots)).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .size(px(24.))
-                            .flex_none()
-                            .rounded(px(5.))
-                            .border_1()
-                            .border_color(tok::border())
-                            .bg(rgb_of(stops.get(picked).map_or(0, |s| s.1))),
-                    )
-                    .child(div().flex_1().min_w_0().child(TextInput::new(&e.hex).xsmall()))
-                    .child(div().w(px(84.)).flex_none().child(self.stepper(
-                        "ed-bge-at",
-                        "At",
-                        at * 100.0,
-                        "%",
-                        1.0,
-                        1.0,
-                        move |this, v, cx| {
-                            this.edit_background(
-                                |e| {
-                                    let i = e.stop.min(e.gradient.stops.len() - 1);
-                                    e.gradient.stops[i].0 = (v / 100.0).clamp(0.0, 1.0);
-                                },
-                                cx,
-                            )
-                        },
-                        cx,
-                    )))
-                    .children(remove),
-            );
+            body = body
+                .child(div().flex().flex_col().gap_1().child(bar).child(dots))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(24.))
+                                .flex_none()
+                                .rounded(px(5.))
+                                .border_1()
+                                .border_color(tok::border())
+                                .bg(rgb_of(stops.get(picked).map_or(0, |s| s.1))),
+                        )
+                        .child(div().flex_1().min_w_0().child(TextInput::new(&e.hex).xsmall()))
+                        .children(remove),
+                )
+                .child(self.stepper(
+                    "ed-bge-at",
+                    "Place",
+                    at * 100.0,
+                    "%",
+                    1.0,
+                    1.0,
+                    move |this, v, cx| {
+                        this.edit_background(
+                            |e| {
+                                let i = e.stop.min(e.gradient.stops.len() - 1);
+                                e.gradient.stops[i].0 = (v / 100.0).clamp(0.0, 1.0);
+                            },
+                            cx,
+                        )
+                    },
+                    cx,
+                ));
         } else {
             body = body.child(
                 div()
@@ -938,18 +946,16 @@ impl EditSession {
                         ),
                 );
             }
-            body = body.child(div().flex().items_center().gap_2().child(arrows).child(div().flex_1().min_w_0().child(
-                self.stepper(
-                    "ed-bge-angle",
-                    "",
-                    angle,
-                    "°",
-                    1.0,
-                    1.0,
-                    |this, v, cx| this.edit_background(|e| e.gradient.angle = v.rem_euclid(360.0), cx),
-                    cx,
-                ),
-            )));
+            body = body.child(arrows).child(self.stepper(
+                "ed-bge-angle",
+                "Angle",
+                angle,
+                "°",
+                1.0,
+                1.0,
+                |this, v, cx| this.edit_background(|e| e.gradient.angle = v.rem_euclid(360.0), cx),
+                cx,
+            ));
         }
         let save = Button::new("ed-bge-save")
             .label("Save to My backgrounds")

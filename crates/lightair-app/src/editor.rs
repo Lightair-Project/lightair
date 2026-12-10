@@ -2273,7 +2273,11 @@ impl EditSession {
                         })),
                 );
             }
-            row
+            // a soft edge where the row runs on past the panel
+            div()
+                .relative()
+                .child(row)
+                .child(div().absolute().top_0().bottom_0().right_0().w(px(24.)).bg(linear_gradient(90., linear_color_stop(tok::bg_panel().opacity(0.0), 0.), linear_color_stop(tok::bg_panel(), 1.))))
         });
         // what a click changes, for the kinds that change a clip, with how it works in the ⓘ
         let hint = match self.left {
@@ -2506,7 +2510,7 @@ impl EditSession {
                     tabs.push(("Effects", InspectorTab::Effects));
                 }
                 if c.frame.is_some() {
-                    tabs.push(("Frame", InspectorTab::Frame));
+                    tabs.insert(2, ("Frame", InspectorTab::Frame));
                 }
                 if c.transition.is_some() {
                     tabs.push(("Transition", InspectorTab::Transition));
@@ -2546,8 +2550,9 @@ impl EditSession {
                     if c.transition.is_some() {
                         tabs.push(("Transition", InspectorTab::Transition));
                     }
+                    // (right after Video, so it's never cut off at the row's end)
                     if c.frame.is_some() {
-                        tabs.push(("Frame", InspectorTab::Frame));
+                        tabs.insert(1, ("Frame", InspectorTab::Frame));
                     }
                 }
                 if studio_take {
