@@ -48,6 +48,7 @@ mod tracking;
 mod grids;
 mod looks;
 mod text_styles;
+mod fonts;
 mod docked;
 mod ducking;
 mod menus;
@@ -114,6 +115,8 @@ enum Done {
     Thumbs(Result<(), String>),
     /// The text styles' cards made (each style's picture, by index).
     TextCards(Vec<Option<PathBuf>>),
+    /// The font picker's background work.
+    Fonts(fonts::FontDone),
     /// Background swatches made (their keys).
     Swatches(Vec<u64>),
     /// A multicam lined up (the clips it was made from).
@@ -453,6 +456,8 @@ pub struct EditSession {
     text_search: Option<Entity<InputState>>,
     text_scroll: ScrollHandle,
     text_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The inspector's font picker.
+    fonts: fonts::FontPicker,
     text_before: Option<Version>,
     captioning: bool,
     downloading: bool,
@@ -747,8 +752,12 @@ impl EditSession {
         let (tx, rx) = mpsc::channel();
         // cleaned voices are kept with the app's data
         lightair_render::sound::set_cache(lightair_platform::paths::data_dir().join("cache").join("sound"));
-        // the fonts text draws with (the system's and Lightair's own), loaded off this thread
-        std::thread::spawn(lightair_preview::install_fonts);
+        // the fonts text draws with (the system's, Lightair's own and those downloaded), loaded
+        // off this thread
+        std::thread::spawn(|| {
+            lightair_preview::set_downloaded_fonts(lightair_platform::paths::data_dir().join("cache").join("fonts").join("files"));
+            lightair_preview::install_fonts();
+        });
         EditSession {
             studio,
             native: Default::default(),
@@ -822,6 +831,7 @@ impl EditSession {
             text_search: None,
             text_scroll: ScrollHandle::new(),
             text_width: std::rc::Rc::new(std::cell::Cell::new(300.0)),
+            fonts: fonts::FontPicker::new(),
             text_before: None,
             captioning: false,
             downloading: false,
@@ -1003,6 +1013,7 @@ impl EditSession {
                             Done::Proxied(file, r) => this.take_proxy(file, r, cx),
                             Done::Thumbs(r) => this.take_thumbs(r, cx),
                             Done::TextCards(p) => this.text_cards.made(p),
+                            Done::Fonts(f) => this.take_fonts(f, cx),
                             Done::Swatches(keys) => this.take_swatches(keys, cx),
                             Done::Strip(f, s) => {
                                 this.strips.insert(f, s);
@@ -1073,6 +1084,22 @@ impl EditSession {
         }
         self.pending.lock().unwrap().proxies = p.proxies;
         self.project = Some(p);
+        self.start_renderer(0);
+        self.make_proxies(cx);
+        self.want_duck_curve();
+        // fonts its texts use that aren't on this computer yet
+        self.want_project_fonts();
+        cx.notify();
+    }
+
+    /// The texts drawn again from the start (fonts came after they were drawn with a fallback).
+    pub(super) fn restart_renderer(&mut self, cx: &mut Context<Self>) {
+        self.start_renderer(self.playhead);
+        cx.notify();
+    }
+
+    /// A renderer made anew for the open sequence, its first frame the one at `at`.
+    fn start_renderer(&mut self, at: u64) {
         let Some(seq) = self.owned() else { return };
         self.pending.lock().unwrap().seq = None;
         let (r, tx, pending) = (self.renderer.clone(), self.tx.clone(), self.pending.clone());
@@ -1092,16 +1119,13 @@ impl EditSession {
                     r.set_visual(Some(visual as *mut std::ffi::c_void));
                 }
                 catch_up(r, &pending);
-                let shown = r.shown(0);
+                let shown = r.shown(at);
                 (Picture::of(shown, r.out_size()), r.placed().to_vec())
             });
             drop(guard);
             let (image, placed) = frame.unwrap_or_default();
-            let _ = tx.send(Done::Frame(0, image, placed));
+            let _ = tx.send(Done::Frame(at, image, placed));
         });
-        self.make_proxies(cx);
-        self.want_duck_curve();
-        cx.notify();
     }
 
     /// A new project (1080p, 30 fps) called `name`, opened.

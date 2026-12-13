@@ -361,7 +361,7 @@ impl EditSession {
     }
 
     /// Changes the look of every caption.
-    fn restyle_captions(&mut self, f: impl Fn(&mut TextStyle), cx: &mut Context<Self>) {
+    pub(super) fn restyle_captions(&mut self, f: impl Fn(&mut TextStyle), cx: &mut Context<Self>) {
         self.change(
             |s| {
                 for t in s.tracks.iter_mut().filter(|t| t.captions) {
@@ -491,6 +491,7 @@ impl EditSession {
                 if let Some((_, input)) = self.text_edit.as_ref().filter(|(id, _)| *id == cid) {
                     body = body.child(label("WORDS")).child(TextInput::new(input).small());
                 }
+                body = self.font_section(cid, t, body, cx);
                 body = body
                     .child(label("LOOK").when(on_captions, |d| with_hint(d, "A caption: its look changes every caption.")))
                     .child(self.stepper("ed-tsize", "Size", t.size / k, "", 0.7, 1.0, move |this, v, cx| set(this, &|t| t.size = (v * k).clamp(8.0 * k, 400.0 * k), cx), cx))
@@ -499,7 +500,6 @@ impl EditSession {
                         set(this, &|t| t.width = (v / 100.0 * w).clamp(w * 0.1, w), cx)
                     }, cx))
                     .child(self.swatches("ed-tcol", Some(t.color), false, move |this, c, cx| set(this, &|t| t.color = c.unwrap_or(0xFFFFFF), cx), cx))
-                    .child(self.chips("ed-tbold", &[("Regular", false), ("Bold", true)], t.bold, move |this, v, cx| set(this, &|t| t.bold = v, cx), cx))
                     .child(self.chips("ed-talign", &[("Left", 0u8), ("Centre", 1), ("Right", 2)], t.align, move |this, v, cx| set(this, &|t| t.align = v, cx), cx))
                     .child(label("BOX BEHIND"))
                     .child(self.swatches("ed-tbg", t.background.map(|b| b.0), true, move |this, c, cx| set(this, &|t| t.background = c.map(|c| (c, t.background.map_or(0.75, |b| b.1))), cx), cx))

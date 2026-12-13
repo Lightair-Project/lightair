@@ -274,6 +274,7 @@ impl EditSession {
     /// The inspector, its text fields kept in step with what's picked.
     pub(super) fn inspector_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.sync_text_input(window, cx);
+        self.sync_fonts();
         self.sync_fields(window, cx);
         // another clip picked: its sections from the top
         if self.inspector_for != self.selected {

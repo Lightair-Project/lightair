@@ -51,8 +51,8 @@ fn font_folders() -> Vec<Option<PathBuf>> {
 
 /// The fonts every Lightair app ships (`cargo xtask fonts`): in the app (`Resources/fonts` on
 /// macOS, `fonts` beside the program on Windows), else, running from the repository, where the
-/// xtask makes them.
-fn bundled_folder() -> Option<PathBuf> {
+/// xtask makes them. It holds the fonts' catalogue too (`fonts-catalog.json`).
+pub fn bundled_fonts_folder() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     [dir.join("../Resources/fonts"), dir.join("fonts"), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fonts/bundled")]
@@ -60,34 +60,54 @@ fn bundled_folder() -> Option<PathBuf> {
         .find(|f| f.join("bundled.json").is_file())
 }
 
-/// Draws text from now on with the fonts in the system's font folders on this computer and the
+/// Where fonts downloaded from the catalogue are kept (the app says, [`set_downloaded_fonts`]).
+static DOWNLOADED: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+static INSTALLED: std::sync::Once = std::sync::Once::new();
+
+/// Text draws with the fonts in `folder` too (fonts downloaded from the catalogue); the fonts are
+/// loaded again if they already were.
+pub fn set_downloaded_fonts(folder: PathBuf) {
+    *DOWNLOADED.lock().unwrap() = Some(folder);
+    if INSTALLED.is_completed() {
+        reload_fonts();
+    }
+}
+
+/// Draws text from now on with the fonts in the system's font folders on this computer, the
 /// fonts Lightair ships (the same families on every app, so a text style looks the same
-/// everywhere). Once, before the first compositor or the Editor draws any text (lightair-render
-/// keeps the system's own fonts otherwise); later calls do nothing.
+/// everywhere) and those downloaded from the catalogue. Once, before the first compositor or the
+/// Editor draws any text (lightair-render keeps the system's own fonts otherwise); later calls do
+/// nothing.
 pub fn install_fonts() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let mut set = FontSet::new();
-        let folders = font_folders();
-        for folder in folders.into_iter().flatten().filter(|f| f.is_dir()) {
-            set.add_folder(&folder);
-        }
-        let system = set.len();
-        match bundled_folder() {
-            Some(folder) => set.add_folder(&folder),
-            None => tracing::warn!("text: Lightair's bundled fonts aren't there (`cargo xtask fonts`); styles fall back"),
-        }
-        if set.is_empty() {
-            tracing::warn!("compositor: no fonts in the system's font folders; text keeps the system's own");
-            return;
-        }
-        let sans = [DEFAULT_FACE, "Helvetica", "Arial", lightair_fonts::bundled::SANS].into_iter().find(|f| set.has_family(f));
-        if let Some(sans) = sans {
-            set.set_sans(sans);
-        }
-        tracing::info!(faces = set.len(), bundled = set.len() - system, "text drawn with the system's font folders and Lightair's fonts");
-        generate::set_fonts(set);
-    });
+    INSTALLED.call_once(reload_fonts);
+}
+
+/// Loads the fonts again (a font was downloaded). Pictures already made with a fallback keep it
+/// until they're made again.
+pub fn reload_fonts() {
+    let mut set = FontSet::new();
+    let folders = font_folders();
+    for folder in folders.into_iter().flatten().filter(|f| f.is_dir()) {
+        set.add_folder(&folder);
+    }
+    let system = set.len();
+    match bundled_fonts_folder() {
+        Some(folder) => set.add_folder(&folder),
+        None => tracing::warn!("text: Lightair's bundled fonts aren't there (`cargo xtask fonts`); styles fall back"),
+    }
+    if let Some(folder) = DOWNLOADED.lock().unwrap().clone().filter(|f| f.is_dir()) {
+        set.add_folder(&folder);
+    }
+    if set.is_empty() {
+        tracing::warn!("compositor: no fonts in the system's font folders; text keeps the system's own");
+        return;
+    }
+    let sans = [DEFAULT_FACE, "Helvetica", "Arial", lightair_fonts::bundled::SANS].into_iter().find(|f| set.has_family(f));
+    if let Some(sans) = sans {
+        set.set_sans(sans);
+    }
+    tracing::info!(faces = set.len(), lightair = set.len() - system, "text drawn with the system's font folders and Lightair's fonts");
+    generate::set_fonts(set);
 }
 
 /// What decides a text object's picture: its settings and the text it shows.
