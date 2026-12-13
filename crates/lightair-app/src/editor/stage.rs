@@ -112,8 +112,22 @@ impl EditSession {
             .copied()
     }
 
-    pub(super) fn stage_down(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn stage_down(&mut self, pos: Point<Pixels>, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.playing.is_some() {
+            return;
+        }
+        // a text's words, double-clicked: typed right there
+        if clicks == 2
+            && self.region_zoom().is_none()
+            && !self.hiding
+            && let Some(q) = self.to_result(pos).and_then(|p| self.picture_at(p))
+            && self.seq().is_some_and(|s| {
+                s.find(q.clip).is_some_and(|(t, _)| !s.tracks[t].locked)
+                    && s.clip(q.clip).is_some_and(|c| matches!(c.content, Some(Content::Text(_))))
+            })
+        {
+            self.stage_drag = None;
+            self.start_canvas_text(q.clip, window, cx);
             return;
         }
         // a mask's shape being drawn: the click is a point of it; what to track: the box there
@@ -574,5 +588,120 @@ impl EditSession {
                     }),
             )
             .when(n > 0, |d| d.child(line(format!("{n} hidden: shown dashed in the player. At most four."))))
+    }
+}
+
+impl EditSession {
+    /// Starts typing a text clip's words on the canvas: a field under its words, focused with
+    /// them all selected. The canvas follows each key; Return (or a click elsewhere, or Escape)
+    /// finishes, as one undo step; Shift-Return starts a new line.
+    pub(super) fn start_canvas_text(&mut self, clip: Id, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::input::{InputEvent, TextareaState};
+        let Some(words) = self.seq().and_then(|s| s.clip(clip)).and_then(|c| match &c.content {
+            Some(Content::Text(t)) => Some(t.text.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        self.pick_only(Some(clip));
+        // the inspector shows its words too
+        self.tab = InspectorTab::Text;
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(true).placeholder("Words"));
+        input.update(cx, |s, cx| {
+            s.set_value(words, window, cx);
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+        let sub = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| match ev {
+            InputEvent::Change | InputEvent::PressEnter { shift: true, .. } => {
+                let value = input.read(cx).value().to_string();
+                let same = this.seq().is_none_or(|s| s.clip(clip).is_none_or(|c| matches!(&c.content, Some(Content::Text(t)) if t.text == value)));
+                if same {
+                    return;
+                }
+                // typing is one undo step, kept until the field is left
+                if this.text_before.is_none() {
+                    this.text_before = this.version();
+                }
+                if let Some(Content::Text(t)) = this.sequence_mut().and_then(|s| s.clip_mut(clip)).and_then(|c| c.content.as_mut()) {
+                    t.text = value;
+                }
+                this.settle(cx);
+            }
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.finish_canvas_text(cx),
+            _ => {}
+        });
+        self._subscriptions.push(sub);
+        self.canvas_text = Some((clip, input));
+        cx.notify();
+    }
+
+    /// For the check driver: the first text clip's words typed on the canvas.
+    pub fn check_canvas_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first_text = self.seq().and_then(|s| {
+            s.tracks.iter().flat_map(|t| &t.clips).find(|c| matches!(c.content, Some(Content::Text(_)))).map(|c| c.id)
+        });
+        if let Some(id) = self.selected.filter(|id| Some(*id) == first_text).or(first_text) {
+            self.start_canvas_text(id, window, cx);
+        }
+    }
+
+    /// The words typed on the canvas are done with.
+    pub(super) fn finish_canvas_text(&mut self, cx: &mut Context<Self>) {
+        if self.canvas_text.take().is_some() {
+            self.text_typed();
+            cx.notify();
+        }
+    }
+
+    /// The field a text's words are typed in on the canvas: under its words (over them when
+    /// there's no room below), as wide as they are within reason.
+    pub(super) fn canvas_text_field(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (clip, input) = self.canvas_text.clone()?;
+        let q = self.placed_of(clip)?;
+        let (_, k, off) = self.stage()?;
+        let b = (*self.player_bounds.borrow())?;
+        let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+        let (x, y) = (off.0 + (q.center.0 - q.size.0 / 2.0) * k, off.1 + (q.center.1 - q.size.1 / 2.0) * k);
+        let (w, h) = (q.size.0 * k, q.size.1 * k);
+        let fw = w.clamp(260.0, 440.0).min(bw - 16.0);
+        let left = (x + w / 2.0 - fw / 2.0).clamp(8.0, (bw - fw - 8.0).max(8.0));
+        // (a line's field and its frame: about 44 points; more lines grow it downwards)
+        let below = y + h + 8.0;
+        let top = if below + 52.0 <= bh { below } else { (y - 52.0).max(8.0) };
+        Some(
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(fw))
+                .flex()
+                .items_start()
+                .gap_1p5()
+                .p_1p5()
+                .rounded(px(10.))
+                .bg(tok::bg_raised())
+                .border_1()
+                .border_color(tok::border())
+                .shadow_lg()
+                // its own clicks aren't the stage's
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.finish_canvas_text(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(div().flex_1().min_w_0().child(gpui_kit::component::input::Textarea::new(&input).small()))
+                .child(
+                    Button::new("ed-canvas-text-done")
+                        .label("Done")
+                        .small()
+                        .primary()
+                        .on_click(cx.listener(|this, _, _, cx| this.finish_canvas_text(cx))),
+                )
+                .into_any_element(),
+        )
     }
 }

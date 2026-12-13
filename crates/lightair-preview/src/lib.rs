@@ -52,6 +52,7 @@ mod stinger;
 mod slideshow;
 #[cfg(any(target_os = "macos", windows))]
 mod text;
+pub use text::install_fonts;
 #[cfg(any(target_os = "macos", windows))]
 mod widget_feed;
 #[cfg(not(target_os = "macos"))]

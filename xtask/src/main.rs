@@ -2,6 +2,8 @@
 //!
 //!   cargo xtask modules    configure and build every in-tree native module (modules/*: the
 //!                              Effect Stack's trackers)
+//!   cargo xtask fonts      download the bundled fonts into target/fonts/bundled (checked
+//!                              against the catalogue; `bundle` and `dist` do it when needed)
 //!   cargo xtask bundle     assemble target/debug/Lightair.app for development (macOS)
 //!   cargo xtask bundle --release   the same from an optimised build: target/release/Lightair.app
 //!                              (for measuring performance)
@@ -39,6 +41,7 @@ use std::process::Command;
 mod camera;
 #[cfg(target_os = "macos")]
 mod dist;
+mod fonts;
 mod licences;
 mod rules;
 mod tidy;
@@ -250,6 +253,8 @@ fn bundle(release: bool) -> anyhow::Result<()> {
     stream_deck_plugin(&app.join("Resources/Lightair.streamDeckPlugin"))?;
     // the agent skill for the MCP server (skills/lightair), matching this build's tools
     copy_dir(&root.join("skills"), &app.join("Resources/skills"))?;
+    // the bundled fonts text clips and styles draw with
+    copy_dir(&fonts::ensure()?, &app.join("Resources/fonts"))?;
     speech_helper(&app.join("MacOS/lightair-speech"))?;
     // The launcher that starts package helpers in their sandbox (lightair-helpers).
     std::fs::copy(root.join(format!("target/{profile}/lightair-sandbox")), app.join("MacOS/lightair-sandbox"))?;
@@ -429,6 +434,8 @@ fn dist_windows() -> anyhow::Result<()> {
     copy_dir(&modules.join("tracker-models"), &out.join("tracker-models"))?;
     // the agent skill for the MCP server (skills/lightair), matching this build's tools
     copy_dir(&root.join("skills"), &out.join("skills"))?;
+    // the bundled fonts text clips and styles draw with
+    copy_dir(&fonts::ensure()?, &out.join("fonts"))?;
     // the tool transcription runs (found beside the app first)
     let mut tools = Vec::new();
     match installed_tool("whisper-cli") {
@@ -707,6 +714,7 @@ fn main() -> anyhow::Result<()> {
     }
     match std::env::args().nth(1).as_deref() {
         Some("modules") => modules(),
+        Some("fonts") => fonts::make(),
         Some("core-pin") => core_pin(std::env::args().nth(2)),
         Some("core-link") => core_link(std::env::args().nth(2)),
         Some("core-unlink") => core_unlink(),
@@ -738,7 +746,7 @@ fn main() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask (modules | bundle | dist | dev | virtual-camera [--uninstall] | test [--machine] [filter] | check [--changed] | precommit | prune [--all] | tidy [--dry-run] [--budget] [--all] | rules-key | rules-sign <file> | update-key | update-manifest <version> <folder> [notes] | ci-secrets)"
+                "usage: cargo xtask (modules | fonts | bundle | dist | dev | virtual-camera [--uninstall] | test [--machine] [filter] | check [--changed] | precommit | prune [--all] | tidy [--dry-run] [--budget] [--all] | rules-key | rules-sign <file> | update-key | update-manifest <version> <folder> [notes] | ci-secrets)"
             );
             Ok(())
         }

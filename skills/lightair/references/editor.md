@@ -49,7 +49,7 @@ canvas than the one shown.
 | `editor_compound` | make `clips` · open / break `clip` · close |
 | `editor_multicam` | make `clips` (2+, lined up by sound) · cut `angle`, `at_ms?` · sound `angle` |
 | `editor_tracking` | start `clip`, `region` ([cx, cy, w, h] fractions), `at_ms?`, `direction?` · follow `mask` or `follower` |
-| `editor_text` | `text`, `at_ms?`, `duration_ms?` (3000), `style?` (Title, Subtitle, Lower third, Label, Neon, Quote), `track?` |
+| `editor_text` | `text`, `at_ms?`, `duration_ms?` (3000), `style?` (any of the Text panel's 68 styles by name: Title, Subtitle, Headline, Impact, Label, Breaking, Lower third, Lower third light, Meme, Comic, Neon, Neon pink, Classic, Marker, Pixel, Subscribe, Quote…; Title when none), `track?` |
 | `editor_captions` | make (from the speech) · add `lines` ([[start_ms, end_ms, "words"], …]) |
 | `editor_markers` | list · add `at_ms?` · remove `at_ms?` |
 | `editor_export` | start `preset?`, `all?`, `loudness?` (off, streaming = -14 LUFS, podcast = -16, or a number), `subtitles?` (none, embed, srt, vtt, embed+srt), `folder?` · status · cancel |

@@ -47,6 +47,7 @@ mod track_fx;
 mod tracking;
 mod grids;
 mod looks;
+mod text_styles;
 mod docked;
 mod ducking;
 mod menus;
@@ -111,6 +112,8 @@ enum Done {
     Proxied(PathBuf, Result<(), String>),
     /// The looks' thumbnails made.
     Thumbs(Result<(), String>),
+    /// The text styles' cards made (each style's picture, by index).
+    TextCards(Vec<Option<PathBuf>>),
     /// Background swatches made (their keys).
     Swatches(Vec<u64>),
     /// A multicam lined up (the clips it was made from).
@@ -442,6 +445,14 @@ pub struct EditSession {
     anim_slot: lightair_render::thumbs::Slot,
     /// The selected text clip's words, being edited, and the sequence before typing began.
     text_edit: Option<(Id, Entity<InputState>)>,
+    /// A text clip's words being typed on the canvas (a double-click on it), and its field.
+    canvas_text: Option<(Id, Entity<gpui_kit::component::input::TextareaState>)>,
+    /// The Text panel's style cards, its search (made once: it needs the window) and scroll
+    /// (its kind chips scroll it).
+    text_cards: text_styles::Cards,
+    text_search: Option<Entity<InputState>>,
+    text_scroll: ScrollHandle,
+    text_width: std::rc::Rc<std::cell::Cell<f32>>,
     text_before: Option<Version>,
     captioning: bool,
     downloading: bool,
@@ -736,6 +747,8 @@ impl EditSession {
         let (tx, rx) = mpsc::channel();
         // cleaned voices are kept with the app's data
         lightair_render::sound::set_cache(lightair_platform::paths::data_dir().join("cache").join("sound"));
+        // the fonts text draws with (the system's and Lightair's own), loaded off this thread
+        std::thread::spawn(lightair_preview::install_fonts);
         EditSession {
             studio,
             native: Default::default(),
@@ -804,6 +817,11 @@ impl EditSession {
             frame_address: None,
             anim_slot: lightair_render::thumbs::Slot::In,
             text_edit: None,
+            canvas_text: None,
+            text_cards: text_styles::Cards::new(),
+            text_search: None,
+            text_scroll: ScrollHandle::new(),
+            text_width: std::rc::Rc::new(std::cell::Cell::new(300.0)),
             text_before: None,
             captioning: false,
             downloading: false,
@@ -984,6 +1002,7 @@ impl EditSession {
                             }
                             Done::Proxied(file, r) => this.take_proxy(file, r, cx),
                             Done::Thumbs(r) => this.take_thumbs(r, cx),
+                            Done::TextCards(p) => this.text_cards.made(p),
                             Done::Swatches(keys) => this.take_swatches(keys, cx),
                             Done::Strip(f, s) => {
                                 this.strips.insert(f, s);
@@ -2381,8 +2400,9 @@ impl EditSession {
                     .when_some(self.preview.clone(), |d, p| d.child(p.element()))
                     .children(self.cant_read_frame())
                     .children(self.stage_overlay())
+                    .children(self.canvas_text_field(cx))
                     .when(self.hiding, |d| d.cursor_crosshair())
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.stage_down(ev.position, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.stage_down(ev.position, ev.click_count, window, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.menu_pick_stage(ev.position, cx)))
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                         if this.stage_drag.is_some() {

@@ -41,6 +41,8 @@ lightair-live.workspace = true
 lightair-widgets.workspace = true
 getrandom = "0.3"
 lightair-preview.workspace = true
+# text styles name the bundled fonts (editor/text_styles.rs)
+lightair-fonts.workspace = true
 lightair-web.workspace = true
 lightair-phone-camera.workspace = true
 # `lightair call`: one remote API call from the command line (mcp_bridge)

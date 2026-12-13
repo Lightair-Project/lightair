@@ -18,20 +18,16 @@ pub(super) fn model() -> PathBuf {
 pub(super) static MODEL_THERE: crate::slow::Slow<bool> =
     crate::slow::Slow::new(std::time::Duration::from_secs(10), |_| model().is_file());
 
-/// The text styles offered, sized for a sequence of `size`: (name, style, where it goes).
+/// The text styles offered (the Text panel's), sized for a sequence of `size`: (name, style,
+/// where it goes).
 pub(super) fn text_presets(size: (u32, u32)) -> Vec<(&'static str, TextStyle, Transform)> {
-    let (w, h) = (size.0 as f32, size.1 as f32);
-    let k = h / 1080.0;
-    let base = |text: &str, px: f32| TextStyle { text: text.into(), size: px * k, color: 0xFFFFFF, bold: false, align: 1, background: None, outline: None, width: w * 0.8, font: None };
-    let at = |x: f32, y: f32| Transform { x: x * w, y: y * h, ..Transform::default() };
-    vec![
-        ("Title", TextStyle { bold: true, ..base("Title", 110.0) }, Transform::default()),
-        ("Subtitle", TextStyle { outline: Some(0x000000), ..base("Subtitle", 60.0) }, at(0.0, 0.3)),
-        ("Lower third", TextStyle { bold: true, align: 0, background: Some((0x111827, 0.85)), width: w * 0.4, ..base("Name · Role", 46.0) }, at(-0.26, 0.3)),
-        ("Label", TextStyle { bold: true, color: 0x111111, background: Some((0xFACC15, 1.0)), ..base("NEW", 52.0) }, at(0.32, -0.32)),
-        ("Neon", TextStyle { bold: true, color: 0x67E8F9, outline: Some(0x0E7490), ..base("Neon", 120.0) }, Transform::default()),
-        ("Quote", TextStyle { background: Some((0x000000, 0.55)), ..base("“A few words”", 64.0) }, Transform::default()),
-    ]
+    super::text_styles::STYLES
+        .iter()
+        .map(|st| {
+            let (style, at) = st.make(size);
+            (st.name, style, at)
+        })
+        .collect()
 }
 
 /// The shapes offered, sized for a sequence of `size`.
@@ -78,59 +74,148 @@ fn hex(c: u32) -> Rgba {
 impl EditSession {
     // ------------------------------------------------------------ the media panel's tabs
 
-    /// A card for a text style or shape: a sample, added at the playhead on a click or dragged
-    /// onto a track.
-    fn look_card(&self, id: SharedString, name: &'static str, sample: AnyElement, source: MediaSource, cx: &mut Context<Self>) -> Stateful<Div> {
-        let icon = match &source {
-            MediaSource::Content(Content::Shape(_), _) => "shapes",
-            _ => "type",
-        };
-        let drag = DraggedMedia::new(name, source.clone(), None, icon, &self.drag_hidden);
+    /// The Text panel: its search and kind chips, then each kind's styles as cards (a picture
+    /// of the style, drawn by the renderer); a click adds one at the playhead, a drag puts it on
+    /// a track.
+    pub(super) fn text_panel(&mut self, cx: &mut Context<Self>) -> Div {
+        use super::text_styles::{matches, KINDS, STYLES};
+        if let Some(dir) = self.text_cards.want() {
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(Done::TextCards(super::text_styles::make_cards(&dir)));
+            });
+        }
+        let query = self.text_search.as_ref().map(|i| i.read(cx).value().to_string()).unwrap_or_default();
+        let size = self.seq().map_or((1920, 1080), |s| s.size);
+        let cols: u16 = if self.text_width.get() < 250.0 { 2 } else { 3 };
+        let mut body = div().flex().flex_col().gap_1();
+        let mut shown = 0;
+        for kind in KINDS {
+            let mut grid = super::grids::cards(cols as usize);
+            let mut n = 0;
+            for (i, st) in STYLES.iter().enumerate().filter(|(_, st)| st.kind == kind && matches(st, &query)) {
+                let (style, place) = st.make(size);
+                let picture = self.text_cards.pictures.get(i).cloned().flatten();
+                grid = grid.child(self.text_card(i, st.name, picture, style, place, cx));
+                n += 1;
+            }
+            shown += n;
+            // (each kind stays a child, empty when searched away, so the chips' scroll targets hold)
+            body = body.child(div().flex().flex_col().gap_2().when(n > 0, |d| d.child(super::grids::section_head(kind, Some(n))).child(grid)));
+        }
+        let chips = query.is_empty().then(|| {
+            let mut row = div().id("ed-text-chips").flex().gap_1().overflow_x_scroll();
+            for (n, kind) in KINDS.into_iter().enumerate() {
+                row = row.child(
+                    div()
+                        .id(("ed-text-chip", n))
+                        .flex_none()
+                        .h(px(22.))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .rounded(px(11.))
+                        .border_1()
+                        .border_color(tok::border())
+                        .text_size(px(11.))
+                        .text_color(tok::text_secondary())
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(tok::text()).border_color(tok::border_strong()))
+                        .child(kind)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.text_scroll.scroll_to_item(n);
+                            cx.notify();
+                        })),
+                );
+            }
+            div()
+                .relative()
+                .child(row)
+                .child(div().absolute().top_0().bottom_0().right_0().w(px(24.)).bg(linear_gradient(90., linear_color_stop(tok::bg_panel().opacity(0.0), 0.), linear_color_stop(tok::bg_panel(), 1.))))
+        });
+        let search = self.text_search.as_ref().map(|input| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(div().flex_1().child(gpui_kit::component::input::Input::new(input).small().prefix(ui::icon("search").size(px(13.)).text_color(tok::text_tertiary())).cleanable(true)))
+                .child(crate::ui::info("ed-text-hint", "Click a style to add it at the playhead, or drag it onto a track. Double-click text on the canvas to type its words."))
+        });
+        // the panel's width, measured as it's laid out: crossing 250 points draws it again with
+        // the other number of columns
+        let width = self.text_width.clone();
+        let me = cx.entity().downgrade();
+        let measure = canvas(
+            move |b, _, cx| {
+                let w = f32::from(b.size.width);
+                if (width.replace(w) < 250.0) != (w < 250.0) {
+                    let me = me.clone();
+                    cx.defer(move |cx| {
+                        let _ = me.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
         div()
-            .id(id)
+            .relative()
             .flex()
             .flex_col()
-            .gap_1()
-            .w(px(122.))
-            .cursor_pointer()
+            .size_full()
+            .child(measure)
+            .child(div().flex_none().flex().flex_col().gap_2().px_3().pt_2().pb_1().children(search).children(chips))
             .child(
-                div()
-                    .w_full()
-                    .h(px(68.))
-                    .rounded(px(6.))
-                    .overflow_hidden()
-                    .bg(rgb(0x1F2937))
-                    .border_1()
-                    .border_color(tok::border())
-                    .hover(|d| d.border_color(tok::accent_primary()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(sample),
+                body.id("ed-text")
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .pb_3()
+                    .when(shown == 0, |d| d.child(line(format!("No styles match “{query}”."))))
+                    .scroll_y_with("ed-text", &self.text_scroll),
             )
-            .child(div().text_size(px(11.)).child(name))
-            .on_click(cx.listener(move |this, _, _, cx| this.add(source.clone(), None, None, cx)))
-            .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
     }
 
-    pub(super) fn text_tab(&self, cx: &mut Context<Self>) -> Div {
-        let size = self.seq().map_or((1920, 1080), |s| s.size);
-        let mut grid = div().flex().flex_wrap().gap_2();
-        for (n, (name, style, place)) in text_presets(size).into_iter().enumerate() {
-            let sample = div()
-                .px_1p5()
-                .py_0p5()
-                .rounded(px(3.))
-                .text_size(px(15.))
-                .when(style.bold, |d| d.font_weight(FontWeight::BOLD))
-                .text_color(hex(style.color))
-                .when_some(style.background, |d, (c, a)| d.bg(Rgba { a, ..hex(c) }))
-                .child(name)
-                .into_any_element();
-            grid = grid.child(self.look_card(SharedString::from(format!("ed-txt-{n}")), name, sample, MediaSource::Content(Content::Text(style), place), cx));
-        }
-        let n = text_presets(size).len();
-        div().flex().flex_col().gap_2().child(with_hint(super::grids::section_head("Text", Some(n)), "Click to add at the playhead, or drag onto a track. Its words, font and look are in the inspector.")).child(grid)
+    /// A style's card: its picture (the words as the canvas draws them, on a dark well, whatever
+    /// the theme, as footage is), its name in a tooltip.
+    fn text_card(&self, i: usize, name: &'static str, picture: Option<PathBuf>, style: TextStyle, place: Transform, cx: &mut Context<Self>) -> Stateful<Div> {
+        let words = SharedString::from(style.text.clone());
+        let (colour, bold, boxed) = (style.color, style.bold, style.background);
+        let source = MediaSource::Content(Content::Text(style), place);
+        let drag = DraggedMedia::new(name, source.clone(), None, "type", &self.drag_hidden);
+        div()
+            .id(("ed-txt", i))
+            .h(px(60.))
+            .min_w_0()
+            .rounded(px(6.))
+            .overflow_hidden()
+            .bg(rgb(0x232325))
+            .border_1()
+            .border_color(rgb(0x2A2A2D))
+            .hover(|d| d.border_color(rgb(0x6E6E73)))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|d| match picture {
+                Some(p) => d.child(img(p).size_full().object_fit(ObjectFit::Contain)),
+                // (until its picture is made: the words in the interface's font)
+                None => d.child(
+                    div()
+                        .px_1p5()
+                        .rounded(px(3.))
+                        .text_size(px(14.))
+                        .truncate()
+                        .when(bold, |d| d.font_weight(FontWeight::BOLD))
+                        .text_color(hex(colour))
+                        .when_some(boxed, |d, (c, a)| d.bg(Rgba { a, ..hex(c) }))
+                        .child(words),
+                ),
+            })
+            .tooltip(ui::tip(name))
+            .on_click(cx.listener(move |this, _, _, cx| this.add(source.clone(), None, None, cx)))
+            .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
     }
 
     pub(super) fn captions_tab(&self, cx: &mut Context<Self>) -> Div {

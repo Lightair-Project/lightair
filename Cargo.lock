@@ -4534,6 +4534,7 @@ dependencies = [
  "lightair-automation",
  "lightair-capture",
  "lightair-encode",
+ "lightair-fonts",
  "lightair-helpers",
  "lightair-host",
  "lightair-live",
@@ -11700,6 +11701,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "ed25519-dalek",
+ "lightair-fonts",
  "serde_json",
  "sha2 0.10.9",
 ]

@@ -1010,12 +1010,9 @@ impl Model {
                 self.on_canvas(p)?;
                 let words = need(p, "text")?.to_string();
                 let size = self.seq().map_or((1920, 1080), |s| s.size);
-                let presets = super::looks::text_presets(size);
-                let (_, mut style, place) = presets
-                    .iter()
-                    .find(|(n, ..)| text(p, "style").is_some_and(|s| n.eq_ignore_ascii_case(s)))
-                    .cloned()
-                    .unwrap_or_else(|| presets[0].clone());
+                // any of the Text panel's styles, by name (the first, Title, when none or another)
+                let st = text(p, "style").and_then(super::text_styles::named).unwrap_or(&super::text_styles::STYLES[0]);
+                let (mut style, place) = st.make(size);
                 style.text = words;
                 let (at, len) =
                     (ms(p, "at_ms").unwrap_or(self.playhead), ms(p, "duration_ms").unwrap_or(3_000).max(100));

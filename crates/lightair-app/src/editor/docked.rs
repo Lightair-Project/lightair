@@ -214,13 +214,18 @@ impl EditSession {
     }
 
     /// The Text panel: the text styles to add.
-    pub(super) fn text_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(self.text_tab(cx).id("ed-text").flex_1().min_h_0().px_3().pb_3().pt_2().scroll_y("ed-text"))
-            .into_any_element()
+    pub(super) fn text_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // its search, made once (it needs the window); typing filters as it goes
+        if self.text_search.is_none() {
+            let input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder(format!("Search {} styles", super::text_styles::STYLES.len())));
+            let sub = cx.subscribe(&input, |this, _, _: &gpui_kit::component::input::InputEvent, cx| {
+                this.text_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            });
+            self._subscriptions.push(sub);
+            self.text_search = Some(input);
+        }
+        self.text_panel(cx).into_any_element()
     }
 
     pub(super) fn looks_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
