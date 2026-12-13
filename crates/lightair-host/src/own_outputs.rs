@@ -202,6 +202,8 @@ struct VideoPipe {
     wants: Mutex<Vec<(u64, u32)>>,
     /// The bitrate the encoder runs at now (kbps).
     now_kbps: AtomicU32,
+    /// Its set bitrate (kbps): `key.kbps`, or what a live change set since.
+    set_kbps: AtomicU32,
 }
 
 /// Where a multitrack stream's pictures stand on a canvas frame: not yet sent, a keyframe, or
@@ -385,6 +387,7 @@ impl VideoPipe {
             out_ns,
             wants: Mutex::new(Vec::new()),
             now_kbps: AtomicU32::new(key.kbps),
+            set_kbps: AtomicU32::new(key.kbps),
             key,
         }))
     }
@@ -491,10 +494,22 @@ impl VideoPipe {
 
     /// Sets the encoder to the lowest of `wants` (the set bitrate when none asks).
     fn run_at(&self, wants: &[(u64, u32)]) {
-        let kbps = wants.iter().map(|(_, k)| *k).min().unwrap_or(self.key.kbps);
+        let kbps = wants.iter().map(|(_, k)| *k).min().unwrap_or(self.set_kbps.load(Ordering::Acquire));
         if self.now_kbps.swap(kbps, Ordering::AcqRel) != kbps {
             self.encoder.set_bitrate(kbps);
         }
+    }
+
+    /// A new set bitrate while it runs: the encoder changes rate without a keyframe (lower when
+    /// an output's connection asks less).
+    fn set_bitrate(&self, kbps: u32) {
+        self.set_kbps.store(kbps, Ordering::Release);
+        self.run_at(&self.wants.lock());
+    }
+
+    /// Whether it encodes with `key`'s settings, its set bitrate as it is now.
+    fn matches(&self, key: &VideoKey) -> bool {
+        VideoKey { kbps: self.set_kbps.load(Ordering::Acquire), ..self.key.clone() } == *key
     }
 
     /// A keyframe soon: on every track at once when it's a multitrack stream's. Otherwise the
@@ -1710,6 +1725,8 @@ struct Watch {
     adapt: Option<Adapt>,
     /// Every sound track's bitrate together.
     audio_kbps: u32,
+    /// Its picture's set bitrate (kbps), changed while live by [`set_stream_bitrates`].
+    kbps: Arc<AtomicU32>,
     frames: Arc<AtomicU64>,
     stopping: Arc<AtomicBool>,
     abort: Arc<AtomicBool>,
@@ -1717,6 +1734,28 @@ struct Watch {
 }
 
 impl Watch {
+    /// Its set bitrate changed while live (the encoder already runs at it): adaptive bitrate
+    /// works up to the new one, from it when it's higher, and the sender is told.
+    fn rate_changed(&mut self, kbps: u32) {
+        let video = match self.adapt.as_mut() {
+            Some(a) => {
+                let (raised, before) = (kbps > a.max, a.target);
+                *a = Adapt::new(kbps, vec![vec![0], vec![kbps]]);
+                if !raised {
+                    a.target = before.min(kbps);
+                }
+                for v in self.videos.iter().filter_map(Weak::upgrade) {
+                    v.want(self.sub, a.target);
+                }
+                runtime().update(self.key, |st| st.target_kbps = kbps);
+                a.target
+            }
+            None => kbps,
+        };
+        self.out.set_bitrate(video + self.audio_kbps);
+        tracing::info!(id = ?self.key, kbps, "own outputs: stream bitrate changed");
+    }
+
     fn give_up(&self, why: String) {
         tracing::warn!(%why, "own outputs: stream stopped");
         self.abort.store(true, Ordering::Release);
@@ -1735,9 +1774,15 @@ impl Watch {
     fn run(mut self) {
         let mut ever = false;
         let mut adapt_at = Instant::now();
+        let mut kbps = self.kbps.load(Ordering::Acquire);
         loop {
             if self.pump.is_finished() {
                 break;
+            }
+            let asked = self.kbps.load(Ordering::Acquire);
+            if asked != kbps {
+                kbps = asked;
+                self.rate_changed(kbps);
             }
             if self.out.take_keyframe_request()
                 && let Some(v) = self.videos.first().and_then(Weak::upgrade)
@@ -1844,6 +1889,9 @@ struct StreamOut {
     abort: Arc<AtomicBool>,
     watch: Option<JoinHandle<()>>,
     skipped_base: u32,
+    /// Its picture's set bitrate, shared with its watch (`None`: a multitrack stream, whose
+    /// tracks' rates come from the platform's plan).
+    kbps: Option<Arc<AtomicU32>>,
 }
 
 impl StreamOut {
@@ -2140,7 +2188,7 @@ impl State {
             adapts: enc.adaptive,
             owner: if exclusive { next_id() } else { 0 },
         };
-        if let Some(p) = self.videos.iter().find(|p| p.key == key && *p.canvas.lock() == canvas) {
+        if let Some(p) = self.videos.iter().find(|p| p.matches(&key) && *p.canvas.lock() == canvas) {
             return Ok(p.clone());
         }
         // keyframes come on the program clock (`VideoPipe::push`): the encoder's own never first
@@ -2642,6 +2690,7 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
             a.subscribe(track, sink.clone(), sub);
         }
         let audio_kbps = audio.iter().map(|a| a.key.kbps).sum();
+        let kbps = Arc::new(AtomicU32::new(video.key.kbps));
         let watch = Watch {
             key,
             out,
@@ -2651,6 +2700,7 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
             retries,
             adapt: enc.adaptive.then(|| Adapt::new(video.key.kbps, vec![vec![0], vec![video.key.kbps]])),
             audio_kbps,
+            kbps: kbps.clone(),
             frames,
             stopping: stopping.clone(),
             abort: abort.clone(),
@@ -2660,7 +2710,19 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
         let skipped_base = dropped_of(canvas) + video.skipped.load(Ordering::Relaxed);
         st.streams.insert(
             cfg.id,
-            StreamOut { video, extra: Vec::new(), audio, sub, tx, delay, stopping, abort, watch, skipped_base },
+            StreamOut {
+                video,
+                extra: Vec::new(),
+                audio,
+                sub,
+                tx,
+                delay,
+                stopping,
+                abort,
+                watch,
+                skipped_base,
+                kbps: Some(kbps),
+            },
         );
         tracing::info!(id = %cfg.id, server = %StreamProtocol::label(&cfg.server), "own outputs: streaming");
         Ok(())
@@ -2677,6 +2739,58 @@ pub fn stop_all_streams() {
         let ids: Vec<Id> = st.streams.keys().copied().collect();
         for id in ids {
             st.stop_stream(id, false);
+        }
+    });
+}
+
+/// New picture bitrates for running destinations, (destination, kbps): each encoder changes
+/// rate at once, with no keyframe. An encoder that also feeds an output not in `changes` (or
+/// one at another bitrate) keeps its rate; those destinations take theirs when they start
+/// again. Multitrack streams keep their plan's.
+pub fn set_stream_bitrates(changes: &[(Id, u32)]) {
+    /// One encoder's destinations in `changes`: the bitrate they ask (0: not all the same), their
+    /// watches' set bitrates and their outputs.
+    struct Change {
+        pipe: Arc<VideoPipe>,
+        kbps: u32,
+        sets: Vec<Arc<AtomicU32>>,
+        subs: Vec<u64>,
+    }
+    with(|st| {
+        let mut by_pipe: Vec<Change> = Vec::new();
+        for (id, kbps) in changes {
+            let Some(s) = st.streams.get(id) else { continue };
+            let Some(set) = &s.kbps else { continue };
+            if s.stopping.load(Ordering::Acquire) || s.finished() {
+                continue;
+            }
+            let kbps = (*kbps).max(100);
+            match by_pipe.iter_mut().find(|c| Arc::ptr_eq(&c.pipe, &s.video)) {
+                Some(c) => {
+                    if c.kbps != kbps {
+                        c.kbps = 0;
+                    }
+                    c.sets.push(set.clone());
+                    c.subs.push(s.sub);
+                }
+                None => {
+                    by_pipe.push(Change { pipe: s.video.clone(), kbps, sets: vec![set.clone()], subs: vec![s.sub] })
+                }
+            }
+        }
+        for c in by_pipe {
+            let shared = c.pipe.subs.lock().iter().any(|(s, _)| !c.subs.contains(s));
+            if c.kbps == 0 || shared {
+                tracing::info!("own outputs: a stream's encoder is shared; its bitrate changes when it starts again");
+                continue;
+            }
+            if c.pipe.set_kbps.load(Ordering::Acquire) == c.kbps {
+                continue;
+            }
+            c.pipe.set_bitrate(c.kbps);
+            for set in c.sets {
+                set.store(c.kbps, Ordering::Release);
+            }
         }
     });
 }
@@ -3248,6 +3362,7 @@ pub fn start_multitrack_stream(cfg: &StreamConfig, plan: &outputs::Multitrack, c
             retries,
             adapt,
             audio_kbps,
+            kbps: Arc::new(AtomicU32::new(0)),
             frames,
             stopping: stopping.clone(),
             abort: abort.clone(),
@@ -3261,7 +3376,19 @@ pub fn start_multitrack_stream(cfg: &StreamConfig, plan: &outputs::Multitrack, c
             sound_tracks = audio.len(), "own outputs: streaming several encodes in one connection");
         st.streams.insert(
             cfg.id,
-            StreamOut { video, extra: videos.collect(), audio, sub, tx, delay, stopping, abort, watch, skipped_base },
+            StreamOut {
+                video,
+                extra: videos.collect(),
+                audio,
+                sub,
+                tx,
+                delay,
+                stopping,
+                abort,
+                watch,
+                skipped_base,
+                kbps: None,
+            },
         );
         Ok(())
     })

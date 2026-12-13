@@ -192,6 +192,14 @@ impl Outputs {
         crate::own_outputs::stop_all_streams();
     }
 
+    /// New picture bitrates for running destinations, (destination, kbps), taken at once.
+    pub fn set_stream_bitrates(&mut self, changes: &[(Id, u32)]) {
+        #[cfg(any(target_os = "macos", windows))]
+        crate::own_outputs::set_stream_bitrates(changes);
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = changes;
+    }
+
     /// Starts the virtual camera: what a canvas has on air (`canvas`; `None` the primary), or
     /// one scene (`scene`, drawn by its canvas's compositor for the camera alone). Its status is
     /// `OutputKey::VirtualCamera`'s.

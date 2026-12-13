@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::{Context, SharedString};
-use lightair_model::{Command, CommandError, Document, Id, Workspace, diff};
 use lightair_host::outputs::{
     ClipsConfig, Container, OutputKey, OutputState, RecordingConfig, StreamConfig, default_encoders, runtime,
 };
 use lightair_host::{Engine, Stats};
+use lightair_model::{Command, CommandError, Document, Id, Workspace, diff};
 use lightair_store::Package;
 use lightair_store::recordings::{self, File as ItemFile, Index, Item, Kind, Marker};
 
@@ -100,7 +100,9 @@ impl StudioTakeRun {
     fn records(&self, samples: Vec<lightair_platform::input::Sample>) -> Vec<lightair_store::input_log::Record> {
         samples
             .into_iter()
-            .filter_map(|s| Some(lightair_store::input_log::Record { at: self.file_time(s.at)?, entry: log_entry(s.event) }))
+            .filter_map(|s| {
+                Some(lightair_store::input_log::Record { at: self.file_time(s.at)?, entry: log_entry(s.event) })
+            })
             .collect()
     }
 }
@@ -355,6 +357,8 @@ pub struct Studio {
     /// What the virtual camera was started on (the workspace's choice then): it restarts when
     /// the choice changes (a click, undo, another workspace).
     virtual_camera_started: Option<lightair_model::VirtualCameraSettings>,
+    /// The shared stream bitrate last handed to running streams (kbps): they follow it.
+    stream_kbps_seen: u32,
     /// What other apps call the virtual camera (whose extension is installed), looked up when it
     /// starts.
     pub virtual_camera_name: &'static str,
@@ -414,6 +418,7 @@ impl Studio {
             let emotes = lightair_live::Images::new(lightair_platform::paths::data_dir().join("cache").join("emotes"));
             lightair_preview::feed_widgets(&chat, widgets.as_ref(), Some(emotes));
         }
+        let stream_kbps_seen = workspace.outputs.stream_bitrate_kbps;
         let mut studio = Self {
             chat,
             services: Vec::new(),
@@ -447,6 +452,7 @@ impl Studio {
             mic_history: Default::default(),
             last_clip: None,
             virtual_camera_started: None,
+            stream_kbps_seen,
             virtual_camera_name: VIRTUAL_CAMERA_NAMES[0],
             replays: Vec::new(),
             starter,
@@ -529,6 +535,7 @@ impl Studio {
                 self.sync_clips();
                 self.sync_chat();
                 self.sync_virtual_camera();
+                self.sync_stream_bitrate();
                 cx.notify();
                 Ok(())
             }
@@ -649,7 +656,9 @@ impl Studio {
         let commands: Vec<Command> = finished
             .into_iter()
             .filter(|(scene, object, _)| p.scene(*scene).is_some_and(|s| s.object(*object).is_some()))
-            .flat_map(|(scene, object, source)| [Command::RemoveObject { scene, object }, Command::RemoveSource { source }])
+            .flat_map(|(scene, object, source)| {
+                [Command::RemoveObject { scene, object }, Command::RemoveSource { source }]
+            })
             .collect();
         if !commands.is_empty() {
             let _ = self.execute(Command::Batch { label: "End replay".into(), commands }, cx);
@@ -784,6 +793,7 @@ impl Studio {
             self.issue = Some(format!("Undo: {}", change.label).into());
             self.push(change.before, change.after);
             self.sync_virtual_camera();
+            self.sync_stream_bitrate();
             self.sync_chat();
             self.compact();
             self.fix_selection();
@@ -796,6 +806,7 @@ impl Studio {
             self.issue = Some(format!("Redo: {}", change.label).into());
             self.push(change.before, change.after);
             self.sync_virtual_camera();
+            self.sync_stream_bitrate();
             self.sync_chat();
             self.compact();
             self.fix_selection();
@@ -828,6 +839,7 @@ impl Studio {
         self.mic_history.clear();
         self.last_clip = None;
         self.clips_seen.clear();
+        self.stream_kbps_seen = workspace.outputs.stream_bitrate_kbps;
         self.issue = (opened.recovered > 0).then(|| format!("Recovered {} unsaved change(s)", opened.recovered).into());
         self.engine.call(move |s| {
             s.outputs.stop_clips();
@@ -836,6 +848,7 @@ impl Studio {
         self.sync_clips();
         self.sync_chat();
         self.sync_virtual_camera();
+        self.sync_stream_bitrate();
         self.library_version += 1;
         // opened next time too (not by a copy started on a given workspace: tests, screenshots)
         if std::env::var_os("LIGHTAIR_PROJECT").is_none() {
@@ -850,11 +863,16 @@ impl Studio {
     /// Makes a new workspace called `name` beside the open one (in the Workspaces folder), from the
     /// starter, and returns its folder (not opened).
     pub fn create_workspace(&self, name: &str) -> Result<PathBuf, String> {
-        let base = self.workspace_dir().and_then(|d| d.parent().map(Path::to_path_buf)).unwrap_or_else(lightair_platform::paths::workspaces_dir);
+        let base = self
+            .workspace_dir()
+            .and_then(|d| d.parent().map(Path::to_path_buf))
+            .unwrap_or_else(lightair_platform::paths::workspaces_dir);
         let clean: String = name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c }).collect();
         let clean = if clean.is_empty() { "Untitled".to_string() } else { clean };
         let dir = (1..)
-            .map(|n| if n == 1 { base.join(format!("{clean}.lightair")) } else { base.join(format!("{clean} {n}.lightair")) })
+            .map(|n| {
+                if n == 1 { base.join(format!("{clean}.lightair")) } else { base.join(format!("{clean} {n}.lightair")) }
+            })
             .find(|d| !d.exists())
             .unwrap_or_else(|| base.join(format!("{clean}.lightair")));
         let starter = self.starter;
@@ -911,12 +929,7 @@ impl Studio {
 
     // ------------------------------------------------------------ outputs
     pub fn recording_folder(&self) -> PathBuf {
-        self.workspace()
-            .outputs
-            .recording
-            .folder
-            .clone()
-            .unwrap_or_else(lightair_platform::paths::recordings_dir)
+        self.workspace().outputs.recording.folder.clone().unwrap_or_else(lightair_platform::paths::recordings_dir)
     }
 
     /// Keeps the replay buffer running exactly when clips are on.
@@ -980,7 +993,11 @@ impl Studio {
                     label: several.then(|| canvas.name.clone()),
                     folder: self.recording_folder().join("Clips"),
                     seconds: settings.seconds,
-                    encoders: crate::encoding::for_clips(&self.engine.capabilities.encoders, &workspace.outputs.recording, canvas),
+                    encoders: crate::encoding::for_clips(
+                        &self.engine.capabilities.encoders,
+                        &workspace.outputs.recording,
+                        canvas,
+                    ),
                 };
                 self.engine.post(move |s| {
                     let video = s.reconciler.canvas_video(id);
@@ -1032,12 +1049,19 @@ impl Studio {
         let canvas = choice.canvas.filter(|c| self.workspace().canvas(*c).is_some());
         // one scene: on the chosen canvas (its size), else the primary
         let scene = choice.scene.filter(|id| self.workspace().scene(*id).is_some());
-        let shape = canvas.and_then(|c| self.workspace().canvas(c)).unwrap_or_else(|| self.workspace().primary_canvas());
+        let shape =
+            canvas.and_then(|c| self.workspace().canvas(c)).unwrap_or_else(|| self.workspace().primary_canvas());
         let (canvas_id, size) = (shape.id, (shape.width, shape.height, shape.fps_num, shape.fps_den));
         self.engine.post(move |s| {
             let video = canvas.and_then(|f| s.reconciler.canvas_video(f));
             let scene = scene.and_then(|id| s.reconciler.scene_source(id, canvas_id)).map(|source| {
-                lightair_host::outputs::VirtualCameraScene { source, width: size.0, height: size.1, fps_num: size.2, fps_den: size.3 }
+                lightair_host::outputs::VirtualCameraScene {
+                    source,
+                    width: size.0,
+                    height: size.1,
+                    fps_num: size.2,
+                    fps_den: size.3,
+                }
             });
             if let Err(e) = s.outputs.start_virtual_camera(video, scene) {
                 tracing::warn!(%e, "virtual camera didn't start");
@@ -1057,9 +1081,33 @@ impl Studio {
         let _ = self.execute(Command::SetVirtualCamera { settings }, cx);
     }
 
+    /// Destinations streaming on Automatic follow the shared bitrate when it changes (Settings,
+    /// the remote API, undo): their encoders change rate at once, with no keyframe.
+    fn sync_stream_bitrate(&mut self) {
+        let workspace = self.workspace().clone();
+        let kbps = workspace.outputs.stream_bitrate_kbps;
+        if kbps == self.stream_kbps_seen {
+            return;
+        }
+        self.stream_kbps_seen = kbps;
+        let caps = &self.engine.capabilities.encoders;
+        let changes: Vec<(Id, u32)> = workspace
+            .outputs
+            .destinations
+            .iter()
+            .filter(|d| d.encoding.is_none())
+            .map(|d| (d.id, crate::encoding::for_stream(caps, &workspace, d).video_bitrate_kbps))
+            .collect();
+        if !changes.is_empty() {
+            self.engine.post(move |s| s.outputs.set_stream_bitrates(&changes));
+        }
+    }
+
     /// A running virtual camera follows the workspace's choice (restarted when it changes).
     fn sync_virtual_camera(&mut self) {
-        if self.virtual_camera().is_running() && self.virtual_camera_started != Some(self.workspace().outputs.virtual_camera) {
+        if self.virtual_camera().is_running()
+            && self.virtual_camera_started != Some(self.workspace().outputs.virtual_camera)
+        {
             self.engine.post(|s| s.outputs.stop_virtual_camera());
             self.start_virtual_camera();
         }
@@ -1112,7 +1160,8 @@ impl Studio {
     }
 
     pub fn is_recording(&self) -> bool {
-        runtime().any_recording_running() || lightair_host::audio_host::STEMS_RUNNING.load(std::sync::atomic::Ordering::Relaxed)
+        runtime().any_recording_running()
+            || lightair_host::audio_host::STEMS_RUNNING.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
@@ -1177,7 +1226,12 @@ impl Studio {
                 canvases: if settings.audio_only {
                     Vec::new()
                 } else {
-                    targets.iter().map(|c| (*c, several.then(|| workspace.canvas(*c).map(|f| f.name.clone()).unwrap_or_default()))).collect()
+                    targets
+                        .iter()
+                        .map(|c| {
+                            (*c, several.then(|| workspace.canvas(*c).map(|f| f.name.clone()).unwrap_or_default()))
+                        })
+                        .collect()
                 },
                 stopped: false,
                 multitrack,
@@ -1207,7 +1261,11 @@ impl Studio {
                 container,
                 encoders: crate::encoding::for_recording(&self.engine.capabilities.encoders, &settings, shape),
                 // the mixer hands its first five mixes over as 1-5, in mixer order
-                extra_mixes: settings.file_mixes.iter().filter_map(|m| crate::encoding::output_mix(&workspace, *m)).collect(),
+                extra_mixes: settings
+                    .file_mixes
+                    .iter()
+                    .filter_map(|m| crate::encoding::output_mix(&workspace, *m))
+                    .collect(),
             };
             self.engine.post(move |s| {
                 let video = s.reconciler.canvas_video(canvas);
@@ -1294,25 +1352,36 @@ impl Studio {
         };
         // the pointer, clicks and keys
         let recorder = lightair_platform::input::Recorder::start(120);
-        let log = lightair_store::input_log::Writer::create(&folder.join("input.bin"), recorder.listening).ok().map(|mut w| {
-            use lightair_store::input_log::{Entry, Record};
-            // the screen recorded: its display, or its window where it is now (else the main display)
-            let screen = workspace.sources.values().find(|s| s.kind == lightair_model::kinds::SCREEN && tracks.iter().any(|t| t.screen && t.source == s.id));
-            let frame = screen.and_then(|s| match s.settings["mode"].as_i64().unwrap_or(lightair_model::kinds::DISPLAY) {
-                lightair_model::kinds::WINDOW => lightair_platform::input::window_frame(s.settings["window"].to_string().trim_matches('"')),
-                _ => s.settings["display"].as_str().and_then(lightair_platform::input::display_frame),
-            });
-            let (x, y, dw, dh) = frame.unwrap_or_else(lightair_platform::input::main_display);
-            let at = std::time::Duration::ZERO;
-            let _ = w.write(&[Record { at, entry: Entry::Display { x, y } }, Record { at, entry: Entry::DisplaySize { w: dw, h: dh } }]);
-            w
-        });
+        let log = lightair_store::input_log::Writer::create(&folder.join("input.bin"), recorder.listening).ok().map(
+            |mut w| {
+                use lightair_store::input_log::{Entry, Record};
+                // the screen recorded: its display, or its window where it is now (else the main display)
+                let screen = workspace.sources.values().find(|s| {
+                    s.kind == lightair_model::kinds::SCREEN && tracks.iter().any(|t| t.screen && t.source == s.id)
+                });
+                let frame =
+                    screen.and_then(|s| match s.settings["mode"].as_i64().unwrap_or(lightair_model::kinds::DISPLAY) {
+                        lightair_model::kinds::WINDOW => {
+                            lightair_platform::input::window_frame(s.settings["window"].to_string().trim_matches('"'))
+                        }
+                        _ => s.settings["display"].as_str().and_then(lightair_platform::input::display_frame),
+                    });
+                let (x, y, dw, dh) = frame.unwrap_or_else(lightair_platform::input::main_display);
+                let at = std::time::Duration::ZERO;
+                let _ = w.write(&[
+                    Record { at, entry: Entry::Display { x, y } },
+                    Record { at, entry: Entry::DisplaySize { w: dw, h: dh } },
+                ]);
+                w
+            },
+        );
         // how its screen zooms live, for the take's own zooms
         let zoom =
             tracks.iter().find(|t| t.screen).and_then(|t| lightair_host::pointer::look_for(&workspace, t.source));
         let title = format!("Studio take · {}", chrono::Local::now().format("%-d %b, %H:%M"));
         let mut item = Item::new(Kind::StudioTake, title, Vec::new(), chrono::Utc::now().timestamp_millis());
-        item.files = tracks.iter().map(|t| ItemFile { track: Some(t.name.clone()), ..ItemFile::new(t.file.clone()) }).collect();
+        item.files =
+            tracks.iter().map(|t| ItemFile { track: Some(t.name.clone()), ..ItemFile::new(t.file.clone()) }).collect();
         let workspace_dir = self.workspace_dir();
         if let Some(dir) = &workspace_dir {
             item.thumbnail = Some(recordings::thumbnails_dir(dir).join(format!("{}.png", item.id)));
@@ -1363,7 +1432,11 @@ impl Studio {
         // the files written (each with its track's name, from when they started)
         if let Some(r) = &report {
             let named = std::mem::take(&mut t.audio);
-            t.audio = r.files.iter().map(|f| (f.clone(), named.iter().find(|(p, _)| p == f).map_or_else(String::new, |(_, n)| n.clone()))).collect();
+            t.audio = r
+                .files
+                .iter()
+                .map(|f| (f.clone(), named.iter().find(|(p, _)| p == f).map_or_else(String::new, |(_, n)| n.clone())))
+                .collect();
         }
         let sidecar = serde_json::json!({
             "started_ms": t.item.started_ms,
@@ -1446,7 +1519,13 @@ impl Studio {
             self.index_add(&dir, t.item);
             self.last_studio_take = Some((dir, id));
         }
-        self.issue = Some(format!("Studio take saved: {}", t.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).into());
+        self.issue = Some(
+            format!(
+                "Studio take saved: {}",
+                t.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            )
+            .into(),
+        );
     }
 
     /// Writes an item to a workspace's recordings index (and tells the Library).
@@ -1535,10 +1614,12 @@ impl Studio {
         let tracks: Vec<serde_json::Value> = report
             .files
             .iter()
-            .map(|f| serde_json::json!({
-                "file": f.file_name().map(|n| n.to_string_lossy().into_owned()),
-                "name": named.iter().find(|(p, _)| p == f).map(|(_, n)| n.clone()),
-            }))
+            .map(|f| {
+                serde_json::json!({
+                    "file": f.file_name().map(|n| n.to_string_lossy().into_owned()),
+                    "name": named.iter().find(|(p, _)| p == f).map(|(_, n)| n.clone()),
+                })
+            })
             .collect();
         let sidecar = serde_json::json!({
             "files": names,
@@ -1607,13 +1688,8 @@ impl Studio {
         let workspace = self.workspace().clone();
         // One named destination starts whether or not it's included in going live (it was asked
         // for); the whole list is the included ones.
-        let enabled: Vec<_> = workspace
-            .outputs
-            .destinations
-            .iter()
-            .filter(|d| only.map_or(d.enabled, |o| o == d.id))
-            .cloned()
-            .collect();
+        let enabled: Vec<_> =
+            workspace.outputs.destinations.iter().filter(|d| only.map_or(d.enabled, |o| o == d.id)).cloned().collect();
         if enabled.is_empty() {
             self.issue = Some("Add a destination in Outputs to go live.".into());
             cx.notify();
@@ -1631,11 +1707,8 @@ impl Studio {
         }
         let together = crate::prefs::load_from(&crate::prefs::path()).start_together;
         if only.is_none() && enabled.len() > 1 && !together {
-            self.sequence = Some(StartSequence {
-                queue: enabled.iter().map(|d| d.id).collect(),
-                current: None,
-                failure: None,
-            });
+            self.sequence =
+                Some(StartSequence { queue: enabled.iter().map(|d| d.id).collect(), current: None, failure: None });
             self.advance_sequence(cx);
             // a quick timer, so the next one follows as soon as this one is up
             cx.spawn(async move |this, cx| {
@@ -1844,8 +1917,12 @@ impl Studio {
 
     /// Starts the destinations asked to restart whose old connection has ended.
     fn run_restarts(&mut self, cx: &mut Context<Self>) {
-        let ready: Vec<Id> =
-            self.restart.iter().copied().filter(|id| !runtime().get(OutputKey::Stream(*id)).state.is_running()).collect();
+        let ready: Vec<Id> = self
+            .restart
+            .iter()
+            .copied()
+            .filter(|id| !runtime().get(OutputKey::Stream(*id)).state.is_running())
+            .collect();
         self.restart.retain(|id| !ready.contains(id));
         for id in ready {
             self.start_destination(id, cx);
@@ -2071,10 +2148,10 @@ impl Studio {
 /// The free space where recordings go, in GB (a disk query: kept, looked at again every 10
 /// seconds; the Go Live sheet reads it as it draws).
 fn free_gb(path: &std::path::Path) -> Option<f64> {
-    static FREE: crate::slow::SlowMap<std::path::PathBuf, Option<f64>> = crate::slow::SlowMap::new(
-        std::time::Duration::from_secs(10),
-        |p| lightair_platform::files::free_bytes(p).map(|b| b as f64 / 1e9),
-    );
+    static FREE: crate::slow::SlowMap<std::path::PathBuf, Option<f64>> =
+        crate::slow::SlowMap::new(std::time::Duration::from_secs(10), |p| {
+            lightair_platform::files::free_bytes(p).map(|b| b as f64 / 1e9)
+        });
     FREE.get(&path.to_path_buf())
 }
 
@@ -2142,7 +2219,10 @@ mod page_cleanup {
         let (pid, track) = (page.id, Track::new("Page", page.id));
         let mut a = Scene::new("A");
         let mut b = Scene::new("B");
-        let (oa, ob) = (Object::new("Page", pid, [(f, Layout::boxed(0.0, 0.0, 10.0, 10.0))]), Object::new("Page", pid, [(f, Layout::boxed(0.0, 0.0, 10.0, 10.0))]));
+        let (oa, ob) = (
+            Object::new("Page", pid, [(f, Layout::boxed(0.0, 0.0, 10.0, 10.0))]),
+            Object::new("Page", pid, [(f, Layout::boxed(0.0, 0.0, 10.0, 10.0))]),
+        );
         let (oa_id, ob_id, a_id, b_id) = (oa.id, ob.id, a.id, b.id);
         a.objects.push(oa);
         b.objects.push(ob);
