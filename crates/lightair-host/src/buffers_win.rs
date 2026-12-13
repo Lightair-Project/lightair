@@ -20,11 +20,11 @@ use parking_lot::Mutex;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, LUID};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_QUERY_DESC,
-    D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION,
-    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device, ID3D11Device1,
-    ID3D11Device5, ID3D11DeviceContext, ID3D11DeviceContext4, ID3D11Fence, ID3D11Multithread, ID3D11Query,
-    ID3D11Texture2D, ID3D11VideoDevice,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED,
+    D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device, ID3D11Device1, ID3D11Device5, ID3D11DeviceContext,
+    ID3D11DeviceContext4, ID3D11Fence, ID3D11Multithread, ID3D11Query, ID3D11Texture2D, ID3D11VideoDevice,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
@@ -296,6 +296,9 @@ pub struct Copier {
     pool: Vec<Buffer>,
     /// The pool's buffers handed out lately, newest last.
     recent: VecDeque<usize>,
+    /// How many of them aren't written again before the others ([`COPIER_RECENT`], more when
+    /// they're handed out ahead of being shown: [`Copier::ahead`]).
+    keep_recent: usize,
     /// Says when the GPU has done the work before it.
     done: Option<ID3D11Query>,
     /// A texture didn't open (another adapter): said once.
@@ -319,9 +322,18 @@ impl Copier {
             fence: None,
             pool: Vec::new(),
             recent: VecDeque::new(),
+            keep_recent: COPIER_RECENT,
             done: None,
             said: false,
         }
+    }
+
+    /// Buffers handed out up to `ahead` pictures before the reader takes them (and lets go of
+    /// the one before): the last `ahead` more aren't written again before the others, so the
+    /// one just let go (its reader's work maybe still in flight) isn't among those written next.
+    pub fn ahead(mut self, ahead: usize) -> Copier {
+        self.keep_recent = COPIER_RECENT + ahead;
+        self
     }
 
     /// A copy of the BGRA shared texture `handle` (`size`, an NT handle that stays its
@@ -361,7 +373,11 @@ impl Copier {
     /// A buffer of `size` drawn into by `draw` (given the buffers' device and the buffer's
     /// texture, under the device's lock); `None` when `draw` fails or every buffer is still held.
     /// Finished on the GPU when it's handed out.
-    pub fn draw(&mut self, size: (u32, u32), draw: impl FnOnce(&ID3D11Device, &ID3D11Texture2D) -> bool) -> Option<Buffer> {
+    pub fn draw(
+        &mut self,
+        size: (u32, u32),
+        draw: impl FnOnce(&ID3D11Device, &ID3D11Texture2D) -> bool,
+    ) -> Option<Buffer> {
         let gpu = self.gpu()?;
         let target = self.take(&gpu, size)?;
         let drawn = {
@@ -476,7 +492,7 @@ impl Copier {
             .or_else(|| (0..self.pool.len()).find(|i| free(&self.pool[*i])))?;
         self.recent.retain(|r| *r != i);
         self.recent.push_back(i);
-        while self.recent.len() > COPIER_RECENT {
+        while self.recent.len() > self.keep_recent {
             self.recent.pop_front();
         }
         Some(self.pool[i].clone())
