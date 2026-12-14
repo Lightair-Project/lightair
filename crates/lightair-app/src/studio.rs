@@ -1084,12 +1084,12 @@ impl Studio {
     /// Destinations streaming on Automatic follow the shared bitrate when it changes (Settings,
     /// the remote API, undo): their encoders change rate at once, with no keyframe.
     fn sync_stream_bitrate(&mut self) {
-        let workspace = self.workspace().clone();
-        let kbps = workspace.outputs.stream_bitrate_kbps;
+        let kbps = self.workspace().outputs.stream_bitrate_kbps;
         if kbps == self.stream_kbps_seen {
             return;
         }
         self.stream_kbps_seen = kbps;
+        let workspace = self.workspace().clone();
         let caps = &self.engine.capabilities.encoders;
         let changes: Vec<(Id, u32)> = workspace
             .outputs

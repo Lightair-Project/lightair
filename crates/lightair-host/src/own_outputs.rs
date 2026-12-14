@@ -2690,7 +2690,9 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
             a.subscribe(track, sink.clone(), sub);
         }
         let audio_kbps = audio.iter().map(|a| a.key.kbps).sum();
-        let kbps = Arc::new(AtomicU32::new(video.key.kbps));
+        // the encoder's set bitrate now: one whose rate changed while live is joined at that rate
+        let set_kbps = video.set_kbps.load(Ordering::Acquire);
+        let kbps = Arc::new(AtomicU32::new(set_kbps));
         let watch = Watch {
             key,
             out,
@@ -2698,7 +2700,7 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
             audio: audio.iter().map(Arc::downgrade).collect(),
             sub,
             retries,
-            adapt: enc.adaptive.then(|| Adapt::new(video.key.kbps, vec![vec![0], vec![video.key.kbps]])),
+            adapt: enc.adaptive.then(|| Adapt::new(set_kbps, vec![vec![0], vec![set_kbps]])),
             audio_kbps,
             kbps: kbps.clone(),
             frames,
