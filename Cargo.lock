@@ -4577,7 +4577,7 @@ dependencies = [
 [[package]]
 name = "lightair-audio"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "ebur128",
  "lightair-isolate",
@@ -4588,7 +4588,7 @@ dependencies = [
 [[package]]
 name = "lightair-automation"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -4626,7 +4626,7 @@ dependencies = [
 [[package]]
 name = "lightair-capture"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -4651,7 +4651,7 @@ dependencies = [
 [[package]]
 name = "lightair-dns"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "lightair-model",
  "parking_lot",
@@ -4664,7 +4664,7 @@ dependencies = [
 [[package]]
 name = "lightair-encode"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "flacenc",
  "gif 0.13.3",
@@ -4688,7 +4688,7 @@ dependencies = [
 [[package]]
 name = "lightair-engine"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4730,7 +4730,7 @@ dependencies = [
 [[package]]
 name = "lightair-feed"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "bytes",
  "futures",
@@ -4749,7 +4749,7 @@ dependencies = [
 [[package]]
 name = "lightair-fonts"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "fontdb",
  "serde",
@@ -4845,7 +4845,7 @@ dependencies = [
 [[package]]
 name = "lightair-isolate"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "half",
  "objc2 0.6.5",
@@ -4860,7 +4860,7 @@ dependencies = [
 [[package]]
 name = "lightair-live"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -4883,7 +4883,7 @@ dependencies = [
 [[package]]
 name = "lightair-media"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "bytes",
  "futures",
@@ -4933,7 +4933,7 @@ dependencies = [
 [[package]]
 name = "lightair-model"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "serde",
  "serde_json",
@@ -4944,7 +4944,7 @@ dependencies = [
 [[package]]
 name = "lightair-overlay"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "lightair-fonts",
  "lightair-live",
@@ -4959,7 +4959,7 @@ dependencies = [
 [[package]]
 name = "lightair-packages"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4991,7 +4991,7 @@ dependencies = [
 [[package]]
 name = "lightair-platform"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "block2 0.6.2",
  "dirs 6.0.0",
@@ -5006,7 +5006,7 @@ dependencies = [
 [[package]]
 name = "lightair-pngtuber"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "png 0.17.16",
  "serde",
@@ -5055,7 +5055,7 @@ dependencies = [
 [[package]]
 name = "lightair-remote"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
@@ -5078,7 +5078,7 @@ dependencies = [
 [[package]]
 name = "lightair-render"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "ash",
  "cosmic-text",
@@ -5120,7 +5120,7 @@ dependencies = [
 [[package]]
 name = "lightair-script"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "crossbeam-channel",
  "rquickjs",
@@ -5131,7 +5131,7 @@ dependencies = [
 [[package]]
 name = "lightair-store"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "lightair-model",
  "serde",
@@ -5143,7 +5143,7 @@ dependencies = [
 [[package]]
 name = "lightair-svtav1"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "pkg-config",
  "sha2 0.10.9",
@@ -5153,7 +5153,7 @@ dependencies = [
 [[package]]
 name = "lightair-voice"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "base64 0.22.1",
  "lightair-platform",
@@ -5171,7 +5171,7 @@ dependencies = [
 [[package]]
 name = "lightair-vpx"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "pkg-config",
  "sha2 0.10.9",
@@ -5199,7 +5199,7 @@ dependencies = [
 [[package]]
 name = "lightair-widgets"
 version = "1.0.0"
-source = "git+https://github.com/Lightair-Project/lightair-core?rev=9fe197808e0ac180233a5844f9ee6637f6a60d9d#9fe197808e0ac180233a5844f9ee6637f6a60d9d"
+source = "git+https://github.com/Lightair-Project/lightair-core?rev=f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a#f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a"
 dependencies = [
  "base64 0.22.1",
  "crossbeam-channel",
