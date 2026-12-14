@@ -676,6 +676,13 @@ impl Pictures {
         }
     }
 
+    /// Pictures made up to `ahead` before the one waiting to be shown (Windows' media sources):
+    /// a buffer isn't written again while the compositor may still be drawing it.
+    #[cfg(windows)]
+    pub(crate) fn ahead(ahead: usize) -> Pictures {
+        Pictures { copier: crate::buffers::Copier::new().ahead(ahead), ..Pictures::new() }
+    }
+
     /// `frame` as a Lightair buffer: BGRA, premultiplied, upright (`look`); `None` when it
     /// can't be made (said once in the log).
     pub(crate) fn buffer(&mut self, frame: &VideoFrame, look: Look) -> Option<Buffer> {

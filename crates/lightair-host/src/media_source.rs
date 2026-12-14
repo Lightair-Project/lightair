@@ -34,8 +34,8 @@ use lightair_media::{Demuxer, Error, SeekMode, Timebase, Track, TrackKind};
 use lightair_model::Id;
 use parking_lot::Mutex;
 
-use crate::media_runtime::SoundTo;
 use crate::media_pictures::{Look, Pictures};
+use crate::media_runtime::SoundTo;
 
 // ---------------------------------------------------------------------------------------------
 // Can't read: what the UI says about a file nothing here reads
@@ -343,13 +343,21 @@ pub(crate) fn show_still(id: Id, input: &str, ms: i64) {
     });
 }
 
-/// A file's pictures shown on the run's clock (ns since `origin`): each one the cursor gives
-/// for a time made a buffer, then published when it's due; then on to the time the next is due
-/// (or to now, when it fell behind: the frames between are skipped).
+/// How many pictures a file's pictures are converted ahead of the one waiting to be shown, on
+/// Windows. Each is converted on the device every decoder shares (the video processor, then a
+/// wait until the GPU has done everything queued before it, other sources' decoding and
+/// conversions included), so with several 4K sources one conversion can take longer than a
+/// frame; converted ahead, it's still shown on time.
+#[cfg(windows)]
+const PICTURES_AHEAD: usize = 2;
+
+/// A file's pictures shown on the run's clock (ns since `origin`), each when it's due: on
+/// Windows by a thread of its own while the next ones are converted ([`PICTURES_AHEAD`]),
+/// elsewhere by the thread converting them, just after each.
 #[allow(clippy::too_many_arguments)]
 fn show_pictures(
     id: Id,
-    mut rt: reader::RealTime,
+    rt: reader::RealTime,
     tb: Timebase,
     look: Look,
     origin: Instant,
@@ -357,13 +365,60 @@ fn show_pictures(
     size: &(dyn Fn((u32, u32)) + Send + Sync),
     parts: &Parts,
 ) {
-    let mut pictures = Pictures::new();
-    let mut known = (0, 0);
+    #[cfg(windows)]
+    let ended = std::thread::scope(|scope| {
+        let (to_show, made) = std::sync::mpsc::sync_channel::<(Instant, crate::buffers::Buffer)>(PICTURES_AHEAD);
+        let showing = std::thread::Builder::new().name("lightair-media-show".into()).spawn_scoped(scope, move || {
+            let mut known = (0, 0);
+            for (due, b) in made {
+                if !wait_until(due, stop) {
+                    return;
+                }
+                publish(id, b, &mut known, size);
+            }
+        });
+        if let Err(e) = showing {
+            tracing::warn!("media: the pictures can't be shown: {e}");
+            return false;
+        }
+        // made ahead: the ones waiting in the channel and the one waiting for its time
+        let pictures = Pictures::ahead(PICTURES_AHEAD + 1);
+        make_pictures(rt, tb, look, origin, stop, pictures, |due, b| to_show.send((due, b)).is_ok())
+    });
+    #[cfg(not(windows))]
+    let ended = {
+        let mut known = (0, 0);
+        make_pictures(rt, tb, look, origin, stop, Pictures::new(), |due, b| {
+            if !wait_until(due, stop) {
+                return false;
+            }
+            publish(id, b, &mut known, size);
+            true
+        })
+    };
+    if ended {
+        parts.done();
+    }
+}
+
+/// A file's pictures on the run's clock (ns since `origin`): each one the cursor gives for a
+/// time made a buffer and handed to `show` with when it's due (`show` says `false` once the
+/// run is stopped); then on to the time the next is due (or to now, when it fell behind: the
+/// frames between are skipped). `true` when the pictures ended by themselves.
+fn make_pictures(
+    mut rt: reader::RealTime,
+    tb: Timebase,
+    look: Look,
+    origin: Instant,
+    stop: &AtomicBool,
+    mut pictures: Pictures,
+    mut show: impl FnMut(Instant, crate::buffers::Buffer) -> bool,
+) -> bool {
     let mut shown: Option<i64> = None;
     let mut at = 0i64;
     loop {
         if stop.load(Ordering::Relaxed) {
-            return;
+            return false;
         }
         let f = match rt.frame(at) {
             Ok(Some(f)) => f,
@@ -375,7 +430,7 @@ fn show_pictures(
                     && shown != Some(f.pts)
                     && let Some(b) = pictures.buffer(&f, look)
                 {
-                    publish(id, b, &mut known, size);
+                    show(Instant::now(), b);
                 }
                 break;
             }
@@ -386,11 +441,10 @@ fn show_pictures(
         };
         if shown != Some(f.pts) {
             shown = Some(f.pts);
-            if let Some(b) = pictures.buffer(&f, look) {
-                if !wait_until(origin + Duration::from_nanos(at.max(0) as u64), stop) {
-                    return;
-                }
-                publish(id, b, &mut known, size);
+            if let Some(b) = pictures.buffer(&f, look)
+                && !show(origin + Duration::from_nanos(at.max(0) as u64), b)
+            {
+                return false;
             }
         }
         // on to when the next frame is due: its own time when it's decoded, else this one's end
@@ -403,7 +457,7 @@ fn show_pictures(
         let next = if next > at { next } else { at + 5_000_000 };
         at = next.max(now);
     }
-    parts.done();
+    true
 }
 
 /// A buffer's size in pixels.
