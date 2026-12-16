@@ -4510,7 +4510,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-app"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -4603,7 +4603,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-avatar"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "glam",
  "image",
@@ -4617,7 +4617,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-camera-win"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -4763,7 +4763,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-helper-run"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "libc",
  "lightair-helpers",
@@ -4772,7 +4772,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-helpers"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "crossbeam-channel",
  "libc",
@@ -4782,7 +4782,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-host"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -4973,7 +4973,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-phone-camera"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "bytes",
  "futures",
@@ -5017,7 +5017,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-preview"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -5112,7 +5112,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-sandbox"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "lightair-helpers",
 ]
@@ -5180,7 +5180,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-web"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "cef",
  "libc",
@@ -5191,7 +5191,7 @@ dependencies = [
 
 [[package]]
 name = "lightair-web-helper"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "lightair-web",
 ]
@@ -11696,7 +11696,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
