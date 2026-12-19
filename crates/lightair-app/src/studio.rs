@@ -28,6 +28,9 @@ struct Pending {
     /// Multitrack files still being written.
     multitrack: bool,
     thumbnail_due: Option<std::time::Instant>,
+    /// The chat and the program's level noted each second, and the markers, for the Editor's
+    /// Highlights (`moments_log`).
+    moments: Option<crate::moments_log::MomentsRecorder>,
 }
 
 /// A Studio studio_take in progress (docs/plans/screen-studio.md, 4.2): its folder, Library entry,
@@ -1259,6 +1262,7 @@ impl Studio {
                 stopped: false,
                 multitrack,
                 thumbnail_due,
+                moments: None,
             });
         }
         if settings.audio_only {
@@ -1298,7 +1302,9 @@ impl Studio {
                 }
             });
         }
-        if let Some(p) = &self.pending {
+        if let Some(p) = &mut self.pending {
+            let first = p.item.files.first().map(|f| f.path.clone());
+            p.moments = Some(crate::moments_log::MomentsRecorder::start(first.as_deref(), &self.chat));
             let (dir, item) = (p.workspace.clone(), p.item.clone());
             self.index_add(&dir, item);
         }
@@ -1567,7 +1573,16 @@ impl Studio {
     /// Follows the recording on its way into the Library: split files as they start, the
     /// still, and its entry once every output and the multitrack files are done.
     fn track_recording(&mut self) {
+        let chat = self.chat.clone();
         let Some(p) = &mut self.pending else { return };
+        if let Some(m) = &mut p.moments {
+            let status = runtime().recording();
+            let recorded = match status.state {
+                OutputState::Active { since } if !status.paused && !p.stopped => Some(status.recorded(since)),
+                _ => None,
+            };
+            m.tick(recorded, &chat);
+        }
         for (canvas, label) in &p.canvases {
             if let Some(path) = runtime().get(OutputKey::Recording(*canvas)).path
                 && !p.item.files.iter().any(|f| f.path == path)
@@ -1693,6 +1708,12 @@ impl Studio {
         }
         if p.item.duration_ms.is_none() {
             p.item.duration_ms = p.item.files.iter().find_map(|f| recordings::mp4_duration_ms(&f.path));
+        }
+        // its moments log beside each picture file, kept with the item
+        if let Some(m) = p.moments.take() {
+            let videos: Vec<PathBuf> =
+                p.item.files.iter().map(|f| f.path.clone()).filter(|f| crate::moments_log::is_video(f)).collect();
+            p.item.files.extend(m.finish(&p.item.markers, &videos).into_iter().map(ItemFile::new));
         }
         let (dir, item) = (p.workspace, p.item);
         self.index_add(&dir, item);

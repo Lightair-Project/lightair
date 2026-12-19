@@ -32,6 +32,7 @@ mod machine;
 mod setup;
 mod mcp_bridge;
 mod mixer;
+mod moments_log;
 mod native_preview;
 mod number_field;
 mod now_playing;

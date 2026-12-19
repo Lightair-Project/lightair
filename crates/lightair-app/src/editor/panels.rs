@@ -37,10 +37,12 @@ pub enum Pane {
     Blocks,
     /// The viewer's picture measured: waveform, parade, vectorscope, histogram (editor/scopes).
     Scopes,
+    /// The moments worth keeping in a stream recording (editor/highlights).
+    Highlights,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 16] = [
+    pub const ALL: [Pane; 17] = [
         Pane::Media,
         Pane::Text,
         Pane::Looks,
@@ -57,6 +59,7 @@ impl Pane {
         Pane::Variables,
         Pane::Blocks,
         Pane::Scopes,
+        Pane::Highlights,
     ];
 
     /// Its name in saved layouts (`BasePanel::panel_name`): apart from Live's panels.
@@ -78,6 +81,7 @@ impl Pane {
             Pane::Variables => "editor-variables",
             Pane::Blocks => "editor-blocks",
             Pane::Scopes => "editor-scopes",
+            Pane::Highlights => "editor-highlights",
         }
     }
 
@@ -99,6 +103,7 @@ impl Pane {
             Pane::Variables => "Variables",
             Pane::Blocks => "Blocks",
             Pane::Scopes => "Scopes",
+            Pane::Highlights => "Highlights",
         }
     }
 
@@ -120,6 +125,7 @@ impl Pane {
             Pane::Variables => "braces",
             Pane::Blocks => "blocks",
             Pane::Scopes => "activity",
+            Pane::Highlights => "star",
         }
     }
 
@@ -146,6 +152,7 @@ impl Pane {
             Tick::Hover => self == Pane::Timeline,
             // the looks' grids, and the inspector's Animation
             Tick::Cards => matches!(self, Pane::Looks | Pane::Inspector),
+            Tick::Highlights => self == Pane::Highlights,
         }
     }
 }
@@ -160,6 +167,8 @@ pub enum Tick {
     Hover,
     /// A look's card playing under the pointer.
     Cards,
+    /// The Highlights panel's reading, its stills, a trim dragged.
+    Highlights,
 }
 
 impl EventEmitter<Tick> for EditSession {}
@@ -233,6 +242,7 @@ impl Render for EditorPane {
             Pane::Variables => s.variables_pane(window, cx),
             Pane::Blocks => s.blocks_pane(window, cx),
             Pane::Scopes => s.scopes_pane(cx),
+            Pane::Highlights => s.highlights_pane(window, cx),
         })
     }
 }

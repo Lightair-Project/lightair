@@ -386,6 +386,18 @@ impl EditSession {
                 let clip = self.clip_named(need(p, "clip")?)?;
                 Ok(self.speedup_json(clip))
             }
+            "editor.highlights.find" => {
+                // the moments worth keeping in a stream recording (`path`, else the one shown),
+                // with `keywords`, `sensitivity` and `kinds`; read in the background, see the status
+                self.api_highlights_find(p, cx).map_err(Refusal::State)?;
+                Ok(self.highlights_json())
+            }
+            "editor.highlights.status" => Ok(self.highlights_json()),
+            "editor.highlights.make" => {
+                // the moments checked (or `peaks`) as clips, or vertical shorts (`shorts`)
+                self.api_highlights_make(p, cx).map_err(Refusal::State)?;
+                Ok(self.highlights_json())
+            }
             "editor.tracking.follow" => {
                 let mask = p.get("mask").and_then(Value::as_u64).map(|n| n as usize);
                 let follower = match text(p, "follower") {

@@ -31,6 +31,7 @@ pub mod api;
 mod take_look;
 mod keys_ui;
 mod speedup;
+mod highlights;
 mod audio;
 pub(crate) mod compositions;
 mod templates;
@@ -524,6 +525,8 @@ pub struct EditSession {
     stabilising: stabilise::Stabilising,
     /// Speed up typing and idle (`speedup.rs`).
     speedup: speedup::Speedup,
+    /// The Highlights panel: moments found in a stream recording (`highlights.rs`).
+    highlights: highlights::Highlights,
     cleaning: bool,
     /// The proxy being made (its medium's name, how far), and files whose proxy failed.
     proxying: Option<(SharedString, f32)>,
@@ -932,6 +935,7 @@ impl EditSession {
             peaks: Default::default(),
             stabilising: Default::default(),
             speedup: Default::default(),
+            highlights: Default::default(),
             cleaning: false,
             proxying: None,
             proxy_failed: Vec::new(),
