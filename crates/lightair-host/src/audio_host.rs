@@ -122,9 +122,11 @@ pub static MASTER_DRIFT: std::sync::atomic::AtomicI32 = std::sync::atomic::Atomi
 
 /// Ring size of an [`InputFeed`] (stereo frames): a second.
 const FEED_FRAMES: usize = 48_000;
-/// Buffered at least for a fed input (frames): a capture that delivers on Core Audio's I/O cycle
-/// (512 frames, often) needs a little more than an interface opened at the engine's block size.
-const FEED_PRIME: usize = 1_024;
+/// Buffered at least for a fed input (frames): what the mix's stamps assume ([`PRIME`]), so a
+/// fed source's sound lines up with its picture, and room for a feeder that isn't a real-time
+/// thread (a decoder, a page) to push 20–40 ms late on a busy computer without a gap. (At
+/// 1,024 frames a media source on a loaded Mac ran short every minute or so.)
+const FEED_PRIME: usize = PRIME;
 /// Frames a push takes without allocating (larger blocks grow the buffers once).
 const FEED_WARM: usize = 8_192;
 

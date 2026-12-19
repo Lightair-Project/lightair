@@ -564,15 +564,18 @@ fn open_output(
         cpal::SupportedBufferSize::Unknown => cpal::BufferSize::Default,
     };
     let stream_config = cpal::StreamConfig { channels: channels as u16, sample_rate, buffer_size: buffer };
+    let mut fed = false;
     let stream = device
         .build_output_stream(
             stream_config,
             move |data: &mut [f32], _| {
                 let frames = data.len() / channels;
                 let have = (ring.slots() / 2).min(frames);
-                if have < frames {
+                // (not before the mixer's first sound: the device starts before it's fed)
+                if have < frames && fed {
                     MONITOR_SHORTFALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
+                fed |= have > 0;
                 data.fill(0.0);
                 if let Ok(chunk) = ring.read_chunk(have * 2) {
                     let (a, b) = chunk.as_slices();
