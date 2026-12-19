@@ -22,6 +22,7 @@ pub mod buffers;
 #[path = "buffers_small_win.rs"]
 pub mod buffers_small;
 pub mod clock;
+pub mod deinterlace;
 pub mod devices;
 pub mod displays;
 pub mod dslr;

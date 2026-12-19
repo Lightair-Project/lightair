@@ -48,6 +48,8 @@ pub struct Settings {
     pub speed: f64,
     /// At the end (and when stopped) it shows nothing; else its last picture stays.
     pub clear_on_end: bool,
+    /// Deinterlacing (`deinterlace`, `field_order`): changed without playing again.
+    pub deinterlace: crate::deinterlace::Setting,
 }
 
 impl Settings {
@@ -61,6 +63,7 @@ impl Settings {
             restart_on_activate: s["restart_on_activate"].as_bool().unwrap_or(true),
             speed: (s["speed_percent"].as_f64().unwrap_or(100.0) / 100.0).clamp(0.01, 10.0),
             clear_on_end: s["clear_on_media_end"].as_bool().unwrap_or(true),
+            deinterlace: crate::deinterlace::Setting::from_json(s),
         }
     }
 
@@ -74,6 +77,7 @@ impl Settings {
             restart_on_activate: false,
             speed: 1.0,
             clear_on_end: true,
+            deinterlace: Default::default(),
         }
     }
 }
@@ -131,6 +135,7 @@ impl MediaRuntime {
     }
 
     fn make(id: Id, settings: Settings, rate: u32, sound_to: Option<SoundTo>) -> MediaRuntime {
+        crate::deinterlace::set(id, settings.deinterlace);
         let control = Control {
             settings,
             run: None,
@@ -152,6 +157,7 @@ impl MediaRuntime {
             || c.settings.looping != settings.looping
             || c.settings.speed != settings.speed
             || c.settings.local != settings.local;
+        crate::deinterlace::set(self.id, settings.deinterlace);
         c.settings = settings;
         c.size = (0, 0);
         let playing = c.run.is_some();
@@ -339,6 +345,7 @@ impl Drop for MediaRuntime {
         self.control.lock().run = None;
         crate::frames::forget(self.id);
         media_source::forget(self.id);
+        crate::deinterlace::forget(self.id);
         crate::audio_host::feeds_itself_no_more(self.id);
     }
 }

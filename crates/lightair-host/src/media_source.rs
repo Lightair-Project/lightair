@@ -388,7 +388,7 @@ fn show_pictures(
     #[cfg(not(windows))]
     let ended = {
         let mut known = (0, 0);
-        make_pictures(rt, tb, look, origin, stop, Pictures::new(), |due, b| {
+        make_pictures(rt, tb, look, origin, stop, Pictures::new().for_source(id), |due, b| {
             if !wait_until(due, stop) {
                 return false;
             }
@@ -439,22 +439,24 @@ fn make_pictures(
                 break;
             }
         };
-        if shown != Some(f.pts) {
-            shown = Some(f.pts);
-            if let Some(b) = pictures.buffer(&f, look)
-                && !show(origin + Duration::from_nanos(at.max(0) as u64), b)
-            {
-                return false;
-            }
-        }
         // on to when the next frame is due: its own time when it's decoded, else this one's end
         // (in nanoseconds rounded up, so the cursor finds it there and not the one before)
         let end = rt.next_ns().unwrap_or_else(|| tb.to_ns(f.pts + f.duration.max(1))) + 1;
-        drop(f);
-        let now = origin.elapsed().as_nanos() as i64;
         let next = rt.clock_at(end, at);
         // (a frame with no length of its own: looked at again shortly)
         let next = if next > at { next } else { at + 5_000_000 };
+        if shown != Some(f.pts) {
+            shown = Some(f.pts);
+            // one picture, or (deinterlacing a picture's fields) two, the second half a frame on
+            for (part, b) in pictures.buffers(&f, look) {
+                let when = at.max(0) + ((next - at) as f64 * part) as i64;
+                if !show(origin + Duration::from_nanos(when as u64), b) {
+                    return false;
+                }
+            }
+        }
+        drop(f);
+        let now = origin.elapsed().as_nanos() as i64;
         at = next.max(now);
     }
     true
@@ -940,7 +942,8 @@ fn stream(job: Job, opened: std::sync::mpsc::Sender<Result<Opened, Error>>) {
         return;
     }
     let stop = job.stop.clone();
-    let mut pictures = Pictures::new();
+    let mut pictures = Pictures::new().for_source(job.id);
+    let mut last_picture: Option<i64> = None;
     let mut known = (0, 0);
     // the clock starts with the first thing decoded (a stream's times don't start at 0)
     let mut clock: Option<Clock> = None;
@@ -999,6 +1002,10 @@ fn stream(job: Job, opened: std::sync::mpsc::Sender<Result<Opened, Error>>) {
                     Ok(Some(f)) => {
                         any = true;
                         let raw = t.timebase.to_ns(f.pts);
+                        // how far apart its pictures are (a frame's length, for a deinterlaced
+                        // frame's second picture)
+                        let gap =
+                            last_picture.replace(raw).map(|p| raw - p).filter(|g| (4_000_000..100_000_000).contains(g));
                         first_raw.get_or_insert(raw);
                         let ns = raw + shift;
                         let c = *clock.get_or_insert(Clock { origin: Instant::now(), from_ns: ns, speed: job.speed });
@@ -1008,11 +1015,14 @@ fn stream(job: Job, opened: std::sync::mpsc::Sender<Result<Opened, Error>>) {
                         if Instant::now() > due + LATE {
                             continue;
                         }
-                        let picture = pictures.buffer(&f, *look);
-                        if !wait_until(due, &stop) {
-                            break 'read;
-                        }
-                        if let Some(b) = picture {
+                        let pictures_of = pictures.buffers(&f, *look);
+                        let frame_ns = gap.unwrap_or_else(|| t.timebase.to_ns(f.duration.max(1)));
+                        for (part, b) in pictures_of {
+                            // (the second of two pictures: half a frame on)
+                            let due = due + Duration::from_nanos((frame_ns as f64 * part / job.speed.max(0.01)) as u64);
+                            if !wait_until(due, &stop) {
+                                break 'read;
+                            }
                             publish(job.id, b, &mut known, job.size.as_ref());
                         }
                     }

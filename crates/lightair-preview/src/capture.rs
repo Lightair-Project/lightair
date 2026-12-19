@@ -141,8 +141,13 @@ pub(crate) enum Plan {
         buffering: bool,
         /// A mixer track takes its sound: its own sound is captured too, when it has some.
         sound: bool,
+        /// Interlaced pictures made whole (`deinterlace`, `field_order`).
+        deint: Deint,
     },
 }
+
+/// A camera's deinterlacing (macOS: Windows' capture doesn't deinterlace yet).
+pub(crate) type Deint = lightair_host::deinterlace::Setting;
 
 /// How a camera's 4:2:0 pictures are read: `None` is Auto (what the picture says).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -214,7 +219,15 @@ impl Plan {
                 let device = text("device").filter(|d| d != "default")?;
                 let height = s["height"].as_u64().map(|h| h as u32).or_else(|| preset_height(s));
                 let sound = cfg!(target_os = "macos") && ws.tracks.iter().any(|t| t.source == source.id);
-                Some(Plan::Camera { device, height, fps, colour: Colour::of(s), buffering, sound })
+                Some(Plan::Camera {
+                    device,
+                    height,
+                    fps,
+                    colour: Colour::of(s),
+                    buffering,
+                    sound,
+                    deint: Deint::from_json(s),
+                })
             }
             _ => None,
         }
@@ -242,6 +255,13 @@ impl Plan {
         match self {
             Plan::Camera { colour, .. } => *colour,
             Plan::Screen { .. } => Colour::default(),
+        }
+    }
+
+    fn deint(&self) -> Deint {
+        match self {
+            Plan::Camera { deint, .. } => *deint,
+            Plan::Screen { .. } => Deint::default(),
         }
     }
 
@@ -405,7 +425,7 @@ unsafe impl Send for Captured {}
 unsafe impl Sync for Captured {}
 
 /// What a running capture's sink shares with the rest.
-struct Latest {
+pub(crate) struct Latest {
     /// The newest picture, and whether pictures are still taken (false once the capture is
     /// being let go: a late frame isn't published after the capture was let go).
     frame: Mutex<(bool, Option<Captured>)>,
@@ -435,6 +455,9 @@ struct Live {
     #[cfg_attr(windows, allow(dead_code))]
     colour: Colour,
     buffering: bool,
+    /// (read by the sink on macOS)
+    #[cfg_attr(windows, allow(dead_code))]
+    deint: Deint,
 }
 
 /// Delays from the device's timestamps to Lightair, a second at a time.
@@ -524,7 +547,7 @@ impl Latest {
             resize: AtomicU64::new(0),
             size: AtomicU64::new(0),
             changing: AtomicBool::new(false),
-            live: Mutex::new(Live { colour: plan.colour(), buffering: plan.buffering() }),
+            live: Mutex::new(Live { colour: plan.colour(), buffering: plan.buffering(), deint: plan.deint() }),
             stats: Mutex::new(Stats::default()),
             pacer: Mutex::new(None),
             #[cfg(target_os = "macos")]
@@ -534,7 +557,7 @@ impl Latest {
 
     /// Takes `plan`'s colour and Buffering from now on.
     fn apply(&self, plan: &Plan) {
-        *self.live.lock() = Live { colour: plan.colour(), buffering: plan.buffering() };
+        *self.live.lock() = Live { colour: plan.colour(), buffering: plan.buffering(), deint: plan.deint() };
         if let Some(pacer) = self.pacer.lock().as_ref() {
             pacer.bell.notify_all();
         }
@@ -584,6 +607,15 @@ impl Latest {
         drop(f);
         drop(old);
         ring();
+    }
+
+    /// `captured` is shown now, or held until its time with Buffering on.
+    pub(crate) fn route(self: &Arc<Latest>, source: Id, captured: Captured) {
+        if self.live.lock().buffering {
+            self.hold(source, captured);
+        } else {
+            self.publish(source, captured);
+        }
     }
 
     /// Buffering: `captured` is held until its time (a thread hands it on).
@@ -771,6 +803,9 @@ struct Sink {
     /// macOS: a camera's 4:2:0 pictures made BGRA.
     #[cfg(target_os = "macos")]
     yuv: crate::capture_yuv::ToBgra,
+    /// macOS: interlaced pictures made whole, and what the newest said of its fields.
+    #[cfg(target_os = "macos")]
+    deint: crate::capture_yuv::FieldsOf,
     /// Windows: copies each frame into Lightair's own pictures.
     #[cfg(windows)]
     copier: lightair_host::buffers::Copier,
@@ -788,13 +823,23 @@ impl VideoSink for Sink {
         let arrived_ns = lightair_host::clock::now_ns() as i64;
         let taken_ns = frame.host_ns;
         let Some(buffer) = self.buffer_of(frame) else { return };
-        let serial = self.latest.serial.fetch_add(1, Ordering::AcqRel) + 1;
-        self.latest.stats.lock().measure(taken_ns, arrived_ns);
-        let captured = Captured { buffer, serial, taken_ns, arrived_ns };
-        if self.latest.live.lock().buffering {
-            self.latest.hold(self.source, captured);
-        } else {
-            self.latest.publish(self.source, captured);
+        // one picture, or (deinterlacing) a picture of each field, the second half a frame on
+        #[cfg(target_os = "macos")]
+        let pictures = self.deint.run(self.source, buffer, taken_ns, self.latest.live.lock().deint);
+        #[cfg(windows)]
+        let pictures = vec![(0i64, buffer)];
+        for (n, (delay, buffer)) in pictures.into_iter().enumerate() {
+            let serial = self.latest.serial.fetch_add(1, Ordering::AcqRel) + 1;
+            if n == 0 {
+                self.latest.stats.lock().measure(taken_ns, arrived_ns);
+            }
+            let captured = Captured { buffer, serial, taken_ns: taken_ns + delay, arrived_ns: arrived_ns + delay };
+            #[cfg(target_os = "macos")]
+            if delay > 0 {
+                self.deint.later(&self.latest, self.source, delay, captured);
+                continue;
+            }
+            self.latest.route(self.source, captured);
         }
     }
 
@@ -813,6 +858,7 @@ impl Sink {
         let raw = NonNull::new(frame.into_raw().cast::<CVPixelBuffer>())?;
         // SAFETY: `into_raw` gave up the frame's reference, now this one's
         let buffer = unsafe { CFRetained::from_raw(raw) };
+        self.deint.said = lightair_host::deinterlace::fields_of(&buffer);
         match format {
             PixelFormat::Bgra => Some(buffer),
             PixelFormat::Nv12Video | PixelFormat::Nv12Full => {
@@ -1198,6 +1244,8 @@ fn open(source: Id, plan: &Plan, latest: &Arc<Latest>) -> Result<Running, Refuse
         window: plan.is_window(),
         #[cfg(target_os = "macos")]
         yuv: Default::default(),
+        #[cfg(target_os = "macos")]
+        deint: Default::default(),
         #[cfg(windows)]
         copier: lightair_host::buffers::Copier::new(),
     };

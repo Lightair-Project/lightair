@@ -287,6 +287,11 @@ impl StudioWindow {
                     .children(
                         (!avatar).then(|| self.cant_read_line(lightair_host::media_source::cant_read(id))).flatten(),
                     )
+                    .children(if source.kind == "ffmpeg_source" {
+                        self.deinterlace_rows(id, &source.settings, cx)
+                    } else {
+                        Vec::new()
+                    })
                     .into_any_element(),
             );
         }
@@ -623,6 +628,9 @@ static FORMATS: crate::slow::SlowMap<String, Vec<lightair_capture::camera::Forma
 /// The width of the Capture section's labels ("Colour range").
 const CAPTURE_LABEL_W: f32 = 84.;
 
+/// Whether deinterlacing is offered: Lightair's GPU pass for it is macOS's so far.
+const DEINTERLACE: bool = cfg!(target_os = "macos");
+
 /// Whether the colour range and space can be chosen here: Lightair reads a camera's YCbCr
 /// pictures itself (macOS, and Windows through Media Foundation's).
 const COLOUR_CHOOSABLE: bool = cfg!(any(target_os = "macos", windows));
@@ -851,6 +859,66 @@ impl StudioWindow {
             })
     }
 
+    /// The Deinterlace row of a camera, capture card or media source, and (with a mode on) its
+    /// Field order row. Off unless chosen; a source whose pictures say they're interlaced shows
+    /// "Off · interlaced source".
+    fn deinterlace_rows(&self, id: Id, s: &Value, cx: &mut Context<Self>) -> Vec<Div> {
+        use lightair_host::deinterlace::{Mode, Order, Setting};
+        if !DEINTERLACE {
+            return Vec::new();
+        }
+        let set = {
+            let s = s.clone();
+            move |key: &str, value: Option<Value>| Command::SetSourceSettings {
+                source: id,
+                settings: with_or_without(&s, key, value),
+            }
+        };
+        let setting = Setting::from_json(s);
+        let detail = (!setting.on() && lightair_host::deinterlace::interlaced(id) == Some(true))
+            .then(|| "interlaced source".to_string());
+        let options = Mode::ALL
+            .into_iter()
+            .map(|m| {
+                let value = (m != Mode::Off).then(|| json!(m.key()));
+                (m.label().to_string(), m == setting.mode, set("deinterlace", value))
+            })
+            .collect();
+        let mut rows = vec![self.capture_menu(
+            "capture-deinterlace",
+            "Deinterlace",
+            setting.mode.label().to_string(),
+            detail,
+            options,
+            Some((
+                "capture-deinterlace-info",
+                "Moving edges comb-like, as if drawn with teeth? The picture is interlaced. Bob and Adaptive double the frame rate; Adaptive keeps the most detail.",
+            )),
+            cx,
+        )];
+        if setting.on() {
+            let options = Order::ALL
+                .into_iter()
+                .map(|o| {
+                    (o.label().to_string(), o == setting.order, set("field_order", o.key().map(|k| json!(k))))
+                })
+                .collect();
+            rows.push(self.capture_menu(
+                "capture-field-order",
+                "Field order",
+                setting.order.label().to_string(),
+                None,
+                options,
+                Some((
+                    "capture-field-order-info",
+                    "Motion jerking back and forth? Try the other order. Auto uses what the source says.",
+                )),
+                cx,
+            ));
+        }
+        rows
+    }
+
     /// A labelled switch of the Capture section.
     fn capture_switch(
         &self,
@@ -999,6 +1067,10 @@ impl StudioWindow {
                 )),
                 cx,
             ));
+        }
+
+        if camera {
+            section = section.children(self.deinterlace_rows(id, &s, cx));
         }
 
         section = section.child(self.capture_status_line(id, camera, cx));

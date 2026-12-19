@@ -187,3 +187,73 @@ pub(crate) fn matrix_name(code: u8) -> &'static str {
         _ => "BT.709",
     }
 }
+
+/// A capture's deinterlacing: its GPU pass, what the newest picture said of its fields, and the
+/// thread that shows a deinterlaced frame's second picture half a frame after the first.
+#[derive(Default)]
+pub(crate) struct FieldsOf {
+    /// What the picture being made said of its fields.
+    pub(crate) said: Option<lightair_host::deinterlace::Fields>,
+    deinterlacer: lightair_host::deinterlace::Deinterlacer,
+    /// The time between pictures (ns), as the last two said.
+    interval_ns: i64,
+    last_taken: Option<i64>,
+    later: Option<std::sync::mpsc::Sender<(std::time::Instant, crate::capture::Captured)>>,
+}
+
+impl FieldsOf {
+    /// `picture` (the newest, BGRA) made whole as `setting` says: the pictures to show, each
+    /// with how many ns after the frame's own time.
+    pub(crate) fn run(
+        &mut self,
+        source: lightair_model::Id,
+        picture: CFRetained<CVPixelBuffer>,
+        taken_ns: i64,
+        setting: lightair_host::deinterlace::Setting,
+    ) -> Vec<(i64, CFRetained<CVPixelBuffer>)> {
+        let said = self.said.take();
+        lightair_host::deinterlace::note_interlaced(source, said.map(|f| f.interlaced));
+        if let Some(last) = self.last_taken.replace(taken_ns)
+            && (4_000_000..100_000_000).contains(&(taken_ns - last))
+        {
+            self.interval_ns = taken_ns - last;
+        }
+        let height = CVPixelBufferGetHeight(&picture) as u32;
+        let top_first = setting.order.top_first(said.and_then(|f| f.top_first), height);
+        let interval = if self.interval_ns > 0 { self.interval_ns } else { 33_333_333 };
+        self.deinterlacer
+            .run(picture, setting, top_first)
+            .into_iter()
+            .map(|(part, b)| ((part * interval as f64) as i64, b))
+            .collect()
+    }
+
+    /// `captured` shown `delay_ns` from now, by a thread of this capture's.
+    pub(crate) fn later(
+        &mut self,
+        latest: &std::sync::Arc<crate::capture::Latest>,
+        source: lightair_model::Id,
+        delay_ns: i64,
+        captured: crate::capture::Captured,
+    ) {
+        let due = std::time::Instant::now() + Duration::from_nanos(delay_ns.max(0) as u64);
+        let tx = self.later.get_or_insert_with(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<(std::time::Instant, crate::capture::Captured)>();
+            let latest = latest.clone();
+            let _ = std::thread::Builder::new().name("lightair-capture-field".into()).spawn(move || {
+                while let Ok((due, captured)) = rx.recv() {
+                    let now = std::time::Instant::now();
+                    if due > now {
+                        std::thread::sleep(due - now);
+                    }
+                    latest.route(source, captured);
+                }
+            });
+            tx
+        });
+        if let Err(e) = tx.send((due, captured)) {
+            // no thread: shown at once
+            latest.route(source, e.0.1);
+        }
+    }
+}

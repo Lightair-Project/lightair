@@ -272,7 +272,7 @@ fn turn_bgra(src: &[u8], stride: usize, size: (u32, u32), turns: u8, dst: &mut V
 // macOS: converted on the GPU into BGRA IOSurfaces of a pool
 
 #[cfg(target_os = "macos")]
-mod mac {
+pub(crate) mod mac {
     use std::ptr::NonNull;
 
     use objc2::rc::Retained;
@@ -293,7 +293,7 @@ mod mac {
 
     /// BGRA IOSurface-backed pixel buffers of one size: a buffer comes back to the pool once
     /// nothing holds it (the compositor lets go of it when the GPU is done).
-    pub(super) struct Pool {
+    pub(crate) struct Pool {
         pool: CFRetained<CVPixelBufferPool>,
         pub size: (u32, u32),
     }
@@ -633,6 +633,14 @@ pub(crate) struct Pictures {
     /// layout (new textures each picture leave the GPU's memory growing).
     #[cfg(target_os = "macos")]
     uploaded: Option<(Upload, lightair_render::convert::Planes)>,
+    /// The source's deinterlacing (macOS): the picture before, and its own pictures.
+    #[cfg(target_os = "macos")]
+    deint: crate::deinterlace::Deinterlacer,
+    #[cfg(target_os = "macos")]
+    source: Option<lightair_model::Id>,
+    /// What the source's pictures last said of being interlaced, as told to the Inspector.
+    #[cfg(target_os = "macos")]
+    noted: Option<Option<bool>>,
     #[cfg(windows)]
     copier: crate::buffers::Copier,
     /// The video processor's conversion (`None` inside: none on this computer).
@@ -664,6 +672,12 @@ impl Pictures {
             premultiply: None,
             #[cfg(target_os = "macos")]
             uploaded: None,
+            #[cfg(target_os = "macos")]
+            deint: Default::default(),
+            #[cfg(target_os = "macos")]
+            source: None,
+            #[cfg(target_os = "macos")]
+            noted: None,
             #[cfg(windows)]
             copier: crate::buffers::Copier::new(),
             #[cfg(windows)]
@@ -681,6 +695,51 @@ impl Pictures {
     #[cfg(windows)]
     pub(crate) fn ahead(ahead: usize) -> Pictures {
         Pictures { copier: crate::buffers::Copier::new().ahead(ahead), ..Pictures::new() }
+    }
+
+    /// The pictures of source `id`: deinterlaced as its settings say (macOS).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn for_source(mut self, id: lightair_model::Id) -> Pictures {
+        self.source = Some(id);
+        self
+    }
+
+    /// `frame` as the pictures to show, each with when, as a part of the frame's time after its
+    /// own: one (0), or two (0 and 0.5) when the source's deinterlacing makes a picture of each
+    /// field.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn buffers(&mut self, frame: &VideoFrame, look: Look) -> Vec<(f64, Buffer)> {
+        let Some(id) = self.source else {
+            return self.buffer(frame, look).map(|b| vec![(0.0, b)]).unwrap_or_default();
+        };
+        let fields = match &frame.image.pixels {
+            Pixels::PixelBuffer(b) => crate::deinterlace::fields_of(b.buffer()),
+            _ => None,
+        };
+        let interlaced = fields.map(|f| f.interlaced);
+        if self.noted != Some(interlaced) {
+            self.noted = Some(interlaced);
+            crate::deinterlace::note_interlaced(id, interlaced);
+        }
+        let setting = crate::deinterlace::setting(id);
+        let Some(b) = self.buffer(frame, look) else { return Vec::new() };
+        // (a turned picture's fields run the other way: not deinterlaced)
+        if !setting.on() || look.turns != 0 {
+            return vec![(0.0, b)];
+        }
+        let height = objc2_core_video::CVPixelBufferGetHeight(&b) as u32;
+        let top_first = setting.order.top_first(fields.and_then(|f| f.top_first), height);
+        self.deint.run(b, setting, top_first)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn for_source(self, _id: lightair_model::Id) -> Pictures {
+        self
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn buffers(&mut self, frame: &VideoFrame, look: Look) -> Vec<(f64, Buffer)> {
+        self.buffer(frame, look).map(|b| vec![(0.0, b)]).unwrap_or_default()
     }
 
     /// `frame` as a Lightair buffer: BGRA, premultiplied, upright (`look`); `None` when it
