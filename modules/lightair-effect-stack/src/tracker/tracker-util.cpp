@@ -15,4 +15,10 @@ void tracker_log(const char *fmt, ...)
 	fprintf(stderr, "[effect-stack] %s\n", msg);
 }
 
+std::mutex &vision_segmentation_lock()
+{
+	static std::mutex m;
+	return m;
+}
+
 } // namespace beauty

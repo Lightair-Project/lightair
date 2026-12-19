@@ -103,6 +103,7 @@ bool PersonVision::run(const uint8_t *bgra, int w, int h, int stride, std::vecto
 		BOOL ok = NO;
 		VNPixelBufferObservation *obs = nil;
 		@try {
+			std::lock_guard<std::mutex> g(beauty::vision_segmentation_lock());
 			ok = [impl->sequence performRequests:@[impl->request] onCVPixelBuffer:buf error:&err];
 			obs = ok ? impl->request.results.firstObject : nil;
 		} @catch (NSException *e) {

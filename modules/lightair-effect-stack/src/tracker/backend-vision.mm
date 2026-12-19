@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "backend.hpp"
+#include "tracker-util.hpp"
 
 namespace beauty {
 namespace {
@@ -173,7 +174,11 @@ public:
 				return false;
 			VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCVPixelBuffer:buf
 												      options:@{}];
-			BOOL ok = [handler performRequests:@[seg_request] error:nil];
+			BOOL ok;
+			{
+				std::lock_guard<std::mutex> g(beauty::vision_segmentation_lock());
+				ok = [handler performRequests:@[seg_request] error:nil];
+			}
 			CVPixelBufferRelease(buf);
 			VNPixelBufferObservation *obs = ok ? seg_request.results.firstObject : nil;
 			if (!obs)

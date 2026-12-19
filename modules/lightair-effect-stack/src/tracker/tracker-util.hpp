@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <mutex>
 
 namespace beauty {
 
@@ -13,6 +14,12 @@ void tracker_log(const char *fmt, ...)
 	__attribute__((format(printf, 1, 2)))
 #endif
 	;
+
+/* Held around every Vision person segmentation request, by all trackers in the process: Vision's
+ * segmentation sets up shared state when a request runs, and two requests running at once (two
+ * cameras with a background effect, or a new tracker starting while another runs) crash inside
+ * Vision. */
+std::mutex &vision_segmentation_lock();
 
 /* Runs f, catching whatever it throws (C++ exceptions, and Objective-C ones, which the runtime
  * throws as C++ exceptions), so nothing escapes a worker thread into the app: false, logged,
