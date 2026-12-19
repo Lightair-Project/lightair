@@ -6,6 +6,7 @@ pub mod access;
 pub mod audio;
 pub mod audio_host;
 pub mod audio_tap;
+pub mod awake;
 pub mod avatar;
 pub mod avatar_pins;
 #[cfg(any(target_os = "macos", windows))]

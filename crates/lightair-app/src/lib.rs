@@ -126,6 +126,11 @@ pub fn run() {
     // the log (stdout and a file), the crash log and how the last launch ended (crash.rs); such a
     // copy leaves the last launch's note to the one people use
     crash::start(!background);
+    // the computer stays awake while any stream or recording runs
+    lightair_host::awake::watch(|| {
+        let outputs = lightair_host::outputs::runtime();
+        outputs.any_stream_running() || outputs.any_recording_running()
+    });
     // how platforms' servers are looked up (Settings › Streaming: the system, or encrypted DNS),
     // before anything goes online
     lightair_live::dns::set_default(prefs::load_from(&prefs::path()).dns);
