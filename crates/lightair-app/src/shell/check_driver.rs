@@ -10,7 +10,7 @@
 //! object's source settings), `anchor-sheet`, `accessory <anchor key> <file>`, `pin <anchor key>`,
 //! `drop-tree <object name|-> <above|into|below> <paths…>`, `drop-assets <paths…>`, `save-scene`, `undo`,
 //! `scroll <px>`, `settings-shortcuts`, `settings-voices`, `say <text>`, `voice-level`, `test-event <kind>`,
-//! `network-sheet [address]` / `network-add <address>` (Add › Network stream), `add-widget <kind>`, `add-package-widget <folder>`, `widget-test <kind>` / `widget-placeholder <on|off>` (the selected widget),
+//! `nest-scene <scene name>`, `network-sheet [address]` / `network-add <address>` (Add › Network stream), `add-widget <kind>`, `add-package-widget <folder>`, `widget-test <kind>` / `widget-placeholder <on|off>` (the selected widget),
 //! `assets-open <folder>`, `cohost-window <page>`, `cohost <avatar file>` (an AI co-host object),
 //! `install <package id>` (from Lightair's catalog, as the co-host's Install button does),
 //! `revoke <package id> <permission>` (Take back), `piair-call <method> <json>` (one of PiAir's calls),
@@ -733,6 +733,12 @@ impl StudioWindow {
             "test-event" => {
                 if let Some(w) = &self.studio.read(cx).widgets {
                     w.test(rest, "twitch");
+                }
+            }
+            // Add › Scene: the scene called `rest` shown inside the selected scene
+            "nest-scene" => {
+                if let Some(id) = workspace.scenes.iter().find(|s| s.name == rest).map(|s| s.id) {
+                    self.add_scene_source(id, window, cx);
                 }
             }
             // Add › Network stream: its sheet open with an address typed (`network-sheet [address]`),

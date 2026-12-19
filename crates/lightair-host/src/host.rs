@@ -518,6 +518,8 @@ impl Host {
     /// air.
     fn sync_on_air(&mut self) {
         let Some(ws) = self.workspace.clone() else { return };
+        // (a scene shown inside another counts as on air with it)
+        let ws = ws.expand_nested().map_or(ws, Arc::new);
         let mut scenes: Vec<Id> = ws.program.into_iter().chain(ws.show.overlays.iter().copied()).collect();
         if let Some(s) = &self.switch {
             scenes.push(s.from);

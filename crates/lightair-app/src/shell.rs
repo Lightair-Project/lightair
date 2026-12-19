@@ -31,6 +31,7 @@ mod check_driver;
 mod cohost;
 mod editor_sync;
 mod file_drop;
+mod nested_scene;
 mod network_stream;
 mod phone_camera;
 mod phones;

@@ -22,6 +22,8 @@ pub(super) enum Step {
     Web,
     /// A network stream's address (SRT, RTMP, RTSP, UDP or HLS).
     Network,
+    /// Another scene to show inside this one.
+    Scenes,
     /// An iPhone's or iPad's screen, by cable.
     Phones,
     /// Another app's picture shared on this computer (Syphon on a Mac, Spout on Windows).
@@ -115,6 +117,7 @@ enum Kind {
     Link,
     Network,
     Dslr,
+    Scene,
 }
 
 /// Apps share pictures with Syphon on a Mac and Spout on Windows.
@@ -152,6 +155,7 @@ const KINDS: &[(Kind, Group, &str, &str, &str)] = &[
     (Kind::Video, Group::Media, "clapperboard", "Video", "A video file, looped"),
     (Kind::Text, Group::Graphics, "type", "Text", "A title or caption"),
     (Kind::Colour, Group::Graphics, "square", "Colour", "A solid colour block"),
+    (Kind::Scene, Group::Graphics, "layout-dashboard", "Scene", "Another scene, shown as one object"),
     (Kind::Timer, Group::Graphics, "timer", "Timer", "Countdown, stopwatch or clock"),
 ];
 
@@ -404,6 +408,7 @@ impl StudioWindow {
             (Step::Cameras, _) => "Search cameras",
             (Step::Phones, _) => "Search iPhones and iPads",
             (Step::Shared, _) => "Search shared pictures",
+            (Step::Scenes, _) => "Search scenes",
             (Step::Screens, Some(lightair_model::kinds::DISPLAY)) => "Search displays",
             (Step::Screens, Some(lightair_model::kinds::APP)) => "Search apps",
             (Step::Screens, _) => "Search windows",
@@ -570,6 +575,10 @@ impl StudioWindow {
                 return;
             }
             Kind::Link => self.add_link(cx),
+            Kind::Scene => {
+                self.add_object_step(Step::Scenes, window, cx);
+                return;
+            }
             Kind::Network => {
                 self.open_network_sheet(None, window, cx);
                 return;
@@ -1044,6 +1053,7 @@ impl StudioWindow {
                     .into_any_element()
             }
             Step::Network => self.network_sheet(state, cx),
+            Step::Scenes => self.scenes_step(&query, cx),
             Step::Screens => {
                 use lightair_model::kinds::{APP, DISPLAY};
                 let pick = state.screens.as_ref()?;
@@ -1326,6 +1336,7 @@ impl StudioWindow {
             }),
             Step::Web => Some("Browser"),
             Step::Network => Some("Network stream"),
+            Step::Scenes => Some("Scene"),
         };
         let header = div()
             .flex()

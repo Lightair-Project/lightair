@@ -1315,7 +1315,8 @@ impl Doc {
         match (&self.from, &self.base) {
             (Some(from), Some(base)) if Arc::ptr_eq(from, ws) => base.clone(),
             _ => {
-                let mut base = Workspace::clone(ws);
+                // (a scene shown inside another is drawn as its objects)
+                let mut base = ws.expand_nested().unwrap_or_else(|| Workspace::clone(ws));
                 self.overlays = overlay_scene(ws, self.overlays_id).map(|scene| {
                     base.scenes.push(Arc::new(scene));
                     self.overlays_id
