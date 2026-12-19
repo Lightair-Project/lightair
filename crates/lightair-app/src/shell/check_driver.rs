@@ -17,7 +17,7 @@
 //! `full-access-ask` (the full-access question with sample text; nothing installs),
 //! `streamer-policy <json>` (AI streamer mode's policy), `streamer-log` (the action log, logged),
 //! `permission-allow` / `permission-deny` (answer the optional-permission sheet), `api <method> <json>`,
-//! `grants <package id>`, `editor`, `editor-add <paths…>`, `editor-item <Library item id>`, `editor-kind <kind>` (the Looks panel's), `editor-canvas-text` (the picked text's words typed on the canvas), `editor-comp <what>` (the compositions' screens: `block <id>`, `pick`, `expand`, `batch <file>`, `batch-done`, `preview <file>`, `new-sheet`, `sheet-pick <n>`), `editor-font <open|family>` (the first text's font picker open, or a font put on it), `editor-bg <more|edit|close|preset>`, `editor-frame <kind|off> [dark]`, `export-all [preset]`, `layout <name>`, `reset-layout`,
+//! `grants <package id>`, `editor`, `editor-add <paths…>`, `editor-relink [folder]` (Relink media's sheet), `editor-item <Library item id>`, `editor-kind <kind>` (the Looks panel's), `editor-canvas-text` (the picked text's words typed on the canvas), `editor-comp <what>` (the compositions' screens: `block <id>`, `pick`, `expand`, `batch <file>`, `batch-done`, `preview <file>`, `new-sheet`, `sheet-pick <n>`), `editor-font <open|family>` (the first text's font picker open, or a font put on it), `editor-bg <more|edit|close|preset>`, `editor-frame <kind|off> [dark]`, `export-all [preset]`, `layout <name>`, `reset-layout`,
 //! `window <panel>` (Window › a panel), `float <panel>`, `dock <panel>` (back in the main window), `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `stream <platform|presets>` (the Stream panel's card open), `dock-log`, `window-menu` (the menus logged),
 //! `dest <platform>` (Add destination at its details), `dest-sign-in` (its Sign in button),
@@ -483,6 +483,12 @@ impl StudioWindow {
             "editor-comp" => {
                 self.show_place(super::Place::Editor, cx);
                 self.editor.update(cx, |e, cx| e.check_comp(rest, cx));
+            }
+            // Relink media's sheet open, looking in a folder when one is given
+            "editor-relink" => {
+                self.show_place(super::Place::Editor, cx);
+                let folder = Some(rest.trim()).filter(|f| !f.is_empty()).map(PathBuf::from);
+                self.editor.update(cx, |e, cx| e.check_relink(folder, cx));
             }
             "editor-add" => {
                 self.show_place(super::Place::Editor, cx);

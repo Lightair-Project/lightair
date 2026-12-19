@@ -35,6 +35,8 @@ pub(super) struct CantRead {
     /// The project's files that were checked: `None` reads, `Some` doesn't.
     files: HashMap<PathBuf, Option<Described>>,
     asked: HashSet<PathBuf>,
+    /// The Relink media sheet, when open (relink.rs).
+    pub(super) relink: Option<super::relink::Sheet>,
 }
 
 impl CantRead {
@@ -89,6 +91,17 @@ pub(super) fn hatch(colour: Hsla, gap: f32) -> AnyElement {
 /// The ⚠ that marks a file that can't be read.
 fn warning(size: f32) -> impl IntoElement {
     ui::icon("triangle-alert").flex_none().size(px(size)).text_color(tok::error())
+}
+
+/// A medium pointed at another file (its clips keep their places).
+pub(super) fn point_at(m: &mut Media, new: Media) {
+    m.path = new.path;
+    m.kind = new.kind;
+    m.duration_ms = new.duration_ms;
+    m.width = new.width;
+    m.height = new.height;
+    m.audio = new.audio;
+    m.tracks = new.tracks;
 }
 
 fn file_name(path: &Path) -> String {
@@ -306,13 +319,7 @@ impl EditSession {
                 self.change(
                     |s| {
                         if let Some(m) = s.media_mut(id) {
-                            m.path = new.path;
-                            m.kind = new.kind;
-                            m.duration_ms = new.duration_ms;
-                            m.width = new.width;
-                            m.height = new.height;
-                            m.audio = new.audio;
-                            m.tracks = new.tracks;
+                            point_at(m, new);
                         }
                     },
                     cx,

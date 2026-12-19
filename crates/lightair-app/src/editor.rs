@@ -44,6 +44,7 @@ mod backgrounds;
 mod frames;
 mod canvases;
 mod cant_read;
+mod relink;
 mod compose;
 pub mod commands;
 mod effects;
@@ -52,6 +53,7 @@ mod frame_time;
 pub(crate) mod kit;
 mod ghost;
 mod grade;
+mod luts;
 mod model;
 mod multicam;
 mod newer;
@@ -108,6 +110,10 @@ enum Done {
     /// A project file checked for whether it opens, and a file put in a medium's place.
     Checked(PathBuf, Result<(), lightair_render::unreadable::Cause>),
     Relinked(Id, Result<Media, lightair_render::unreadable::Cause>),
+    /// Relink media (relink.rs): what a folder held for each offline file (the scan's number),
+    /// and the chosen files read (by the old path).
+    RelinkScan(u64, Vec<relink::Found>),
+    RelinkedAll(Vec<(PathBuf, Result<Media, lightair_render::unreadable::Cause>)>),
     /// Playback reached the end.
     Ended,
     /// A file's waveform.
@@ -537,6 +543,7 @@ pub struct EditSession {
     curve_of: Option<(Id, Vec<String>)>,
     /// The Adjust tab's grading controls (a wheel or a curve point held, the curve shown).
     grade_ui: grade::GradeUi,
+    lut_ui: luts::LutUi,
     /// A clip's motion being tracked (the box put, tracking, or tracked).
     tracking: Option<tracking::Tracking>,
     /// How far the inspector's sections are scrolled.
@@ -924,6 +931,7 @@ impl EditSession {
             drawing: None,
             curve_of: None,
             grade_ui: grade::GradeUi::default(),
+            lut_ui: luts::LutUi::default(),
             tracking: None,
             inspector_scroll: ScrollHandle::new(),
             inspector_for: None,
@@ -1107,6 +1115,8 @@ impl EditSession {
                             Done::Rejected(files) => this.cant_read.rejected(files),
                             Done::Checked(path, r) => this.cant_read.checked(path, r),
                             Done::Relinked(id, r) => this.take_relinked(id, r, cx),
+                            Done::RelinkScan(n, f) => this.take_relink_scan(n, f, cx),
+                            Done::RelinkedAll(r) => this.take_relinked_all(r, cx),
                             Done::Downloaded(r) => {
                                 this.downloading = false;
                                 looks::MODEL_THERE.forget();
@@ -2370,6 +2380,7 @@ impl EditSession {
                 let (paths, tx) = (paths.paths().to_vec(), this.tx.clone());
                 std::thread::spawn(move || Self::read_files(paths, Put::Keep, tx));
             }))
+            .children(self.offline_banner(cx))
             .child(div().id("ed-media").flex_1().min_h_0().scroll_y("ed-media").px_3().pb_3().pt_1().child(body))
             .child(self.cant_read_note(cx))
     }
