@@ -807,6 +807,22 @@ impl StudioWindow {
         info: Option<(&'static str, &'static str)>,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.menu_row(CAPTURE_LABEL_W, id, label, value, detail, options, info, cx)
+    }
+
+    /// A labelled dropdown row (the Capture section's look) with a label `label_w` wide.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn menu_row(
+        &self,
+        label_w: f32,
+        id: impl Into<ElementId>,
+        label: &'static str,
+        value: String,
+        detail: Option<String>,
+        options: Vec<(String, bool, Command)>,
+        info: Option<(&'static str, &'static str)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let me = cx.entity().downgrade();
         let shown = div()
             .flex_1()
@@ -846,7 +862,7 @@ impl StudioWindow {
             .gap_2()
             .child(
                 div()
-                    .w(px(CAPTURE_LABEL_W))
+                    .w(px(label_w))
                     .flex_none()
                     .text_size(px(12.))
                     .text_color(tok::text_secondary())

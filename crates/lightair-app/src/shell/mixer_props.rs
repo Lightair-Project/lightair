@@ -3,7 +3,6 @@
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::{AudioMix, Bus, Command, Id, MixerStrip, Route, Send, TalkMode, Track, Workspace};
@@ -417,13 +416,18 @@ impl StudioWindow {
                 ),
             ))
             .child(labelled("Sync offset", sync))
-            .child(labelled("Mic", self.talk_mode_control(track, cx)))
-            .when(track.talk != TalkMode::Always, |d| {
-                d.child(labelled("Key", self.track_key_control(track, true, false, cx)))
+            .child(self.talk_mode_control(track, cx))
+            // the Key row grows open under Mic for push to talk or mute, and closes for always on
+            .child(crate::ui::motion::reveal("track-key-row", 8., track.talk != TalkMode::Always, || {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(labelled("Key", self.track_key_control(track, true, false, cx)))
                     .when_some(self.shortcut_note.clone().filter(|_| self.track_key_capture.is_none()), |d, note| {
                         d.child(div().text_size(px(11.)).text_color(tok::warn()).child(note))
                     })
-            })
+            }))
             .child(
                 div()
                     .flex()
@@ -453,37 +457,33 @@ impl StudioWindow {
             .into_any_element()
     }
 
-    /// A track's push to talk: always on, push to talk or push to mute.
+    /// A track's push to talk: always on, push to talk or push to mute (the Capture rows' dropdown,
+    /// its ⓘ in the row's end slot).
     fn talk_mode_control(&self, track: &Track, cx: &mut Context<Self>) -> Div {
-        let me = cx.entity().downgrade();
-        let t = track.clone();
         let current = track.talk;
-        let button = Button::new(("talk-mode", track.id.0.as_u128() as u64))
-            .label(talk_label(current))
-            .small()
-            .outline()
-            .dropdown_menu(move |mut menu, _, _| {
-                for mode in [TalkMode::Always, TalkMode::PushToTalk, TalkMode::PushToMute] {
-                    let (me, t) = (me.clone(), t.clone());
-                    menu = menu.item(PopupMenuItem::new(talk_label(mode)).checked(mode == current).on_click(
-                        move |_, _, cx| {
-                            if let Some(me) = me.upgrade() {
-                                let t = t.clone();
-                                me.update(cx, |this, cx| {
-                                    if mode != t.talk {
-                                        this.exec(Command::UpdateTrack { track: Track { talk: mode, ..t } }, cx)
-                                    }
-                                });
-                            }
-                        },
-                    ));
-                }
-                menu
-            });
-        div().flex().items_center().gap_2().child(button).child(ui::info(
-            "talk-info",
-            "Push to talk: heard only while you hold its key. Push to mute: silent while you hold it. The key works in any app.",
-        ))
+        let options = [TalkMode::Always, TalkMode::PushToTalk, TalkMode::PushToMute]
+            .into_iter()
+            .map(|mode| {
+                (
+                    talk_label(mode).to_string(),
+                    mode == current,
+                    Command::UpdateTrack { track: Track { talk: mode, ..track.clone() } },
+                )
+            })
+            .collect();
+        self.menu_row(
+            72.,
+            ("talk-mode", track.id.0.as_u128() as u64),
+            "Mic",
+            talk_label(current).to_string(),
+            None,
+            options,
+            Some((
+                "talk-info",
+                "Push to talk: heard only while you hold its key. Push to mute: silent while you hold it. The key works in any app.",
+            )),
+            cx,
+        )
     }
 
     /// A bus, a mix or the master.
