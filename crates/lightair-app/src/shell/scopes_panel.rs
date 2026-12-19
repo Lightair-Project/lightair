@@ -114,6 +114,10 @@ impl ScopesHost for ScopesPanel {
         true
     }
 
+    fn scopes_own_header(&self) -> bool {
+        true
+    }
+
     fn scopes_asked(&mut self, _: &mut Context<Self>) {
         // (the monitors' frames keep coming: the next one is measured as asked)
     }
@@ -131,64 +135,76 @@ impl Render for ScopesPanel {
         self.poll(cx);
         self.aim(true, cx);
         let source = self.source;
-        let choice = |id: &'static str, label: &'static str, on: bool, to: Source, cx: &mut Context<Self>| {
+        let dot = |colour: Hsla| div().flex_none().size(px(6.)).rounded_full().bg(colour);
+        let choice =
+            |id: &'static str, label: &'static str, colour: Hsla, on: bool, to: Source, cx: &mut Context<Self>| {
+                div()
+                    .id(id)
+                    .h(px(22.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .rounded(px(4.))
+                    .text_size(px(12.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()).font_weight(FontWeight::SEMIBOLD))
+                    .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
+                    .child(dot(colour))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.source = to;
+                        cx.notify();
+                    }))
+            };
+        // the picture measured: Program | Preview in Studio mode, "On air" otherwise (the row is
+        // the same height either way)
+        let which = if cue {
             div()
-                .id(id)
-                .h(px(22.))
-                .px_2()
+                .flex()
+                .gap_0p5()
+                .p_0p5()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(tok::border())
+                .child(choice("scopes-program", "Program", tok::live(), source == Source::Program, Source::Program, cx))
+                .child(choice("scopes-preview", "Preview", tok::ok(), source == Source::Preview, Source::Preview, cx))
+                .into_any_element()
+        } else {
+            div()
                 .flex()
                 .items_center()
-                .rounded(px(4.))
+                .gap_1p5()
+                .px_1()
                 .text_size(px(12.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()).font_weight(FontWeight::SEMIBOLD))
-                .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.source = to;
-                    cx.notify();
-                }))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tok::text())
+                .child(dot(tok::live()))
+                .child("On air")
+                .into_any_element()
         };
+        let me = cx.entity().downgrade();
+        let compact = self.scopes_compact();
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(tok::bg_panel())
-            .when(cue, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .h(px(32.))
-                        .px_2()
-                        .border_b_1()
-                        .border_color(tok::border())
-                        .child(
-                            div()
-                                .flex()
-                                .gap_0p5()
-                                .p_0p5()
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(tok::border())
-                                .child(choice(
-                                    "scopes-program",
-                                    "Program",
-                                    source == Source::Program,
-                                    Source::Program,
-                                    cx,
-                                ))
-                                .child(choice(
-                                    "scopes-preview",
-                                    "Preview",
-                                    source == Source::Preview,
-                                    Source::Preview,
-                                    cx,
-                                )),
-                        ),
-                )
-            })
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .h(px(36.))
+                    .px_2()
+                    .border_b_1()
+                    .border_color(tok::border())
+                    .child(which)
+                    .child(div().flex_1())
+                    .when(!compact, |d| d.child(self.scopes_all_button(cx)))
+                    .child(self.scopes_more(me, cx)),
+            )
             .child(div().relative().flex_1().min_h_0().child(self.scopes_pane_of(cx)))
     }
 }

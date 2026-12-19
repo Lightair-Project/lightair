@@ -148,6 +148,23 @@ pub(crate) trait ScopesHost: Sized + 'static {
     /// The panel asked for scopes (or asked for others): the host makes sure a frame comes.
     fn scopes_asked(&mut self, cx: &mut Context<Self>);
 
+    /// Whether the host draws the header row itself (the source, All four, ⋯): the bar then holds
+    /// only the kinds, across the full width.
+    fn scopes_own_header(&self) -> bool {
+        false
+    }
+
+    /// The width under which the kinds become a menu (and, with an own header, All four goes in it).
+    fn scopes_compact_below(&self) -> f32 {
+        if self.scopes_own_header() { 340.0 } else { 440.0 }
+    }
+
+    /// Whether the panel is narrow (measured from its layout bounds; it draws again when that changes).
+    fn scopes_compact(&self) -> bool {
+        let w = self.scopes_state().width.get();
+        w > 0.0 && w < self.scopes_compact_below()
+    }
+
     /// The panel is the tab shown no more: the measuring stops.
     fn scopes_deactivate(&mut self, cx: &mut Context<Self>) {
         let st = self.scopes_state_mut();
@@ -234,6 +251,7 @@ pub(crate) trait ScopesHost: Sized + 'static {
         let current = st.settings.kind;
         let all = st.settings.all;
         let me = cx.entity().downgrade();
+        let own = self.scopes_own_header();
         let chooser = if compact {
             let label = if all { "All four" } else { kinds.iter().find(|k| k.0 == current).map_or("", |k| k.1) };
             Button::new("ed-scopes-kind")
@@ -273,6 +291,7 @@ pub(crate) trait ScopesHost: Sized + 'static {
         } else {
             let mut seg = div()
                 .flex()
+                .when(own, |d| d.w_full())
                 .gap_0p5()
                 .p_0p5()
                 .rounded(px(6.))
@@ -288,6 +307,8 @@ pub(crate) trait ScopesHost: Sized + 'static {
                         .px_2()
                         .flex()
                         .items_center()
+                        .justify_center()
+                        .when(own, |d| d.flex_1())
                         .rounded(px(4.))
                         .text_size(px(12.))
                         .cursor_pointer()
@@ -314,22 +335,25 @@ pub(crate) trait ScopesHost: Sized + 'static {
             .border_b_1()
             .border_color(tok::border())
             .child(chooser)
-            .child(div().flex_1())
-            .when(!compact, |d| {
-                d.child(
-                    Button::new("ed-scopes-all")
-                        .label("All four")
-                        .xsmall()
-                        .ghost()
-                        .selected(all)
-                        .tooltip("The four scopes at once")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.scopes_state_mut().settings.all = !this.scopes_state_mut().settings.all;
-                            this.scopes_changed(cx);
-                        })),
-                )
+            .when(!own, |d| {
+                d.child(div().flex_1())
+                    .when(!compact, |d| d.child(self.scopes_all_button(cx)))
+                    .child(self.scopes_more(me, cx))
             })
-            .child(self.scopes_more(me, cx))
+    }
+
+    /// All four: the four scopes at once.
+    fn scopes_all_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        Button::new("ed-scopes-all")
+            .label("All four")
+            .xsmall()
+            .ghost()
+            .selected(self.scopes_state().settings.all)
+            .tooltip("The four scopes at once")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.scopes_state_mut().settings.all = !this.scopes_state_mut().settings.all;
+                this.scopes_changed(cx);
+            }))
     }
 
     /// ⋯: the scale, the waveform's legal limits, and back to how it began.
@@ -533,8 +557,14 @@ pub(crate) trait ScopesHost: Sized + 'static {
                             set(this, ev.position.x, cx);
                         }
                     }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.scopes_state_mut().dragging = false))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.scopes_state_mut().dragging = false)),
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.scopes_state_mut().dragging = false),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.scopes_state_mut().dragging = false),
+                    ),
             )
     }
 
@@ -543,7 +573,25 @@ pub(crate) trait ScopesHost: Sized + 'static {
         let st = self.scopes_state();
         let (w, h) = st.body.get();
         let s = st.settings;
-        if st.images.is_empty() {
+        let empty = st.images.is_empty();
+        let waiting = |inner: Div| {
+            if !empty {
+                return inner;
+            }
+            // (the graticule shows at once; the wait is said over it)
+            div().relative().size_full().child(inner).child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .text_color(tok::text_tertiary())
+                    .child("Waiting for a frame"),
+            )
+        };
+        if empty && (!self.scopes_have_frames() || w <= 0.0 || h <= 0.0) {
             return div()
                 .size_full()
                 .flex()
@@ -565,31 +613,37 @@ pub(crate) trait ScopesHost: Sized + 'static {
                     .justify_center()
                     .child(self.scope_view(k, cw, ch))
             };
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .gap_2()
-                        .child(cell(ScopeKind::Waveform))
-                        .child(cell(ScopeKind::Parade)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_h_0()
-                        .gap_2()
-                        .child(cell(ScopeKind::Vectorscope))
-                        .child(cell(ScopeKind::Histogram)),
-                );
+            return waiting(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .gap_2()
+                            .child(cell(ScopeKind::Waveform))
+                            .child(cell(ScopeKind::Parade)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .gap_2()
+                            .child(cell(ScopeKind::Vectorscope))
+                            .child(cell(ScopeKind::Histogram)),
+                    ),
+            );
         }
-        div().size_full().flex().items_center().justify_center().child(self.scope_view(s.kind, w.max(1.0), h.max(1.0)))
+        waiting(div().size_full().flex().items_center().justify_center().child(self.scope_view(
+            s.kind,
+            w.max(1.0),
+            h.max(1.0),
+        )))
     }
 
     /// One scope's picture in a box of at most `w`×`h` (a vectorscope square), with its graticule.
@@ -826,7 +880,6 @@ impl EditSession {
         cx.notify();
     }
 }
-
 
 /// Lines (from and to as fractions of `b`) painted in `colour`.
 type Line = ((f32, f32), (f32, f32));
