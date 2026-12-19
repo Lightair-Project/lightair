@@ -73,8 +73,15 @@ use crate::outputs::{
 const STALE: Duration = Duration::from_millis(250);
 /// Frames waiting for a canvas's encoders at most; more are dropped (the encoders are behind).
 const QUEUED_FRAMES: usize = 3;
-/// The sample rate and channels every audio encoder takes.
-const SAMPLE_RATE: u32 = 48_000;
+/// The sample rate an audio encoder takes for `codec`: Opus is always 48 kHz (the engine's sound
+/// is resampled to it), AAC takes the audio engine's own rate (48 or 44.1 kHz), so an encode
+/// says the rate its samples are at.
+fn sound_rate(codec: AudioCodec) -> u32 {
+    match codec {
+        AudioCodec::Opus => 48_000,
+        _ => crate::audio_host::engine_rate(),
+    }
+}
 const CHANNELS: u32 = 2;
 /// Sound kept while a recording waits for its first picture.
 const PREROLL_NS: i64 = 5_000_000_000;
@@ -1298,7 +1305,7 @@ impl AudioPipe {
     fn open(key: AudioKey) -> Result<Arc<AudioPipe>, String> {
         let settings = AudioSettings {
             codec: key.codec,
-            sample_rate: SAMPLE_RATE,
+            sample_rate: sound_rate(key.codec),
             channels: CHANNELS,
             bitrate_kbps: key.kbps,
             bits_per_sample: 16,
@@ -1317,8 +1324,18 @@ impl AudioPipe {
         });
         // the mixer's own blocks, straight from the audio engine
         let weak = Arc::downgrade(&pipe);
+        // the engine's rate, and a resampler to the encoder's rate where they differ (Opus at 44.1 kHz)
+        let (engine, rate) = (crate::audio_host::engine_rate(), sound_rate(key.codec));
+        let mut resample = (engine != rate).then(|| crate::devices::Resampler::new(CHANNELS as usize, engine, rate));
         let tap = crate::audio_host::tap_mix(key.mix, move |samples, ts| {
             let Some(pipe) = weak.upgrade() else { return };
+            let samples = match resample.as_mut() {
+                Some(r) => {
+                    r.run(samples);
+                    r.output()
+                }
+                None => samples,
+            };
             let packets = match pipe.encoder.lock().encode(samples, ts as i64) {
                 Ok(p) => p,
                 Err(e) => {
@@ -3065,9 +3082,9 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
                 let video = if matches!(codec, VideoCodec::Hevc { .. }) { RtmpVideo::Hevc } else { RtmpVideo::Avc };
                 match RtmpSender::start_with(RtmpTarget { url: server, key: cfg.key.clone(), bind }, video) {
                     Ok(s) => {
-                        s.audio_config(SAMPLE_RATE, CHANNELS as u8);
+                        s.audio_config(sound_rate(acodec), CHANNELS as u8);
                         if cfg.vod_mix.is_some() {
-                            s.track_audio_config(1, SAMPLE_RATE, CHANNELS as u8);
+                            s.track_audio_config(1, sound_rate(acodec), CHANNELS as u8);
                         }
                         let sounds = if cfg.vod_mix.is_some() { 2 } else { 1 };
                         s.set_bitrate(enc.video_bitrate_kbps + enc.audio_bitrate_kbps * sounds);
@@ -3100,7 +3117,7 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
                     let _ = socket.set_multicast_ttl_v4(16);
                 }
                 let ts = if matches!(codec, VideoCodec::Hevc { .. }) { TsCodec::Hevc } else { TsCodec::H264 };
-                let mux = Muxer::new(ts, Some(AudioConfig { sample_rate: SAMPLE_RATE, channels: CHANNELS as u8 }));
+                let mux = Muxer::new(ts, Some(AudioConfig { sample_rate: sound_rate(acodec), channels: CHANNELS as u8 }));
                 Out::Udp(Mutex::new(UdpOut { mux, socket, to, sent: 0, dropped: 0, warned: false }))
             }
             Some(StreamProtocol::MpegTs) => {
@@ -3112,7 +3129,7 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
                     target.stream_id = Some(cfg.key.trim().to_string());
                 }
                 let ts = if matches!(codec, VideoCodec::Hevc { .. }) { TsCodec::Hevc } else { TsCodec::H264 };
-                let mux = Muxer::new(ts, Some(AudioConfig { sample_rate: SAMPLE_RATE, channels: CHANNELS as u8 }));
+                let mux = Muxer::new(ts, Some(AudioConfig { sample_rate: sound_rate(acodec), channels: CHANNELS as u8 }));
                 match SrtSender::start(target) {
                     Ok(sender) => Out::Srt(Mutex::new(SrtOut { mux, sender })),
                     Err(e) => return fail(format!("Couldn't start SRT: {e}")),
@@ -3783,7 +3800,7 @@ pub fn start_multitrack_stream(cfg: &StreamConfig, plan: &outputs::Multitrack, c
         let audio_kbps = audio.iter().map(|a| a.key.kbps).sum::<u32>();
         let sounds: Vec<RtmpAudioTrack> = audio
             .iter()
-            .map(|a| RtmpAudioTrack { kbps: a.key.kbps, sample_rate: SAMPLE_RATE, channels: CHANNELS as u8 })
+            .map(|a| RtmpAudioTrack { kbps: a.key.kbps, sample_rate: sound_rate(a.key.codec), channels: CHANNELS as u8 })
             .collect();
         let info = RtmpTracks { video: tracks, audio: sounds };
         let sender = match RtmpSender::start_multitrack(RtmpTarget { url: server, key: cfg.key.clone(), bind }, info) {
@@ -3794,7 +3811,7 @@ pub fn start_multitrack_stream(cfg: &StreamConfig, plan: &outputs::Multitrack, c
             }
         };
         for track in 0..audio.len() {
-            sender.track_audio_config(track, SAMPLE_RATE, CHANNELS as u8);
+            sender.track_audio_config(track, sound_rate(audio[track].key.codec), CHANNELS as u8);
         }
         sender.set_bitrate(video_kbps + audio_kbps);
         // adaptive bitrate: the plan's table when it has one for every track (else in
