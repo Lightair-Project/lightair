@@ -10,11 +10,18 @@ use super::looks::{label_hint, with_hint};
 use super::*;
 
 /// The settings, the search going on, and what the last one did.
-#[derive(Default)]
 pub(super) struct Speedup {
     opts: Options,
     busy: Option<Id>,
     last: Option<Outcome>,
+    /// What the last run said, shown under its button until the next run (the clip it was for).
+    result: Option<(Id, String)>,
+}
+
+impl Default for Speedup {
+    fn default() -> Self {
+        Speedup { opts: Options { typing: 4.0, idle: 8.0, ..Options::default() }, busy: None, last: None, result: None }
+    }
 }
 
 #[derive(Clone)]
@@ -43,6 +50,7 @@ impl EditSession {
         let folder = m.studio_take.clone().unwrap_or_default();
         self.speedup.opts = opts;
         self.speedup.busy = Some(clip);
+        self.speedup.result = None;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let r = (|| {
@@ -96,7 +104,7 @@ impl EditSession {
                 message
             }
         };
-        self.note = Some(message.into());
+        self.speedup.result = Some((clip, message));
         cx.notify();
     }
 
@@ -108,6 +116,8 @@ impl EditSession {
         let cid = c.id;
         let o = self.speedup.opts;
         let busy = self.speedup.busy.is_some();
+        // the last result stays under the button (it grows open, and is kept while it closes)
+        let shown = self.speedup.result.as_ref().filter(|r| r.0 == cid).map(|r| r.1.clone());
         let row = |key: &'static str,
                    name: &'static str,
                    v: f32,
@@ -166,6 +176,12 @@ impl EditSession {
                         }
                     })),
             )
+            .child(crate::ui::motion::reveal("ed-speedup-result", 8., shown.is_some(), move || {
+                div()
+                    .text_size(px(11.))
+                    .text_color(tok::text_secondary())
+                    .child(shown.unwrap_or_default())
+            }))
     }
 
     /// The last search's outcome, for the Remote API.
