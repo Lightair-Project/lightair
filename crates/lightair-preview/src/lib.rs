@@ -36,6 +36,8 @@ mod provide_web;
 mod provide_ndi;
 #[cfg(target_os = "macos")]
 mod provide_syphon;
+#[cfg(windows)]
+mod provide_spout;
 #[cfg(any(target_os = "macos", windows))]
 mod post;
 #[cfg(any(target_os = "macos", windows))]

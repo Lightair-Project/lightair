@@ -59,6 +59,8 @@ fn builtin() -> Vec<Arc<dyn Provider>> {
     all.push(Arc::new(crate::provide_ndi::Ndi::default())); // NDI
     #[cfg(target_os = "macos")]
     all.push(Arc::new(crate::provide_syphon::Syphon::default())); // Syphon
+    #[cfg(windows)]
+    all.push(Arc::new(crate::provide_spout::Spout::default())); // Spout
     all.push(Arc::new(crate::provide_frames::Frames)); // what lightair-host's runtimes make (media files too)
     all
 }
