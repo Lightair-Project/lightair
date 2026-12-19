@@ -453,6 +453,8 @@ pub struct StudioWindow {
     /// PNGtubers whose push to talk is held now; one waiting for its keys.
     push_to_talk_on: HashSet<Id>,
     push_to_talk_capture: Option<Id>,
+    /// A track's push to talk or push to mute key (true) or mute key (false) being chosen.
+    track_key_capture: Option<(Id, bool)>,
     /// Check tracking's 15 s: the avatar and when it began.
     tracking_check: Option<(Id, Instant)>,
     /// Effect control groups toggled from their default (first open, the rest closed).
@@ -824,6 +826,7 @@ impl StudioWindow {
                 if this.update(cx, |this, cx| {
                     this.sync_macos_effects(cx);
                     this.sync_cohost(cx);
+                    this.sync_track_keys(cx);
                 })
                 .is_err()
                 {
@@ -842,6 +845,7 @@ impl StudioWindow {
                         this.global_action(action, window, cx);
                     }
                     for action in released {
+                        this.track_key_released(action, cx);
                         this.global_release(action, cx);
                     }
                 });
@@ -1060,6 +1064,10 @@ impl StudioWindow {
                             this.capture_expression_key(&ev.keystroke, cx);
                             return Some((this.expression_capture.is_none(), this.focus.clone()));
                         }
+                        if this.track_key_capture.is_some() {
+                            this.capture_track_key(&ev.keystroke, cx);
+                            return Some((this.track_key_capture.is_none(), this.focus.clone()));
+                        }
                         if this.push_to_talk_capture.is_some() {
                             this.capture_push_to_talk_key(&ev.keystroke, cx);
                             return Some((this.push_to_talk_capture.is_none(), this.focus.clone()));
@@ -1106,6 +1114,7 @@ impl StudioWindow {
             expression_capture: None,
             push_to_talk_on: HashSet::new(),
             push_to_talk_capture: None,
+            track_key_capture: None,
             tracking_check: None,
             fx_groups: Default::default(),
             colour_pickers: Default::default(),
@@ -1610,6 +1619,7 @@ impl StudioWindow {
             }
             A::PiAirStop => self.piair.kill_switch(),
             A::SkipSpeech => crate::voice::stop(false),
+            A::TrackKey(i) => self.track_key_pressed(i, cx),
             A::Privacy => self.toggle_privacy(cx),
             A::Automation(i) => {
                 if let Some(id) = crate::shortcuts::automation_for(i)

@@ -3,9 +3,10 @@
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use lightair_model::{AudioMix, Bus, Command, Id, MixerStrip, Workspace, Route, Send, Track};
+use lightair_model::{AudioMix, Bus, Command, Id, MixerStrip, Route, Send, TalkMode, Track, Workspace};
 
 use super::StudioWindow;
 use crate::ui::{self, tok};
@@ -63,7 +64,158 @@ fn header(icon: &'static str, name: String, kind: &'static str) -> Div {
         .child(div().flex_none().text_size(px(10.)).text_color(tok::text_tertiary()).child(kind))
 }
 
+/// The tracks' keys to register: (track, push to talk or mute (true) or mute (false), keys).
+pub(super) fn track_keys(workspace: &Workspace) -> Vec<(Id, bool, String)> {
+    let mut keys = Vec::new();
+    for t in &workspace.tracks {
+        if let Some(k) = t.talk_keys.clone().filter(|_| t.talk != TalkMode::Always) {
+            keys.push((t.id, true, k));
+        }
+        if let Some(k) = t.mute_keys.clone() {
+            keys.push((t.id, false, k));
+        }
+    }
+    keys
+}
+
+fn talk_label(mode: TalkMode) -> &'static str {
+    match mode {
+        TalkMode::Always => "Always on",
+        TalkMode::PushToTalk => "Push to talk",
+        TalkMode::PushToMute => "Push to mute",
+    }
+}
+
 impl StudioWindow {
+    /// On the window's timer: the tracks' keys registered (only when they changed).
+    pub(super) fn sync_track_keys(&mut self, cx: &mut Context<Self>) {
+        crate::shortcuts::set_track_keys(track_keys(self.studio.read(cx).workspace()));
+    }
+
+    /// A track's key pressed (in any app): its push to talk held (on Windows, which says nothing
+    /// when a key is let go: switched on and off), its push to mute held, or its mute toggled.
+    pub(super) fn track_key_pressed(&mut self, i: u16, cx: &mut Context<Self>) {
+        let Some((track, talk)) = crate::shortcuts::track_key_for(i) else { return };
+        if talk {
+            let held = cfg!(target_os = "macos") || !lightair_host::audio_host::talk_key_held(track);
+            lightair_host::audio_host::hold_talk_key(track, held);
+            cx.notify();
+            return;
+        }
+        let Some(t) = self.studio.read(cx).workspace().track(track).map(|t| (**t).clone()) else { return };
+        self.exec(Command::UpdateTrack { track: Track { muted: !t.muted, ..t } }, cx);
+    }
+
+    /// A key let go (in any app): a track's push to talk or push to mute lets go.
+    pub(super) fn track_key_released(&mut self, action: crate::shortcuts::GlobalAction, cx: &mut Context<Self>) {
+        if let crate::shortcuts::GlobalAction::TrackKey(i) = action
+            && let Some((track, true)) = crate::shortcuts::track_key_for(i)
+        {
+            lightair_host::audio_host::hold_talk_key(track, false);
+            cx.notify();
+        }
+    }
+
+    /// The keys pressed for a track's key (`track_key_capture`): checked against every other
+    /// global shortcut and what the system already has.
+    pub(super) fn capture_track_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
+        let Some((track, talk)) = self.track_key_capture else { return };
+        if k.key == "escape" {
+            self.track_key_capture = None;
+            cx.notify();
+            return;
+        }
+        let Some(keys) = super::settings::keystroke_keys(k) else { return };
+        let shown = crate::shortcuts::display(&keys);
+        if crate::shortcuts::parse(&keys).is_none() {
+            self.shortcut_note = Some(if cfg!(windows) {
+                "Use Ctrl or Alt with a letter or number, or an F key.".into()
+            } else {
+                "Use ⌘, ⌃ or ⌥ with a letter or number, or an F key.".into()
+            });
+            cx.notify();
+            return;
+        }
+        self.track_key_capture = None;
+        if let Some(what) = crate::shortcuts::held_by(&keys, (track, talk)) {
+            self.shortcut_note = Some(format!("{shown} is already {what}."));
+            cx.notify();
+            return;
+        }
+        let workspace = self.studio.read(cx).workspace().clone();
+        let Some(t) = workspace.track(track).map(|t| (**t).clone()) else { return };
+        let next = if talk {
+            Track { talk_keys: Some(keys.clone()), ..t }
+        } else {
+            Track { mute_keys: Some(keys.clone()), ..t }
+        };
+        // the system may refuse it (another app has it)
+        let mut list = track_keys(&workspace);
+        list.retain(|(id, k, _)| (*id, *k) != (track, talk));
+        list.push((track, talk, keys.clone()));
+        let index = (list.len() - 1) as u16;
+        let refused = crate::shortcuts::set_track_keys(list);
+        if refused.contains(&crate::shortcuts::GlobalAction::TrackKey(index)) {
+            crate::shortcuts::set_track_keys(track_keys(&workspace));
+            self.shortcut_note = Some(format!("{shown} is taken by {} or another app.", ui::OS));
+            cx.notify();
+            return;
+        }
+        self.shortcut_note = None;
+        self.exec(Command::UpdateTrack { track: next }, cx);
+    }
+
+    /// A track's key (push to talk or mute, or mute): what it is, Set or Change, and clear.
+    /// `in_settings`: shown in Settings (which keeps the keyboard while a key is chosen).
+    pub(super) fn track_key_control(
+        &self,
+        track: &Track,
+        talk: bool,
+        in_settings: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let keys = if talk { track.talk_keys.clone() } else { track.mute_keys.clone() };
+        let capturing = self.track_key_capture == Some((track.id, talk));
+        let id = track.id;
+        let n = (track.id.0.as_u128() as u64).wrapping_add(talk as u64);
+        let clear = {
+            let t = track.clone();
+            if talk { Track { talk_keys: None, ..t } } else { Track { mute_keys: None, ..t } }
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(if capturing {
+                div().text_size(px(12.)).text_color(tok::warn()).child("Press keys… (Esc cancels)")
+            } else {
+                div()
+                    .text_size(px(12.))
+                    .font_family(crate::ui::MONO)
+                    .text_color(if keys.is_some() { tok::text() } else { tok::text_tertiary() })
+                    .child(keys.as_deref().map(crate::shortcuts::display).unwrap_or_else(|| "—".into()))
+            })
+            .child(
+                Button::new(("set-track-key", n))
+                    .label(if keys.is_some() { "Change" } else { "Set" })
+                    .xsmall()
+                    .outline()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.track_key_capture = Some((id, talk));
+                        this.shortcut_note = None;
+                        // the keys pressed next come here (`_shortcut_keys`)
+                        let focus = if in_settings { this.settings_focus.clone() } else { this.focus.clone() };
+                        window.focus(&focus, cx);
+                        cx.notify();
+                    })),
+            )
+            .when(keys.is_some(), |d| {
+                d.child(Button::new(("clear-track-key", n)).icon(ui::icon("x")).xsmall().ghost().on_click(
+                    cx.listener(move |this, _, _, cx| this.exec(Command::UpdateTrack { track: clear.clone() }, cx)),
+                ))
+            })
+    }
+
     /// Where a strip's output goes: Program, a bus (not itself or one that feeds it), or nowhere.
     fn route_choices(
         &self,
@@ -95,11 +247,10 @@ impl StudioWindow {
     ) -> Div {
         let mut col = div().flex().flex_col().gap_1p5();
         if workspace.audio.mixes.is_empty() {
-            return col.child(
-                div()
-                    .flex()
-                    .child(ui::info("sends-empty-tip", "Add a mix in the mixer (+) to send to headphones, a VOD track or a guest.")),
-            );
+            return col.child(div().flex().child(ui::info(
+                "sends-empty-tip",
+                "Add a mix in the mixer (+) to send to headphones, a VOD track or a guest.",
+            )));
         }
         for (n, mix) in workspace.audio.mixes.iter().enumerate() {
             let current = sends.iter().find(|s| s.mix == mix.id).copied();
@@ -179,19 +330,33 @@ impl StudioWindow {
         };
         let route = {
             let t = track.clone();
-            self.route_choices(workspace, None, track.route, move |r| Command::UpdateTrack { track: Track { route: r, ..t.clone() } }, cx)
+            self.route_choices(
+                workspace,
+                None,
+                track.route,
+                move |r| Command::UpdateTrack { track: Track { route: r, ..t.clone() } },
+                cx,
+            )
         };
         let pan = {
             let t = track.clone();
-            self.slider(format!("pan:{}", track.id), (-1.0, 1.0, 0.01), track.pan, move |v| {
-                Command::UpdateTrack { track: Track { pan: v, ..t.clone() } }
-            }, cx)
+            self.slider(
+                format!("pan:{}", track.id),
+                (-1.0, 1.0, 0.01),
+                track.pan,
+                move |v| Command::UpdateTrack { track: Track { pan: v, ..t.clone() } },
+                cx,
+            )
         };
         let trim = {
             let t = track.clone();
-            self.slider(format!("trim:{}", track.id), (-24.0, 24.0, 0.5), track.trim_db, move |v| {
-                Command::UpdateTrack { track: Track { trim_db: v, ..t.clone() } }
-            }, cx)
+            self.slider(
+                format!("trim:{}", track.id),
+                (-24.0, 24.0, 0.5),
+                track.trim_db,
+                move |v| Command::UpdateTrack { track: Track { trim_db: v, ..t.clone() } },
+                cx,
+            )
         };
         let sync = {
             let t = track.clone();
@@ -202,7 +367,9 @@ impl StudioWindow {
                 " ms",
                 1.0,
                 5.0,
-                move |v| Command::UpdateTrack { track: Track { sync_ms: v.round().clamp(0.0, 1000.0) as i32, ..t.clone() } },
+                move |v| Command::UpdateTrack {
+                    track: Track { sync_ms: v.round().clamp(0.0, 1000.0) as i32, ..t.clone() },
+                },
                 cx,
             );
             div().flex().items_center().gap_2().child(div().flex_1().min_w_0().child(field)).child(ui::info(
@@ -215,7 +382,13 @@ impl StudioWindow {
         let flip_mono = upd(&|n: &mut Track| n.mono = !mono);
         let sends = {
             let t = track.clone();
-            self.sends_rows(workspace, track.id, &track.sends, move |s| Command::UpdateTrack { track: Track { sends: s, ..t.clone() } }, cx)
+            self.sends_rows(
+                workspace,
+                track.id,
+                &track.sends,
+                move |s| Command::UpdateTrack { track: Track { sends: s, ..t.clone() } },
+                cx,
+            )
         };
         let pan_label = if track.pan.abs() < 0.005 {
             "C".to_string()
@@ -226,13 +399,31 @@ impl StudioWindow {
         };
         self.section("Mix", None, cx)
             .child(labelled("Output", route))
-            .child(labelled("Pan", div().flex().items_center().gap_2().child(div().flex_1().child(pan)).child(
-                div().w(px(36.)).text_right().text_size(px(11.)).font_family(crate::ui::MONO).child(pan_label),
-            )))
-            .child(labelled("Trim", div().flex().items_center().gap_2().child(div().flex_1().child(trim)).child(
-                div().w(px(36.)).text_right().text_size(px(11.)).font_family(crate::ui::MONO).child(format!("{:+.1}", track.trim_db)),
-            )))
+            .child(labelled(
+                "Pan",
+                div().flex().items_center().gap_2().child(div().flex_1().child(pan)).child(
+                    div().w(px(36.)).text_right().text_size(px(11.)).font_family(crate::ui::MONO).child(pan_label),
+                ),
+            ))
+            .child(labelled(
+                "Trim",
+                div().flex().items_center().gap_2().child(div().flex_1().child(trim)).child(
+                    div()
+                        .w(px(36.))
+                        .text_right()
+                        .text_size(px(11.))
+                        .font_family(crate::ui::MONO)
+                        .child(format!("{:+.1}", track.trim_db)),
+                ),
+            ))
             .child(labelled("Sync offset", sync))
+            .child(labelled("Mic", self.talk_mode_control(track, cx)))
+            .when(track.talk != TalkMode::Always, |d| {
+                d.child(labelled("Key", self.track_key_control(track, true, false, cx)))
+                    .when_some(self.shortcut_note.clone().filter(|_| self.track_key_capture.is_none()), |d, note| {
+                        d.child(div().text_size(px(11.)).text_color(tok::warn()).child(note))
+                    })
+            })
             .child(
                 div()
                     .flex()
@@ -250,27 +441,91 @@ impl StudioWindow {
                         ),
                     ),
             )
-            .child(div().pt_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text_tertiary()).child("SENDS"))
+            .child(
+                div()
+                    .pt_1()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tok::text_tertiary())
+                    .child("SENDS"),
+            )
             .child(sends)
             .into_any_element()
     }
 
+    /// A track's push to talk: always on, push to talk or push to mute.
+    fn talk_mode_control(&self, track: &Track, cx: &mut Context<Self>) -> Div {
+        let me = cx.entity().downgrade();
+        let t = track.clone();
+        let current = track.talk;
+        let button = Button::new(("talk-mode", track.id.0.as_u128() as u64))
+            .label(talk_label(current))
+            .small()
+            .outline()
+            .dropdown_menu(move |mut menu, _, _| {
+                for mode in [TalkMode::Always, TalkMode::PushToTalk, TalkMode::PushToMute] {
+                    let (me, t) = (me.clone(), t.clone());
+                    menu = menu.item(PopupMenuItem::new(talk_label(mode)).checked(mode == current).on_click(
+                        move |_, _, cx| {
+                            if let Some(me) = me.upgrade() {
+                                let t = t.clone();
+                                me.update(cx, |this, cx| {
+                                    if mode != t.talk {
+                                        this.exec(Command::UpdateTrack { track: Track { talk: mode, ..t } }, cx)
+                                    }
+                                });
+                            }
+                        },
+                    ));
+                }
+                menu
+            });
+        div().flex().items_center().gap_2().child(button).child(ui::info(
+            "talk-info",
+            "Push to talk: heard only while you hold its key. Push to mute: silent while you hold it. The key works in any app.",
+        ))
+    }
+
     /// A bus, a mix or the master.
-    pub(super) fn strip_inspector(&self, workspace: &Workspace, strip: MixerStrip, body: Div, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn strip_inspector(
+        &self,
+        workspace: &Workspace,
+        strip: MixerStrip,
+        body: Div,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match strip {
             MixerStrip::Bus(id) => {
                 let Some(b) = workspace.audio.bus(id).cloned() else { return body.into_any_element() };
                 let route = {
                     let b2 = b.clone();
-                    self.route_choices(workspace, Some(id), b.route, move |r| Command::UpdateBus { bus: Bus { route: r, ..b2.clone() } }, cx)
+                    self.route_choices(
+                        workspace,
+                        Some(id),
+                        b.route,
+                        move |r| Command::UpdateBus { bus: Bus { route: r, ..b2.clone() } },
+                        cx,
+                    )
                 };
                 let pan = {
                     let b2 = b.clone();
-                    self.slider(format!("pan:{id}"), (-1.0, 1.0, 0.01), b.pan, move |v| Command::UpdateBus { bus: Bus { pan: v, ..b2.clone() } }, cx)
+                    self.slider(
+                        format!("pan:{id}"),
+                        (-1.0, 1.0, 0.01),
+                        b.pan,
+                        move |v| Command::UpdateBus { bus: Bus { pan: v, ..b2.clone() } },
+                        cx,
+                    )
                 };
                 let sends = {
                     let b2 = b.clone();
-                    self.sends_rows(workspace, id, &b.sends, move |s| Command::UpdateBus { bus: Bus { sends: s, ..b2.clone() } }, cx)
+                    self.sends_rows(
+                        workspace,
+                        id,
+                        &b.sends,
+                        move |s| Command::UpdateBus { bus: Bus { sends: s, ..b2.clone() } },
+                        cx,
+                    )
                 };
                 let rec = b.record;
                 let flip_rec = Command::UpdateBus { bus: Bus { record: !rec, ..b.clone() } };
@@ -284,15 +539,22 @@ impl StudioWindow {
                                 super::settings::switch("bus-record", rec)
                                     .on_click(cx.listener(move |this, _, _, cx| this.exec(flip_rec.clone(), cx))),
                             ))
-                            .child(div().pt_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text_tertiary()).child("SENDS"))
+                            .child(
+                                div()
+                                    .pt_1()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(tok::text_tertiary())
+                                    .child("SENDS"),
+                            )
                             .child(sends),
                     )
                     .child(self.strip_effects_section(strip, &b.effects, cx))
-                    .child(div().pt_2().child(
-                        Button::new("remove-bus").label("Remove bus").small().danger().on_click(
+                    .child(
+                        div().pt_2().child(Button::new("remove-bus").label("Remove bus").small().danger().on_click(
                             cx.listener(move |this, _, _, cx| this.exec(Command::RemoveBus { bus: id }, cx)),
-                        ),
-                    ))
+                        )),
+                    )
                     .into_any_element()
             }
             MixerStrip::Mix(id) => {

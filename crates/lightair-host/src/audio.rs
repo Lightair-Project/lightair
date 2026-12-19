@@ -5,7 +5,7 @@
 use la::dsp::*;
 use lightair_audio as la;
 use lightair_model::catalog::{self, EffectDef};
-use lightair_model::{Effect, Id, Route, TrackChannels, Workspace};
+use lightair_model::{Effect, Id, Route, TalkMode, TrackChannels, Workspace};
 use serde_json::Value;
 
 /// The engine's id for a document id.
@@ -214,6 +214,14 @@ pub fn spec(workspace: &Workspace) -> la::GraphSpec {
                 gain_db: fader(t.volume_db),
                 pan: t.pan,
                 mute: t.muted,
+                // push to talk or to mute: the key's state is read by the audio thread itself
+                talk: match t.talk {
+                    TalkMode::Always => None,
+                    mode => Some(la::Talk {
+                        key: crate::audio_host::talk_key(t.id),
+                        push_to_talk: mode == TalkMode::PushToTalk,
+                    }),
+                },
                 solo: t.solo,
                 dest: dest(t.route),
                 sends: {

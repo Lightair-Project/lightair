@@ -1434,6 +1434,19 @@ impl StudioWindow {
             page = page.children(std::mem::take(&mut editor_groups));
         }
         page = page.child(global);
+        // mixer tracks' mute keys (a microphone's push to talk key is set in its Inspector)
+        let tracks: Vec<lightair_model::Track> =
+            self.studio.read(cx).workspace().tracks.iter().map(|t| (**t).clone()).collect();
+        if !tracks.is_empty() {
+            let mut g = group_tip(
+                "Mute a track",
+                "Mutes or unmutes the track from any app. A microphone's push to talk is set in its Inspector, under Mix.",
+            );
+            for t in &tracks {
+                g = g.child(row(&t.name, None, self.track_key_control(t, false, true, cx)));
+            }
+            page = page.child(g);
+        }
         // avatars' expressions (set in an avatar's Inspector)
         let workspace = self.studio.read(cx).workspace().clone();
         let bound = super::avatar_sheets::expression_keys(&workspace);

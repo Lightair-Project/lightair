@@ -84,6 +84,31 @@ fn aligned<'a>(
     (&l[..block], &r[..block])
 }
 
+/// Tracks' push to talk / push to mute keys, held or not, by track (kept across graphs).
+static TALK_KEYS: Mutex<Vec<(Id, la::Hold)>> = Mutex::new(Vec::new());
+
+/// The key state the mixer reads for track `track`'s push to talk or push to mute.
+pub fn talk_key(track: Id) -> la::Hold {
+    let mut all = TALK_KEYS.lock();
+    if let Some((_, h)) = all.iter().find(|(t, _)| *t == track) {
+        return h.clone();
+    }
+    let h = la::Hold::default();
+    all.push((track, h.clone()));
+    h
+}
+
+/// Track `track`'s push to talk or push to mute key held down or let go (any thread): its sound
+/// opens or closes at the next block, on a 10 ms ramp.
+pub fn hold_talk_key(track: Id, held: bool) {
+    talk_key(track).set(held);
+}
+
+/// Whether track `track`'s push to talk or push to mute key is held.
+pub fn talk_key_held(track: Id) -> bool {
+    TALK_KEYS.lock().iter().any(|(t, h)| *t == track && h.held())
+}
+
 /// Times an input ran short (a gap in its audio), for diagnostics and tests.
 pub static SHORTFALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// How busy the audio thread is: its time spent mixing per block's worth of time (per mille,

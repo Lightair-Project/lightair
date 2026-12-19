@@ -39,6 +39,8 @@ pub enum GlobalAction {
     SkipSpeech,
     /// The privacy cut: what's sent goes to black or a slate, and back.
     Privacy,
+    /// A mixer track's push to talk, push to mute or mute key (its place in `TRACK_KEYS`).
+    TrackKey(u16),
 }
 
 /// The privacy cut's keys until the streamer picks others (⌃⌘P; Ctrl+P is taken, so Ctrl+Alt+P on Windows).
@@ -105,6 +107,7 @@ impl GlobalAction {
             GlobalAction::PiAirStop => "Stop PiAir (kill switch)".into(),
             GlobalAction::SkipSpeech => "Skip what's being said (Voice track)".into(),
             GlobalAction::Privacy => "Privacy cut (black or slate, and back)".into(),
+            GlobalAction::TrackKey(_) => "A track's push to talk or mute".into(),
         }
     }
 }
@@ -116,6 +119,9 @@ static AUTOMATIONS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::
 static EXPRESSIONS: std::sync::Mutex<Vec<(lightair_model::Id, String, String)>> = std::sync::Mutex::new(Vec::new());
 /// PNGtubers' push to talk: (avatar source, keys).
 static PUSH_TO_TALK: std::sync::Mutex<Vec<(lightair_model::Id, String)>> = std::sync::Mutex::new(Vec::new());
+/// Mixer tracks' keys: (track, its push to talk or push to mute key (true) or its mute key
+/// (false), keys).
+static TRACK_KEYS: std::sync::Mutex<Vec<(lightair_model::Id, bool, String)>> = std::sync::Mutex::new(Vec::new());
 
 /// Registers Settings' shortcuts and the automations' hotkeys together: the ones the system
 /// refused.
@@ -147,7 +153,49 @@ pub fn register_all(base: &[(GlobalAction, String)]) -> Vec<GlobalAction> {
             all.push((GlobalAction::PushToTalk(i as u16), keys.clone()));
         }
     }
+    for (i, (_, _, keys)) in TRACK_KEYS.lock().unwrap().iter().enumerate() {
+        if !all.iter().any(|(_, k)| k == keys) {
+            all.push((GlobalAction::TrackKey(i as u16), keys.clone()));
+        }
+    }
     register(&all)
+}
+
+/// Mixer tracks' keys changed (track, push to talk or mute (true) or mute (false), keys):
+/// registered again with the others. The ones the system refused.
+pub fn set_track_keys(keys: Vec<(lightair_model::Id, bool, String)>) -> Vec<GlobalAction> {
+    if *TRACK_KEYS.lock().unwrap() == keys {
+        return Vec::new();
+    }
+    *TRACK_KEYS.lock().unwrap() = keys;
+    let base = BASE.lock().unwrap().clone();
+    register_all(&base)
+}
+
+/// The track a track key belongs to, and whether it's its push to talk or mute key (true) or
+/// its mute key.
+pub fn track_key_for(i: u16) -> Option<(lightair_model::Id, bool)> {
+    TRACK_KEYS.lock().unwrap().get(i as usize).map(|(t, talk, _)| (*t, *talk))
+}
+
+/// What already has these keys among everything registered (for the check before a track's
+/// key takes them), other than track `except`'s key of that kind.
+pub fn held_by(keys: &str, except: (lightair_model::Id, bool)) -> Option<String> {
+    if let Some(what) = taken_by(keys) {
+        return Some(what);
+    }
+    if EXPRESSIONS.lock().unwrap().iter().any(|(_, _, k)| k == keys) {
+        return Some("an avatar's expression".into());
+    }
+    if PUSH_TO_TALK.lock().unwrap().iter().any(|(_, k)| k == keys) {
+        return Some("a PNGtuber's push to talk".into());
+    }
+    TRACK_KEYS
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(t, talk, k)| k == keys && (*t, *talk) != except)
+        .then(|| "another track's key".into())
 }
 
 /// PNGtubers' push to talk keys changed: registered again with the others. The ones the system
