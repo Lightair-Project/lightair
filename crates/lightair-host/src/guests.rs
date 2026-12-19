@@ -9,10 +9,9 @@
 //!   runtime's. The last picture stays while the guest reconnects or after they leave.
 //! - **A guest's sound** goes into the mixer by the source's id (a track takes it like any other
 //!   source).
-//! - **What a guest hears** ([`Hears`]): the program taken from the audio engine, resampled to
-//!   48 kHz and sent to each admitted, connected guest; or nothing. The engine has no per-guest
-//!   mix-minus bus yet, so "everyone but them" sends the program for now (the guest's browser
-//!   cancels its own echo; they still hear their own voice late). See the plan's open items.
+//! - **What a guest hears** ([`Hears`]): the program without their own sound (a mix-minus the
+//!   audio engine makes per guest), the program itself, or nothing, resampled to 48 kHz and sent
+//!   to each admitted, connected guest.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -170,13 +169,19 @@ impl GuestRuntime {
         if spawned.is_err() {
             tracing::warn!(%id, "guest: couldn't start its decoder");
         }
-        returns::hold();
+        returns::hold(id, Hears::from_settings(settings));
         GuestRuntime { id }
     }
 
     pub fn set_settings(&mut self, settings: &serde_json::Value) {
-        if let Some(r) = router().routes.lock().get_mut(&self.id.to_string()) {
-            r.hears = Hears::from_settings(settings);
+        let hears = Hears::from_settings(settings);
+        let changed = router().routes.lock().get_mut(&self.id.to_string()).is_some_and(|r| {
+            let changed = r.hears != hears;
+            r.hears = hears;
+            changed
+        });
+        if changed {
+            returns::set(self.id, hears);
         }
     }
 }
@@ -188,7 +193,7 @@ impl Drop for GuestRuntime {
         crate::audio_host::feeds_itself_no_more(self.id);
         #[cfg(any(target_os = "macos", windows))]
         crate::frames::forget(self.id);
-        returns::release();
+        returns::release(self.id);
     }
 }
 
@@ -218,49 +223,53 @@ fn decode(_id: Id, _key: String, units: crossbeam_channel::Receiver<(Vec<u8>, u6
     for _ in units {}
 }
 
-/// The sound sent back to guests: the program, taken from the audio engine while any Guest
-/// source exists, at 48 kHz.
+/// The sound sent back to guests, at 48 kHz: one tap on the audio engine per guest that hears
+/// something: the program without their own sound ([`Hears::Everyone`]: a true mix-minus) or the
+/// program itself ([`Hears::Program`]). Taken only while that guest exists.
 mod returns {
     use super::*;
 
-    struct Taking {
-        users: usize,
-        _tap: Option<crate::audio_host::MixTap>,
-    }
+    static TAPS: Mutex<Vec<(Id, crate::audio_host::MixTap)>> = Mutex::new(Vec::new());
 
-    static TAKING: Mutex<Taking> = Mutex::new(Taking { users: 0, _tap: None });
-
-    pub(super) fn hold() {
-        let mut t = TAKING.lock();
-        t.users += 1;
-        if t._tap.is_none() {
-            let mut resampler = Resampler::default();
-            t._tap = Some(crate::audio_host::tap_mix(0, move |block, _ts| {
-                let routes: Vec<(String, Hears)> = {
-                    let r = router().routes.lock();
-                    r.iter().filter(|(_, r)| r.hears != Hears::Silence).map(|(k, r)| (k.clone(), r.hears)).collect()
-                };
-                if routes.is_empty() {
-                    return;
-                }
-                let at_48k = resampler.run(block, crate::audio_host::engine_rate());
-                let guests = service();
-                for (key, _hears) in routes {
-                    // (Everyone: the program until the engine makes a mix-minus per guest)
-                    guests.send_audio(&key, at_48k);
-                }
-            }));
+    fn make(id: Id, hears: Hears) -> Option<crate::audio_host::MixTap> {
+        let key = id.to_string();
+        let mut resampler = Resampler::default();
+        let send = move |block: &[f32], _ts: u64| {
+            let at_48k = resampler.run(block, crate::audio_host::engine_rate());
+            service().send_audio(&key, at_48k);
+        };
+        match hears {
+            Hears::Everyone => Some(crate::audio_host::tap_mix_minus(id, send)),
+            Hears::Program => Some(crate::audio_host::tap_mix(0, send)),
+            Hears::Silence => None,
         }
     }
 
-    pub(super) fn release() {
-        let mut t = TAKING.lock();
-        t.users = t.users.saturating_sub(1);
-        if t.users == 0 {
-            let tap = t._tap.take();
-            drop(t);
-            drop(tap);
-        }
+    /// A guest exists: starts what it hears.
+    pub(super) fn hold(id: Id, hears: Hears) {
+        set(id, hears);
+    }
+
+    /// A guest's way of hearing changed.
+    pub(super) fn set(id: Id, hears: Hears) {
+        let new = make(id, hears);
+        let old = {
+            let mut t = TAPS.lock();
+            let old = t.iter().position(|(i, _)| *i == id).map(|k| t.swap_remove(k));
+            if let Some(tap) = new {
+                t.push((id, tap));
+            }
+            old
+        };
+        drop(old);
+    }
+
+    pub(super) fn release(id: Id) {
+        let old = {
+            let mut t = TAPS.lock();
+            t.iter().position(|(i, _)| *i == id).map(|k| t.swap_remove(k))
+        };
+        drop(old);
     }
 
     /// Stereo from the engine's rate to 48 kHz (linear: the return is for listening along).

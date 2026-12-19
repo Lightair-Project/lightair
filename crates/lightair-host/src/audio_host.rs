@@ -757,7 +757,20 @@ fn rt_loop(
         RT_INPUTS.store(inputs.0.len(), Ordering::Relaxed);
         RT_INPUTS_PLAYING.store(inputs.0.iter().filter(|i| i.has).count(), Ordering::Relaxed);
         RT_BLOCKS.fetch_add(1, Ordering::Relaxed);
-        let graph = renderer.process(&inputs, block);
+        // the mix-minus taps' sets of inputs, one each (no allocation: the taps hold them)
+        let mut minus_ids = [la::PROGRAM; MOST_MINUS];
+        let mut wanted = 0;
+        for t in &mut taps {
+            t.slot = usize::MAX;
+            if let Some(id) = t.minus
+                && wanted < MOST_MINUS
+            {
+                (minus_ids[wanted], t.slot) = (id, wanted);
+                wanted += 1;
+            }
+        }
+        let minus_sets: [&[la::NodeId]; MOST_MINUS] = std::array::from_fn(|k| std::slice::from_ref(&minus_ids[k]));
+        let graph = renderer.process_minus(&inputs, block, &minus_sets[..wanted]);
         let (t0, t1) = clock.advance(block);
         // what the outputs take is lined up with the slowest path through the effects, so its
         // sound was captured that much earlier
@@ -775,8 +788,14 @@ fn rt_loop(
                 OUT_MIXES => cue,
                 k => mixes.get(k - 1).copied().flatten(),
             };
-            let out = node.and_then(|m| if m == la::PROGRAM { Some(graph.program()) } else { graph.mix(m) });
-            let delay = node.map_or(0, |m| behind(m, la::Tap::PostFader));
+            let (out, delay) = if tap.minus.is_some() {
+                (graph.minus(tap.slot), slowest.saturating_sub(graph.minus_latency()))
+            } else {
+                (
+                    node.and_then(|m| if m == la::PROGRAM { Some(graph.program()) } else { graph.mix(m) }),
+                    node.map_or(0, |m| behind(m, la::Tap::PostFader)),
+                )
+            };
             let (l, r) = aligned(out, delay, &mut tap.align, block, &mut al, &mut ar);
             if tap.ring.is_full() {
                 continue;
@@ -894,6 +913,10 @@ const TAP_PACKETS: usize = 128;
 struct MixTapRt {
     id: u64,
     mix: usize,
+    /// For a mix-minus ([`tap_mix_minus`]): the input whose tracks are left out of Program, and
+    /// which of the block's mix-minus sets is this tap's.
+    minus: Option<la::NodeId>,
+    slot: usize,
     ring: rtrb::Producer<MixPacket>,
     /// Lines it up with the slowest path through the effects.
     align: Delay,
@@ -932,12 +955,29 @@ impl Drop for MixTap {
 /// The blocks are kept to the system clock, as the picture is: when the mixer runs on a device's
 /// clock, they're resampled by the difference (so a block may be a frame longer or shorter),
 /// and the frames handed out keep pace with Lightair's clock over hours.
-pub fn tap_mix(mix: usize, mut f: impl FnMut(&[f32], u64) + Send + 'static) -> MixTap {
+pub fn tap_mix(mix: usize, f: impl FnMut(&[f32], u64) + Send + 'static) -> MixTap {
+    tap(mix, None, f)
+}
+
+/// The most mix-minus taps at once (the engine's limit).
+const MOST_MINUS: usize = 16;
+
+/// Takes Program without the tracks taking `source`'s sound, as [`tap_mix`] takes a mix: the sum
+/// of every strip routed to Program but those (and every mix sent to Program), after the faders
+/// and Program's trim and fader, before Program's inserts; stereo, at the engine's rate, with the
+/// same timestamps and the same delay compensation as the other taps. What a guest hears of the
+/// program: everything but themselves. The engine makes it only while a tap exists (a sound that
+/// reaches Program through a bus isn't taken out). More than 16 at once are silent.
+pub fn tap_mix_minus(source: Id, f: impl FnMut(&[f32], u64) + Send + 'static) -> MixTap {
+    tap(0, Some(crate::audio::node(source)), f)
+}
+
+fn tap(mix: usize, minus: Option<la::NodeId>, mut f: impl FnMut(&[f32], u64) + Send + 'static) -> MixTap {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (ring, mut packets) = rtrb::RingBuffer::<MixPacket>::new(TAP_PACKETS);
     let align = Delay::new(ALIGN_MOST, la::MAX_BLOCK);
-    TAPS_NEW.lock().push(MixTapRt { id, mix, ring, align });
+    TAPS_NEW.lock().push(MixTapRt { id, mix, minus, slot: usize::MAX, ring, align });
     TAPS_CHANGED.store(true, Ordering::Release);
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
