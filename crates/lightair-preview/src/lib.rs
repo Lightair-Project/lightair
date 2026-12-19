@@ -15,6 +15,10 @@ mod backdrop;
 #[cfg(any(target_os = "macos", windows))]
 mod capture;
 #[cfg(any(target_os = "macos", windows))]
+pub use capture::{CaptureStatus, auto_fps as capture_auto_fps, status as capture_status};
+#[cfg(target_os = "macos")]
+mod capture_yuv;
+#[cfg(any(target_os = "macos", windows))]
 mod buffer_gpu;
 #[cfg(any(target_os = "macos", windows))]
 mod pointer;

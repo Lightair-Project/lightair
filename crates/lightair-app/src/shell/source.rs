@@ -1,16 +1,24 @@
 //! The Inspector's Source section and its picker: which camera, display, window, app,
 //! microphone or file a object shows. Changing it changes the source, so it changes in every scene
-//! that uses it.
+//! that uses it. And the Capture section (docs/plans/capture-properties.md): how a camera,
+//! capture card or screen is captured (its size, frame rate, colour, Buffering, pointer), with a
+//! line of what runs now, read again on the studio's 1 Hz tick by a view of its own.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input as TextInput, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::{Command, Id, Source, kinds};
 use serde_json::{Value, json};
 
 use super::StudioWindow;
-use crate::ui::{self, tok};
 use crate::ui::ScrollY;
+use crate::ui::{self, tok};
 
 /// The open source picker.
 pub(super) struct SourcePicker {
@@ -95,7 +103,8 @@ pub(super) fn choices(key: &str, options: &[(String, Value)], hide: impl Fn(&Val
                 let (name, rest) = label.split_once(": ").unwrap_or((label, ""));
                 let size = rest.split(" @").next().unwrap_or("").replace('x', " × ");
                 // (a monitor that reports no name of its own, as a laptop's panel may)
-                let title = if name.trim().is_empty() { format!("Display {}", out.len() + 1) } else { name.to_string() };
+                let title =
+                    if name.trim().is_empty() { format!("Display {}", out.len() + 1) } else { name.to_string() };
                 Choice { title, detail: size, group: String::new(), value: value.clone() }
             }
             "app" => {
@@ -105,7 +114,12 @@ pub(super) fn choices(key: &str, options: &[(String, Value)], hide: impl Fn(&Val
                 if hide(value) {
                     continue;
                 }
-                Choice { title: app.trim_end_matches(".exe").to_string(), detail, group: String::new(), value: value.clone() }
+                Choice {
+                    title: app.trim_end_matches(".exe").to_string(),
+                    detail,
+                    group: String::new(),
+                    value: value.clone(),
+                }
             }
             _ => Choice { title: label.to_string(), detail: String::new(), group: String::new(), value: value.clone() },
         };
@@ -142,7 +156,9 @@ impl StudioWindow {
                     list = cx
                         .background_executor()
                         .spawn(async move {
-                            list.into_iter().filter(|(_, v)| !lightair_platform::apps::hide_window(&value_text(v))).collect()
+                            list.into_iter()
+                                .filter(|(_, v)| !lightair_platform::apps::hide_window(&value_text(v)))
+                                .collect()
                         })
                         .await;
                 }
@@ -159,12 +175,23 @@ impl StudioWindow {
 
     fn replace_file(&mut self, source: Id, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         // an avatar's model: only the formats Lightair loads
-        let avatar = self.studio.read(cx).workspace().sources.get(&source).is_some_and(|i| i.kind == lightair_host::avatar::KIND);
+        let avatar = self
+            .studio
+            .read(cx)
+            .workspace()
+            .sources
+            .get(&source)
+            .is_some_and(|i| i.kind == lightair_host::avatar::KIND);
         let picked = if avatar {
             crate::file_pick::pick(crate::file_pick::AVATAR, cx)
         } else {
             let (tx, rx) = futures_channel::oneshot::channel();
-            let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+            let paths = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: None,
+            });
             cx.spawn(async move |_, _| {
                 let path = match paths.await {
                     Ok(Ok(Some(paths))) => paths.into_iter().next(),
@@ -265,29 +292,6 @@ impl StudioWindow {
         }
         let (title, detail) = self.current_source(source, cx)?;
         let icon = source_icon(&source.kind, &source.settings);
-        // a whole display: Lightair's own windows in it or not (in, for a tutorial on Lightair)
-        let display = source.kind == kinds::SCREEN && source.settings["mode"].as_i64().unwrap_or(kinds::DISPLAY) == kinds::DISPLAY;
-        let shows_lightair = !source.settings["hide_obs"].as_bool().unwrap_or(false);
-        let toggle = display.then(|| {
-            let mut settings = source.settings.clone();
-            settings["hide_obs"] = (shows_lightair).into();
-            let cmd = lightair_model::Command::SetSourceSettings { source: id, settings };
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(div().text_size(px(12.)).child("Show Lightair's windows"))
-                        .child(crate::ui::info("source-show-lightair-info", "On to show Lightair itself (a tutorial on Lightair). Off keeps its windows out of the picture.")),
-                )
-                .child(super::settings::switch("source-show-lightair", shows_lightair).on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx))))
-        });
         // a camera's (or a phone's) sound: in the mixer or not (without a track it's silent)
         let sound = (source.kind == kinds::CAMERA).then(|| {
             let track = self.studio.read(cx).workspace().tracks.iter().find(|t| t.source == id).map(|t| t.id);
@@ -317,7 +321,6 @@ impl StudioWindow {
                     self.source_chip("source-device", icon, title, detail, "Change")
                         .on_click(cx.listener(move |this, _, window, cx| this.open_source_picker(id, window, cx))),
                 )
-                .children(toggle)
                 .children(sound)
                 .into_any_element(),
         )
@@ -441,7 +444,14 @@ impl StudioWindow {
                         .min_w_0()
                         .child(div().min_w_0().truncate().child(c.title.clone()))
                         .when(!c.detail.is_empty() && key != "window", |d| {
-                            d.child(div().min_w_0().truncate().text_size(px(11.)).text_color(tok::text_tertiary()).child(c.detail.clone()))
+                            d.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(tok::text_tertiary())
+                                    .child(c.detail.clone()),
+                            )
                         }),
                 )
                 .when(selected, |d| d.child(ui::icon("check").size(px(14.)).text_color(tok::accent_primary())))
@@ -449,7 +459,12 @@ impl StudioWindow {
                     // a microphone takes the device's name (System Default for the system's)
                     let cmd = if crate::console::is_mic(&kind) {
                         let w = this.studio.read(cx).workspace().clone();
-                        crate::console::repoint(&w, id, settings.clone(), &crate::console::mic_name(&value_text(&value), &title))
+                        crate::console::repoint(
+                            &w,
+                            id,
+                            settings.clone(),
+                            &crate::console::mic_name(&value_text(&value), &title),
+                        )
                     } else {
                         Some(Command::SetSourceSettings { source: id, settings: settings.clone() })
                     };
@@ -460,7 +475,8 @@ impl StudioWindow {
                 }))
         };
 
-        let mut body = div().id("source-body").flex().flex_col().gap_1().flex_shrink(1.).min_h_0().scroll_y("source-body");
+        let mut body =
+            div().id("source-body").flex().flex_col().gap_1().flex_shrink(1.).min_h_0().scroll_y("source-body");
         if list.is_empty() {
             body = body.child(div().p_4().text_center().text_color(tok::text_tertiary()).child("Nothing found"));
         } else if key == "window" {
@@ -559,7 +575,9 @@ impl StudioWindow {
                                 .items_center()
                                 .justify_between()
                                 .gap_3()
-                                .child(div().flex_none().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(
+                                    div().flex_none().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title),
+                                )
                                 .child(
                                     div()
                                         .min_w_0()
@@ -577,6 +595,437 @@ impl StudioWindow {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+// ---------------------------------------------------------------- the Capture section
+
+/// A camera's formats by its id, listed again every ten seconds off the UI thread.
+static FORMATS: crate::slow::SlowMap<String, Vec<lightair_capture::camera::Format>> =
+    crate::slow::SlowMap::new(std::time::Duration::from_secs(10), |id| {
+        lightair_capture::camera::formats(id).unwrap_or_default()
+    });
+
+/// The width of the Capture section's labels ("Colour range").
+const CAPTURE_LABEL_W: f32 = 84.;
+
+/// Whether the colour range and space can be chosen here: on macOS Lightair reads a camera's
+/// 4:2:0 pictures itself.
+const COLOUR_CHOOSABLE: bool = cfg!(target_os = "macos");
+
+/// `settings` with `key` set to `value`, or taken out for `None` (Auto).
+fn with_or_without(settings: &Value, key: &str, value: Option<Value>) -> Value {
+    let mut s = if settings.is_object() { settings.clone() } else { json!({}) };
+    match value {
+        Some(v) => s[key] = v,
+        None => {
+            if let Some(m) = s.as_object_mut() {
+                m.remove(key);
+            }
+        }
+    }
+    s
+}
+
+/// A frame rate as the Inspector writes it: "60", "29.97".
+fn rate_text(fps: f64) -> String {
+    if (fps - fps.round()).abs() < 0.01 { format!("{:.0}", fps.round()) } else { format!("{fps:.2}") }
+}
+
+/// A device's sizes, one per short side (its largest), largest first.
+fn sizes(formats: &[lightair_capture::camera::Format]) -> Vec<(u32, u32)> {
+    let mut by_short: Vec<(u32, u32)> = Vec::new();
+    for f in formats {
+        let short = f.size.0.min(f.size.1);
+        if short == 0 {
+            continue;
+        }
+        match by_short.iter_mut().find(|(w, h)| (*w).min(*h) == short) {
+            Some(size) if (f.size.0 as u64 * f.size.1 as u64) > (size.0 as u64 * size.1 as u64) => *size = f.size,
+            Some(_) => {}
+            None => by_short.push(f.size),
+        }
+    }
+    by_short.sort_by_key(|(w, h)| std::cmp::Reverse((*w).min(*h)));
+    by_short
+}
+
+/// The frame rates a device runs at (at the short side `height`, when chosen): each range's
+/// fastest and slowest and the usual rates between, fastest first.
+fn rates(formats: &[lightair_capture::camera::Format], height: Option<u32>) -> Vec<f64> {
+    const USUAL: [f64; 9] = [240.0, 120.0, 60.0, 59.94, 50.0, 30.0, 29.97, 25.0, 24.0];
+    let mut out: Vec<f64> = Vec::new();
+    let mut add = |fps: f64| {
+        if fps >= 1.0 && !out.iter().any(|r| (r - fps).abs() < 0.01) {
+            out.push(fps);
+        }
+    };
+    for f in formats.iter().filter(|f| height.is_none_or(|h| f.size.0.min(f.size.1) == h)) {
+        for r in &f.fps {
+            add(r.max);
+            for u in USUAL.into_iter().filter(|u| *u >= r.min - 0.01 && *u <= r.max + 0.01) {
+                add(u);
+            }
+        }
+    }
+    out.sort_by(|a, b| b.total_cmp(a));
+    out
+}
+
+thread_local! {
+    /// The status line's own view, by source (each redraws once a second; the window doesn't).
+    static STATUS_LINES: RefCell<HashMap<Id, Entity<CaptureStatusLine>>> = RefCell::new(HashMap::new());
+}
+
+/// The line of what a capture runs now: its size, frame rate and format, and a camera's delay
+/// from its timestamp to Lightair (with Buffering's, when on). Drawn again only when what it says
+/// changes (read on the studio's 1 Hz tick).
+struct CaptureStatusLine {
+    source: Id,
+    camera: bool,
+    shown: Option<StatusText>,
+}
+
+/// What the status line says: what runs, and a camera's delay with its ⓘ.
+#[derive(Clone, PartialEq)]
+struct StatusText {
+    what: String,
+    delay: Option<(String, String)>,
+}
+
+impl CaptureStatusLine {
+    fn read(&self) -> Option<StatusText> {
+        let st = lightair_preview::capture_status(self.source)?;
+        let mut what = format!("{}×{}", st.size.0, st.size.1);
+        if st.fps > 0.0 {
+            what.push_str(&format!(" · {} fps", rate_text(st.fps)));
+        }
+        if let Some(f) = st.format.as_ref().filter(|f| !f.is_empty()) {
+            what.push_str(&format!(" · {f}"));
+        }
+        let delay = st.delay_ms.filter(|_| self.camera).map(|delay| match st.buffering_ms {
+            Some(b) => (format!("{:.0} ms", delay + b), format!("{delay:.0} ms from the device, {b:.0} ms buffering")),
+            None => (format!("{delay:.0} ms"), "From the device taking the picture to Lightair".to_string()),
+        });
+        Some(StatusText { what, delay })
+    }
+}
+
+impl Render for CaptureStatusLine {
+    fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.shown = self.read();
+        let mono = |text: String| {
+            div().text_size(px(11.)).font_family(crate::ui::MONO).text_color(tok::text_secondary()).child(text)
+        };
+        let line = div().flex().items_center().gap_2().h(px(24.)).px_2().rounded(px(6.)).bg(tok::bg_app()).child(
+            div().flex_none().size(px(6.)).rounded_full().bg(if self.shown.is_some() {
+                tok::ok()
+            } else {
+                tok::text_tertiary()
+            }),
+        );
+        let Some(text) = self.shown.clone() else {
+            return line.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(tok::text_tertiary())
+                    .child("Not running"),
+            );
+        };
+        line.child(div().flex_1().min_w_0().truncate().child(mono(text.what))).children(text.delay.map(
+            |(shown, tip)| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(mono(shown))
+                    .child(ui::info(SharedString::from(format!("capture-delay-info-{}", self.source)), tip))
+            },
+        ))
+    }
+}
+
+impl StudioWindow {
+    /// The status line's view for `source` (made the first time; it redraws on the studio's 1 Hz
+    /// tick).
+    fn capture_status_line(&self, source: Id, camera: bool, cx: &mut Context<Self>) -> Entity<CaptureStatusLine> {
+        if let Some(line) = STATUS_LINES.with(|l| l.borrow().get(&source).cloned()) {
+            line.update(cx, |l, _| l.camera = camera);
+            return line;
+        }
+        let studio = self.studio.clone();
+        let line = cx.new(|cx| {
+            // drawn again when what it says changed
+            cx.subscribe(&studio, |line: &mut CaptureStatusLine, _, _: &crate::studio::StatsRead, cx| {
+                if line.read() != line.shown {
+                    cx.notify();
+                }
+            })
+            .detach();
+            CaptureStatusLine { source, camera, shown: None }
+        });
+        STATUS_LINES.with(|l| l.borrow_mut().insert(source, line.clone()));
+        line
+    }
+
+    /// A labelled dropdown of the Capture section: `value` (and a dimmer `detail`, what Auto chose),
+    /// its choices (label, chosen, what choosing runs), and an ⓘ or the slot one would take.
+    #[allow(clippy::too_many_arguments)]
+    fn capture_menu(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: String,
+        detail: Option<String>,
+        options: Vec<(String, bool, Command)>,
+        info: Option<(&'static str, &'static str)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let me = cx.entity().downgrade();
+        let shown = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_size(px(12.))
+            .text_color(tok::text())
+            .child(value)
+            .children(
+                detail
+                    .map(|d| div().min_w_0().truncate().text_color(tok::text_tertiary()).child(format!("\u{a0}· {d}"))),
+            );
+        let menu = Button::new(id)
+            .small()
+            .outline()
+            .w_full()
+            .h(px(28.))
+            .px_2()
+            .child(shown)
+            .child(ui::icon("chevrons-up-down").size(px(12.)).text_color(tok::text_secondary()))
+            .dropdown_menu(move |mut m, _, _| {
+                for (label, on, cmd) in options.clone() {
+                    let me = me.clone();
+                    m = m.item(PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| {
+                        if !on && let Some(me) = me.upgrade() {
+                            me.update(cx, |this, cx| this.exec(cmd.clone(), cx));
+                        }
+                    }));
+                }
+                m
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(CAPTURE_LABEL_W))
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(tok::text_secondary())
+                    .child(label),
+            )
+            .child(div().flex_1().min_w_0().child(menu))
+            .child(match info {
+                Some((key, text)) => ui::info(key, text).into_any_element(),
+                None => div().w(px(12.)).flex_none().into_any_element(),
+            })
+    }
+
+    /// A labelled switch of the Capture section.
+    fn capture_switch(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        info: Option<(&'static str, &'static str)>,
+        on: bool,
+        cmd: Command,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().text_size(px(12.)).child(label))
+                    .children(info.map(|(key, text)| ui::info(key, text))),
+            )
+            .child(ui::switch(id, on).on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx))))
+    }
+
+    /// The Capture section for a camera, capture card or screen: how it's captured, and what runs.
+    pub(super) fn capture_section(&self, source: &Source, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let camera = source.kind == kinds::CAMERA;
+        if !camera && source.kind != kinds::SCREEN {
+            return None;
+        }
+        let id = source.id;
+        let s = source.settings.clone();
+        let set = {
+            let s = s.clone();
+            move |key: &str, value: Option<Value>| Command::SetSourceSettings {
+                source: id,
+                settings: with_or_without(&s, key, value),
+            }
+        };
+        let status = lightair_preview::capture_status(id);
+        let auto_fps = lightair_preview::capture_auto_fps(self.studio.read(cx).workspace());
+        let chosen_fps = s["fps"].as_f64().filter(|f| *f > 0.0);
+        let formats = match s["device"].as_str().filter(|d| camera && !d.is_empty() && *d != "default") {
+            Some(device) => FORMATS.get(&device.to_string()),
+            None => Vec::new(),
+        };
+        let mut section = self.section("Capture", None, cx);
+
+        if camera {
+            // Resolution: Auto (the device's own best, or what it runs) or one of its sizes
+            let height = s["height"].as_u64().map(|h| h as u32);
+            let sizes = sizes(&formats);
+            let size_text = |(w, h): (u32, u32)| format!("{w}×{h}");
+            let (value, detail) = match height {
+                None => ("Auto".to_string(), status.as_ref().map(|st| size_text(st.size))),
+                Some(h) => (
+                    sizes
+                        .iter()
+                        .find(|(sw, sh)| (*sw).min(*sh) == h)
+                        .map_or_else(|| format!("{h}p"), |sz| size_text(*sz)),
+                    None,
+                ),
+            };
+            let mut options = vec![("Auto".to_string(), height.is_none(), set("height", None))];
+            for size in &sizes {
+                let short = size.0.min(size.1);
+                options.push((size_text(*size), height == Some(short), set("height", Some(json!(short)))));
+            }
+            section =
+                section.child(self.capture_menu("capture-resolution", "Resolution", value, detail, options, None, cx));
+        }
+
+        // Frame rate: Auto (the canvases' fastest) or the device's rates (a screen's usual ones)
+        let fps_options: Vec<f64> = if camera {
+            rates(&formats, s["height"].as_u64().map(|h| h as u32))
+        } else {
+            vec![120.0, 60.0, 50.0, 30.0, 25.0, 24.0]
+        };
+        let (value, detail) = match chosen_fps {
+            None => (
+                "Auto".to_string(),
+                Some(format!(
+                    "{} fps",
+                    rate_text(status.as_ref().filter(|st| st.fps > 0.0).map_or(auto_fps, |st| st.fps))
+                )),
+            ),
+            Some(f) => (format!("{} fps", rate_text(f)), None),
+        };
+        let mut options = vec![("Auto".to_string(), chosen_fps.is_none(), set("fps", None))];
+        for f in fps_options {
+            let on = chosen_fps.is_some_and(|c| (c - f).abs() < 0.01);
+            options.push((format!("{} fps", rate_text(f)), on, set("fps", Some(json!(f)))));
+        }
+        section = section.child(self.capture_menu("capture-fps", "Frame rate", value, detail, options, None, cx));
+
+        if camera && COLOUR_CHOOSABLE {
+            let range = match s["color_range"].as_str() {
+                Some("full") => Some(true),
+                Some("partial") | Some("limited") => Some(false),
+                _ => None,
+            };
+            let seen_range =
+                status.as_ref().and_then(|st| st.full_range).map(|f| if f { "Full" } else { "Limited" }.to_string());
+            let (value, detail) = match range {
+                None => ("Auto".to_string(), seen_range),
+                Some(true) => ("Full (0–255)".to_string(), None),
+                Some(false) => ("Limited (16–235)".to_string(), None),
+            };
+            let options = vec![
+                ("Auto".to_string(), range.is_none(), set("color_range", None)),
+                ("Limited (16–235)".to_string(), range == Some(false), set("color_range", Some(json!("partial")))),
+                ("Full (0–255)".to_string(), range == Some(true), set("color_range", Some(json!("full")))),
+            ];
+            section = section.child(self.capture_menu(
+                "capture-range",
+                "Colour range",
+                value,
+                detail,
+                options,
+                Some(("capture-range-info", "Blacks look grey, or dark parts crushed? Try the other range.")),
+                cx,
+            ));
+            let space = s["color_space"].as_str().filter(|v| *v == "709" || *v == "601").map(str::to_string);
+            let (value, detail) = match space.as_deref() {
+                Some("709") => ("BT.709".to_string(), None),
+                Some("601") => ("BT.601".to_string(), None),
+                _ => ("Auto".to_string(), status.as_ref().and_then(|st| st.matrix).map(str::to_string)),
+            };
+            let options = vec![
+                ("Auto".to_string(), space.is_none(), set("color_space", None)),
+                ("BT.709".to_string(), space.as_deref() == Some("709"), set("color_space", Some(json!("709")))),
+                ("BT.601".to_string(), space.as_deref() == Some("601"), set("color_space", Some(json!("601")))),
+            ];
+            section = section.child(self.capture_menu(
+                "capture-space",
+                "Colour space",
+                value,
+                detail,
+                options,
+                Some((
+                    "capture-space-info",
+                    "Colours a little off? Try the other one. HD sources are almost always BT.709.",
+                )),
+                cx,
+            ));
+        }
+
+        section = section.child(self.capture_status_line(id, camera, cx));
+
+        if camera {
+            let on = s["buffering"].as_bool().unwrap_or(false);
+            section = section.child(self.capture_switch(
+                "capture-buffering",
+                "Buffering",
+                Some(("capture-buffering-info", "Evens out uneven frames for smooth recordings. Adds a little delay.")),
+                on,
+                set("buffering", if on { None } else { Some(json!(true)) }),
+                cx,
+            ));
+        } else {
+            let pointer = s["cursor"].as_bool().unwrap_or(true);
+            section = section.child(self.capture_switch(
+                "capture-pointer",
+                "Show pointer",
+                None,
+                pointer,
+                set("cursor", Some(json!(!pointer))),
+                cx,
+            ));
+            // a whole display: Lightair's own windows in it or not (in, for a tutorial on Lightair)
+            if s["mode"].as_i64().unwrap_or(kinds::DISPLAY) == kinds::DISPLAY {
+                let shows_lightair = !s["hide_obs"].as_bool().unwrap_or(false);
+                section = section.child(self.capture_switch(
+                    "source-show-lightair",
+                    "Show Lightair's windows",
+                    Some((
+                        "source-show-lightair-info",
+                        "On to show Lightair itself (a tutorial on Lightair). Off keeps its windows out of the picture.",
+                    )),
+                    shows_lightair,
+                    set("hide_obs", Some(json!(shows_lightair))),
+                    cx,
+                ));
+            }
+        }
+        Some(section.into_any_element())
     }
 }
 
@@ -608,7 +1057,10 @@ mod tests {
     fn a_game_can_be_any_full_screen_application() {
         let game = screen(json!({ "mode": kinds::GAME, "window": "Game:UnityWndClass:game.exe" }));
         let any = any_game(&game, "").expect("offered to a game source");
-        assert_eq!((any.title.as_str(), any.group.as_str(), &any.value), ("Any full-screen application", "Any", &Value::Null));
+        assert_eq!(
+            (any.title.as_str(), any.group.as_str(), &any.value),
+            ("Any full-screen application", "Any", &Value::Null)
+        );
         for mode in [kinds::WINDOW, kinds::DISPLAY, kinds::APP] {
             assert!(any_game(&screen(json!({ "mode": mode })), "").is_none(), "mode {mode}");
         }

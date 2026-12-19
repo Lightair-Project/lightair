@@ -595,6 +595,7 @@ impl StudioWindow {
         } else if let Some(source) = source.as_ref().and_then(|i| self.source_section(i, cx)) {
             col = col.child(source);
         }
+        col = col.children(source.as_ref().and_then(|i| self.capture_section(i, cx)));
         col = col.child(transform);
         // under an avatar: what of it this follows
         if let Some(parent) = object.parent.and_then(|p| scene.object(p))

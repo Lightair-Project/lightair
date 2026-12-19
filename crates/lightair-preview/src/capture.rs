@@ -14,7 +14,21 @@
 //!   opened at startup: only when a compositor draws the source.
 //! - **Pictures.** Each new frame (a BGRA IOSurface-backed pixel buffer, never copied) becomes the
 //!   source's newest picture ([`frame`]) and is published by the source's id
-//!   (`bridge::publish_capture`, for a Studio take recording it). On Windows a frame is the
+//!   (`bridge::publish_capture`, for a Studio take recording it). On macOS a camera or capture
+//!   card is asked for its own 4:2:0 pictures (`420v`/`420f`) and each is made BGRA on the GPU
+//!   with the colour range and matrix its Capture settings choose (`capture_yuv`; Auto: what the
+//!   picture says of itself).
+//! - **The Inspector's Capture settings** (settings keys): `fps` (a number; absent, Auto: the
+//!   canvases' fastest), `buffering` (bool), a camera's `height` (the short side; absent, Auto)
+//!   and `color_range` (`"partial"`, `"full"`; absent or `"default"`, Auto) and `color_space`
+//!   (`"709"`, `"601"`; absent or `"default"`, Auto), a screen's `cursor`. The colour and
+//!   Buffering change a running capture without starting it again (on Windows a camera's colour
+//!   starts it again). [`status`] is what runs: its size, rate and format, and the delay from the
+//!   device's timestamp to Lightair, averaged over a second.
+//! - **Buffering** (off by default): pictures are held and handed on at an even delay from when
+//!   they were taken, so uneven arrival (a USB capture card's) evens out: the delay is the
+//!   lowest arrival delay of the last second plus a buffer sized from that second's jitter (one
+//!   and a half times it, from one to three frames). On Windows a frame is the
 //!   capture's shared Direct3D 11 texture (or, from some cameras, bytes), copied on the GPU into
 //!   one of Lightair's own pictures (`lightair_host::buffers::Copier`, after waiting on the GPU
 //!   for the capture's shared fence): the capture gets its texture back at once.
@@ -40,6 +54,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use std::collections::VecDeque;
+use std::sync::Weak;
+
 use lightair_capture::{Error, Frame, PixelFormat, VideoSink, camera, screen};
 use lightair_host::bridge;
 use lightair_model::{Id, Source, Workspace, catalog, kinds};
@@ -64,6 +81,14 @@ const SCREEN_QUEUE_DEPTH: u32 = 8;
 /// own picture as it arrives, and given back at once).
 #[cfg(windows)]
 const SCREEN_QUEUE_DEPTH: u32 = 4;
+/// Screen captures with Buffering on may hold this many pictures more.
+#[cfg(target_os = "macos")]
+const BUFFERED_EXTRA: u32 = 4;
+/// Buffering holds at most this many pictures (the oldest are let go).
+const BUFFERED_MAX: usize = 8;
+/// A delay from the device's timestamp to Lightair beyond this is taken as a timestamp on
+/// another clock, not a delay.
+const DELAY_SANE_NS: i64 = 1_000_000_000;
 /// A window capture's picture follows the window's size when they differ by more than this
 /// (pixels).
 const RESIZE_SLACK: u32 = 2;
@@ -98,14 +123,58 @@ pub(crate) enum Plan {
         fps: u32,
         /// The system's pointer drawn into the picture.
         cursor: bool,
+        buffering: bool,
     },
     Camera {
         device: String,
         /// The short side asked for (`height`, or the preset of an older project).
         height: Option<u32>,
-        /// The frame rate asked for: the canvases' fastest (the camera's format nearest it).
+        /// The frame rate asked for: `fps`, else the canvases' fastest (the camera's format
+        /// nearest it).
         fps: f64,
+        colour: Colour,
+        buffering: bool,
     },
+}
+
+/// How a camera's 4:2:0 pictures are read: `None` is Auto (what the picture says).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Colour {
+    /// Full range (0–255) rather than limited (16–235).
+    pub(crate) full_range: Option<bool>,
+    pub(crate) matrix: Option<Matrix>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Matrix {
+    Bt709,
+    Bt601,
+}
+
+impl Colour {
+    /// From a source's settings: `color_range` (`"partial"`, `"full"`; an older project's 1 and
+    /// 2) and `color_space` (`"709"`, `"601"`; an older project's 2 and 1).
+    fn of(s: &serde_json::Value) -> Colour {
+        let full_range = match &s["color_range"] {
+            serde_json::Value::String(r) if r == "full" => Some(true),
+            serde_json::Value::String(r) if r == "partial" || r == "limited" => Some(false),
+            v => match v.as_i64() {
+                Some(2) => Some(true),
+                Some(1) => Some(false),
+                _ => None,
+            },
+        };
+        let matrix = match &s["color_space"] {
+            serde_json::Value::String(m) if m == "709" => Some(Matrix::Bt709),
+            serde_json::Value::String(m) if m == "601" => Some(Matrix::Bt601),
+            v => match v.as_i64() {
+                Some(2) => Some(Matrix::Bt709),
+                Some(1) => Some(Matrix::Bt601),
+                _ => None,
+            },
+        };
+        Colour { full_range, matrix }
+    }
 }
 
 impl Plan {
@@ -113,8 +182,11 @@ impl Plan {
     /// itself; `None` for every other kind, and for a screen or camera with nothing chosen.
     pub(crate) fn of(source: &Source, ws: &Workspace) -> Option<Plan> {
         let s = &source.settings;
-        let fps = ws.canvases.iter().map(|c| c.fps()).fold(0.0, f64::max);
-        let fps = if fps > 0.0 { fps.clamp(1.0, 240.0) } else { 60.0 };
+        let fps = match s["fps"].as_f64().filter(|f| *f > 0.0) {
+            Some(chosen) => chosen.clamp(1.0, 240.0),
+            None => auto_fps(ws),
+        };
+        let buffering = s["buffering"].as_bool().unwrap_or(false);
         let text = |key: &str| match &s[key] {
             serde_json::Value::String(t) if !t.trim().is_empty() => Some(t.trim().to_string()),
             serde_json::Value::Number(n) => Some(n.to_string()),
@@ -128,14 +200,40 @@ impl Plan {
                     exclude_own: s["hide_obs"].as_bool().unwrap_or(false),
                     fps: fps.ceil() as u32,
                     cursor: s["cursor"].as_bool().unwrap_or(true) && !pointer_hidden(ws, source),
+                    buffering,
                 })
             }
             kinds::CAMERA => {
                 let device = text("device").filter(|d| d != "default")?;
                 let height = s["height"].as_u64().map(|h| h as u32).or_else(|| preset_height(s));
-                Some(Plan::Camera { device, height, fps })
+                Some(Plan::Camera { device, height, fps, colour: Colour::of(s), buffering })
             }
             _ => None,
+        }
+    }
+
+    /// Whether `self` differs from `other` only in what the sink does (Buffering; on macOS a
+    /// camera's colour): the running capture keeps going.
+    fn same_capture(&self, other: &Plan) -> bool {
+        match (self, other) {
+            (
+                Plan::Camera { device: a, height: ha, fps: fa, colour: ca, .. },
+                Plan::Camera { device: b, height: hb, fps: fb, colour: cb, .. },
+            ) => a == b && ha == hb && fa == fb && (cfg!(target_os = "macos") || ca == cb),
+            _ => false,
+        }
+    }
+
+    fn buffering(&self) -> bool {
+        match self {
+            Plan::Screen { buffering, .. } | Plan::Camera { buffering, .. } => *buffering,
+        }
+    }
+
+    fn colour(&self) -> Colour {
+        match self {
+            Plan::Camera { colour, .. } => *colour,
+            Plan::Screen { .. } => Colour::default(),
         }
     }
 
@@ -158,6 +256,12 @@ impl Plan {
             _ => false,
         }
     }
+}
+
+/// Auto's frame rate: the canvases' fastest (60 with none).
+pub fn auto_fps(ws: &Workspace) -> f64 {
+    let fps = ws.canvases.iter().map(|c| c.fps()).fold(0.0, f64::max);
+    if fps > 0.0 { fps.clamp(1.0, 240.0) } else { 60.0 }
 }
 
 /// What a screen source in `mode` takes, from its settings (`text`); `None` with nothing chosen.
@@ -241,14 +345,22 @@ fn pointer_hidden(ws: &Workspace, source: &Source) -> bool {
 
 /// The screen capture's settings for `plan` at `size` (`None`: the target's own).
 fn screen_config(plan: &Plan, size: Option<(u32, u32)>) -> Option<screen::Config> {
-    let Plan::Screen { exclude_own, fps, cursor, .. } = plan else { return None };
+    let Plan::Screen { exclude_own, fps, cursor, buffering, .. } = plan else { return None };
+    // pictures held by Buffering are more in flight
+    #[cfg(target_os = "macos")]
+    let queue_depth = SCREEN_QUEUE_DEPTH + if *buffering { BUFFERED_EXTRA } else { 0 };
+    #[cfg(windows)]
+    let queue_depth = {
+        let _ = buffering;
+        SCREEN_QUEUE_DEPTH
+    };
     Some(screen::Config {
         size,
         fps: *fps,
         format: PixelFormat::Bgra,
         cursor: *cursor,
         exclude_own: *exclude_own,
-        queue_depth: SCREEN_QUEUE_DEPTH,
+        queue_depth,
         // Windows Graphics Capture, Desktop Duplication where it isn't there
         #[cfg(windows)]
         backend: screen::Backend::Auto,
@@ -298,10 +410,103 @@ struct Latest {
     size: AtomicU64,
     /// A change of size or settings is under way.
     changing: AtomicBool,
+    /// What the sink does that changes without starting the capture again.
+    live: Mutex<Live>,
+    /// Delays measured, and Buffering's hold.
+    stats: Mutex<Stats>,
+    /// Buffering's held pictures, while it's on (its thread hands them on).
+    pacer: Mutex<Option<Arc<Pacer>>>,
+    /// What the newest 4:2:0 picture said of itself (macOS cameras).
+    #[cfg(target_os = "macos")]
+    seen: Mutex<Option<crate::capture_yuv::Seen>>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Live {
+    colour: Colour,
+    buffering: bool,
+}
+
+/// Delays from the device's timestamps to Lightair, a second at a time.
+#[derive(Debug, Default)]
+struct Stats {
+    /// This second so far: since when (arrival, ns), pictures, their delays' sum, least and most,
+    /// and the gaps between their timestamps.
+    since: i64,
+    count: u32,
+    sum: i64,
+    least: i64,
+    most: i64,
+    last_taken: Option<i64>,
+    gaps: i64,
+    gap_count: u32,
+    /// The last whole second: the average delay (ns), the least, and the frame interval.
+    average: Option<i64>,
+    lowest: i64,
+    interval: i64,
+    /// Buffering: how long after its timestamp a picture is handed on (ns; 0 until measured).
+    hold: i64,
+}
+
+impl Stats {
+    /// A picture taken at `taken` (ns) reached Lightair at `arrived`.
+    fn measure(&mut self, taken: i64, arrived: i64) {
+        let delay = arrived - taken;
+        if !(0..DELAY_SANE_NS).contains(&delay) {
+            return;
+        }
+        if self.count == 0 {
+            self.since = arrived;
+            self.least = delay;
+            self.most = delay;
+        }
+        self.count += 1;
+        self.sum += delay;
+        self.least = self.least.min(delay);
+        self.most = self.most.max(delay);
+        if let Some(last) = self.last_taken
+            && taken > last
+            && taken - last < DELAY_SANE_NS
+        {
+            self.gaps += taken - last;
+            self.gap_count += 1;
+        }
+        self.last_taken = Some(taken);
+        // until a whole second is measured: the most delay so far and a frame
+        if self.average.is_none() {
+            let gap = if self.gap_count > 0 { self.gaps / self.gap_count as i64 } else { 16_666_667 };
+            self.hold = self.most + gap;
+        }
+        if arrived - self.since >= 1_000_000_000 {
+            self.average = Some(self.sum / self.count as i64);
+            self.lowest = self.least;
+            if self.gap_count > 0 {
+                self.interval = self.gaps / self.gap_count as i64;
+            }
+            let interval = if self.interval > 0 { self.interval } else { 16_666_667 };
+            let jitter = self.most - self.least;
+            let buffer = (jitter * 3 / 2 + 2_000_000).clamp(interval, interval * 3);
+            let target = self.least + buffer;
+            // up at once (a late picture shown late is the jerk this is for); down slowly
+            self.hold =
+                if target >= self.hold || self.hold == 0 { target } else { (self.hold - 2_000_000).max(target) };
+            self.count = 0;
+            self.sum = 0;
+            self.gaps = 0;
+            self.gap_count = 0;
+        }
+    }
+}
+
+/// Buffering: pictures waiting to be handed on, oldest first, with when each was taken (ns).
+#[derive(Default)]
+struct Pacer {
+    held: Mutex<VecDeque<(i64, Captured)>>,
+    bell: Condvar,
 }
 
 impl Latest {
-    fn new() -> Arc<Latest> {
+    fn new(plan: &Plan) -> Arc<Latest> {
         Arc::new(Latest {
             frame: Mutex::new((true, None)),
             serial: AtomicU64::new(0),
@@ -309,7 +514,20 @@ impl Latest {
             resize: AtomicU64::new(0),
             size: AtomicU64::new(0),
             changing: AtomicBool::new(false),
+            live: Mutex::new(Live { colour: plan.colour(), buffering: plan.buffering() }),
+            stats: Mutex::new(Stats::default()),
+            pacer: Mutex::new(None),
+            #[cfg(target_os = "macos")]
+            seen: Mutex::new(None),
         })
+    }
+
+    /// Takes `plan`'s colour and Buffering from now on.
+    fn apply(&self, plan: &Plan) {
+        *self.live.lock() = Live { colour: plan.colour(), buffering: plan.buffering() };
+        if let Some(pacer) = self.pacer.lock().as_ref() {
+            pacer.bell.notify_all();
+        }
     }
 
     /// No more pictures are taken, and the source's published picture is let go.
@@ -320,6 +538,7 @@ impl Latest {
         bridge::release_capture(source);
         drop(f);
         drop(old);
+        self.stop_pacing();
     }
 
     /// No more pictures are taken, but the source's published picture stays: another capture of
@@ -330,11 +549,167 @@ impl Latest {
         let old = f.1.take();
         drop(f);
         drop(old);
+        self.stop_pacing();
+    }
+
+    fn stop_pacing(&self) {
+        if let Some(pacer) = self.pacer.lock().take() {
+            pacer.held.lock().clear();
+            pacer.bell.notify_all();
+        }
     }
 
     fn asked_size(&self) -> Option<(u32, u32)> {
         unpack(self.size.load(Ordering::Acquire))
     }
+
+    /// `captured` becomes the source's newest picture (unless pictures aren't taken now).
+    fn publish(&self, source: Id, captured: Captured) {
+        let mut f = self.frame.lock();
+        if !f.0 {
+            return;
+        }
+        bridge::publish_capture(source, &captured.buffer);
+        let old = f.1.replace(captured);
+        drop(f);
+        drop(old);
+        ring();
+    }
+
+    /// Buffering: `captured` is held until its time (a thread hands it on).
+    fn hold(self: &Arc<Latest>, source: Id, captured: Captured) {
+        let pacer = {
+            let mut slot = self.pacer.lock();
+            match slot.as_ref() {
+                Some(p) => p.clone(),
+                None => {
+                    let pacer = Arc::new(Pacer::default());
+                    let (weak, p) = (Arc::downgrade(self), pacer.clone());
+                    let spawned = std::thread::Builder::new()
+                        .name("lightair-capture-buffer".into())
+                        .spawn(move || pace(source, weak, p));
+                    if spawned.is_err() {
+                        drop(slot);
+                        // no thread: shown at once, as without Buffering
+                        self.publish(source, captured);
+                        return;
+                    }
+                    *slot = Some(pacer.clone());
+                    pacer
+                }
+            }
+        };
+        // a timestamp on another clock: held from when it arrived instead
+        let taken = if (0..DELAY_SANE_NS).contains(&(captured.arrived_ns - captured.taken_ns)) {
+            captured.taken_ns
+        } else {
+            captured.arrived_ns - self.stats.lock().lowest
+        };
+        let mut held = pacer.held.lock();
+        held.push_back((taken, captured));
+        while held.len() > BUFFERED_MAX {
+            held.pop_front();
+        }
+        drop(held);
+        pacer.bell.notify_all();
+    }
+}
+
+/// Buffering's thread: hands each held picture on once it's `hold` old, until the capture is let
+/// go or Buffering turned off (what's still held then is let go: newer pictures are shown at
+/// once).
+fn pace(source: Id, latest: Weak<Latest>, pacer: Arc<Pacer>) {
+    let mut held = pacer.held.lock();
+    loop {
+        let Some(l) = latest.upgrade() else { return };
+        let current = l.pacer.lock().as_ref().is_some_and(|p| Arc::ptr_eq(p, &pacer));
+        if !current || !l.live.lock().buffering {
+            held.clear();
+            let mut slot = l.pacer.lock();
+            if slot.as_ref().is_some_and(|p| Arc::ptr_eq(p, &pacer)) {
+                *slot = None;
+            }
+            return;
+        }
+        let hold = l.stats.lock().hold;
+        let now = lightair_host::clock::now_ns() as i64;
+        match held.front() {
+            Some((taken, _)) if now >= taken + hold => {
+                let (_, captured) = held.pop_front().expect("a held picture");
+                parking_lot::MutexGuard::unlocked(&mut held, || l.publish(source, captured));
+            }
+            Some((taken, _)) => {
+                let wait = Duration::from_nanos((taken + hold - now).clamp(0, 500_000_000) as u64);
+                drop(l);
+                pacer.bell.wait_for(&mut held, wait);
+            }
+            None => {
+                drop(l);
+                pacer.bell.wait_for(&mut held, Duration::from_millis(250));
+            }
+        }
+    }
+}
+
+/// What a source's capture runs now, for the Inspector.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptureStatus {
+    /// The newest picture's size.
+    pub size: (u32, u32),
+    /// The frame rate asked of the device.
+    pub fps: f64,
+    /// A camera's format as the device sends it ("420v", "yuvs", "jpeg").
+    pub format: Option<String>,
+    /// A camera's delay from its timestamp to Lightair, averaged over the last second (ms).
+    pub delay_ms: Option<f64>,
+    /// With Buffering on: how much longer pictures are held, on average (ms).
+    pub buffering_ms: Option<f64>,
+    /// What a camera's pictures say of themselves (Auto): full range, and the matrix's name.
+    pub full_range: Option<bool>,
+    pub matrix: Option<&'static str>,
+}
+
+/// What `source`'s capture runs now; `None` while it isn't captured.
+pub fn status(source: Id) -> Option<CaptureStatus> {
+    let (running, latest) = {
+        let host = HOST.lock();
+        let entry = host.entries.get(&source)?;
+        let State::Running(running) = &entry.state else { return None };
+        (running.clone(), entry.latest.clone())
+    };
+    let size = latest.frame.lock().1.as_ref().map(|c| crate::buffer_gpu::size(&c.buffer))?;
+    let (fps, format, camera) = match &*running {
+        Running::Camera(c) => (c.fps(), Some(c.format().fourcc_text().trim().to_string()), true),
+        Running::Screen(_) => (0.0, None, false),
+        #[cfg(windows)]
+        Running::Game(_) | Running::AnyGame(_) => (0.0, None, false),
+    };
+    let fps = if camera {
+        fps
+    } else {
+        match HOST.lock().entries.get(&source).map(|e| e.plan.clone()) {
+            Some(Plan::Screen { fps, .. }) => fps as f64,
+            _ => 0.0,
+        }
+    };
+    let (delay_ms, buffering_ms) = {
+        let stats = latest.stats.lock();
+        let delay = stats.average.map(|a| a as f64 / 1e6);
+        let buffering = (latest.live.lock().buffering && stats.hold > 0)
+            .then(|| ((stats.hold - stats.average.unwrap_or(stats.lowest)) as f64 / 1e6).max(0.0));
+        (delay.filter(|_| camera), buffering)
+    };
+    #[cfg(target_os = "macos")]
+    let (full_range, matrix) = match *latest.seen.lock() {
+        Some(seen) => (Some(seen.full_range), Some(crate::capture_yuv::matrix_name(seen.matrix))),
+        None => (None, None),
+    };
+    #[cfg(windows)]
+    let (full_range, matrix) = match &*running {
+        Running::Camera(c) => windows_colour(c),
+        _ => (None, None),
+    };
+    Some(CaptureStatus { size, fps, format, delay_ms, buffering_ms, full_range, matrix })
 }
 
 /// Rung on each new captured picture, so a compositor drawing its source draws it at once rather
@@ -383,6 +758,9 @@ struct Sink {
     source: Id,
     latest: Arc<Latest>,
     window: bool,
+    /// macOS: a camera's 4:2:0 pictures made BGRA.
+    #[cfg(target_os = "macos")]
+    yuv: crate::capture_yuv::ToBgra,
     /// Windows: copies each frame into Lightair's own pictures.
     #[cfg(windows)]
     copier: lightair_host::buffers::Copier,
@@ -390,6 +768,7 @@ struct Sink {
 
 impl VideoSink for Sink {
     fn frame(&mut self, frame: Frame) {
+        #[cfg(windows)]
         if frame.format != PixelFormat::Bgra {
             return;
         }
@@ -400,15 +779,13 @@ impl VideoSink for Sink {
         let taken_ns = frame.host_ns;
         let Some(buffer) = self.buffer_of(frame) else { return };
         let serial = self.latest.serial.fetch_add(1, Ordering::AcqRel) + 1;
-        let mut f = self.latest.frame.lock();
-        if !f.0 {
-            return;
+        self.latest.stats.lock().measure(taken_ns, arrived_ns);
+        let captured = Captured { buffer, serial, taken_ns, arrived_ns };
+        if self.latest.live.lock().buffering {
+            self.latest.hold(self.source, captured);
+        } else {
+            self.latest.publish(self.source, captured);
         }
-        bridge::publish_capture(self.source, &buffer);
-        let old = f.1.replace(Captured { buffer, serial, taken_ns, arrived_ns });
-        drop(f);
-        drop(old);
-        ring();
     }
 
     fn stopped(&mut self, reason: &str) {
@@ -418,12 +795,26 @@ impl VideoSink for Sink {
 }
 
 impl Sink {
-    /// The frame as Lightair's picture: the pixel buffer itself.
+    /// The frame as Lightair's picture: the pixel buffer itself when it's BGRA; a camera's 4:2:0
+    /// picture made BGRA with the colour chosen.
     #[cfg(target_os = "macos")]
     fn buffer_of(&mut self, frame: Frame) -> Option<bridge::Buffer> {
+        let format = frame.format;
         let raw = NonNull::new(frame.into_raw().cast::<CVPixelBuffer>())?;
         // SAFETY: `into_raw` gave up the frame's reference, now this one's
-        Some(unsafe { CFRetained::from_raw(raw) })
+        let buffer = unsafe { CFRetained::from_raw(raw) };
+        match format {
+            PixelFormat::Bgra => Some(buffer),
+            PixelFormat::Nv12Video | PixelFormat::Nv12Full => {
+                if !self.latest.frame.lock().0 {
+                    return None;
+                }
+                let colour = self.latest.live.lock().colour;
+                let (bgra, seen) = self.yuv.convert(buffer, colour)?;
+                *self.latest.seen.lock() = Some(seen);
+                Some(bgra)
+            }
+        }
     }
 
     /// The frame copied into Lightair's own picture (none while pictures aren't taken); the
@@ -596,7 +987,7 @@ impl Host {
         for (id, plan) in wanted {
             let Some(entry) = self.entries.get_mut(&id) else {
                 self.generation += 1;
-                let latest = Latest::new();
+                let latest = Latest::new(&plan);
                 jobs.push(Job::Start {
                     source: id,
                     plan: plan.clone(),
@@ -609,6 +1000,12 @@ impl Host {
                 );
                 continue;
             };
+            if entry.plan != plan && plan.same_capture(&entry.plan) {
+                // the colour or Buffering: the running capture keeps going
+                entry.latest.apply(&plan);
+                entry.plan = plan;
+                continue;
+            }
             if entry.plan != plan {
                 // the same screen at another frame rate or with the pointer on or off: changed live
                 if let State::Running(capture) = &entry.state
@@ -617,6 +1014,7 @@ impl Host {
                     && let Some(config) = screen_config(&plan, entry.latest.asked_size())
                 {
                     entry.latest.changing.store(true, Ordering::Release);
+                    entry.latest.apply(&plan);
                     jobs.push(Job::Change { capture: capture.clone(), config, latest: entry.latest.clone() });
                     entry.plan = plan;
                     continue;
@@ -632,7 +1030,7 @@ impl Host {
                 }
                 self.generation += 1;
                 entry.generation = self.generation;
-                entry.latest = Latest::new();
+                entry.latest = Latest::new(&plan);
                 entry.plan = plan.clone();
                 entry.state = State::Starting;
                 jobs.push(Job::Start { source: id, plan, generation: entry.generation, latest: entry.latest.clone() });
@@ -659,7 +1057,7 @@ impl Host {
                 State::NotCaptured(Some(at)) if now >= *at => {
                     self.generation += 1;
                     entry.generation = self.generation;
-                    entry.latest = Latest::new();
+                    entry.latest = Latest::new(&entry.plan);
                     entry.state = State::Starting;
                     jobs.push(Job::Start {
                         source: id,
@@ -766,6 +1164,8 @@ fn open(source: Id, plan: &Plan, latest: &Arc<Latest>) -> Result<Running, Refuse
         source,
         latest: latest.clone(),
         window: plan.is_window(),
+        #[cfg(target_os = "macos")]
+        yuv: Default::default(),
         #[cfg(windows)]
         copier: lightair_host::buffers::Copier::new(),
     };
@@ -804,7 +1204,7 @@ fn open(source: Id, plan: &Plan, latest: &Arc<Latest>) -> Result<Running, Refuse
             };
             Ok(Running::Screen(screen::ScreenCapture::start(&target, &config, sink)?))
         }
-        Plan::Camera { device, height, fps } => {
+        Plan::Camera { device, height, fps, colour, .. } => {
             let access = camera::access();
             // Windows asks desktop apps nothing: only its privacy setting says no
             let allowed = if cfg!(windows) {
@@ -822,11 +1222,32 @@ fn open(source: Id, plan: &Plan, latest: &Arc<Latest>) -> Result<Running, Refuse
                 // its sound comes in the same stream: not captured here
                 return Err(Refused { reason: "its sound comes with its pictures".into(), retry: None });
             }
-            let config =
+            let mut config =
                 camera::Config { format: None, height: *height, fps: Some(*fps), pixel_format: PixelFormat::Bgra };
+            // macOS: the device's own 4:2:0 (420f when that's what it sends, else 420v), made
+            // BGRA on the GPU with the colour chosen
+            #[cfg(target_os = "macos")]
+            {
+                let _ = colour;
+                let formats = camera::formats(&found.id).unwrap_or_default();
+                let sends = camera::choose(&formats, &config).map(|i| formats[i].fourcc);
+                config.pixel_format = if sends == Some(PixelFormat::Nv12Full.fourcc()) {
+                    PixelFormat::Nv12Full
+                } else {
+                    PixelFormat::Nv12Video
+                };
+            }
+            #[cfg(windows)]
+            let _ = (colour, &mut config);
             Ok(Running::Camera(camera::CameraCapture::start(&found.id, &config, sink)?))
         }
     }
+}
+
+/// What a Windows camera's pictures are read with (Auto's answer), when it says.
+#[cfg(windows)]
+fn windows_colour(_capture: &camera::CameraCapture) -> (Option<bool>, Option<&'static str>) {
+    (None, None)
 }
 
 /// The display a setting names: the main one for none.
@@ -884,7 +1305,8 @@ mod tests {
     use serde_json::json;
 
     fn game(settings: serde_json::Value) -> Option<Plan> {
-        let source = Source { id: Id::new(), name: "Game".into(), kind: kinds::SCREEN.into(), settings, effects: vec![] };
+        let source =
+            Source { id: Id::new(), name: "Game".into(), kind: kinds::SCREEN.into(), settings, effects: vec![] };
         Plan::of(&source, &Workspace::new("Show"))
     }
 
