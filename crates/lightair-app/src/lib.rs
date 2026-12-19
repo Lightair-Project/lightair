@@ -9,6 +9,7 @@ mod avatar_library;
 mod browser_import;
 mod console;
 mod crash;
+mod native_crash;
 mod stall_watch;
 mod triggers;
 mod updater;
@@ -98,6 +99,11 @@ fn workspaces_dir() -> PathBuf {
 
 /// Starts Lightair: the helper processes' entry points, then the engine, the studio and its window.
 pub fn run() {
+    // the watcher that writes a minidump if Lightair crashes (native_crash.rs), before anything
+    // else starts in it
+    if let Some(code) = native_crash::watch_main() {
+        std::process::exit(code);
+    }
     // Chromium's own processes, when Chromium started this program for one (Windows, where
     // lightair-web-helper.exe isn't beside it)
     #[cfg(windows)]

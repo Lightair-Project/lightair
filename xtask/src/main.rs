@@ -12,7 +12,8 @@
 //!                              notarized (LIGHTAIR_NOTARY_PROFILE) (macOS); on Windows
 //!                              Lightair-<version>-windows-x64-setup.exe, the installer (Inno
 //!                              Setup), of target/dist/Lightair: everything beside lightair.exe
-//!                              (LIGHTAIR_SIGN_CERT signs it)
+//!                              (LIGHTAIR_SIGN_CERT signs it), and its programs' PDBs beside it in
+//!                              Lightair-<version>-windows-x64-symbols (not shipped)
 //!   cargo xtask dev        Windows: Chromium's runtime next to target/debug for `cargo run`
 //!   cargo xtask virtual-camera  the development bundle (the camera extension,
 //!                          modules/lightair-virtual-camera, is built into Lightair.app by
@@ -390,8 +391,10 @@ fn dev(release: bool) -> anyhow::Result<()> {
 fn dist_windows() -> anyhow::Result<()> {
     codec_env(false);
     let root = root();
-    // the shipped build leaves out the test hooks (the `test-hooks` feature, on by default)
-    run(Command::new("cargo").current_dir(&root).args([
+    // the shipped build leaves out the test hooks (the `test-hooks` feature, on by default); its
+    // programs' line tables go in their PDBs (never shipped: kept beside the installer, for
+    // reading crash minidumps)
+    run(Command::new("cargo").current_dir(&root).env("CARGO_PROFILE_RELEASE_DEBUG", "line-tables-only").args([
         "build",
         "--release",
         "--no-default-features",
@@ -410,6 +413,14 @@ fn dist_windows() -> anyhow::Result<()> {
     let release = root.join("target/release");
     for file in ["lightair.exe", "lightair-web-helper.exe", "lightair_camera.dll"] {
         std::fs::copy(release.join(file), out.join(file)).with_context(|| file.to_string())?;
+    }
+    // their symbols, kept beside the installer (not in it): a crash minidump from this build is
+    // read with them
+    let symbols = dist.join(format!("Lightair-{}-windows-x64-symbols", app_version()?));
+    let _ = std::fs::remove_dir_all(&symbols);
+    std::fs::create_dir_all(&symbols)?;
+    for file in ["lightair.pdb", "lightair_web_helper.pdb", "lightair_camera.pdb"] {
+        std::fs::copy(release.join(file), symbols.join(file)).with_context(|| file.to_string())?;
     }
     // the brand icon the first-run setup and the starter workspace's logo show (starter.rs)
     std::fs::copy(root.join("branding/final/icon/lightair-icon-512.png"), out.join("lightair-icon-512.png"))?;

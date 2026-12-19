@@ -175,6 +175,14 @@ jobs:
           path: target/dist/Lightair-${{ needs.version.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
 
+      # the programs' PDBs, for reading crash minidumps: kept with the run, never published
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-symbols
+          path: target/dist/Lightair-${{ needs.version.outputs.version }}-windows-x64-symbols
+          retention-days: 90
+          if-no-files-found: error
+
   publish:
     needs: [version, macos, windows]
     runs-on: ubuntu-latest
@@ -184,10 +192,15 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
       - uses: dtolnay/rust-toolchain@stable
+      # the disk image and the installer (not the symbols)
       - uses: actions/download-artifact@v8
         with:
+          name: macos
           path: dist
-          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: dist
 
       # the manifest the updater reads, signed with the update key
       - name: Update manifest

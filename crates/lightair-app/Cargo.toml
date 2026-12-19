@@ -83,6 +83,12 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # The window's native view (the preview under the UI on macOS).
 raw-window-handle = "0.6"
+# Native crashes (native_crash.rs): the crash handler, the context it hands the watcher process,
+# the minidump the watcher writes, and reading it back for the module the crash happened in
+crash-handler = "0.8"
+crash-context = "0.8"
+minidump-writer = "0.13"
+minidump = "0.26"
 
 # Plugin editor windows, the macOS camera effects panel.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -141,6 +147,8 @@ windows-sys = { version = "0.61", features = [
     # the machine's memory, cores, processor name and Windows version (machine.rs)
     "Win32_System_SystemInformation",
     "Win32_System_Registry",
+    # the crash watcher's answer, waited for with a timeout (native_crash.rs)
+    "Win32_System_Pipes",
 ] }
 # LIGHTAIR_STALLS: naming the stalled UI thread's frames (stall_watch.rs)
 backtrace = "0.3"

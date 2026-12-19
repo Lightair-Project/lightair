@@ -4,7 +4,9 @@
 //!
 //! The folder: `~/Library/Logs/Lightair` on macOS, `%LOCALAPPDATA%\Lightair\Logs` on Windows.
 //! Each launch writes `lightair-<date>-<time>.log` (the newest ten are kept), a panic writes
-//! `crash-<date>-<time>.log` beside it, and `running-<pid>` exists while that copy runs.
+//! `crash-<date>-<time>.log` beside it, a native crash `crash-<date>-<time>.dmp` (a minidump,
+//! native_crash.rs) with its crash log, and `running-<pid>` exists while that copy runs;
+//! `unclean-launches` counts the launches in a row that didn't end cleanly (safe_mode.rs).
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -37,6 +39,24 @@ static ENGINE_SEEN: AtomicBool = AtomicBool::new(false);
 struct LastTime {
     /// The file Show log selects: that launch's crash log, or its log.
     show: Option<PathBuf>,
+    /// When it ended (its crash log's time, or its log's last write).
+    ended: Option<std::time::SystemTime>,
+    /// What its native crash happened in, when the crash log names a plugin or driver.
+    suspect: Option<crate::native_crash::Suspect>,
+    /// Launches in a row, this last one included, that didn't end cleanly.
+    streak: u32,
+}
+
+/// How the last launch ended, when it didn't end cleanly (safe mode's question).
+pub struct LastLaunch {
+    pub ended: Option<std::time::SystemTime>,
+    pub suspect: Option<crate::native_crash::Suspect>,
+    pub streak: u32,
+}
+
+/// The last launch, if it didn't end cleanly (None for a copy started by a test).
+pub fn last_launch() -> Option<LastLaunch> {
+    LAST_TIME.get().map(|l| LastLaunch { ended: l.ended, suspect: l.suspect.clone(), streak: l.streak })
 }
 
 /// Where the logs are kept.
@@ -61,18 +81,28 @@ pub fn start(watch: bool) {
     let dir = logs_dir();
     let _ = std::fs::create_dir_all(&dir);
     let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S").to_string();
-    let logs = listed(&dir, "lightair-");
+    let logs = listed(&dir, "lightair-", ".log");
     if watch {
         // the last launch: the newest log before this one's
         let previous = logs.last().map(|(t, _)| t.clone());
-        let crashes = listed(&dir, "crash-");
+        let crashes = listed(&dir, "crash-", ".log");
         let crash = crashes.iter().rev().find(|(t, _)| previous.as_ref().is_some_and(|p| t >= p)).map(|(_, p)| p);
         // only a launch that didn't quit cleanly is told about: a panic Lightair caught and
         // carried on from (a puppet that failed to load) leaves its crash log, and no note
-        if left_running(&dir) {
+        let streak_file = dir.join("unclean-launches");
+        let streak = if left_running(&dir) {
+            let streak = std::fs::read_to_string(&streak_file).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0) + 1;
             let show = crash.cloned().or_else(|| logs.last().map(|(_, p)| p.clone()));
-            let _ = LAST_TIME.set(LastTime { show });
-        }
+            let ended = show.as_ref().and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
+            let suspect = crash.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|text| {
+                text.lines().find_map(|l| l.strip_prefix(crate::native_crash::SUSPECT)).and_then(crate::native_crash::Suspect::parse)
+            });
+            let _ = LAST_TIME.set(LastTime { show, ended, suspect, streak });
+            streak
+        } else {
+            0
+        };
+        let _ = std::fs::write(&streak_file, streak.to_string());
         let _ = std::fs::write(running_marker(&dir), b"");
     }
     let path = dir.join(format!("lightair-{stamp}.log"));
@@ -83,6 +113,7 @@ pub fn start(watch: bool) {
     }
     prune(&dir, "lightair-");
     prune(&dir, "crash-");
+    prune_files(&dir, "crash-", ".dmp");
 
     let filter = tracing_subscriber::EnvFilter::new(std::env::var("LIGHTAIR_LOG").unwrap_or_else(|_| "info".into()));
     let to_file = opened.then(|| tracing_subscriber::fmt::layer().with_ansi(false).with_writer(|| ToFile));
@@ -102,6 +133,26 @@ pub fn start(watch: bool) {
         write_crash(info);
         previous(info);
     }));
+    // native crashes: a minidump and a crash log, written by a watcher process
+    crate::native_crash::start(&dir, log_path().as_deref());
+    #[cfg(target_os = "macos")]
+    no_window_restoration();
+}
+
+/// macOS: no system alert offering to reopen the windows after a crash (Lightair lays out its
+/// own windows; its question after a crash is safe mode's). Before the app starts.
+#[cfg(target_os = "macos")]
+fn no_window_restoration() {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    // SAFETY: NSUserDefaults' shared instance, and a key it takes a BOOL for
+    unsafe {
+        let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        if !defaults.is_null() {
+            let key = objc2_foundation::NSString::from_str("ApplePersistenceIgnoreState");
+            let _: () = msg_send![defaults, setBool: true, forKey: &*key];
+        }
+    }
 }
 
 /// The app is quitting as it should: the next launch has nothing to say about this one.
@@ -114,7 +165,8 @@ pub fn log_path() -> Option<PathBuf> {
     LOG.get().map(|l| l.path.clone())
 }
 
-/// Shows the logs in Finder (Explorer): this launch's log selected, or the folder.
+/// Shows the logs in Finder (Explorer): this launch's log selected, or the folder. The crash logs
+/// and minidumps are in the same folder.
 pub fn reveal_logs() {
     reveal(log_path().unwrap_or_else(logs_dir));
 }
@@ -337,15 +389,15 @@ fn frames_for_symbolication() -> String {
     out
 }
 
-/// `prefix<stamp>.log` files in `dir`, oldest first, as (stamp, path).
-fn listed(dir: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
+/// `prefix<stamp><suffix>` files in `dir`, oldest first, as (stamp, path).
+fn listed(dir: &Path, prefix: &str, suffix: &str) -> Vec<(String, PathBuf)> {
     let mut found: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let stamp = name.strip_prefix(prefix)?.strip_suffix(".log")?.to_string();
+            let stamp = name.strip_prefix(prefix)?.strip_suffix(suffix)?.to_string();
             Some((stamp, e.path()))
         })
         .collect();
@@ -355,7 +407,12 @@ fn listed(dir: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
 
 /// Deletes all but the newest [`KEEP`] `prefix…` logs.
 fn prune(dir: &Path, prefix: &str) {
-    let found = listed(dir, prefix);
+    prune_files(dir, prefix, ".log");
+}
+
+/// Deletes all but the newest [`KEEP`] `prefix…suffix` files.
+fn prune_files(dir: &Path, prefix: &str, suffix: &str) {
+    let found = listed(dir, prefix, suffix);
     for (_, path) in found.iter().take(found.len().saturating_sub(KEEP)) {
         let _ = std::fs::remove_file(path);
     }
