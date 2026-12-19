@@ -2230,7 +2230,7 @@ impl OutputsPanel {
                         div()
                             .text_size(px(11.))
                             .text_color(tok::text_tertiary())
-                            .child("Any RTMP, RTMPS, SRT or RIST address, or a WHIP endpoint"),
+                            .child("Any RTMP, RTMPS, SRT or UDP address, or a WHIP endpoint"),
                     ),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.choose(custom, window, cx)));

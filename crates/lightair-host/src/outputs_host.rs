@@ -97,12 +97,12 @@ impl Outputs {
     /// where Lightair's own senders reach it (RTMP(S), SRT, UDP, WHIP).
     pub fn start_stream(&mut self, cfg: &StreamConfig, canvas: Option<Id>) -> Result<(), String> {
         if crate::outputs::StreamProtocol::of(&cfg.server).is_none() {
-            return Err("Use an rtmp://, rtmps://, srt://, rist:// or https:// (WHIP) address.".into());
+            return Err("Use an rtmp://, rtmps://, srt://, udp:// or https:// (WHIP) address.".into());
         }
         #[cfg(any(target_os = "macos", windows))]
         {
             if !crate::own_outputs::can_stream(cfg) {
-                let why = "This destination isn't available yet (RIST, MPEG-TS over TCP, or AV1).".to_string();
+                let why = "This destination can't take this encoder (AV1 isn't streamed yet).".to_string();
                 crate::outputs::mark_failed(crate::outputs::OutputKey::Stream(cfg.id), &why);
                 return Err(why);
             }

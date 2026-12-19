@@ -1553,6 +1553,27 @@ impl Out {
         }
     }
 
+    /// Whether the connection is up (always, for UDP).
+    fn connected(&self) -> bool {
+        match self {
+            Out::Rtmp(s) | Out::Multi(s) => s.stats().connected,
+            Out::Srt(s) => s.lock().sender.stats().connected,
+            Out::Udp(_) => true,
+            Out::Whip(s) => s.lock().stats().connected,
+        }
+    }
+
+    /// The wait before the first try again when the connection drops ("Between tries"), growing
+    /// a little each try after.
+    fn set_retry_wait(&self, wait: Duration) {
+        match self {
+            Out::Rtmp(s) | Out::Multi(s) => s.set_retry_wait(wait),
+            Out::Srt(s) => s.lock().sender.set_retry_wait(wait),
+            Out::Udp(_) => {}
+            Out::Whip(s) => s.lock().set_retry_wait(wait),
+        }
+    }
+
     fn take_keyframe_request(&self) -> bool {
         match self {
             Out::Rtmp(s) | Out::Multi(s) => s.take_keyframe_request(),
@@ -1618,28 +1639,94 @@ impl Sink for StreamSink {
     }
 }
 
+/// A delayed stream's "preserve cutoff point": what its pump needs to hold its packets while the
+/// connection is down.
+struct Preserve {
+    key: OutputKey,
+    delay: Duration,
+}
+
 /// Hands a destination's packets to its sender, each when its delay is up.
-fn pump(rx: Receiver<(Instant, Item)>, out: Arc<Out>, base_ns: i64, abort: Arc<AtomicBool>, frames: Arc<AtomicU64>) {
+///
+/// With `preserve` (a delay that preserves its cutoff point): once the connection has been up,
+/// nothing is handed over while it's down; when it's back, the pictures from the last keyframe
+/// before the cut go again, and everything after follows as late as the connection was down
+/// (the delay grows by the outage), so viewers miss nothing.
+fn pump(
+    rx: Receiver<(Instant, Item)>,
+    out: Arc<Out>,
+    base_ns: i64,
+    abort: Arc<AtomicBool>,
+    frames: Arc<AtomicU64>,
+    preserve: Option<Preserve>,
+) {
     let us = |ns: i64| ((ns - base_ns).max(0) / 1000) as u64;
+    let send = |item: &Item, count: bool| match item {
+        Item::Format(track, format) => out.parameter_sets(*track, format),
+        Item::Video(track, p) => {
+            out.video(*track, p, us(p.pts), us(p.dts));
+            if count {
+                frames.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Item::Audio(track, p) => out.audio(*track, &p.data, us(p.pts)),
+        Item::End => {}
+    };
+    // preserving the cutoff: how much later than planned everything goes now, whether the
+    // connection was ever up, and what was sent since the last keyframe (the format first)
+    let mut shift = Duration::ZERO;
+    let mut ever = false;
+    let mut format: Option<Item> = None;
+    let mut since_key: Vec<Item> = Vec::new();
     'items: while let Ok((due, item)) = rx.recv() {
         loop {
             if abort.load(Ordering::Acquire) {
                 break 'items;
             }
+            if let Some(p) = &preserve {
+                if out.connected() {
+                    ever = true;
+                } else if ever {
+                    // the connection dropped: hold everything until it's back
+                    let cut = Instant::now();
+                    while !out.connected() {
+                        if abort.load(Ordering::Acquire) {
+                            break 'items;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    shift += cut.elapsed();
+                    let delay_s = (p.delay + shift).as_secs().min(u32::MAX as u64) as u32;
+                    runtime().update(p.key, |st| st.delay_s = delay_s);
+                    tracing::info!(id = ?p.key, delay_s, "own outputs: back where the stream was cut");
+                    // from the last keyframe before the cut again
+                    if let Some(f) = &format {
+                        send(f, false);
+                    }
+                    for i in &since_key {
+                        send(i, false);
+                    }
+                    continue;
+                }
+            }
             let now = Instant::now();
-            if due <= now {
+            if due + shift <= now {
                 break;
             }
-            std::thread::sleep((due - now).min(Duration::from_millis(50)));
+            std::thread::sleep((due + shift - now).min(Duration::from_millis(50)));
         }
-        match item {
-            Item::Format(track, format) => out.parameter_sets(track, &format),
-            Item::Video(track, p) => {
-                out.video(track, &p, us(p.pts), us(p.dts));
-                frames.fetch_add(1, Ordering::Relaxed);
+        if matches!(item, Item::End) {
+            break;
+        }
+        send(&item, true);
+        if preserve.is_some() {
+            match &item {
+                Item::Format(..) => format = Some(item),
+                Item::Video(0, p) if p.key => since_key = vec![item],
+                // nothing to start from before the first keyframe
+                _ if since_key.is_empty() => {}
+                _ => since_key.push(item),
             }
-            Item::Audio(track, p) => out.audio(track, &p.data, us(p.pts)),
-            Item::End => break,
         }
     }
 }
@@ -2511,8 +2598,7 @@ pub fn add_marker(name: &str) -> bool {
 
 /// Whether Lightair sends to this destination itself: RTMP(S) with H.264, or HEVC over Enhanced
 /// RTMP, with Twitch's VOD track too when it has one; SRT and UDP (MPEG-TS) with H.264 or HEVC;
-/// WHIP with H.264. Others aren't sent yet: RTMP with AV1 (no encoder of Lightair's makes it),
-/// RIST and MPEG-TS over TCP.
+/// WHIP with H.264. AV1 isn't streamed yet.
 pub fn can_stream(cfg: &StreamConfig) -> bool {
     let server = cfg.server.trim().to_ascii_lowercase();
     let codec = video_codec(&cfg.encoders.video_encoder);
@@ -2660,8 +2746,12 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
             }
         }
         let delay = cfg.net.delay.map_or(Duration::ZERO, |(s, _)| Duration::from_secs(s as u64));
+        let preserve = cfg.net.delay.filter(|&(s, keep)| s > 0 && keep).map(|_| Preserve { key, delay });
         let (tx, rx) = unbounded();
         let sink: Arc<dyn Sink> = Arc::new(StreamSink { tx: tx.clone(), delay, track: 0, format: Mutex::new(None) });
+        if let Some((_, wait_s)) = cfg.reconnect {
+            out.set_retry_wait(Duration::from_secs(wait_s as u64));
+        }
         let out = Arc::new(out);
         let abort = Arc::new(AtomicBool::new(false));
         let stopping = Arc::new(AtomicBool::new(false));
@@ -2671,7 +2761,7 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
             let (out, abort, frames) = (out.clone(), abort.clone(), frames.clone());
             std::thread::Builder::new()
                 .name("lightair-send".into())
-                .spawn(move || pump(rx, out, base_ns, abort, frames))
+                .spawn(move || pump(rx, out, base_ns, abort, frames, preserve))
         };
         let pump = match pump {
             Ok(p) => p,
@@ -2684,7 +2774,10 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
             }
         };
         let retries = cfg.reconnect.map_or(DEFAULT_RETRIES, |(r, _)| r);
-        runtime().update(key, |s| *s = OutputStatus { state: OutputState::Starting, retries, ..Default::default() });
+        let delay_s = delay.as_secs() as u32;
+        runtime().update(key, |s| {
+            *s = OutputStatus { state: OutputState::Starting, retries, delay_s, ..Default::default() }
+        });
         let sub = video.subscribe(sink.clone());
         for (track, a) in audio.iter().enumerate() {
             a.subscribe(track, sink.clone(), sub);
@@ -3315,6 +3408,11 @@ pub fn start_multitrack_stream(cfg: &StreamConfig, plan: &outputs::Multitrack, c
             None
         };
         let out = Arc::new(Out::Multi(sender));
+        if let Some((_, wait_s)) = cfg.reconnect {
+            out.set_retry_wait(Duration::from_secs(wait_s as u64));
+        }
+        // (the cutoff point isn't preserved here: a multitrack stream's tracks are interleaved
+        // by decode time across canvases, which a replay from one track's keyframe would break)
         let delay = cfg.net.delay.map_or(Duration::ZERO, |(s, _)| Duration::from_secs(s as u64));
         let (tx, rx) = unbounded();
         let abort = Arc::new(AtomicBool::new(false));
@@ -3341,7 +3439,10 @@ pub fn start_multitrack_stream(cfg: &StreamConfig, plan: &outputs::Multitrack, c
             }
         };
         let retries = cfg.reconnect.map_or(DEFAULT_RETRIES, |(r, _)| r);
-        runtime().update(key, |s| *s = OutputStatus { state: OutputState::Starting, retries, ..Default::default() });
+        let delay_s = delay.as_secs() as u32;
+        runtime().update(key, |s| {
+            *s = OutputStatus { state: OutputState::Starting, retries, delay_s, ..Default::default() }
+        });
         let sub = next_id();
         for (i, v) in videos.iter().enumerate() {
             let sink: Arc<dyn Sink> =

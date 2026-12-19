@@ -383,7 +383,7 @@ pub struct ClipsConfig {
 pub enum StreamProtocol {
     /// rtmp:// and rtmps://
     Rtmp,
-    /// srt://, rist://, udp://, tcp:// (MPEG-TS). The key is the SRT stream ID.
+    /// srt:// and udp:// (MPEG-TS). The key is the SRT stream ID.
     MpegTs,
     /// http(s):// WHIP (WebRTC). The key is the bearer token; audio is Opus.
     Whip,
@@ -396,7 +396,7 @@ impl StreamProtocol {
         // "auto:twitch" is an RTMP server picked when going live (the nearest Twitch ingest)
         if has("rtmp://") || has("rtmps://") || has("auto:twitch") {
             Some(Self::Rtmp)
-        } else if has("srt://") || has("rist://") || has("udp://") || has("tcp://") {
+        } else if has("srt://") || has("udp://") {
             Some(Self::MpegTs)
         } else if has("http://") || has("https://") {
             Some(Self::Whip)
@@ -411,7 +411,6 @@ impl StreamProtocol {
             Some(Self::Rtmp) if s.starts_with("rtmps") => "RTMPS",
             Some(Self::Rtmp) => "RTMP",
             Some(Self::MpegTs) if s.starts_with("srt") => "SRT",
-            Some(Self::MpegTs) if s.starts_with("rist") => "RIST",
             Some(Self::MpegTs) => "MPEG-TS",
             Some(Self::Whip) => "WHIP",
             None => "?",
