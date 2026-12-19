@@ -52,7 +52,7 @@ impl Default for Model {
             selected: None,
             playhead: 0,
             linkage: true,
-            magnet: true,
+            magnet: crate::prefs::load_from(&crate::prefs::path()).editor.magnet,
             field_before: None,
             revision: 0,
             exporting: None,
@@ -198,6 +198,14 @@ impl Model {
     /// should leave them as; a timeline that already has gaps is left as it is).
     pub(super) fn main_packed(&self) -> bool {
         self.magnet && self.seq().is_some_and(|s| s.main_is_packed())
+    }
+
+    /// The magnet on or off, and kept for the next session with the Editor's other choices.
+    pub(super) fn set_magnet(&mut self, on: bool) {
+        self.magnet = on;
+        let mut p = crate::prefs::load_from(&crate::prefs::path());
+        p.editor.magnet = on;
+        let _ = crate::prefs::save_to(&crate::prefs::path(), &p);
     }
 
     /// After an edit made with the main track `packed`: closes the gap the edit opened in it.

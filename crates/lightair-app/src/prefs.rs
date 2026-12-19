@@ -123,6 +123,8 @@ pub struct EditorDefaults {
     pub lut_folder: Option<PathBuf>,
     /// The Scopes panel's last choices.
     pub scopes: ScopesPrefs,
+    /// The timeline's magnet (the main track keeps its clips end to end), as it was left.
+    pub magnet: bool,
 }
 
 /// The Scopes panel's choices, kept for next time (editor/scopes).
@@ -166,7 +168,7 @@ impl Default for ScopesPrefs {
 
 impl Default for EditorDefaults {
     fn default() -> Self {
-        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, recent_luts: Vec::new(), lut_folder: None, scopes: ScopesPrefs::default() }
+        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, recent_luts: Vec::new(), lut_folder: None, scopes: ScopesPrefs::default(), magnet: true }
     }
 }
 

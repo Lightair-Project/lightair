@@ -550,7 +550,8 @@ impl EditSession {
                 cx.notify();
             }
             Cmd::Magnet => {
-                self.magnet = !self.magnet;
+                let on = !self.magnet;
+                self.set_magnet(on);
                 cx.notify();
             }
             Cmd::ZoomIn => {
