@@ -723,7 +723,7 @@ impl EditSession {
 
             // the rate
             let mut rates: Vec<(String, Option<f64>)> = vec![(format!("{} fps  (canvas)", fps_label(project_fps)), None)];
-            let list: &[f64] = if s.video == VideoCodec::Gif { &[10.0, 15.0, 20.0, 24.0, 30.0] } else { &[23.976, 24.0, 25.0, 29.97, 30.0, 50.0, 59.94, 60.0] };
+            let list: &[f64] = if s.video == VideoCodec::Gif { &[10.0, 15.0, 20.0, 24.0, 30.0] } else { &[23.976, 24.0, 25.0, 29.97, 30.0, 48.0, 50.0, 59.94, 60.0, 120.0] };
             rates.extend(list.iter().filter(|r| (**r - project_fps).abs() > 0.001 || s.video == VideoCodec::Gif).map(|r| (format!("{} fps", fps_label(*r)), Some(*r))));
             let fps = s.fps.filter(|f| (f - project_fps).abs() > 0.001 || s.video == VideoCodec::Gif);
             body = body.child(row("Frame rate", self.menu_button("exp-fps", rates, fps, |this, v, cx| this.set_export(|x| x.fps = v, cx), cx).into_any_element()));

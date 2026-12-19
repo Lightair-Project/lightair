@@ -2954,7 +2954,7 @@ impl Render for StudioWindow {
                 // the Editor: space plays, and its tools' keys (unless a text field has the keys)
                 if this.place == Place::Editor && !window.context_stack().iter().any(|c| c.contains("Input")) {
                     // (space plays: the Editor's keys are its commands', Settings › Shortcuts)
-                    if this.editor.update(cx, |e, cx| e.key(&ev.keystroke, cx)) {
+                    if this.editor.update(cx, |e, cx| e.key_down(&ev.keystroke, ev.is_held, cx)) {
                         cx.stop_propagation();
                         return;
                     }
@@ -2965,6 +2965,10 @@ impl Render for StudioWindow {
                 }
             }))
             .capture_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| {
+                // the Editor: K let go ends its steps and slow motion
+                if this.place == Place::Editor {
+                    this.editor.update(cx, |e, cx| e.key_up(&ev.keystroke, cx));
+                }
                 if ev.keystroke.key == "space" && this.space_down {
                     this.space_down = false;
                     cx.notify();

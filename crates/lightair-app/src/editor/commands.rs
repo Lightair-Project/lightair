@@ -56,6 +56,9 @@ pub enum Cmd {
     ZoomFit,
     Deselect,
     Play,
+    ShuttleBack,
+    ShuttleStop,
+    ShuttleForward,
     FrameBack,
     FrameForward,
     SecondBack,
@@ -117,6 +120,9 @@ pub const COMMANDS: &[(Cmd, &str, &str, Menu, &str)] = &[
     (Cmd::ZoomFit, "zoom-fit", "Fit the Timeline", Menu::Timeline, "shift-0"),
     (Cmd::Deselect, "deselect", "Deselect", Menu::Timeline, "escape"),
     (Cmd::Play, "play", "Play or Pause", Menu::Playback, "space"),
+    (Cmd::ShuttleBack, "shuttle-back", "Play Backwards (Faster Each Press)", Menu::Playback, "j"),
+    (Cmd::ShuttleStop, "shuttle-stop", "Stop", Menu::Playback, "k"),
+    (Cmd::ShuttleForward, "shuttle-forward", "Play Forwards (Faster Each Press)", Menu::Playback, "l"),
     (Cmd::FrameBack, "frame-back", "Back a Frame", Menu::Playback, "left"),
     (Cmd::FrameForward, "frame-forward", "Forward a Frame", Menu::Playback, "right"),
     (Cmd::SecondBack, "ten-back", "Back 10 Frames", Menu::Playback, "shift-left"),
@@ -378,6 +384,9 @@ menu_actions!(
     ZoomFit => EditorZoomFit,
     Deselect => EditorDeselect,
     Play => EditorPlay,
+    ShuttleBack => EditorShuttleBack,
+    ShuttleStop => EditorShuttleStop,
+    ShuttleForward => EditorShuttleForward,
     FrameBack => EditorFrameBack,
     FrameForward => EditorFrameForward,
     SecondBack => EditorSecondBack,
@@ -426,6 +435,7 @@ pub fn menu_items(menu: Menu) -> Vec<MenuItem> {
             | Cmd::SlipTool
             | Cmd::SlideTool => "tools",
             Cmd::ZoomIn | Cmd::ZoomOut | Cmd::ZoomFit => "zoom",
+            Cmd::ShuttleBack | Cmd::ShuttleStop | Cmd::ShuttleForward => "shuttle",
             Cmd::FrameBack
             | Cmd::FrameForward
             | Cmd::SecondBack
@@ -507,6 +517,8 @@ impl EditSession {
                 cx.notify();
             }
             Cmd::Play => self.play(cx),
+            Cmd::ShuttleBack | Cmd::ShuttleForward => self.shuttle_key(cmd, false, cx),
+            Cmd::ShuttleStop => self.halt(cx),
             Cmd::FrameBack => self.step(-1, cx),
             Cmd::FrameForward => self.step(1, cx),
             Cmd::SecondBack => self.step(-10, cx),

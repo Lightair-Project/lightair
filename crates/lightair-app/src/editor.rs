@@ -48,6 +48,7 @@ mod compose;
 pub mod commands;
 mod effects;
 mod export;
+mod frame_time;
 pub(crate) mod kit;
 mod ghost;
 mod grade;
@@ -517,6 +518,11 @@ pub struct EditSession {
     open_fx: Option<Id>,
     /// Playing goes round, between the in and out marks (or the whole canvas).
     looping: bool,
+    /// J/K/L: shuttling (its speed, from where and when), K held down, and which shuttle is the
+    /// latest (its frames stop when another starts).
+    shuttle: Option<frame_time::Shuttle>,
+    k_held: bool,
+    shuttle_gen: u64,
     /// The media panel's search (made when it first shows) and the kind it shows.
     media_search: Option<Entity<InputState>>,
     media_kind: MediaFilter,
@@ -690,11 +696,6 @@ fn image_of(bgra: Vec<u8>, size: (u32, u32)) -> Option<Arc<RenderImage>> {
     }
     let buffer = image::RgbaImage::from_raw(size.0, size.1, bgra)?;
     Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
-}
-
-fn clock(ms: u64) -> String {
-    let s = ms / 1000;
-    format!("{:02}:{:02}:{:02}.{}", s / 3600, (s / 60) % 60, s % 60, (ms % 1000) / 100)
 }
 
 fn short(ms: u64) -> String {
@@ -908,6 +909,9 @@ impl EditSession {
             fader_drag: None,
             open_fx: None,
             looping: false,
+            shuttle: None,
+            k_held: false,
+            shuttle_gen: 0,
             media_search: None,
             media_kind: MediaFilter::All,
             marker_naming: None,
@@ -1086,6 +1090,7 @@ impl EditSession {
                             Done::Ended => {
                                 this.playing = None;
                                 this.speaker = None;
+                                this.shuttle = None;
                                 // round again: from the in mark (or the start)
                                 if this.looping {
                                     this.playhead = this.mark_in().unwrap_or(0);
@@ -1210,7 +1215,9 @@ impl EditSession {
         let name = if name.trim().is_empty() { "Untitled".to_string() } else { name.trim().to_string() };
         // as Settings › Editor has it: its canvas, frame rate, proxies and export preset
         let d = crate::prefs::load_from(&crate::prefs::path()).editor;
-        let mut p = Project::new(&name, d.size, d.fps);
+        let rate = lightair_render::timecode::Rate::of_fps(d.fps.clamp(1.0, 240.0));
+        let mut p = Project::new(&name, d.size, rate.nominal());
+        p.canvases[0].sequence.set_rate(rate, true);
         p.proxies = d.proxies;
         if let Some((_, _, preset)) = lightair_render::exporter::PRESETS.get(d.export_preset) {
             p.canvases[0].sequence.export = Some(*preset);
@@ -1560,8 +1567,8 @@ impl EditSession {
             self.voice_over(cx);
             return;
         }
-        if self.playing.is_some() {
-            self.stop(cx);
+        if self.playing.is_some() || self.shuttle.is_some() {
+            self.halt(cx);
             return;
         }
         self.play_with(true, cx);
@@ -1681,6 +1688,9 @@ impl EditSession {
         if let Some(s) = self.playing.take() {
             s.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        if self.shuttle.take().is_some() {
+            self.shuttle_gen += 1;
+        }
         self.speaker = None;
         self.busy = false;
         self.levels.clear();
@@ -1701,11 +1711,11 @@ impl EditSession {
         PPS * self.zoom
     }
 
-    /// A window x as a time on the timeline.
+    /// A window x as a time on the timeline: the nearest frame's start.
     fn time_at(&self, x: Pixels) -> Option<u64> {
         let b = (*self.timeline_bounds.borrow())?;
         let px = f32::from(x - b.origin.x) - HEADER_W;
-        Some(((px / self.pps() * 1000.0) + self.scroll_ms).max(0.0) as u64)
+        Some(self.on_frame(((px / self.pps() * 1000.0) + self.scroll_ms).max(0.0) as u64))
     }
 
     fn x_of(&self, ms: u64) -> f32 {
@@ -1773,9 +1783,11 @@ impl EditSession {
         None
     }
 
-    /// `t`, pulled to a snap point (clip edges, the playhead) within 8 pixels.
+    /// `t`, pulled to a snap point (clip edges, the playhead) within 8 pixels, else to the
+    /// nearest frame's start.
     fn snap(&self, t: i64, except: Option<Id>) -> u64 {
-        let Some(seq) = self.seq().filter(|_| self.snapping) else { return t.max(0) as u64 };
+        let frame = self.on_frame(t.max(0) as u64);
+        let Some(seq) = self.seq().filter(|_| self.snapping) else { return frame };
         let mut points = seq.snap_points(except);
         points.push(self.playhead);
         let reach = 8.0 / self.pps() * 1000.0;
@@ -1784,7 +1796,7 @@ impl EditSession {
             .map(|p| (p, (p as i64 - t).abs()))
             .filter(|(_, d)| (*d as f32) < reach)
             .min_by_key(|(_, d)| *d)
-            .map_or(t.max(0) as u64, |(p, _)| p)
+            .map_or(frame, |(p, _)| p)
     }
 
     fn begin_drag(&mut self, d: Drag) {
@@ -2575,15 +2587,20 @@ impl EditSession {
                     .items_center()
                     .px_3()
                     .pb_2()
+                    .child(self.timecode_readout(duration))
+                    .child(self.transport(cx))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(12.))
-                            .font_family(crate::ui::MONO)
-                            .child(div().flex().gap_1().child(div().text_color(tok::accent_primary()).child(clock(self.playhead))).child(div().text_color(tok::text_tertiary()).child(format!("/ {}", clock(duration))))),
-                    )
-                    .child(self.transport(cx))
-                    .child(div().flex_1().flex().justify_end().text_size(px(11.)).text_color(tok::text_tertiary()).child(format!("{}×{} · {} fps", size.0, size.1, fps_label(self.seq().map_or(30.0, |s| s.fps))))),
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_1()
+                            .text_size(px(11.))
+                            .text_color(tok::text_tertiary())
+                            .child(format!("{}×{}", size.0, size.1))
+                            .child(self.rate_chip(cx)),
+                    ),
             )
     }
 
@@ -3338,7 +3355,29 @@ impl EditSession {
             .overflow_hidden()
             .bg(tok::bg_app())
             .child(canvas(move |b, _, _| *bounds.borrow_mut() = Some(b), |_, _, _, _| {}).absolute().size_full())
-            .child(div().flex().h(px(RULER_H)).border_b_1().border_color(tok::border()).child(div().w(px(HEADER_W)).flex_none()).child(ruler))
+            .child(
+                div()
+                    .flex()
+                    .h(px(RULER_H))
+                    .border_b_1()
+                    .border_color(tok::border())
+                    .child(
+                        div()
+                            .w(px(HEADER_W))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .border_r_1()
+                            .border_color(tok::border())
+                            .font_family(crate::ui::MONO)
+                            .text_size(px(11.))
+                            .text_color(tok::text())
+                            .child(self.tc(self.playhead)),
+                    )
+                    .child(ruler),
+            )
             // the zoom track, under the ruler (when there's a screen studio_take)
             .children(zoom_lane)
             // the tracks, scrolled up and down under the ruler and the zoom track

@@ -1486,11 +1486,14 @@ impl StudioWindow {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_pref(|p| p.editor.size = size, cx))),
             );
         }
-        let mut fps_row = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
-        for (i, fps) in [24u32, 25, 30, 50, 60].into_iter().enumerate() {
+        let mut fps_row = div().flex().flex_wrap().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+        // exact rates (29.97 is 30000/1001), as the canvas rates are
+        let chosen = lightair_render::timecode::Rate::of_fps(d.fps);
+        for (i, (num, den)) in CANVAS_RATES.into_iter().enumerate() {
+            let rate = lightair_render::timecode::Rate::new(num, den);
             fps_row = fps_row.child(
-                pref_chip(("editor-fps", i), format!("{fps} fps"), d.fps == fps)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_pref(|p| p.editor.fps = fps, cx))),
+                pref_chip(("editor-fps", i), format!("{} fps", canvas_fps_label(num, den)), chosen == rate)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_pref(|p| p.editor.fps = rate.fps(), cx))),
             );
         }
         let presets = lightair_render::exporter::PRESETS;

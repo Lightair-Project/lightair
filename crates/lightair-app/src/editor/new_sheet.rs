@@ -471,7 +471,7 @@ impl EditSession {
             None => {
                 let d = crate::prefs::load_from(&crate::prefs::path()).editor;
                 let size = SHAPES[s.shape.min(3)].1;
-                format!("{}×{} · {} fps", size.0, size.1, fps_label(d.fps as f64))
+                format!("{}×{} · {} fps", size.0, size.1, fps_label(d.fps))
             }
         };
         let footer = div()

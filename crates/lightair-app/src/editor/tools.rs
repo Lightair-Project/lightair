@@ -398,12 +398,13 @@ impl EditSession {
 
     // ------------------------------------------------------------ the playhead
 
-    /// Moves the playhead by frames (or to the previous or next cut, or an end).
+    /// Moves the playhead by frames, from frame start to frame start on the canvas's grid
+    /// (exact at 29.97: a step always moves, and a thousand of them land on frame 1000).
     pub(super) fn step(&mut self, frames: i64, cx: &mut Context<Self>) {
-        let frame = 1000.0 / self.seq().map_or(30.0, |s| s.fps.max(1.0));
-        let t = (self.playhead as f64 + frames as f64 * frame).max(0.0) as u64;
+        let rate = self.rate();
+        let t = rate.step(self.playhead, frames);
         let end = self.seq().map_or(0, |s| s.duration_ms());
-        self.seek(t.min(end), cx);
+        self.seek(t.min(rate.snap(end)), cx);
     }
 
     pub(super) fn jump_cut(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -509,12 +510,34 @@ impl EditSession {
 
     /// The Editor's keys (when no text field has them): true if it took the key.
     pub fn key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
+        self.key_down(k, false, cx)
+    }
+
+    /// A key pressed (`held`: repeating while held down): true if the Editor took it. J, K
+    /// and L shuttle (they need to know a key is held).
+    pub fn key_down(&mut self, k: &Keystroke, held: bool, cx: &mut Context<Self>) -> bool {
         match super::commands::command_for(k) {
+            Some(cmd) if Self::is_shuttle(cmd) => {
+                self.shuttle_key(cmd, held, cx);
+                true
+            }
             Some(cmd) => {
                 self.run(cmd, cx);
                 true
             }
             None => false,
+        }
+    }
+
+    /// A key let go (K's steps and slow motion end with it).
+    pub fn key_up(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
+        // (by the key alone: a modifier let go first doesn't keep K held)
+        let cmd = [Cmd::ShuttleBack, Cmd::ShuttleStop, Cmd::ShuttleForward].into_iter().find(|c| {
+            let keys = c.keys();
+            !keys.is_empty() && keys.rsplit('-').next().is_some_and(|key| key.eq_ignore_ascii_case(&k.key))
+        });
+        if let Some(cmd) = cmd {
+            self.shuttle_key_up(cmd, cx);
         }
     }
 

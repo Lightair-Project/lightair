@@ -108,7 +108,9 @@ pub struct EditorDefaults {
     pub proxies: bool,
     /// A new project's first canvas.
     pub size: (u32, u32),
-    pub fps: u32,
+    /// Its frame rate (29.97 and the other broadcast rates read exactly by
+    /// `lightair_render::timecode::Rate::of_fps`; settings from before wrote a whole number).
+    pub fps: f64,
     /// The export preset a canvas starts with (its place in the presets).
     pub export_preset: usize,
     /// Where exports go; `None`: the recordings folder.
@@ -117,7 +119,7 @@ pub struct EditorDefaults {
 
 impl Default for EditorDefaults {
     fn default() -> Self {
-        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30, export_preset: 0, export_folder: None }
+        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None }
     }
 }
 
