@@ -69,6 +69,7 @@ mod panels;
 mod speaker;
 mod speed;
 mod select;
+mod source;
 mod stage;
 pub(crate) mod take_player;
 mod tools;
@@ -86,6 +87,8 @@ pub use panels::{EditorPane, EditorView, Pane, Tick};
 enum Done {
     /// A frame for the player (made into an image off the window's thread).
     Frame(u64, Option<Picture>, Vec<lightair_render::seqrender::Placed>),
+    /// A frame for the source viewer.
+    SourceFrame(Option<Picture>),
     Progress(f32),
     Exported(Result<PathBuf, String>),
     /// One of several canvases exported (the export goes on).
@@ -338,7 +341,7 @@ enum LeftTab {
 
 /// Pixels per second at zoom 1.
 const PPS: f32 = 40.0;
-const HEADER_W: f32 = 150.0;
+const HEADER_W: f32 = 190.0;
 const RULER_H: f32 = 26.0;
 const VIDEO_H: f32 = 58.0;
 const AUDIO_H: f32 = 44.0;
@@ -523,6 +526,8 @@ pub struct EditSession {
     shuttle: Option<frame_time::Shuttle>,
     k_held: bool,
     shuttle_gen: u64,
+    /// The source viewer, patching and targets (editor/source).
+    src: source::SourceUi,
     /// The media panel's search (made when it first shows) and the kind it shows.
     media_search: Option<Entity<InputState>>,
     media_kind: MediaFilter,
@@ -912,6 +917,7 @@ impl EditSession {
             shuttle: None,
             k_held: false,
             shuttle_gen: 0,
+            src: Default::default(),
             media_search: None,
             media_kind: MediaFilter::All,
             marker_naming: None,
@@ -1097,6 +1103,7 @@ impl EditSession {
                                     this.play_with(true, cx);
                                 }
                             }
+                            Done::SourceFrame(picture) => this.source_frame(picture),
                             Done::Rejected(files) => this.cant_read.rejected(files),
                             Done::Checked(path, r) => this.cant_read.checked(path, r),
                             Done::Relinked(id, r) => this.take_relinked(id, r, cx),
@@ -2163,7 +2170,7 @@ impl EditSession {
         let ed = cx.entity().downgrade();
         let card = |id: SharedString, title: String, detail: String, icon: &'static str, thumb: Option<PathBuf>, source: MediaSource, cx: &mut Context<Self>| {
             let drag = DraggedMedia::new(title.clone(), source.clone(), thumb.clone(), icon, &hidden);
-            let (ed, menu_source) = (ed.clone(), source.clone());
+            let (ed, menu_source, open_source) = (ed.clone(), source.clone(), source.clone());
             div()
                 .id(id.clone())
                 .flex()
@@ -2171,6 +2178,12 @@ impl EditSession {
                 .gap_1()
                 .w(px(122.))
                 .cursor_grab()
+                // a double-click opens it in the source viewer (editor/source)
+                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    if ev.click_count() == 2 {
+                        this.open_in_source(open_source.clone(), 0, cx);
+                    }
+                }))
                 .child(
                     div()
                         .relative()
@@ -2518,6 +2531,11 @@ impl EditSession {
         let presented = presented_size.is_some();
         let duration = self.seq().map_or(0, |s| s.duration_ms());
         let size = self.seq().map_or((1920, 1080), |s| s.size);
+        // the source viewer (editor/source): beside the program, or in its place when it's
+        // focused and alone
+        let side = self.src.side_by_side;
+        let source_alone = !side && self.source_focused();
+        let program_focused = side && !self.source_focused();
         div()
             .flex()
             .flex_col()
@@ -2525,11 +2543,36 @@ impl EditSession {
             .min_w_0()
             .child(
                 div()
-                    .relative()
+                    .flex()
                     .flex_1()
                     .min_h_0()
-                    .m_2()
-                    .rounded(px(6.))
+                    .when(side && !self.src.swapped, |d| d.child(self.source_viewer(true, cx)))
+                    .when(source_alone, |d| d.child(self.source_viewer(false, cx)))
+                    .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .when(source_alone, |d| d.hidden())
+                    // side by side: framed, its name above it, its border lit when it's focused
+                    .when(side, |d| {
+                        d.m_2()
+                            .rounded(px(6.))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(if program_focused { tok::info() } else { tok::border() })
+                            .bg(tok::bg_panel())
+                            .child(self.program_strip())
+                    })
+                    .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .when(!side, |d| d.m_2().rounded(px(6.)))
                     .overflow_hidden()
                     // Windows: the frames are under the UI (with their own black behind them)
                     .when(!presented, |d| d.bg(rgb(0x000000)))
@@ -2556,7 +2599,10 @@ impl EditSession {
                     .children(self.comp_rendering_line())
                     .children(self.canvas_text_field(cx))
                     .when(self.hiding, |d| d.cursor_crosshair())
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.stage_down(ev.position, ev.click_count, window, cx)))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                        this.focus_source(false, cx);
+                        this.stage_down(ev.position, ev.click_count, window, cx)
+                    }))
                     .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.menu_pick_stage(ev.position, cx)))
                     .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                         if this.stage_drag.is_some() {
@@ -2580,6 +2626,9 @@ impl EditSession {
                                 .child(Button::new("ed-first").label("New project").small().primary().on_click(cx.listener(|this, _, _, cx| this.open_new_sheet(cx)))),
                         )
                     }),
+                    ),
+                    )
+                    .when(side && self.src.swapped, |d| d.child(self.source_viewer(true, cx))),
             )
             .child(
                 div()
@@ -2598,8 +2647,7 @@ impl EditSession {
                             .gap_1()
                             .text_size(px(11.))
                             .text_color(tok::text_tertiary())
-                            .child(format!("{}×{}", size.0, size.1))
-                            .child(self.rate_chip(cx)),
+                            .child(format!("{}×{}", size.0, size.1)),
                     ),
             )
     }
@@ -2611,7 +2659,7 @@ impl EditSession {
         // the head and the tabs stay; the sections scroll under them
         let mut head: Option<AnyElement> = None;
         let mut tab_row: Option<AnyElement> = None;
-        if let Some((h, b)) = self.zoom_inspector(cx) {
+        if let Some((h, b)) = self.source_inspector().or_else(|| self.zoom_inspector(cx)) {
             head = Some(h);
             body = b;
         } else {
@@ -2961,8 +3009,10 @@ impl EditSession {
                 .flex_none()
                 .h(px(base_h))
                 .overflow_hidden()
-                .pl_2()
+                .pl_1p5()
                 .pr_1()
+                // the source's patch and the target (editor/source)
+                .when(!track.captions, |d| d.child(self.patch_boxes(ti, track, cx)).child(div().w(px(4.)).flex_none()))
                 .child(
                     div()
                         .flex()
@@ -3291,7 +3341,7 @@ impl EditSession {
                         }),
                 );
             }
-            let lane = lane.children(badges).children(self.inner_lanes(ti, track, base_h, h, cx));
+            let lane = lane.children(badges).children(self.inner_lanes(ti, track, base_h, h, cx)).children(self.edit_ghost(ti));
             let lane_labels = self.lane_labels(track, base_h, h);
             rows = rows.child(
                 div()

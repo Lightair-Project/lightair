@@ -147,6 +147,16 @@ impl EditSession {
 
     /// J, K or L pressed (`held`: the key repeating while held down).
     pub(super) fn shuttle_key(&mut self, cmd: Cmd, held: bool, cx: &mut Context<Self>) {
+        // the source focused: L plays it, K stops it, J steps back
+        if self.source_focused() {
+            match cmd {
+                Cmd::ShuttleForward if !held => self.source_play(cx),
+                Cmd::ShuttleStop => self.source_stop(cx),
+                Cmd::ShuttleBack => self.source_step(-1, cx),
+                _ => {}
+            }
+            return;
+        }
         let dir = match cmd {
             Cmd::ShuttleStop => {
                 if !held {

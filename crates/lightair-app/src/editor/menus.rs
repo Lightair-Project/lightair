@@ -240,13 +240,16 @@ pub(super) fn media_menu(menu: PopupMenu, ed: &Ed, source: MediaSource, cx: &mut
     let path_of = |id: Id| e.read(cx).medium(id).map(|m| m.path.clone());
     // (used on any canvas: it can't be removed)
     let used_anywhere = |id: Id| e.read(cx).project.as_ref().is_some_and(|p| p.media_used(id));
-    let (s1, s2) = (source.clone(), source.clone());
+    let (s1, s2, s3) = (source.clone(), source.clone(), source.clone());
     let mut menu = menu
         .item(entry(ed, "Add to timeline", "plus", "", false, move |e, _, cx| e.add(s1.clone(), None, None, cx)))
         .item(entry(ed, "Add at playhead", "arrow-down-to-line", "", false, move |e, _, cx| {
             let at = Some(e.playhead);
             e.add(s2.clone(), at, None, cx)
         }));
+    if !matches!(source, MediaSource::Content(..) | MediaSource::Block(_)) {
+        menu = menu.item(entry(ed, "Open in Source", "clapperboard", "", false, move |e, _, cx| e.open_in_source(s3.clone(), 0, cx)));
+    }
     let path = match &source {
         MediaSource::Item(item) => {
             if item.kind == Kind::StudioTake {

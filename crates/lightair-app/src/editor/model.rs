@@ -182,6 +182,18 @@ impl Model {
         self.step(before)
     }
 
+    /// A change as `apply` makes it, but leaving the gaps it opens on the main track (lift:
+    /// the magnet doesn't close them).
+    pub(super) fn apply_keeping_gaps(&mut self, f: impl FnOnce(&mut SeqMut)) -> bool {
+        if self.read_only() {
+            return false;
+        }
+        let Some(before) = self.version() else { return false };
+        let Some(mut s) = self.seq_mut() else { return false };
+        f(&mut s);
+        self.step(before)
+    }
+
     /// Whether the magnet is on and the main track's clips are end to end now (what an edit
     /// should leave them as; a timeline that already has gaps is left as it is).
     pub(super) fn main_packed(&self) -> bool {

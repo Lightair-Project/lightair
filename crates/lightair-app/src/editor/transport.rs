@@ -66,7 +66,8 @@ impl EditSession {
                 .tooltip(ui::tip(Self::tip_for(cmd)))
                 .on_click(cx.listener(move |this, _, _, cx| this.run(cmd, cx)))
         };
-        let playing = self.playing.is_some();
+        // (shuttling with J/K/L counts: the button pauses it)
+        let playing = self.playing.is_some() || self.shuttle.is_some();
         div()
             .flex()
             .items_center()

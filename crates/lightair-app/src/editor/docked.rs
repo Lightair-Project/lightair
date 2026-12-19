@@ -256,7 +256,8 @@ impl EditSession {
             .flex()
             .flex_col()
             .children(self.newer_banner(cx))
-            .child(self.canvas_tabs(cx))
+            // the canvas tabs, and the viewers' controls (editor/source)
+            .child(div().flex().flex_none().child(div().flex_1().min_w_0().child(self.canvas_tabs(cx))).child(self.viewer_bar(cx)))
             .child(self.player(cx))
             .into_any_element()
     }
@@ -311,6 +312,8 @@ impl EditSession {
             .flex()
             .flex_col()
             .size_full()
+            // insert, overwrite, lift, extract… (editor/source)
+            .child(self.edit_strip(cx))
             .child(self.tools(cx))
             .child(
                 div()
