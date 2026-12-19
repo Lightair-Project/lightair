@@ -67,6 +67,10 @@ enum Need {
     Media,
     /// An audio input the mixer opens itself: its device setting ("" or "default": the system's).
     Device(String),
+    /// A camera's own sound (a muxed device's, or a capture card's): its capture pushes it into
+    /// a slot registered with the mixer by id while a track takes it (macOS). Its pictures are
+    /// the capture's, not a runtime's.
+    CameraSound,
     /// Something that has no runtime yet (what it is, for the log).
     Missing(&'static str),
 }
@@ -83,7 +87,7 @@ fn playlist(settings: &serde_json::Value) -> bool {
 /// Whether one of the host's runtimes plays `source` here (a media file, a web page, a timer…):
 /// its pictures come from that runtime, once it has made the first.
 pub fn runs_here(source: &Source) -> bool {
-    !matches!(need(source), Need::Nothing | Need::Missing(_))
+    !matches!(need(source), Need::Nothing | Need::Missing(_) | Need::CameraSound)
 }
 
 fn need(source: &Source) -> Need {
@@ -118,6 +122,7 @@ fn need(source: &Source) -> Need {
         crate::avatar::KIND => Need::Missing("avatar"),
         crate::dslr::KIND if mac => Need::Dslr,
         crate::dslr::KIND => Need::Missing("camera by USB"),
+        kinds::CAMERA if mac => Need::CameraSound,
         _ => Need::Nothing,
     }
 }
@@ -673,7 +678,8 @@ impl Host {
                 _sound: crate::system_audio::SystemSound::new(id, crate::system_audio::Settings { app: app.clone() }),
             },
             Need::Voice(channel) => Runtime::Voice { _voice: crate::piair_voice::Voice::start(id, *channel) },
-            Need::Link => {
+            // (the slot goes with the runtime, as a link's)
+            Need::Link | Need::CameraSound => {
                 crate::audio_host::feed_slot(id);
                 Runtime::Link
             }

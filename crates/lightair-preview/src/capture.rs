@@ -37,9 +37,14 @@
 //!   (`title:class:executable`), the window found again when its capture starts; a camera is
 //!   Media Foundation's symbolic link, or OBS's DirectShow id (`name:path`) of an older
 //!   project.
-//! - **What isn't captured:** a capture card whose sound comes in the same stream as its pictures
-//!   (a muxed device; not tried again until its settings change), screens and cameras before
-//!   access is given, and a capture that couldn't start or ended by itself (a window closed, a
+//! - **Muxed devices** (an iPhone's or iPad's screen by cable, some capture cards: pictures and
+//!   sound in one stream) are captured as any camera.
+//! - **A camera's own sound** (macOS: a muxed device's, or the audio device a capture card has
+//!   beside its video) is captured in the same session as its pictures, stamped on the same
+//!   clock, while a mixer track takes the source (its plan's `sound`; adding or removing the track
+//!   starts the capture again, so a webcam's microphone isn't opened for nothing). It goes into the
+//!   slot the host registered for the camera with the mixer (`audio_host::slot_of`).
+//! - **What isn't captured:** screens and cameras before access is given, and a capture that couldn't start or ended by itself (a window closed, a
 //!   camera unplugged), tried again every few seconds. The compositor draws no picture of such a
 //!   source meanwhile.
 //!
@@ -134,6 +139,8 @@ pub(crate) enum Plan {
         fps: f64,
         colour: Colour,
         buffering: bool,
+        /// A mixer track takes its sound: its own sound is captured too, when it has some.
+        sound: bool,
     },
 }
 
@@ -206,7 +213,8 @@ impl Plan {
             kinds::CAMERA => {
                 let device = text("device").filter(|d| d != "default")?;
                 let height = s["height"].as_u64().map(|h| h as u32).or_else(|| preset_height(s));
-                Some(Plan::Camera { device, height, fps, colour: Colour::of(s), buffering })
+                let sound = cfg!(target_os = "macos") && ws.tracks.iter().any(|t| t.source == source.id);
+                Some(Plan::Camera { device, height, fps, colour: Colour::of(s), buffering, sound })
             }
             _ => None,
         }
@@ -217,9 +225,9 @@ impl Plan {
     fn same_capture(&self, other: &Plan) -> bool {
         match (self, other) {
             (
-                Plan::Camera { device: a, height: ha, fps: fa, colour: ca, .. },
-                Plan::Camera { device: b, height: hb, fps: fb, colour: cb, .. },
-            ) => a == b && ha == hb && fa == fb && (cfg!(target_os = "macos") || ca == cb),
+                Plan::Camera { device: a, height: ha, fps: fa, colour: ca, sound: sa, .. },
+                Plan::Camera { device: b, height: hb, fps: fb, colour: cb, sound: sb, .. },
+            ) => a == b && ha == hb && fa == fb && sa == sb && (cfg!(target_os = "macos") || ca == cb),
             _ => false,
         }
     }
@@ -423,6 +431,8 @@ struct Latest {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct Live {
+    /// (read by the sink on macOS; on Windows the capture reads it as it starts)
+    #[cfg_attr(windows, allow(dead_code))]
     colour: Colour,
     buffering: bool,
 }
@@ -876,7 +886,8 @@ impl Running {
             Running::AnyGame(c) => format!("the full-screen application {}x{}", c.size().0, c.size().1),
             Running::Camera(c) => {
                 let f = c.format();
-                format!("camera {}x{} {} at {:.2} fps", f.size.0, f.size.1, f.fourcc_text(), c.fps())
+                let sound = if c.has_sound() { ", with its sound" } else { "" };
+                format!("camera {}x{} {} at {:.2} fps{sound}", f.size.0, f.size.1, f.fourcc_text(), c.fps())
             }
         }
     }
@@ -1104,6 +1115,26 @@ fn spawn(job: Job) {
     }
 }
 
+/// Where a camera's own sound goes: the slot the host registered for the source with the mixer,
+/// while a track takes it (looked up each block: the host makes it as the source's runtime).
+#[cfg(target_os = "macos")]
+struct CameraSound {
+    source: Id,
+}
+
+#[cfg(target_os = "macos")]
+impl lightair_capture::SoundSink for CameraSound {
+    fn sound(&mut self, sound: &lightair_capture::Sound<'_>) {
+        if let Some(slot) = lightair_host::audio_host::slot_of(self.source) {
+            slot.push(sound.samples, sound.channels, sound.rate);
+        }
+    }
+
+    fn stopped(&mut self, reason: &str) {
+        tracing::info!(source = %self.source, reason, "capture: a camera's sound ended by itself");
+    }
+}
+
 /// Why a capture didn't start, and when to try again (`None`: not until its plan changes).
 struct Refused {
     reason: String,
@@ -1204,7 +1235,7 @@ fn open(source: Id, plan: &Plan, latest: &Arc<Latest>) -> Result<Running, Refuse
             };
             Ok(Running::Screen(screen::ScreenCapture::start(&target, &config, sink)?))
         }
-        Plan::Camera { device, height, fps, colour, .. } => {
+        Plan::Camera { device, height, fps, colour, sound, .. } => {
             let access = camera::access();
             // Windows asks desktop apps nothing: only its privacy setting says no
             let allowed = if cfg!(windows) {
@@ -1218,10 +1249,6 @@ fn open(source: Id, plan: &Plan, latest: &Arc<Latest>) -> Result<Running, Refuse
             let Some(found) = camera::cameras().into_iter().find(|c| same_camera(device, c)) else {
                 return Err(later("the camera isn't connected"));
             };
-            if found.muxed {
-                // its sound comes in the same stream: not captured here
-                return Err(Refused { reason: "its sound comes with its pictures".into(), retry: None });
-            }
             let mut config =
                 camera::Config { format: None, height: *height, fps: Some(*fps), pixel_format: PixelFormat::Bgra };
             // macOS: the device's own 4:2:0 (420f when that's what it sends, else 420v), made
@@ -1237,17 +1264,45 @@ fn open(source: Id, plan: &Plan, latest: &Arc<Latest>) -> Result<Running, Refuse
                     PixelFormat::Nv12Video
                 };
             }
+            // Windows: Media Foundation's YCbCr made BGRA on the GPU with the range and matrix chosen
             #[cfg(windows)]
-            let _ = (colour, &mut config);
-            Ok(Running::Camera(camera::CameraCapture::start(&found.id, &config, sink)?))
+            let _ = sound;
+            #[cfg(windows)]
+            let started = {
+                let _ = &mut config;
+                let over = camera::ColourOverride {
+                    matrix: colour.matrix.map(|m| match m {
+                        Matrix::Bt709 => camera::ColourMatrix::Bt709,
+                        Matrix::Bt601 => camera::ColourMatrix::Bt601,
+                    }),
+                    full_range: colour.full_range,
+                };
+                camera::CameraCapture::start_with_colour(&found.id, &config, over, sink)
+            };
+            #[cfg(target_os = "macos")]
+            let started = if *sound && camera::has_sound(&found.id) == Some(true) {
+                camera::CameraCapture::start_with_sound(&found.id, &config, sink, CameraSound { source })
+            } else {
+                camera::CameraCapture::start(&found.id, &config, sink)
+            };
+            Ok(Running::Camera(started?))
         }
     }
 }
 
 /// What a Windows camera's pictures are read with (Auto's answer), when it says.
 #[cfg(windows)]
-fn windows_colour(_capture: &camera::CameraCapture) -> (Option<bool>, Option<&'static str>) {
-    (None, None)
+fn windows_colour(capture: &camera::CameraCapture) -> (Option<bool>, Option<&'static str>) {
+    match capture.colour() {
+        Some(c) => (
+            Some(c.full_range),
+            Some(match c.matrix {
+                camera::ColourMatrix::Bt709 => "BT.709",
+                camera::ColourMatrix::Bt601 => "BT.601",
+            }),
+        ),
+        None => (None, None),
+    }
 }
 
 /// The display a setting names: the main one for none.

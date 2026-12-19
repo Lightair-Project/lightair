@@ -292,9 +292,18 @@ impl StudioWindow {
         }
         let (title, detail) = self.current_source(source, cx)?;
         let icon = source_icon(&source.kind, &source.settings);
-        // a camera's (or a phone's) sound: in the mixer or not (without a track it's silent)
-        let sound = (source.kind == kinds::CAMERA).then(|| {
-            let track = self.studio.read(cx).workspace().tracks.iter().find(|t| t.source == id).map(|t| t.id);
+        // a camera's (or a phone's) sound: in the mixer or not (without a track it's silent); not
+        // offered for a device with no sound of its own (a plain webcam), unless a track is there
+        // to take away
+        let track = self.studio.read(cx).workspace().tracks.iter().find(|t| t.source == id).map(|t| t.id);
+        let device = source.settings["device"].as_str().filter(|d| !d.is_empty()).map(str::to_string);
+        let has_sound = device.as_ref().and_then(|d| HAS_SOUND.get(d));
+        let sound = (source.kind == kinds::CAMERA && (track.is_some() || has_sound != Some(false))).then(|| {
+            let tip = if has_sound == Some(false) {
+                "This device has no sound of its own: its strip in the mixer stays silent."
+            } else {
+                "On to hear its own sound: an iPhone's or iPad's by cable, or a capture card's. It gets a strip in the mixer."
+            };
             let cmd = match track {
                 Some(track) => Command::RemoveTrack { track },
                 None => Command::AddTrack { track: lightair_model::Track::new(&source.name, id), index: None },
@@ -311,7 +320,7 @@ impl StudioWindow {
                         .items_center()
                         .gap_1()
                         .child(div().text_size(px(12.)).child("Sound in the mixer"))
-                        .child(crate::ui::info("source-sound-info", "On to hear its sound: an iPhone's or iPad's, or a camera's own microphone. It gets a strip in the mixer.")),
+                        .child(crate::ui::info("source-sound-info", tip)),
                 )
                 .child(super::settings::switch("source-sound", track.is_some()).on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx))))
         });
@@ -600,6 +609,11 @@ impl StudioWindow {
 
 // ---------------------------------------------------------------- the Capture section
 
+/// Whether a camera brings its own sound, by its id (`None`: can't be told here), looked at again
+/// every five seconds off the UI thread.
+static HAS_SOUND: crate::slow::SlowMap<String, Option<bool>> =
+    crate::slow::SlowMap::new(std::time::Duration::from_secs(5), |id| lightair_capture::camera::has_sound(id));
+
 /// A camera's formats by its id, listed again every ten seconds off the UI thread.
 static FORMATS: crate::slow::SlowMap<String, Vec<lightair_capture::camera::Format>> =
     crate::slow::SlowMap::new(std::time::Duration::from_secs(10), |id| {
@@ -609,9 +623,9 @@ static FORMATS: crate::slow::SlowMap<String, Vec<lightair_capture::camera::Forma
 /// The width of the Capture section's labels ("Colour range").
 const CAPTURE_LABEL_W: f32 = 84.;
 
-/// Whether the colour range and space can be chosen here: on macOS Lightair reads a camera's
-/// 4:2:0 pictures itself.
-const COLOUR_CHOOSABLE: bool = cfg!(target_os = "macos");
+/// Whether the colour range and space can be chosen here: Lightair reads a camera's YCbCr
+/// pictures itself (macOS, and Windows through Media Foundation's).
+const COLOUR_CHOOSABLE: bool = cfg!(any(target_os = "macos", windows));
 
 /// `settings` with `key` set to `value`, or taken out for `None` (Auto).
 fn with_or_without(settings: &Value, key: &str, value: Option<Value>) -> Value {
