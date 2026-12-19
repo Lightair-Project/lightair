@@ -374,6 +374,18 @@ impl EditSession {
                 let clip = self.clip_named(need(p, "clip")?)?;
                 Ok(self.stabilise_json(clip))
             }
+            "editor.speedup.set" => {
+                // a take's typing and idle stretches found and played faster (`typing`, `idle`: speeds;
+                // `min_typing_ms`, `min_idle_ms`, `ease_ms`); done in the background, see the status
+                self.with_canvas(p, cx)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                self.api_speedup(clip, p, cx).map_err(Refusal::State)?;
+                Ok(self.speedup_json(clip))
+            }
+            "editor.speedup.status" => {
+                let clip = self.clip_named(need(p, "clip")?)?;
+                Ok(self.speedup_json(clip))
+            }
             "editor.tracking.follow" => {
                 let mask = p.get("mask").and_then(Value::as_u64).map(|n| n as usize);
                 let follower = match text(p, "follower") {

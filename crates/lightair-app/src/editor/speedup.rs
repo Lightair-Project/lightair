@@ -1,0 +1,224 @@
+//! "Speed up typing and idle" on a take (Speed tab, docs/plans/screen-studio.md): the typing
+//! and idle stretches found in the take's input log (idle ones also by how still the picture
+//! is) become ordinary speed segments on the take's clips, eased in and out, in one undo step.
+
+use gpui_kit::component::Disableable;
+use lightair_render::sequence::Clip;
+use lightair_render::speedup::{self, Kind, Options, Picture, Stretch};
+
+use super::looks::{label_hint, with_hint};
+use super::*;
+
+/// The settings, the search going on, and what the last one did.
+#[derive(Default)]
+pub(super) struct Speedup {
+    opts: Options,
+    busy: Option<Id>,
+    last: Option<Outcome>,
+}
+
+#[derive(Clone)]
+struct Outcome {
+    clip: Id,
+    stretches: Vec<Stretch>,
+    saved_ms: u64,
+    message: String,
+}
+
+impl EditSession {
+    /// The take a clip shows, when its input log can be read.
+    fn speedup_take(&self, c: &Clip) -> Option<Media> {
+        let m = self.medium(c.media)?;
+        let folder = m.studio_take.as_ref()?;
+        (c.content.is_none() && folder.join("input.bin").is_file()).then(|| m.clone())
+    }
+
+    /// The take's typing and idle stretches searched for on a thread; then made faster.
+    pub(super) fn start_speedup(&mut self, clip: Id, opts: Options, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.speedup.busy.is_some() {
+            return Err("already looking for stretches to speed up".into());
+        }
+        let c = self.seq().and_then(|s| s.clip(clip)).cloned().ok_or("no such clip")?;
+        let m = self.speedup_take(&c).ok_or("only a studio take with an input log can be sped up")?;
+        let folder = m.studio_take.clone().unwrap_or_default();
+        self.speedup.opts = opts;
+        self.speedup.busy = Some(clip);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let r = (|| {
+                let log = lightair_store::input_log::Log::read(&folder.join("input.bin")).map_err(|e| e.to_string())?;
+                let mut found = speedup::detect(&log, m.duration_ms, None, &opts);
+                // idle only where the picture is still too: read when there's any idle
+                if found.iter().any(|s| s.kind == Kind::Idle) {
+                    let every = 500;
+                    let aspect = m.width.max(1) as f32 / m.height.max(1) as f32;
+                    let file = m.proxy().unwrap_or_else(|| m.path.clone());
+                    if let Ok((frames, _)) = lightair_render::media::filmstrip(&file, m.duration_ms, every, 48, aspect)
+                    {
+                        let picture = Picture::of_frames(&frames, every);
+                        found = speedup::detect(&log, m.duration_ms, Some(&picture), &opts);
+                    }
+                }
+                Ok(found)
+            })();
+            let _ = tx.send(Done::SpedUp(clip, r));
+        });
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn take_sped_up(&mut self, clip: Id, r: Result<Vec<Stretch>, String>, cx: &mut Context<Self>) {
+        self.speedup.busy = None;
+        let opts = self.speedup.opts;
+        let message = match r {
+            Err(e) => format!("Couldn't read the take's input: {e}"),
+            Ok(found) if found.is_empty() => {
+                self.speedup.last = Some(Outcome { clip, stretches: found, saved_ms: 0, message: String::new() });
+                "No typing or idle stretches long enough to speed up.".to_string()
+            }
+            Ok(found) => {
+                let group = self.seq().map(|s| s.linked(clip)).unwrap_or_else(|| vec![clip]);
+                let before = self.seq().map_or(0, |s| s.duration_ms());
+                let mut made = 0;
+                // one undo step; the magnet closes the gaps as for any edit
+                self.change(|s| made = speedup::apply(s, &group, &found, opts.ease_ms), cx);
+                let saved = before.saturating_sub(self.seq().map_or(0, |s| s.duration_ms()));
+                let message = if made == 0 {
+                    "Nothing changed: the clip is already sped up or ramped there.".to_string()
+                } else {
+                    format!(
+                        "Sped up {made} stretch{} · {:.1} s shorter.",
+                        if made == 1 { "" } else { "es" },
+                        saved as f32 / 1000.0
+                    )
+                };
+                self.speedup.last = Some(Outcome { clip, stretches: found, saved_ms: saved, message: message.clone() });
+                message
+            }
+        };
+        self.note = Some(message.into());
+        cx.notify();
+    }
+
+    /// The Speed up section of a take's Speed tab.
+    pub(super) fn speedup_section(&self, c: &Clip, body: Div, cx: &mut Context<Self>) -> Div {
+        if self.speedup_take(c).is_none() {
+            return body;
+        }
+        let cid = c.id;
+        let o = self.speedup.opts;
+        let busy = self.speedup.busy.is_some();
+        let row = |key: &'static str,
+                   name: &'static str,
+                   v: f32,
+                   set: fn(&mut Options, f32),
+                   tip: &'static str,
+                   cx: &mut Context<Self>| {
+            with_hint(
+                self.number(
+                    SharedString::from(key),
+                    name,
+                    v,
+                    format!("{v:.1}×"),
+                    0.1,
+                    0.5,
+                    None,
+                    std::rc::Rc::new(move |this: &mut Self, v: f32, cx: &mut Context<Self>| {
+                        set(&mut this.speedup.opts, v.clamp(1.5, 16.0));
+                        cx.notify();
+                    }),
+                    cx,
+                ),
+                tip,
+            )
+        };
+        let typing = row(
+            "ed-speedup-typing",
+            "Typing",
+            o.typing,
+            |o, v| o.typing = v,
+            "How fast stretches of steady typing play.",
+            cx,
+        );
+        let idle = row(
+            "ed-speedup-idle",
+            "Idle",
+            o.idle,
+            |o, v| o.idle = v,
+            "How fast stretches where nothing is typed, clicked or moved, and the screen is still, play.",
+            cx,
+        );
+        body.child(label_hint("SPEED UP TYPING AND IDLE", "Finds the typing and the quiet stretches in this take and plays them faster, with a short ease in and out. They become ordinary speed segments you can change or remove one by one. One undo step puts it back."))
+            .child(typing)
+            .child(idle)
+            .child(
+                Button::new("ed-speedup-go")
+                    .label(if busy { "Looking…" } else { "Speed up typing and idle" })
+                    .icon(ui::icon("fast-forward"))
+                    .xsmall()
+                    .outline()
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let opts = this.speedup.opts;
+                        if let Err(e) = this.start_speedup(cid, opts, cx) {
+                            this.note = Some(e.into());
+                            cx.notify();
+                        }
+                    })),
+            )
+    }
+
+    /// The last search's outcome, for the Remote API.
+    pub(super) fn speedup_json(&self, clip: Id) -> serde_json::Value {
+        let o = self.speedup.opts;
+        let last = self.speedup.last.as_ref().filter(|l| l.clip == clip).map(|l| {
+            serde_json::json!({
+                "message": l.message,
+                "saved_ms": l.saved_ms,
+                "stretches": l.stretches.iter().map(|s| serde_json::json!({
+                    "start_ms": s.start_ms,
+                    "end_ms": s.end_ms,
+                    "speed": s.speed,
+                    "kind": if s.kind == Kind::Typing { "typing" } else { "idle" },
+                })).collect::<Vec<_>>(),
+            })
+        });
+        serde_json::json!({
+            "clip": clip,
+            "busy": self.speedup.busy == Some(clip),
+            "typing": o.typing,
+            "idle": o.idle,
+            "last": last,
+        })
+    }
+
+    /// `editor.speedup.set`: the settings given (`typing`, `idle`, `min_typing_ms`, `min_idle_ms`,
+    /// `ease_ms`) and the search started on the clip's take.
+    pub(super) fn api_speedup(
+        &mut self,
+        clip: Id,
+        p: &serde_json::Value,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut o = self.speedup.opts;
+        let num = |k: &str| p.get(k).and_then(serde_json::Value::as_f64);
+        if let Some(v) = num("typing") {
+            o.typing = (v as f32).clamp(1.5, 16.0);
+        }
+        if let Some(v) = num("idle") {
+            o.idle = (v as f32).clamp(1.5, 16.0);
+        }
+        if let Some(v) = num("min_typing_ms") {
+            o.min_typing_ms = (v as u64).max(500);
+        }
+        if let Some(v) = num("min_idle_ms") {
+            o.min_idle_ms = (v as u64).max(1_000);
+        }
+        if let Some(v) = num("ease_ms") {
+            o.ease_ms = (v as u64).min(2_000);
+        }
+        self.pick_only(Some(clip));
+        self.tab = InspectorTab::Speed;
+        self.start_speedup(clip, o, cx)
+    }
+}

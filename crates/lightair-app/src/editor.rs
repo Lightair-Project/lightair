@@ -30,6 +30,7 @@ use crate::ui::{self, tok};
 pub mod api;
 mod take_look;
 mod keys_ui;
+mod speedup;
 mod audio;
 pub(crate) mod compositions;
 mod templates;
@@ -153,6 +154,8 @@ enum Done {
     /// why not (empty: stopped).
     Stabilising(Id, f32),
     Stabilised(Id, Result<(u64, u64), String>),
+    /// The typing and idle stretches found in a take (or why not).
+    SpedUp(Id, Result<Vec<lightair_render::speedup::Stretch>, String>),
     /// The ducking curve, worked out for a revision.
     Ducked(u64, Option<lightair_render::duck::DuckCurve>),
     /// A composition's folder changed on disk (saved by a person or an agent).
@@ -514,6 +517,8 @@ pub struct EditSession {
     peaks: std::collections::HashMap<(PathBuf, Option<u32>), Option<Peaks>>,
     /// Clips being studied for stabilisation, and those that couldn't be (`stabilise.rs`).
     stabilising: stabilise::Stabilising,
+    /// Speed up typing and idle (`speedup.rs`).
+    speedup: speedup::Speedup,
     cleaning: bool,
     /// The proxy being made (its medium's name, how far), and files whose proxy failed.
     proxying: Option<(SharedString, f32)>,
@@ -920,6 +925,7 @@ impl EditSession {
             downloading: false,
             peaks: Default::default(),
             stabilising: Default::default(),
+            speedup: Default::default(),
             cleaning: false,
             proxying: None,
             proxy_failed: Vec::new(),
@@ -1103,6 +1109,7 @@ impl EditSession {
                             Done::Tracked(r) => this.take_tracked(r, cx),
                             Done::Stabilising(c, f) => this.take_stabilising(c, f, cx),
                             Done::Stabilised(c, r) => this.take_stabilised(c, r, cx),
+                            Done::SpedUp(c, r) => this.take_sped_up(c, r, cx),
                             Done::Ducked(rev, c) => this.take_duck_curve(rev, c, cx),
                             Done::Reversed(c, r) => this.take_reversed(c, r, cx),
                             Done::StudioTakeParts(id, parts) => {
@@ -2866,6 +2873,7 @@ impl EditSession {
                         ));
                         // a ramp: speed keyed over the clip (◇ at two moments, then shape the curve)
                         body = body.child(label("RAMP")).child(self.keyed(&c, "speed", "Speed", std::rc::Rc::new(|v| format!("{v:.2}×")), 0.1, (0.1, 16.0), cx));
+                        body = self.speedup_section(&c, body, cx);
                     }
                     InspectorTab::Screen => {
                         body = self.take_look_section(&m, body, cx);
