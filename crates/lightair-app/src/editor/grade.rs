@@ -1,5 +1,6 @@
 //! Colour grading in the inspector's Adjust tab (docs/plans/editor-parity.md, D8): three colour
-//! wheels (lift for the shadows, gamma for the midtones, gain for the highlights), each a puck
+//! wheels (lift for the shadows, gamma for the midtones, gain for the highlights, offset for the
+//! whole picture), each a puck
 //! dragged towards a colour and a master; then curves (master, red, green, blue) through points
 //! put on with a click, dragged, and taken off with a double-click. The wheels are keyable
 //! (`grade.<wheel>.<r|g|b|master>`); a drag is one undo step.
@@ -21,10 +22,20 @@ use super::looks::label;
 use crate::ui::{self, tok};
 
 /// The wheels: their property name and what they're called.
-const WHEELS: [(&str, &str); 3] = [("lift", "Lift"), ("gamma", "Gamma"), ("gain", "Gain")];
+const WHEELS: [(&str, &str); 4] = [("lift", "Lift"), ("gamma", "Gamma"), ("gain", "Gain"), ("offset", "Offset")];
+
+/// The basic values below the wheels (all keyable).
+const BASIC_KEYS: [&str; 3] = ["grade.temperature", "grade.tint", "grade.contrast"];
 
 /// Every wheel's keyable values (the section's ◇ keys them all).
-const GRADE_KEYS: [&str; 12] = [
+const GRADE_KEYS: [&str; 19] = [
+    "grade.offset.r",
+    "grade.offset.g",
+    "grade.offset.b",
+    "grade.offset.master",
+    "grade.temperature",
+    "grade.tint",
+    "grade.contrast",
     "grade.lift.r",
     "grade.lift.g",
     "grade.lift.b",
@@ -40,7 +51,7 @@ const GRADE_KEYS: [&str; 12] = [
 ];
 
 /// A wheel's size (points).
-const WHEEL: f32 = 76.0;
+const WHEEL: f32 = 62.0;
 
 /// How far the puck at the rim pushes towards its colour.
 const PUSH: f32 = 0.6;
@@ -156,17 +167,27 @@ impl EditSession {
         let sign = Rc::new(|v: f32| format!("{:+.0}", v * 100.0));
         let graded =
             c.grade.as_ref().is_some_and(|g| !g.is_none()) || GRADE_KEYS.iter().any(|k| c.anim.contains_key(*k));
-        body.child(self.keyed_title_hint(
+        let graded_body = body.child(self.keyed_title_hint(
             c,
             "COLOUR WHEELS",
             &GRADE_KEYS,
-            Some("Drag a wheel's centre towards a colour; double-click it to centre it. On the curve, click to add a point, drag it, double-click it to take it off."),
+            Some("Drag a wheel's centre towards a colour; double-click it to centre it. Lift moves the shadows, Gamma the midtones, Gain the highlights, and Offset the whole picture. On the curve, click to add a point, drag it, double-click it to take it off."),
             cx,
         ))
             .child(wheels)
             .child(self.keyed(c, "grade.lift.master", "Shadows", sign.clone(), 0.02, (-1.0, 1.0), cx))
             .child(self.keyed(c, "grade.gamma.master", "Midtones", sign.clone(), 0.02, (-0.9, 1.0), cx))
-            .child(self.keyed(c, "grade.gain.master", "Highlights", sign, 0.02, (-1.0, 1.0), cx))
+            .child(self.keyed(c, "grade.gain.master", "Highlights", sign.clone(), 0.02, (-1.0, 1.0), cx))
+            .child(self.keyed_title_hint(c, "BASIC", &BASIC_KEYS, Some("Temperature: cooler to the left, warmer to the right. Tint: towards green or magenta; fixes a cast temperature can't. Contrast: darks darker, lights lighter around middle grey."), cx))
+            .child(
+                self.keyed(c, "grade.temperature", "Temperature", sign.clone(), 0.02, (-1.0, 1.0), cx)
+            )
+            .child(
+                self.keyed(c, "grade.tint", "Tint", sign.clone(), 0.02, (-1.0, 1.0), cx)
+            )
+            .child(
+                self.keyed(c, "grade.contrast", "Contrast", sign, 0.02, (-1.0, 1.0), cx)
+            )
             .child(self.curves(c, cx))
             .when(graded, |d| {
                 d.child(
@@ -193,7 +214,9 @@ impl EditSession {
             // a puck or a point dragged: it follows the pointer anywhere over the inspector
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.grade_move(ev.position, ev.modifiers.shift, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.grade_end(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.grade_end(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.grade_end(cx)));
+        // the LUT after the grade
+        self.lut_section(c, graded_body, cx)
     }
 
     /// One wheel: the colour circle, its puck, its name and its push in numbers.

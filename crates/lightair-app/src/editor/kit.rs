@@ -15,6 +15,8 @@ fn display_of(prop: &str) -> (f32, f32, f32) {
         "x" | "y" | "rotation" | "tilt.x" | "tilt.y" => (1.0, 0.0, 1.0),
         p if p.starts_with("grade.") => (100.0, 0.0, 1.0),
         p if p.starts_with("key.") => (100.0, 0.0, 1.0),
+        // an effect's strength (a LUT's, …): a percentage
+        p if p.starts_with("fx.") && p.ends_with(".amount") => (100.0, 0.0, 1.0),
         p if p.starts_with("mask.") && (p.ends_with(".rotation")) => (1.0, 0.0, 1.0),
         p if p.starts_with("mask.") => (100.0, 0.0, 1.0),
         "speed" => (1.0, 0.0, 0.0),
@@ -285,13 +287,21 @@ fn set_base(c: &mut Clip, p: &str, v: f32) {
     }
 }
 
-/// "grade.<lift|gamma|gain>.<r|g|b|master>": that wheel's value.
+/// "grade.<lift|gamma|gain|offset>.<r|g|b|master>": that wheel's value; or "grade.temperature",
+/// "grade.tint", "grade.contrast".
 pub(super) fn wheel_value(g: &lightair_render::grade::Grade, p: &str) -> Option<f32> {
+    match p {
+        "grade.temperature" => return Some(g.temperature),
+        "grade.tint" => return Some(g.tint),
+        "grade.contrast" => return Some(g.contrast),
+        _ => {}
+    }
     let (w, k) = p.strip_prefix("grade.")?.split_once('.')?;
     let w = match w {
         "lift" => &g.lift,
         "gamma" => &g.gamma,
         "gain" => &g.gain,
+        "offset" => &g.offset,
         _ => return None,
     };
     Some(match k {
@@ -304,11 +314,18 @@ pub(super) fn wheel_value(g: &lightair_render::grade::Grade, p: &str) -> Option<
 }
 
 fn wheel_mut<'a>(g: &'a mut lightair_render::grade::Grade, p: &str) -> Option<&'a mut f32> {
+    match p {
+        "grade.temperature" => return Some(&mut g.temperature),
+        "grade.tint" => return Some(&mut g.tint),
+        "grade.contrast" => return Some(&mut g.contrast),
+        _ => {}
+    }
     let (w, k) = p.strip_prefix("grade.")?.split_once('.')?;
     let w = match w {
         "lift" => &mut g.lift,
         "gamma" => &mut g.gamma,
         "gain" => &mut g.gain,
+        "offset" => &mut g.offset,
         _ => return None,
     };
     Some(match k {
