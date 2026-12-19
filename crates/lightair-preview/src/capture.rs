@@ -47,7 +47,7 @@ use lightair_model::{Id, Source, Workspace, catalog, kinds};
 use objc2_core_foundation::CFRetained;
 #[cfg(target_os = "macos")]
 use objc2_core_video::CVPixelBuffer;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 
 /// How long a capture keeps running once no compositor wants it.
 const LINGER: Duration = Duration::from_secs(1);
@@ -264,6 +264,10 @@ pub(crate) struct Captured {
     pub(crate) buffer: bridge::Buffer,
     /// Counts the capture's frames: a different value is a new picture.
     pub(crate) serial: u64,
+    /// When the capture took it, on Lightair's clock (ns): its presentation time.
+    pub(crate) taken_ns: i64,
+    /// When it reached Lightair (ns, the same clock).
+    pub(crate) arrived_ns: i64,
 }
 
 impl Captured {
@@ -333,6 +337,39 @@ impl Latest {
     }
 }
 
+/// Rung on each new captured picture, so a compositor drawing its source draws it at once rather
+/// than at its next beat (`wait`).
+static BELL: LazyLock<(Mutex<u64>, Condvar)> = LazyLock::new(|| (Mutex::new(0), Condvar::new()));
+
+fn ring() {
+    let (rung, bell) = &*BELL;
+    *rung.lock() += 1;
+    bell.notify_all();
+}
+
+/// How many pictures have been captured so far, for [`wait`].
+pub(crate) fn rung() -> u64 {
+    *BELL.0.lock()
+}
+
+/// Waits until a picture newer than `seen` ([`rung`]) is captured, or `until`; what [`rung`]
+/// says then.
+pub(crate) fn wait(seen: u64, until: Instant) -> u64 {
+    let (rung, bell) = &*BELL;
+    let mut n = rung.lock();
+    if *n == seen {
+        let _ = bell.wait_until(&mut n, until);
+    }
+    *n
+}
+
+/// The serial of `source`'s newest picture, while Lightair captures it.
+pub(crate) fn serial(source: Id) -> Option<u64> {
+    let host = HOST.lock();
+    let entry = host.entries.get(&source)?;
+    entry.latest.frame.lock().1.as_ref().map(|c| c.serial)
+}
+
 fn pack((w, h): (u32, u32)) -> u64 {
     ((w as u64) << 32) | h as u64
 }
@@ -359,6 +396,8 @@ impl VideoSink for Sink {
         if self.window {
             self.follow_window(&frame);
         }
+        let arrived_ns = lightair_host::clock::now_ns() as i64;
+        let taken_ns = frame.host_ns;
         let Some(buffer) = self.buffer_of(frame) else { return };
         let serial = self.latest.serial.fetch_add(1, Ordering::AcqRel) + 1;
         let mut f = self.latest.frame.lock();
@@ -366,9 +405,10 @@ impl VideoSink for Sink {
             return;
         }
         bridge::publish_capture(self.source, &buffer);
-        let old = f.1.replace(Captured { buffer, serial });
+        let old = f.1.replace(Captured { buffer, serial, taken_ns, arrived_ns });
         drop(f);
         drop(old);
+        ring();
     }
 
     fn stopped(&mut self, reason: &str) {

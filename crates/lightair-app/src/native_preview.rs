@@ -290,12 +290,23 @@ impl NativePreview {
     /// The layer a canvas's preview shows its frames in (made the first time), for
     /// `Preview::set_layer`.
     pub fn picture(&mut self, canvas: Id) -> *mut c_void {
+        self.picture_in(canvas, c"CALayer")
+    }
+
+    /// As [`NativePreview::picture`], a Metal layer the preview presents its frames in: shown
+    /// sooner, and straight to the display when the window is full screen (the virtual camera's
+    /// window, used as a monitor).
+    pub fn direct_picture(&mut self, canvas: Id) -> *mut c_void {
+        self.picture_in(canvas, c"CAMetalLayer")
+    }
+
+    fn picture_in(&mut self, canvas: Id, kind: &CStr) -> *mut c_void {
         let well = self.well;
         self.pictures
             .entry(canvas)
             .or_insert_with(|| unsafe {
                 let view = send_rect(send(class(c"NSView"), c"alloc"), c"initWithFrame:", NSRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
-                let layer = new_layer();
+                let layer = send(class(kind), c"new");
                 let gravity = send_p(class(c"NSString"), c"stringWithUTF8String:", c"resize".as_ptr() as *mut c_void);
                 send_p(layer, c"setContentsGravity:", gravity);
                 send_p(view, c"setLayer:", layer);

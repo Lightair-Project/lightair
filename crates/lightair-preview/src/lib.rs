@@ -44,6 +44,8 @@ mod provide_phone;
 mod looks;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod present;
 #[cfg(any(target_os = "macos", windows))]
 mod stickers;
 #[cfg(any(target_os = "macos", windows))]

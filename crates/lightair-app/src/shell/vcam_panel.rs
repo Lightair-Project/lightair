@@ -730,10 +730,14 @@ impl VcamWindow {
         changed || made
     }
 
-    /// The picture shows in the window's layer.
+    /// The picture shows in the window's layer (macOS: presented in a Metal layer, so it's shown
+    /// sooner, and straight to the display full screen: the window used as a monitor).
     fn layer(&mut self) {
         let mut native = self.native.borrow_mut();
         if let (Some(n), Some(p)) = (native.as_mut(), self.picture.as_ref()) {
+            #[cfg(target_os = "macos")]
+            p.preview.set_layer(Some(n.direct_picture(self.key)));
+            #[cfg(not(target_os = "macos"))]
             p.preview.set_layer(Some(n.picture(self.key)));
         }
     }

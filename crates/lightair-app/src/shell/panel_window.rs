@@ -163,6 +163,10 @@ impl StudioWindow {
             size(px(380.), at.size.height.min(px(760.)))
         };
         let origin = point(at.right() - size.width - px(40.), at.top() + px(80.));
+        // (a layer slot of the window's own: see `canvas_home`)
+        if canvas {
+            self.canvas_native = Default::default();
+        }
         let native = (canvas && crate::native_preview::on()).then(|| self.canvas_native.clone());
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds { origin, size })),
@@ -277,10 +281,12 @@ impl StudioWindow {
                 focus: true,
                 ..Default::default()
             };
-            let native = this.read(cx).canvas_native.clone();
-            this.update(cx, |s, cx| {
+            // a layer slot of the window's own (see `canvas_home`)
+            let native = this.update(cx, |s, cx| {
+                s.canvas_native = Default::default();
                 s.canvas_out = true;
                 cx.notify();
+                s.canvas_native.clone()
             });
             let me2 = me.clone();
             let opened = gpui_kit::open_window(options, cx, move |window, cx| {

@@ -2608,7 +2608,14 @@ impl StudioWindow {
         };
         for (id, preview) in &self.previews {
             if self.native_layers.insert(*id) {
-                preview.set_layer(Some(target.picture(*id)));
+                // in its own window or full screen: presented in a Metal layer (shown sooner and
+                // steadier; full screen, straight to the display), as the virtual camera's
+                // window is
+                #[cfg(target_os = "macos")]
+                let layer = if out { target.direct_picture(*id) } else { target.picture(*id) };
+                #[cfg(not(target_os = "macos"))]
+                let layer = target.picture(*id);
+                preview.set_layer(Some(layer));
             }
         }
         let gone: Vec<Id> = self.native_layers.iter().copied().filter(|id| !self.previews.contains_key(id)).collect();
@@ -2633,6 +2640,9 @@ impl StudioWindow {
             }
         }
         self.canvas_native.borrow_mut().take();
+        // a slot of its own for the next window: one closing (and drawn once more meanwhile)
+        // never fills the next one's
+        self.canvas_native = Default::default();
     }
 
     /// Something on screen moves without input: redrawn 30 times a second.

@@ -3,7 +3,9 @@
 //! IOSurfaces, on Windows with Direct3D 12 into shared Direct3D 11 textures.
 //!
 //! A hub thread follows the document's canvases and runs one compositor thread per canvas, at
-//! the canvas's frame rate. A canvas's compositor draws while one of the canvas's previews shows
+//! the canvas's frame rate; a new picture from a screen or camera it draws wakes it at once (not
+//! sooner than [`EARLY`] of a frame after the last), and while pictures come the beat follows
+//! them, so a captured picture isn't shown up to a frame late. With `LIGHTAIR_LATENCY` set the log says how long captured pictures take. A canvas's compositor draws while one of the canvas's previews shows
 //! its program ([`watch`]) or something records or streams from the canvas's output
 //! (`program_source::in_use`, asked by the hub a few times a second), and idles otherwise, so it
 //! keeps drawing for a recording while the window's preview is hidden.
@@ -116,6 +118,12 @@ const MOST: usize = 12;
 /// Buffers not drawn into again for this many frames after they're handed on (a window's layer
 /// shows a surface without holding its buffer).
 const RECENT: usize = 2;
+/// How soon after a frame the next may be drawn, as a part of the canvas's frame interval, when a
+/// new captured picture wakes the compositor (a little under one, for the capture's jitter).
+const EARLY: f64 = 0.9;
+/// Following a capture, how long the compositor waits for its next picture before drawing
+/// without it, as a part of the canvas's frame interval.
+const LATE: f64 = 1.5;
 /// The longest a frame's GPU work is waited for before the frame is dropped.
 const GPU_WAIT: Duration = Duration::from_secs(1);
 /// How often the hub looks for canvases added or removed and outputs started or stopped.
@@ -341,17 +349,47 @@ fn run(canvas: Id, stop: &AtomicBool) {
         playing: None,
         views: HashMap::new(),
         handover: None,
+        drawn_captures: HashMap::new(),
     };
     let mut next = Instant::now();
+    // the last frame was drawn for a new captured picture: the beat follows the capture
+    let mut locked = false;
     while !stop.load(Ordering::Acquire) {
+        let drawn_at = Instant::now();
         let period = state.tick();
-        next += period;
+        // following a capture, the beat is only for when it's late (so a picture arriving a
+        // little after a frame's interval isn't beaten to it by a frame without it); otherwise
+        // the canvas's own beat
+        next = if locked { drawn_at + period.mul_f64(LATE) } else { next + period };
         let now = Instant::now();
         if next <= now {
             // behind: the frames missed are dropped, not caught up
             next = now;
-        } else {
-            std::thread::sleep(next - now);
+            locked = false;
+            continue;
+        }
+        // until the next beat, or sooner: a screen or camera drawn here has a new picture (drawn
+        // at once, so it isn't shown up to a frame late), though never much sooner than a frame
+        // after the last one drawn for a picture, nor half a frame after the beat's
+        let earliest = drawn_at + period.mul_f64(if locked { EARLY } else { 0.5 });
+        let mut seen = capture::rung();
+        locked = false;
+        while !stop.load(Ordering::Acquire) {
+            let now = Instant::now();
+            if now >= next {
+                break;
+            }
+            let fresh = state.fresh_capture();
+            if fresh && now >= earliest {
+                next = now;
+                locked = true;
+                break;
+            }
+            if fresh {
+                std::thread::sleep(earliest - now);
+            } else {
+                seen = capture::wait(seen, next);
+            }
         }
     }
     state.idle();
@@ -409,6 +447,8 @@ struct State {
     views: HashMap<ViewKey, View>,
     /// Hands each program frame on once the GPU has finished it (made at the first frame).
     handover: Option<Handover>,
+    /// The captured pictures last drawn: each source's serial.
+    drawn_captures: HashMap<Id, u64>,
 }
 
 /// Whose a view is.
@@ -490,6 +530,7 @@ impl State {
     /// wanted; the time until the next.
     fn tick(&mut self) -> Duration {
         let started = Instant::now();
+        let began_ns = lightair_host::clock::now_ns() as i64;
         let Some(snapshot) = bridge::snapshot() else {
             self.idle();
             self.stop_captures();
@@ -626,6 +667,19 @@ impl State {
             .flat_map(|plans| plans.keys())
             .filter_map(|id| Some((*id, capture::frame(*id)?)))
             .collect();
+        // the oldest captured picture drawn for the first time, for the latency log
+        let oldest = captured
+            .iter()
+            .filter(|(id, c)| self.drawn_captures.get(id) != Some(&c.serial))
+            .map(|(_, c)| c)
+            .min_by_key(|c| c.taken_ns)
+            .map(|c| latency::Stamps {
+            taken: c.taken_ns,
+            arrived: c.arrived_ns,
+            began: began_ns,
+            picked: lightair_host::clock::now_ns() as i64,
+        });
+        self.drawn_captures = captured.iter().map(|(id, c)| (*id, c.serial)).collect();
         // the sources a provider makes (web pages, NDI, Syphon…), told what's shown here
         let shown_sources: Vec<&Source> = shown.iter().filter_map(|id| base.sources.get(id).map(|s| &**s)).collect();
         crate::providers::want(canvas.id, &shown_sources);
@@ -734,7 +788,7 @@ impl State {
                 lightair_host::program::count_frame(canvas.id, started.elapsed(), period);
                 let previews: Vec<Arc<Shared>> = showing.iter().map(|p| Arc::clone(p)).collect();
                 let handover = self.handover.get_or_insert_with(|| Handover::start(&self.gpu));
-                handover.send(Handed { frame, submitted, previews, canvas: canvas.id });
+                handover.send(Handed { frame, submitted, previews, canvas: canvas.id, stamps: oldest });
             }
         }
         // the scenes shown in the program's place that are due, from the same pictures
@@ -823,6 +877,13 @@ impl State {
     }
 
     /// Draws nothing: the camera looks let go, the outputs given no picture, nothing shown.
+    /// Whether a screen or camera drawn here has a picture newer than the one last drawn.
+    fn fresh_capture(&self) -> bool {
+        self.captures.as_ref().is_some_and(|plans| {
+            plans.keys().any(|id| capture::serial(*id).is_some_and(|s| self.drawn_captures.get(id) != Some(&s)))
+        })
+    }
+
     fn idle(&mut self) {
         if let Some(native) = self.native.as_mut() {
             native.forget_looks();
@@ -1082,6 +1143,8 @@ struct Handed {
     /// The previews showing the program.
     previews: Vec<Arc<Shared>>,
     canvas: Id,
+    /// When the oldest captured picture drawn was taken, arrived and was picked up.
+    stamps: Option<latency::Stamps>,
 }
 
 // SAFETY: CoreVideo pixel buffers (and Lightair's Windows pictures) are reference counted
@@ -1108,9 +1171,15 @@ impl Handover {
                     continue;
                 }
                 for preview in &h.previews {
+                    #[cfg(target_os = "macos")]
+                    preview.feed(&h.frame, h.stamps.map(|s| s.taken));
+                    #[cfg(windows)]
                     preview.feed(&h.frame);
                 }
                 program_source::publish(h.canvas, &h.frame);
+                if let Some(stamps) = h.stamps {
+                    latency::shown(stamps);
+                }
             }
         });
         if let Err(e) = spawned {
@@ -2410,5 +2479,74 @@ impl Blit {
     fn copy(&self, gpu: &SharedGpu, frame: &wgpu::Texture, over: Option<&wgpu::Texture>, out: &wgpu::Texture) -> bool {
         let submitted = self.submit(gpu, frame, over, out);
         gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: Some(GPU_WAIT) }).is_ok()
+    }
+}
+
+/// With `LIGHTAIR_LATENCY` set, every few seconds the log says how long captured pictures take to
+/// reach the previews and outputs: from the capture taking a picture to its arriving here, to a
+/// compositor picking it up, to its frame being handed on (GPU done, on the previews' layers).
+/// The window server and the display add their own after that.
+mod latency {
+    use std::sync::LazyLock;
+    use std::time::{Duration, Instant};
+
+    use parking_lot::Mutex;
+
+    #[derive(Clone, Copy)]
+    pub(super) struct Stamps {
+        pub(super) taken: i64,
+        pub(super) arrived: i64,
+        /// When the compositor began the frame.
+        pub(super) began: i64,
+        pub(super) picked: i64,
+    }
+
+    #[derive(Default)]
+    struct Sums {
+        frames: u32,
+        arrive: f64,
+        wait: f64,
+        prepare: f64,
+        draw: f64,
+        total: f64,
+        worst: f64,
+    }
+
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("LIGHTAIR_LATENCY").is_some());
+    static SUMS: LazyLock<Mutex<(Instant, Sums)>> = LazyLock::new(|| Mutex::new((Instant::now(), Sums::default())));
+
+    /// A frame with a captured picture in it was handed on now.
+    pub(super) fn shown(s: Stamps) {
+        if !*ON {
+            return;
+        }
+        let now = lightair_host::clock::now_ns() as i64;
+        let ms = |a: i64, b: i64| (b - a) as f64 / 1e6;
+        let mut g = SUMS.lock();
+        let sums = &mut g.1;
+        sums.frames += 1;
+        sums.arrive += ms(s.taken, s.arrived);
+        // idle until the compositor began the frame, then its work before picking the picture up
+        let began = s.began.max(s.arrived);
+        sums.wait += ms(s.arrived, began);
+        sums.prepare += ms(began, s.picked);
+        sums.draw += ms(s.picked, now);
+        let total = ms(s.taken, now);
+        sums.total += total;
+        sums.worst = sums.worst.max(total);
+        if g.0.elapsed() >= Duration::from_secs(5) {
+            let n = g.1.frames.max(1) as f64;
+            tracing::info!(
+                frames = g.1.frames,
+                arrive_ms = format!("{:.1}", g.1.arrive / n),
+                wait_ms = format!("{:.1}", g.1.wait / n),
+                prepare_ms = format!("{:.1}", g.1.prepare / n),
+                draw_ms = format!("{:.1}", g.1.draw / n),
+                total_ms = format!("{:.1}", g.1.total / n),
+                worst_ms = format!("{:.1}", g.1.worst),
+                "latency: captured picture to the previews (mean)"
+            );
+            *g = (Instant::now(), Sums::default());
+        }
     }
 }

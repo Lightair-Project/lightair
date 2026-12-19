@@ -77,6 +77,8 @@ pub(crate) struct Shared {
     /// A Core Animation layer each finished frame is shown in as well (the window's preview,
     /// drawn under its UI without the UI redrawing; `Preview::set_layer`). Retained.
     layer: Mutex<Option<LayerRef>>,
+    /// When that layer is a Metal layer: frames are presented in it, not set as its contents.
+    presenter: Mutex<Option<crate::present::Presenter>>,
     /// The scene shown instead of the program, if any (Lightair's own compositor draws it).
     scene: Mutex<Shown>,
     /// The most frames a second the compositor draws a scene shown here, and the program is
@@ -117,7 +119,9 @@ impl Shared {
 
     /// The compositor's newest finished program frame (BGRA): to the UI and the layer. Ignored
     /// while a scene is shown instead of the program.
-    pub(crate) fn feed(&self, frame: &Frame) {
+    /// `taken_ns`: when the capture took the newest captured picture in it, drawn for the first
+    /// time (the latency log).
+    pub(crate) fn feed(&self, frame: &Frame, taken_ns: Option<i64>) {
         if self.source.lock().is_some() || !self.pace.due(self.rate.load(Ordering::Relaxed)) {
             return;
         }
@@ -125,6 +129,15 @@ impl Shared {
         frame.remove_attachment(&nv12_key());
         *self.latest.lock() = Some(frame.clone());
         self.frames.fetch_add(1, Ordering::Relaxed);
+        self.show(frame, taken_ns);
+    }
+
+    /// `frame` in the layer: presented in a Metal layer, or as a layer's contents.
+    fn show(&self, frame: &Frame, taken_ns: Option<i64>) {
+        if let Some(p) = self.presenter.lock().as_ref() {
+            p.present(frame, taken_ns);
+            return;
+        }
         if let Some(layer) = self.layer.lock().as_ref()
             && let Some(surface) = CVPixelBufferGetIOSurface(Some(frame))
         {
@@ -164,11 +177,7 @@ impl Shared {
         frame.remove_attachment(&nv12_key());
         *self.latest.lock() = Some(frame.clone());
         self.frames.fetch_add(1, Ordering::Relaxed);
-        if let Some(layer) = self.layer.lock().as_ref()
-            && let Some(surface) = CVPixelBufferGetIOSurface(Some(frame))
-        {
-            unsafe { ca::show(layer.0, CFRetained::as_ptr(&surface).as_ptr() as *mut c_void) };
-        }
+        self.show(frame, None);
     }
 
     /// The compositor no longer draws the scene shown: nothing else draws it, so nothing to do.
@@ -263,6 +272,7 @@ impl Preview {
             source: Mutex::new(None),
             own_size: AtomicBool::new(false),
             layer: Mutex::new(None),
+            presenter: Mutex::new(None),
             scene: Mutex::new(Shown::default()),
             rate: AtomicU32::new(0),
             pace: crate::pace::Pace::default(),
@@ -339,8 +349,12 @@ impl Preview {
             unsafe { ca::CFRetain(l) };
             LayerRef(l)
         });
+        // SAFETY: the layer is retained above
+        let presenter = new.as_ref().and_then(|l| unsafe { crate::present::Presenter::of(l.0) });
         let old = std::mem::replace(&mut *self.0.shared.layer.lock(), new);
+        let old_presenter = std::mem::replace(&mut *self.0.shared.presenter.lock(), presenter);
         drop(old);
+        drop(old_presenter);
     }
 
     /// The scene shown instead of the program, if any, and its canvas.
