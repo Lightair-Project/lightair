@@ -1126,7 +1126,8 @@ struct CameraSound {
 impl lightair_capture::SoundSink for CameraSound {
     fn sound(&mut self, sound: &lightair_capture::Sound<'_>) {
         if let Some(slot) = lightair_host::audio_host::slot_of(self.source) {
-            slot.push(sound.samples, sound.channels, sound.rate);
+            // stamped with its capture time: held to line up with the pictures
+            slot.push_at(sound.samples, sound.channels, sound.rate, sound.host_ns);
         }
     }
 

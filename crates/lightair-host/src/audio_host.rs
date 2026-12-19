@@ -7,6 +7,12 @@
 //!   while a track takes it.
 //! - **Engine**: a real-time thread takes a block from each input's ring, runs the
 //!   `lightair-audio` graph, and
+//! - **Clock**: runs on the monitoring device's clock: a block is mixed whenever the device has
+//!   taken enough of the last ones (a precise timer when there's no device, or it stops). Every
+//!   input on another clock is resampled by a ratio that holds its buffer steady
+//!   (`lightair_audio::clock::DriftInput`), so nothing is dropped or padded; mixes played on other
+//!   devices likewise (`DriftOutput`). What recordings and streams take is brought to the system
+//!   clock the picture is timed by (`FrameClock`, a resampler per tap).
 //! - **Out**: hands Program, the mixes and the cue to whoever takes them ([`tap_mix`]: Lightair's
 //!   encoders, the loudness meter, NDI out), plays the cue or Program on the monitoring device
 //!   and mixes on devices of their own.
@@ -14,8 +20,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use la::clock::{DriftInput, DriftOutput, FrameClock, Pulled, PushStamp, Resampler};
 use lightair_audio as la;
 use lightair_model::Id;
 use parking_lot::Mutex;
@@ -42,16 +49,20 @@ pub static RT_BLOCKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 
 /// Times an input ran short (a gap in its audio), for diagnostics and tests.
 pub static SHORTFALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// How busy the audio thread is: its time spent mixing per block's worth of time (per mille,
+/// smoothed), for diagnostics.
+pub static RT_LOAD_PERMILLE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// How far the monitoring device's clock runs from the system's (parts per million × 100), once
+/// the mixer follows it; 0 on the timer.
+pub static MASTER_DRIFT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 // ---------------------------------------------------------------- sources that feed the engine
 
 /// Ring size of an [`InputFeed`] (stereo frames): a second.
 const FEED_FRAMES: usize = 48_000;
-/// Buffered before a fed input starts playing, and the most kept (frames), at least: a capture
-/// that delivers on Core Audio's I/O cycle (512 frames, often) needs a little more than an
-/// interface opened at the engine's block size.
+/// Buffered at least for a fed input (frames): a capture that delivers on Core Audio's I/O cycle
+/// (512 frames, often) needs a little more than an interface opened at the engine's block size.
 const FEED_PRIME: usize = 1_024;
-const FEED_MOST: usize = 4_096;
 /// Frames a push takes without allocating (larger blocks grow the buffers once).
 const FEED_WARM: usize = 8_192;
 
@@ -60,23 +71,19 @@ const FEED_WARM: usize = 8_192;
 /// ([`SoundFeeder::attach`]); dropping it ends nothing (the engine removes the input itself).
 pub struct InputFeed {
     ring: rtrb::Producer<f32>,
+    /// Stamped at every push: the engine measures the ring's level as if it filled steadily.
+    stamp: Arc<PushStamp>,
     /// The engine's rate.
     rate: u32,
-    /// The rate the resampler is set for (the last block's).
-    from: u32,
-    resampler: crate::devices::Resampler,
+    /// Converts another rate to the engine's (windowed sinc), made for the rate it was set
+    /// for, and its output.
+    convert: Option<(u32, Resampler, Vec<f32>)>,
     stereo: Vec<f32>,
 }
 
 impl InputFeed {
-    fn new(ring: rtrb::Producer<f32>, rate: u32) -> Self {
-        Self {
-            ring,
-            rate,
-            from: rate,
-            resampler: crate::devices::Resampler::new(2, rate, rate),
-            stereo: Vec::with_capacity(FEED_WARM * 2),
-        }
+    fn new(ring: rtrb::Producer<f32>, stamp: Arc<PushStamp>, rate: u32) -> Self {
+        Self { ring, stamp, rate, convert: None, stereo: Vec::with_capacity(FEED_WARM * 2) }
     }
 
     /// The engine's rate.
@@ -87,12 +94,33 @@ impl InputFeed {
     /// One block of sound: `samples` interleaved, `channels` to a frame (mono is heard on both
     /// sides; past two, the first two are taken), at `rate` frames a second (resampled when it
     /// isn't the engine's). Real-time safe: no locks, no waiting, and no allocation for blocks
-    /// up to 8192 frames; what doesn't fit (the engine stopped reading) is dropped.
+    /// up to 8192 frames (and none after the first block at a new rate); what doesn't fit (the
+    /// engine stopped reading) is dropped.
     pub fn push(&mut self, samples: &[f32], channels: u32, rate: u32) {
+        if self.stereo_from(samples, channels, rate) {
+            self.send(rate, None);
+        }
+    }
+
+    /// [`Self::push`] for sound that says when it was captured: its first frame at `host_ns`
+    /// (Lightair's clock, the pictures' too). The mixer holds such sound a fixed time after its
+    /// capture ([`PRIME`], what the mix's time stamps assume), so it lines up with the pictures
+    /// captured with it.
+    pub fn push_at(&mut self, samples: &[f32], channels: u32, rate: u32, host_ns: i64) {
+        if self.stereo_from(samples, channels, rate) {
+            let frames = self.stereo.len() / 2;
+            let end = host_ns.max(0) as f64 + frames as f64 * 1e9 / rate as f64;
+            self.send(rate, Some(end));
+        }
+    }
+
+    /// `samples` (interleaved, `channels` to a frame) as stereo into `self.stereo`; false when
+    /// there's nothing.
+    fn stereo_from(&mut self, samples: &[f32], channels: u32, rate: u32) -> bool {
         let ch = channels.max(1) as usize;
         let frames = samples.len() / ch;
         if frames == 0 || rate == 0 {
-            return;
+            return false;
         }
         self.stereo.clear();
         for frame in samples.chunks_exact(ch) {
@@ -101,7 +129,7 @@ impl InputFeed {
             self.stereo.push(l);
             self.stereo.push(r);
         }
-        self.send(rate);
+        true
     }
 
     /// [`Self::push`] for planar sound: one slice a channel, all the same length (a decoder's or
@@ -117,20 +145,40 @@ impl InputFeed {
             self.stereo.push(a);
             self.stereo.push(b);
         }
-        self.send(rate);
+        self.send(rate, None);
     }
 
-    /// The stereo block in `self.stereo`, at `rate`, into the engine's ring.
-    fn send(&mut self, rate: u32) {
+    /// The stereo block in `self.stereo`, at `rate`, into the engine's ring; `captured_end`: when
+    /// the frame after it was captured (ns), if known.
+    fn send(&mut self, rate: u32, captured_end: Option<f64>) {
         if rate == self.rate {
+            self.convert = None;
             write_ring(&mut self.ring, &self.stereo);
         } else {
-            if rate != self.from {
-                self.resampler.retune(rate, self.rate);
-                self.from = rate;
+            let ratio = rate as f64 / self.rate as f64;
+            if self.convert.as_ref().is_none_or(|(from, _, _)| *from != rate) {
+                // a new rate: a filter made for it (allocates, once)
+                let out = vec![0f32; ((FEED_WARM as f64 / ratio).ceil() as usize + 16) * 2];
+                self.convert = Some((rate, Resampler::new(2, ratio, FEED_WARM), out));
             }
-            self.resampler.run(&self.stereo);
-            write_ring(&mut self.ring, self.resampler.output());
+            if let Some((_, r, out)) = &mut self.convert {
+                for piece in self.stereo.chunks(FEED_WARM * 2) {
+                    r.push_interleaved(piece, &[]);
+                    let n = r.available(ratio).min(out.len() / 2);
+                    let made = r.produce_interleaved(ratio, out, n);
+                    write_ring(&mut self.ring, &out[..made * 2]);
+                }
+            }
+        }
+        let now = crate::clock::now_ns();
+        match captured_end {
+            Some(end) => {
+                // what the converter still holds hasn't reached the ring yet
+                let held = self.convert.as_ref().map_or(0.0, |(_, r, _)| r.buffered() + r.delay() as f64);
+                let end = end - held * 1e9 / rate as f64;
+                self.stamp.stamp_at(now, end.max(1.0) as u64)
+            }
+            None => self.stamp.stamp(now),
         }
     }
 }
@@ -213,6 +261,15 @@ impl FeedSlot {
             None => true,
         }
     }
+
+    /// [`Self::push`] for sound captured from `host_ns` (Lightair's clock): held to line up with
+    /// the pictures captured with it ([`InputFeed::push_at`]).
+    pub fn push_at(&self, samples: &[f32], channels: u32, rate: u32, host_ns: i64) -> bool {
+        match self.0.try_lock() {
+            Some(mut feed) => feed.as_mut().map(|f| f.push_at(samples, channels, rate, host_ns)).is_some(),
+            None => true,
+        }
+    }
 }
 
 impl SoundFeeder for FeedSlot {
@@ -248,26 +305,32 @@ fn feeder_of(source: Id) -> Option<Arc<dyn SoundFeeder>> {
     FEEDERS.lock().iter().find(|(s, _)| *s == source).map(|(_, f)| f.clone())
 }
 
-
 // ---------------------------------------------------------------- the real-time side
 
 struct RtInput {
     id: la::NodeId,
-    /// Interleaved frames of `bufs.len()` channels.
-    ring: rtrb::Consumer<f32>,
+    /// Its ring of interleaved frames, read at the mixer's clock.
+    input: DriftInput,
     /// This block, one buffer per channel.
     bufs: Vec<Box<[f32]>>,
-    /// Frames buffered before it plays, and the most kept.
-    prime: usize,
-    most: usize,
-    primed: bool,
     has: bool,
 }
 
 impl RtInput {
-    fn new(id: la::NodeId, ring: rtrb::Consumer<f32>, channels: usize, prime: usize, most: usize) -> Self {
+    /// `least`: frames held buffered at least (more when the source delivers in bigger bursts).
+    fn new(
+        id: la::NodeId,
+        ring: rtrb::Consumer<f32>,
+        stamp: Arc<PushStamp>,
+        channels: usize,
+        rate: u32,
+        block: usize,
+        least: usize,
+    ) -> Self {
         let bufs = (0..channels.max(1)).map(|_| vec![0.0; la::MAX_BLOCK].into_boxed_slice()).collect();
-        Self { id, ring, bufs, prime, most, primed: false, has: false }
+        // a source that says when its sound was captured is held to the mix's stamped latency
+        let input = DriftInput::new(ring, Some(stamp), channels, 1.0, rate, block, least).timed(PRIME);
+        Self { id, input, bufs, has: false }
     }
 }
 
@@ -337,18 +400,62 @@ impl ListenRt {
     }
 }
 
+/// The multitrack files being recorded, on the audio thread, and the ratio each block is brought
+/// to the system clock by (one entry a block, pushed after the files' samples: the writer
+/// resamples every file alike, so they stay sample-aligned).
+struct StemsRt {
+    files: Vec<MultitrackRt>,
+    ratios: rtrb::Producer<f64>,
+}
+
+/// The monitoring device on the audio thread: what it plays, its ring, and its clock (the
+/// mixer's).
+struct MonitorRt {
+    src: la::NodeId,
+    ring: rtrb::Producer<f32>,
+    clock: Arc<crate::devices::OutputClock>,
+    /// The mixer's frame count when this ring got its first frame.
+    first: u64,
+    /// The last observation taken from the device's clock: frames taken, and when.
+    seen: (u64, u64),
+}
+
+impl MonitorRt {
+    /// Frames waiting in the ring.
+    fn fill(&self) -> usize {
+        (self.ring.buffer().capacity() - self.ring.slots()) / 2
+    }
+
+    /// Frames it keeps ahead of the device: what the device takes at once, and a block.
+    fn target(&self, block: usize) -> usize {
+        let period = match self.clock.period() {
+            0 => 512,
+            p => p,
+        };
+        period.max(block) + block
+    }
+}
+
+/// A mix played on a device of its own (another clock): kept in step with it by resampling.
+struct ExtraRt {
+    src: la::NodeId,
+    ring: rtrb::Producer<f32>,
+    out: DriftOutput,
+}
+
 enum ToRt {
     AddInput(RtInput),
     Listen(ListenRt),
     RemoveInput(la::NodeId),
     /// Start these files on the next block (all on the same one: sample-aligned).
-    StartMultitrack(Vec<MultitrackRt>),
+    StartMultitrack(StemsRt),
     StopMultitrack,
     PauseMultitrack(bool),
-    /// What the monitor plays (a mix, or the program), and its ring; `None`: no direct monitor.
-    Monitor(Option<(la::NodeId, rtrb::Producer<f32>)>),
-    /// Mixes played on devices of their own: each one's node and ring (replacing the last list).
-    Extras(Vec<(la::NodeId, rtrb::Producer<f32>)>),
+    /// What the monitor plays (a mix, or the program), its ring and its clock; `None`: no direct
+    /// monitor.
+    Monitor(Option<(la::NodeId, rtrb::Producer<f32>, Arc<crate::devices::OutputClock>)>),
+    /// Mixes played on devices of their own (replacing the last list).
+    Extras(Vec<ExtraRt>),
     /// Which mix each out source after Program carries, and the cue mix.
     Mixes([Option<la::NodeId>; OUT_MIXES - 1], Option<la::NodeId>),
 }
@@ -358,17 +465,20 @@ enum ToRt {
 enum FromRt {
     Tap(MixTapRt),
     Input(RtInput),
-    Multitrack(Vec<MultitrackRt>),
-    Monitor(rtrb::Producer<f32>),
+    Multitrack(StemsRt),
+    Monitor(MonitorRt),
     Listen(ListenRt),
-    Extras(Vec<(la::NodeId, rtrb::Producer<f32>)>),
+    Extras(Vec<ExtraRt>),
 }
 
 /// One block of `out` (silence when `None`) into an output's ring (stereo, interleaved), unless
-/// the ring is already as far ahead of its device as it should be.
-fn feed_output(out: Option<(&[f32], &[f32])>, ring: &mut rtrb::Producer<f32>, block: usize) {
+/// `paced` is false and the ring is already as far ahead of its device as it should be (the
+/// device isn't taking sound at the mixer's pace).
+fn feed_output(out: Option<(&[f32], &[f32])>, ring: &mut rtrb::Producer<f32>, block: usize, paced: bool) {
     let ahead = (ring.buffer().capacity() - ring.slots()) / 2;
-    if ahead + block <= monitor_most(block)
+    let room = ring.slots() >= block * 2;
+    if room
+        && (paced || ahead + block <= monitor_most(block))
         && let Ok(mut chunk) = ring.write_chunk_uninit(block * 2)
     {
         let (a, b) = chunk.as_mut_slices();
@@ -383,17 +493,27 @@ fn feed_output(out: Option<(&[f32], &[f32])>, ring: &mut rtrb::Producer<f32>, bl
                 }
             }
         }
+        // SAFETY: every slot of the chunk was written just above
         unsafe { chunk.commit_all() };
     }
 }
 
-/// The most the monitor ring holds ahead of the device (frames, at least three blocks): keeps its
-/// latency down when the engine's clock runs ahead of the device's.
+/// The most the monitor ring holds ahead of the device on the timer (frames, at least three
+/// blocks): keeps its latency down when the device isn't the mixer's clock.
 const MONITOR_MOST: usize = 768;
 
 fn monitor_most(block: usize) -> usize {
     MONITOR_MOST.max(block * 3)
 }
+
+/// The monitor's ring (samples): room for its target, whatever the device's period.
+fn monitor_ring(block: usize) -> usize {
+    (monitor_most(block) * 4).max((block * 4 + 2_048) * 2)
+}
+
+/// A monitoring device that hasn't taken sound for this long (ns) isn't the clock any more:
+/// the timer takes over until it's back.
+const MASTER_SILENT_NS: u64 = 100_000_000;
 
 /// Whether multitrack files are being recorded (for the UI's record state).
 pub static STEMS_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -414,25 +534,28 @@ fn rt_loop(
     let mut inputs = RtInputs(Vec::with_capacity(128));
     let mut mixes: [Option<la::NodeId>; OUT_MIXES - 1] = [None; OUT_MIXES - 1];
     let mut cue: Option<la::NodeId> = None;
-    let mut track_files: Vec<MultitrackRt> = Vec::new();
-    let mut monitor: Option<(la::NodeId, rtrb::Producer<f32>)> = None;
-    let mut extras: Vec<(la::NodeId, rtrb::Producer<f32>)> = Vec::new();
+    let mut stems: Option<StemsRt> = None;
+    let mut monitor: Option<MonitorRt> = None;
+    let mut extras: Vec<ExtraRt> = Vec::new();
     let mut listens: Vec<ListenRt> = Vec::with_capacity(16);
     let mut taps: Vec<MixTapRt> = Vec::with_capacity(MOST_TAPS);
     let mut multitrack_paused = false;
     let mut multitrack_started = false;
     let period = Duration::from_secs_f64(block as f64 / sample_rate as f64);
+    let period_ns = period.as_nanos() as f64;
     // real-time scheduling (Mach time constraint on macOS, MMCSS "Pro Audio" on Windows): without
     // it a busy computer can starve the mixer and the stream drops out
     if !lightair_platform::realtime::promote_audio_thread(period) {
         tracing::warn!("the audio thread runs without real-time scheduling");
     }
-    let start = Instant::now();
-    let mut blocks = 0u64;
-    let anchor = crate::clock::now_ns();
+    // which system time each mixed frame belongs to: the timer's schedule, or the monitoring
+    // device's clock followed
+    let mut clock = FrameClock::new(sample_rate, crate::clock::now_ns() as f64);
+    let mut following = false;
     let ns_per_frame = 1e9 / sample_rate as f64;
     // the engine's output is stamped this far behind real time: what the inputs buffer
-    let latency_ns = (PRIME as f64 * ns_per_frame) as u64;
+    let latency_ns = PRIME as f64 * ns_per_frame;
+    let mut load = 0f64;
     while !stop.load(Ordering::Relaxed) {
         while let Ok(cmd) = commands.pop() {
             match cmd {
@@ -458,17 +581,26 @@ fn rt_loop(
                     }
                 }
                 ToRt::StartMultitrack(new) => {
-                    let old = std::mem::replace(&mut track_files, new);
-                    let _ = garbage.push(FromRt::Multitrack(old));
+                    if let Some(old) = stems.replace(new) {
+                        let _ = garbage.push(FromRt::Multitrack(old));
+                    }
                     (multitrack_paused, multitrack_started) = (false, false);
                 }
                 ToRt::StopMultitrack => {
-                    let old = std::mem::take(&mut track_files);
-                    let _ = garbage.push(FromRt::Multitrack(old));
+                    if let Some(old) = stems.take() {
+                        let _ = garbage.push(FromRt::Multitrack(old));
+                    }
                 }
                 ToRt::PauseMultitrack(p) => multitrack_paused = p,
                 ToRt::Monitor(m) => {
-                    if let Some((_, old)) = std::mem::replace(&mut monitor, m) {
+                    let new = m.map(|(src, ring, device)| MonitorRt {
+                        src,
+                        ring,
+                        seen: device.read(),
+                        clock: device,
+                        first: clock.frames(),
+                    });
+                    if let Some(old) = std::mem::replace(&mut monitor, new) {
                         let _ = garbage.push(FromRt::Monitor(old));
                     }
                 }
@@ -499,51 +631,70 @@ fn rt_loop(
                 _ => TAPS_CHANGED.store(true, Ordering::Release),
             }
         }
-        // a block from each input
+        // ---- when to mix: as the monitoring device takes sound, else on the timer
+        let now = crate::clock::now_ns();
+        let master = monitor.as_mut().filter(|m| {
+            let (_, at) = m.clock.read();
+            at > 0 && now.saturating_sub(at) < MASTER_SILENT_NS
+        });
+        if let Some(m) = master {
+            // the device's clock: frame `first + taken` was heard at `at`, so mixed a target's
+            // worth earlier
+            let (taken, at) = m.clock.read();
+            if at != m.seen.1 && taken >= m.seen.0 {
+                let target = m.target(block) as f64;
+                let interval = (at.saturating_sub(m.seen.1)) as f64 / 1e9;
+                if following {
+                    clock.observe(m.first + taken, at as f64 - target * clock.ns_per_frame(), interval);
+                } else {
+                    clock.jump(
+                        at as f64 - target * clock.ns_per_frame()
+                            + (clock.frames() as f64 - (m.first + taken) as f64) * clock.ns_per_frame(),
+                    );
+                    following = true;
+                }
+                m.seen = (taken, at);
+                MASTER_DRIFT.store((clock.drift() * 1e8) as i32, Ordering::Relaxed);
+            }
+            let (fill, target) = (m.fill(), m.target(block));
+            if fill >= target {
+                // until the device has taken enough to want another block
+                let wait = ((fill - target + 1) as f64 * ns_per_frame).clamp(250_000.0, 2_000_000.0);
+                std::thread::sleep(Duration::from_nanos(wait as u64));
+                continue;
+            }
+        } else {
+            if following {
+                following = false;
+                clock.nominal();
+                MASTER_DRIFT.store(0, Ordering::Relaxed);
+            }
+            let due = clock.next_ns();
+            if (now as f64) < due {
+                std::thread::sleep(Duration::from_nanos(((due - now as f64) as u64).min(2_000_000)));
+                continue;
+            }
+            if now as f64 - due > period_ns * 20.0 {
+                // far behind (the machine stalled): skip ahead rather than race
+                clock.jump(now as f64);
+            }
+        }
+        // ---- a block from each input, at the mixer's clock
         for input in &mut inputs.0 {
-            let nch = input.bufs.len();
-            let avail = input.ring.slots() / nch;
-            if !input.primed && avail >= input.prime {
-                input.primed = true;
-            }
-            if avail > input.most {
-                // drifted ahead (a faster device clock): drop back to the target
-                let drop = (avail - input.prime) * nch;
-                if let Ok(c) = input.ring.read_chunk(drop) {
-                    c.commit_all();
-                }
-            }
-            let avail = input.ring.slots() / nch;
-            input.has = input.primed && avail > 0;
-            if input.primed && avail == 0 {
-                input.primed = false; // empty: the source stopped; buffer up again when it's back
-            }
-            if input.has {
-                // a short ring plays what it has and pads the rest (a tiny gap, not a silence)
-                let take = avail.min(block);
-                if take < block {
-                    SHORTFALLS.fetch_add(1, Ordering::Relaxed);
-                }
-                if let Ok(chunk) = input.ring.read_chunk(take * nch) {
-                    let (a, b) = chunk.as_slices();
-                    for k in 0..take {
-                        for (c, buf) in input.bufs.iter_mut().enumerate() {
-                            let i = k * nch + c;
-                            buf[k] = if i < a.len() { a[i] } else { b[i - a.len()] };
-                        }
-                    }
-                    chunk.commit_all();
-                }
-                for buf in input.bufs.iter_mut() {
-                    buf[take..block].fill(0.0);
-                }
+            let pulled = input.input.pull(&mut input.bufs, block, now);
+            input.has = pulled != Pulled::Waiting;
+            if pulled == Pulled::Short {
+                SHORTFALLS.fetch_add(1, Ordering::Relaxed);
             }
         }
         RT_INPUTS.store(inputs.0.len(), Ordering::Relaxed);
         RT_INPUTS_PLAYING.store(inputs.0.iter().filter(|i| i.has).count(), Ordering::Relaxed);
         RT_BLOCKS.fetch_add(1, Ordering::Relaxed);
         let graph = renderer.process(&inputs, block);
-        let ts = anchor + (blocks as f64 * block as f64 * ns_per_frame) as u64 - latency_ns;
+        let (t0, t1) = clock.advance(block);
+        let ts = (t0 - latency_ns).max(0.0) as u64;
+        // input frames (the mixer's) per output frame (the system clock's) for this block
+        let ratio = (period_ns / (t1 - t0).max(1.0)).clamp(0.99, 1.01);
         // the mixes, taken (silence for a mix with nothing routed to it)
         for tap in &mut taps {
             let out = match tap.mix {
@@ -554,7 +705,7 @@ fn rt_loop(
             if tap.ring.is_full() {
                 continue;
             }
-            let mut p = MixPacket { ts, frames: block, data: [0.0; 2 * la::MAX_BLOCK] };
+            let mut p = MixPacket { ts, frames: block, ratio, data: [0.0; 2 * la::MAX_BLOCK] };
             if let Some((l, r)) = out {
                 for k in 0..block.min(l.len()).min(r.len()) {
                     p.data[2 * k] = l[k];
@@ -564,14 +715,14 @@ fn rt_loop(
             let _ = tap.ring.push(p);
         }
         // the direct monitor: this block of the cue mix (or the program)
-        if let Some((src, ring)) = &mut monitor {
-            let out = if *src == la::PROGRAM { Some(graph.program()) } else { graph.mix(*src) };
-            feed_output(out, ring, block);
+        if let Some(m) = &mut monitor {
+            let out = if m.src == la::PROGRAM { Some(graph.program()) } else { graph.mix(m.src) };
+            feed_output(out, &mut m.ring, block, following);
         }
         // mixes played on devices of their own
-        for (src, ring) in &mut extras {
-            let out = if *src == la::PROGRAM { Some(graph.program()) } else { graph.mix(*src) };
-            feed_output(out, ring, block);
+        for e in &mut extras {
+            let out = if e.src == la::PROGRAM { Some(graph.program()) } else { graph.mix(e.src) };
+            e.out.push(out, block, &mut e.ring);
         }
         // what's being listened to (the co-host): this block of each; one nobody reads any more goes
         if let Some(k) = listens.iter().position(|l| l.ring.is_abandoned()) {
@@ -581,45 +732,49 @@ fn rt_loop(
             let src = if l.id == la::PROGRAM { Some(graph.program()) } else { graph.tap(l.id, l.tap) };
             l.feed(src, block);
         }
-        // multitrack files: this block of each, interleaved
-        if !track_files.is_empty() && !multitrack_paused {
+        // multitrack files: this block of each, interleaved, then its ratio (all or none: they
+        // stay aligned)
+        if let Some(st) = stems.as_mut().filter(|_| !multitrack_paused) {
             if !multitrack_started {
                 STEMS_START_NS.store(ts, Ordering::Relaxed);
                 multitrack_started = true;
             }
-            for track_file in &mut track_files {
-                let src = if track_file.id == la::PROGRAM { Some(graph.program()) } else { graph.tap(track_file.id, track_file.tap) };
-                let n = block * track_file.channels as usize;
-                let Ok(mut chunk) = track_file.ring.write_chunk_uninit(n) else {
-                    STEM_OVERRUNS.fetch_add(block as u64, Ordering::Relaxed);
-                    continue;
-                };
-                let (a, b) = chunk.as_mut_slices();
-                let mut i = 0usize;
-                for k in 0..block {
-                    let (l, r) = src.map_or((0.0, 0.0), |(l, r)| (l[k], r[k]));
-                    let frame = [l, r];
-                    for v in &frame[..track_file.channels as usize] {
-                        if i < a.len() {
-                            a[i].write(*v);
-                        } else {
-                            b[i - a.len()].write(*v);
+            let room = st.ratios.slots() > 0 && st.files.iter().all(|f| f.ring.slots() >= block * f.channels as usize);
+            if !room {
+                STEM_OVERRUNS.fetch_add(block as u64, Ordering::Relaxed);
+            } else {
+                for track_file in &mut st.files {
+                    let src = if track_file.id == la::PROGRAM {
+                        Some(graph.program())
+                    } else {
+                        graph.tap(track_file.id, track_file.tap)
+                    };
+                    let n = block * track_file.channels as usize;
+                    let Ok(mut chunk) = track_file.ring.write_chunk_uninit(n) else { continue };
+                    let (a, b) = chunk.as_mut_slices();
+                    let mut i = 0usize;
+                    for k in 0..block {
+                        let (l, r) = src.map_or((0.0, 0.0), |(l, r)| (l[k], r[k]));
+                        let frame = [l, r];
+                        for v in &frame[..track_file.channels as usize] {
+                            if i < a.len() {
+                                a[i].write(*v);
+                            } else {
+                                b[i - a.len()].write(*v);
+                            }
+                            i += 1;
                         }
-                        i += 1;
                     }
+                    // SAFETY: every slot of the chunk was written just above
+                    unsafe { chunk.commit_all() };
                 }
-                unsafe { chunk.commit_all() };
+                let _ = st.ratios.push(ratio);
             }
         }
-        blocks += 1;
-        let due = start + period * blocks as u32;
-        let now = Instant::now();
-        if due > now {
-            std::thread::sleep(due - now);
-        } else if now - due > period * 20 {
-            // far behind (the machine stalled): skip ahead rather than race
-            blocks = ((now - start).as_secs_f64() / period.as_secs_f64()) as u64;
-        }
+        // how busy the thread is (time mixing per block's worth of time)
+        let busy = crate::clock::now_ns().saturating_sub(now) as f64 / period_ns;
+        load += (busy - load) * 0.01;
+        RT_LOAD_PERMILLE.store((load * 1000.0) as u32, Ordering::Relaxed);
     }
     // the taps outlive this thread (the engine restarting with another block size)
     if !taps.is_empty() {
@@ -627,7 +782,6 @@ fn rt_loop(
         TAPS_CHANGED.store(true, Ordering::Release);
     }
 }
-
 
 // ---------------------------------------------------------------- the mixes, taken
 
@@ -641,6 +795,8 @@ pub fn mixer_on() -> bool {
 struct MixPacket {
     ts: u64,
     frames: usize,
+    /// The mixer's frames per system-clock frame for this block (1 on the timer).
+    ratio: f64,
     data: [f32; 2 * la::MAX_BLOCK],
 }
 
@@ -695,6 +851,9 @@ impl Drop for MixTap {
 /// as it's made: `f` gets each
 /// block (stereo, interleaved, at the engine's rate) and its time on Lightair's clock, on a
 /// thread of the tap's own (never the audio thread). A mix with nothing routed to it is silence.
+/// The blocks are kept to the system clock, as the picture is: when the mixer runs on a device's
+/// clock, they're resampled by the difference (so a block may be a frame longer or shorter),
+/// and the frames handed out keep pace with Lightair's clock over hours.
 pub fn tap_mix(mix: usize, mut f: impl FnMut(&[f32], u64) + Send + 'static) -> MixTap {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -706,10 +865,17 @@ pub fn tap_mix(mix: usize, mut f: impl FnMut(&[f32], u64) + Send + 'static) -> M
     let thread = std::thread::Builder::new()
         .name("lightair-mix-tap".into())
         .spawn(move || {
+            let mut to_system = Resampler::new(2, 1.0, la::MAX_BLOCK * 2);
+            let mut out = vec![0f32; (la::MAX_BLOCK * 2 + 64) * 2];
             while !s.load(Ordering::Acquire) {
                 let mut any = false;
                 while let Ok(p) = packets.pop() {
-                    f(&p.data[..p.frames * 2], p.ts);
+                    to_system.push_interleaved(&p.data[..p.frames * 2], &[]);
+                    let n = to_system.available(p.ratio).min(out.len() / 2);
+                    let made = to_system.produce_interleaved(p.ratio, &mut out, n);
+                    if made > 0 {
+                        f(&out[..made * 2], p.ts);
+                    }
                     any = true;
                 }
                 if !any {
@@ -747,8 +913,9 @@ pub struct MultitrackReport {
     pub sample_rate: u32,
 }
 
-/// A multitrack file's writer, its ring from the audio thread, and whether it's float.
-type TrackFileWriter = (hound::WavWriter<std::io::BufWriter<std::fs::File>>, rtrb::Consumer<f32>, bool);
+/// A multitrack file's writer, its ring from the audio thread, whether it's float, and what
+/// brings it to the system clock (the same for every file: they stay aligned).
+type TrackFileWriter = (hound::WavWriter<std::io::BufWriter<std::fs::File>>, rtrb::Consumer<f32>, bool, Resampler);
 
 struct Recorder {
     stop: Arc<AtomicBool>,
@@ -868,11 +1035,12 @@ impl AudioHost {
         }
         let Some(feeder) = feeder_of(input) else { return false };
         let (producer, consumer) = rtrb::RingBuffer::new(FEED_FRAMES * 2);
-        let prime = (self.block * 2).max(FEED_PRIME);
-        let most = (self.block * 8).max(FEED_MOST);
-        let rt = RtInput::new(crate::audio::node(input), consumer, 2, prime, most);
+        let stamp = PushStamp::shared();
+        let least = (self.block * 2).max(FEED_PRIME);
+        let rt =
+            RtInput::new(crate::audio::node(input), consumer, stamp.clone(), 2, self.sample_rate, self.block, least);
         let _ = self.commands.push(ToRt::AddInput(rt));
-        feeder.attach(Some(InputFeed::new(producer, self.sample_rate)));
+        feeder.attach(Some(InputFeed::new(producer, stamp, self.sample_rate)));
         self.captures.insert(input, feeder);
         true
     }
@@ -902,9 +1070,19 @@ impl AudioHost {
         }
         let devices = self.device_thread.get_or_insert_with(crate::devices::Devices::start);
         let (producer, consumer) = rtrb::RingBuffer::new(RING_FRAMES * 32);
-        let channels = devices.open(input, device, self.sample_rate, producer)?;
-        // two blocks primed: a device's latency is the engine's block
-        let rt = RtInput::new(crate::audio::node(input), consumer, channels as usize, self.block * 2, 2_048.max(self.block * 8));
+        let stamp = PushStamp::shared();
+        let channels = devices.open(input, device, self.sample_rate, producer, stamp.clone())?;
+        // two blocks at least: a device's latency is the engine's block (more if it delivers
+        // in bigger bursts)
+        let rt = RtInput::new(
+            crate::audio::node(input),
+            consumer,
+            stamp,
+            channels as usize,
+            self.sample_rate,
+            self.block,
+            self.block * 2,
+        );
         let _ = self.commands.push(ToRt::AddInput(rt));
         self.devices.insert(input, (device.to_string(), channels));
         Ok(channels)
@@ -929,6 +1107,7 @@ impl AudioHost {
             self.stop_multitrack();
         }
         let sample_rate = self.sample_rate;
+        let block = self.block;
         let mut writers = Vec::new();
         let mut rts = Vec::new();
         let mut files = Vec::new();
@@ -939,15 +1118,19 @@ impl AudioHost {
                 bits_per_sample: if spec.float { 32 } else { 24 },
                 sample_format: if spec.float { hound::SampleFormat::Float } else { hound::SampleFormat::Int },
             };
-            let writer = hound::WavWriter::create(&spec.path, wav).map_err(|e| format!("{}: {e}", spec.path.display()))?;
+            let writer =
+                hound::WavWriter::create(&spec.path, wav).map_err(|e| format!("{}: {e}", spec.path.display()))?;
             // ten seconds of slack for the writer
             let (producer, consumer) = rtrb::RingBuffer::new(sample_rate as usize * 10 * spec.channels as usize);
-            writers.push((writer, consumer, spec.float));
+            let to_system = Resampler::new(spec.channels as usize, 1.0, self.block * 2);
+            writers.push((writer, consumer, spec.float, to_system));
             rts.push(MultitrackRt { id: spec.id, tap: spec.tap, channels: spec.channels, ring: producer });
             files.push(spec.path.clone());
         }
         STEMS_START_NS.store(0, Ordering::Relaxed);
-        if self.commands.push(ToRt::StartMultitrack(rts)).is_err() {
+        // a ratio per block: ten seconds of slack, as the files have
+        let (ratios, mut ratios_in) = rtrb::RingBuffer::new(sample_rate as usize * 10 / self.block + 16);
+        if self.commands.push(ToRt::StartMultitrack(StemsRt { files: rts, ratios })).is_err() {
             return Err("the audio engine is busy".into());
         }
         STEMS_RUNNING.store(true, Ordering::Relaxed);
@@ -957,26 +1140,41 @@ impl AudioHost {
             .name("lightair-track_files".into())
             .spawn(move || {
                 let mut frames = 0u64;
-                let drain = |writers: &mut Vec<TrackFileWriter>, frames: &mut u64|
-                 -> Result<(), String> {
-                    for (k, (w, ring, float)) in writers.iter_mut().enumerate() {
-                        let n = ring.slots();
-                        if n == 0 {
-                            continue;
-                        }
-                        let chunk = ring.read_chunk(n).map_err(|e| e.to_string())?;
-                        let (a, b) = chunk.as_slices();
-                        for &v in a.iter().chain(b) {
-                            if *float {
-                                w.write_sample(v).map_err(|e| e.to_string())?;
-                            } else {
-                                w.write_sample((v.clamp(-1.0, 1.0) * 8_388_607.0) as i32).map_err(|e| e.to_string())?;
+                let mut out = vec![0f32; (block * 2 + 64) * 2];
+                // block by block: each file's block, brought to the system clock by that block's
+                // ratio, every file alike
+                let mut drain = |writers: &mut Vec<TrackFileWriter>, frames: &mut u64| -> Result<(), String> {
+                    while let Ok(ratio) = ratios_in.pop() {
+                        for (k, (w, ring, float, to_system)) in writers.iter_mut().enumerate() {
+                            let ch = w.spec().channels as usize;
+                            let want = block * ch;
+                            let n = ring.slots().min(want);
+                            if n > 0 {
+                                let chunk = ring.read_chunk(n).map_err(|e| e.to_string())?;
+                                let (a, b) = chunk.as_slices();
+                                to_system.push_interleaved(a, b);
+                                chunk.commit_all();
+                            }
+                            if n < want {
+                                to_system.push_silence((want - n) / ch);
+                            }
+                            if out.len() < (block * 2 + 64) * ch {
+                                out.resize((block * 2 + 64) * ch, 0.0);
+                            }
+                            let m = to_system.available(ratio).min(out.len() / ch);
+                            let made = to_system.produce_interleaved(ratio, &mut out, m);
+                            for &v in &out[..made * ch] {
+                                if *float {
+                                    w.write_sample(v).map_err(|e| e.to_string())?;
+                                } else {
+                                    w.write_sample((v.clamp(-1.0, 1.0) * 8_388_607.0) as i32)
+                                        .map_err(|e| e.to_string())?;
+                                }
+                            }
+                            if k == 0 {
+                                *frames += made as u64;
                             }
                         }
-                        if k == 0 {
-                            *frames += (n / w.spec().channels as usize) as u64;
-                        }
-                        chunk.commit_all();
                     }
                     Ok(())
                 };
@@ -987,7 +1185,7 @@ impl AudioHost {
                 }
                 // the audio thread has stopped feeding: take the rest
                 drain(&mut writers, &mut frames)?;
-                for (w, _, _) in writers {
+                for (w, _, _, _) in writers {
                     w.finalize().map_err(|e| e.to_string())?;
                 }
                 Ok(MultitrackReport { files, frames, start_ns: STEMS_START_NS.load(Ordering::Relaxed), sample_rate })
@@ -1037,11 +1235,13 @@ impl AudioHost {
         let Some((device, source)) = monitor else {
             return Ok(());
         };
-        let (producer, consumer) = rtrb::RingBuffer::new(monitor_most(self.block) * 4);
+        let (producer, consumer) = rtrb::RingBuffer::new(monitor_ring(self.block));
         let devices = self.device_thread.get_or_insert_with(crate::devices::Devices::start);
-        match devices.open_output(&device, self.sample_rate, consumer) {
+        // the mixer runs on this device's clock
+        let clock = Arc::new(crate::devices::OutputClock::default());
+        match devices.open_main_output(&device, self.sample_rate, consumer, clock.clone()) {
             Ok(()) => {
-                let _ = self.commands.push(ToRt::Monitor(Some((source, producer))));
+                let _ = self.commands.push(ToRt::Monitor(Some((source, producer, clock))));
                 self.monitor = Some((device, source));
                 Ok(())
             }
@@ -1063,10 +1263,12 @@ impl AudioHost {
         let mut opened = Vec::new();
         let mut failed = Vec::new();
         for (node, device) in wanted {
-            let (producer, consumer) = rtrb::RingBuffer::new(monitor_most(self.block) * 4);
+            let (producer, consumer) = rtrb::RingBuffer::new(monitor_ring(self.block));
             match devices.open_extra(node, &device, self.sample_rate, consumer) {
                 Ok(()) => {
-                    rings.push((node, producer));
+                    // its own clock: kept two blocks and a bit ahead of it, resampled to stay so
+                    let out = DriftOutput::new(self.sample_rate, self.block, self.block * 2 + 256);
+                    rings.push(ExtraRt { src: node, ring: producer, out });
                     opened.push((node, device));
                 }
                 Err(e) => failed.push(format!("{device}: {e}")),

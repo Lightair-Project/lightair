@@ -5,7 +5,11 @@
 //! cpal's streams live on one thread of their own; the engine opens and closes them there.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
+
+use lightair_audio::clock::PushStamp;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -48,7 +52,10 @@ fn find(device: &str, default: Option<cpal::Device>, all: impl Iterator<Item = c
         return default;
     }
     let all: Vec<cpal::Device> = all.collect();
-    all.iter().find(|d| id_of(d).as_deref() == Some(device)).or_else(|| all.iter().find(|d| name_of(d) == device)).cloned()
+    all.iter()
+        .find(|d| id_of(d).as_deref() == Some(device))
+        .or_else(|| all.iter().find(|d| name_of(d) == device))
+        .cloned()
 }
 
 /// The input a setting names (see [`find`]).
@@ -73,7 +80,13 @@ pub fn input_devices() -> Vec<DeviceInfo> {
             let id = id_of(&d)?;
             let channels = d.supported_input_configs().ok()?.map(|c| c.channels()).max()?;
             let rate = d.default_input_config().ok().map_or(48_000, |c| c.sample_rate());
-            Some(DeviceInfo { default: default.as_deref() == Some(id.as_str()), name: name_of(&d), id, channels, sample_rate: rate })
+            Some(DeviceInfo {
+                default: default.as_deref() == Some(id.as_str()),
+                name: name_of(&d),
+                id,
+                channels,
+                sample_rate: rate,
+            })
         })
         .collect()
 }
@@ -118,9 +131,9 @@ fn missing_name(device: &str) -> String {
     }
 }
 
-/// Turns a device's rate into the engine's by linear interpolation (devices that can't run at
-/// the engine's rate, and sound the engine is fed: `audio_host::InputFeed`). Keeps its buffers
-/// between callbacks: no allocation once warm.
+/// Turns one rate into another by linear interpolation. Keeps its buffers between calls: no
+/// allocation once warm. (Devices and the sound the engine is fed are converted by
+/// `lightair_audio::clock::Resampler`, a windowed sinc.)
 pub struct Resampler {
     channels: usize,
     step: f64,
@@ -174,12 +187,61 @@ impl Resampler {
     }
 }
 
+/// The main output's progress, kept by its callback (the mixer's clock): the frames it has taken
+/// from its ring and when it last took some. Written by one callback, read by the audio thread,
+/// without locks.
+#[derive(Default)]
+pub struct OutputClock {
+    /// Odd while the callback is writing.
+    seq: AtomicU64,
+    taken: AtomicU64,
+    at_ns: AtomicU64,
+    /// Frames the device asks for at a time.
+    period: AtomicU32,
+}
+
+impl OutputClock {
+    fn record(&self, taken: u64, period: usize) {
+        let s = self.seq.load(Ordering::Relaxed);
+        self.seq.store(s.wrapping_add(1), Ordering::Relaxed);
+        std::sync::atomic::fence(Ordering::Release);
+        self.taken.fetch_add(taken, Ordering::Relaxed);
+        self.at_ns.store(crate::clock::now_ns(), Ordering::Relaxed);
+        self.period.store(period as u32, Ordering::Relaxed);
+        self.seq.store(s.wrapping_add(2), Ordering::Release);
+    }
+
+    /// Frames taken so far and when the device last took some (Lightair's clock, ns; 0: not
+    /// yet), consistent with each other.
+    pub fn read(&self) -> (u64, u64) {
+        loop {
+            let s1 = self.seq.load(Ordering::Acquire);
+            if s1 % 2 == 1 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let taken = self.taken.load(Ordering::Relaxed);
+            let at = self.at_ns.load(Ordering::Relaxed);
+            std::sync::atomic::fence(Ordering::Acquire);
+            if self.seq.load(Ordering::Relaxed) == s1 {
+                return (taken, at);
+            }
+        }
+    }
+
+    /// Frames the device asks for at a time (0: not yet known).
+    pub fn period(&self) -> usize {
+        self.period.load(Ordering::Relaxed) as usize
+    }
+}
+
 enum Cmd {
     Open {
         input: lightair_model::Id,
         device: String,
         sample_rate: u32,
         ring: rtrb::Producer<f32>,
+        stamp: Arc<PushStamp>,
         reply: mpsc::Sender<Result<u16, String>>,
     },
     Close(lightair_model::Id),
@@ -188,6 +250,7 @@ enum Cmd {
         device: String,
         sample_rate: u32,
         ring: rtrb::Consumer<f32>,
+        clock: Arc<OutputClock>,
         reply: mpsc::Sender<Result<(), String>>,
     },
     CloseOutput,
@@ -224,9 +287,9 @@ impl Devices {
                 let mut extras: HashMap<u128, cpal::Stream> = HashMap::new();
                 while let Ok(cmd) = rx.recv() {
                     match cmd {
-                        Cmd::Open { input, device, sample_rate, ring, reply } => {
+                        Cmd::Open { input, device, sample_rate, ring, stamp, reply } => {
                             streams.remove(&input);
-                            match open(&device, sample_rate, ring) {
+                            match open(&device, sample_rate, ring, stamp) {
                                 Ok((stream, channels)) => {
                                     streams.insert(input, stream);
                                     let _ = reply.send(Ok(channels));
@@ -239,9 +302,9 @@ impl Devices {
                         Cmd::Close(input) => {
                             streams.remove(&input);
                         }
-                        Cmd::OpenOutput { device, sample_rate, ring, reply } => {
+                        Cmd::OpenOutput { device, sample_rate, ring, clock, reply } => {
                             output.clear();
-                                match open_output(&device, sample_rate, ring) {
+                            match open_output(&device, sample_rate, ring, Some(clock)) {
                                 Ok(stream) => {
                                     output.push(stream);
                                     let _ = reply.send(Ok(()));
@@ -254,7 +317,7 @@ impl Devices {
                         Cmd::CloseOutput => output.clear(),
                         Cmd::OpenExtra { key, device, sample_rate, ring, reply } => {
                             extras.remove(&key);
-                            match open_output(&device, sample_rate, ring) {
+                            match open_output(&device, sample_rate, ring, None) {
                                 Ok(stream) => {
                                     extras.insert(key, stream);
                                     let _ = reply.send(Ok(()));
@@ -275,17 +338,18 @@ impl Devices {
     }
 
     /// Opens `device` ("" for the default input) for `input`, feeding `ring` (interleaved, at
-    /// `sample_rate`). Returns its channel count.
+    /// `sample_rate`) and stamping `stamp` as it does. Returns its channel count.
     pub fn open(
         &self,
         input: lightair_model::Id,
         device: &str,
         sample_rate: u32,
         ring: rtrb::Producer<f32>,
+        stamp: Arc<PushStamp>,
     ) -> Result<u16, String> {
         let (reply, answer) = mpsc::channel();
         self.tx
-            .send(Cmd::Open { input, device: device.into(), sample_rate, ring, reply })
+            .send(Cmd::Open { input, device: device.into(), sample_rate, ring, stamp, reply })
             .map_err(|_| "the device thread stopped".to_string())?;
         answer.recv_timeout(std::time::Duration::from_secs(5)).map_err(|_| "the device didn't open".to_string())?
     }
@@ -297,9 +361,20 @@ impl Devices {
     /// Plays `ring` (stereo, interleaved, at `sample_rate`) on output `device` ("" for the
     /// default output).
     pub fn open_output(&self, device: &str, sample_rate: u32, ring: rtrb::Consumer<f32>) -> Result<(), String> {
+        self.open_main_output(device, sample_rate, ring, Arc::default())
+    }
+
+    /// [`Self::open_output`], keeping `clock` (the mixer runs on this device's clock).
+    pub fn open_main_output(
+        &self,
+        device: &str,
+        sample_rate: u32,
+        ring: rtrb::Consumer<f32>,
+        clock: Arc<OutputClock>,
+    ) -> Result<(), String> {
         let (reply, answer) = mpsc::channel();
         self.tx
-            .send(Cmd::OpenOutput { device: device.into(), sample_rate, ring, reply })
+            .send(Cmd::OpenOutput { device: device.into(), sample_rate, ring, clock, reply })
             .map_err(|_| "the device thread stopped".to_string())?;
         answer.recv_timeout(std::time::Duration::from_secs(5)).map_err(|_| "the output didn't open".to_string())?
     }
@@ -309,7 +384,13 @@ impl Devices {
     }
 
     /// Plays `ring` on output `device` as another output, `key` (closing any it had).
-    pub fn open_extra(&self, key: u128, device: &str, sample_rate: u32, ring: rtrb::Consumer<f32>) -> Result<(), String> {
+    pub fn open_extra(
+        &self,
+        key: u128,
+        device: &str,
+        sample_rate: u32,
+        ring: rtrb::Consumer<f32>,
+    ) -> Result<(), String> {
         let (reply, answer) = mpsc::channel();
         self.tx
             .send(Cmd::OpenExtra { key, device: device.into(), sample_rate, ring, reply })
@@ -356,13 +437,21 @@ fn capture_from<D>(
 /// device's default rate, resampled). `None` when it supports nothing.
 fn stream_format(configs: &[cpal::SupportedStreamConfigRange], sample_rate: u32) -> Option<(u16, bool)> {
     let channels = configs.iter().map(|c| c.channels()).max()?;
-    let at_rate = configs.iter().any(|c| {
-        c.channels() == channels && c.min_sample_rate() <= sample_rate && c.max_sample_rate() >= sample_rate
-    });
+    let at_rate = configs
+        .iter()
+        .any(|c| c.channels() == channels && c.min_sample_rate() <= sample_rate && c.max_sample_rate() >= sample_rate);
     Some((channels, at_rate))
 }
 
-fn open(name: &str, sample_rate: u32, mut ring: rtrb::Producer<f32>) -> Result<(cpal::Stream, u16), String> {
+/// Input frames converted at a time (a callback with more is taken in pieces).
+const CONVERT_FRAMES: usize = 4_096;
+
+fn open(
+    name: &str,
+    sample_rate: u32,
+    mut ring: rtrb::Producer<f32>,
+    stamp: Arc<PushStamp>,
+) -> Result<(cpal::Stream, u16), String> {
     // Windows: an output is captured as it plays (WASAPI loopback: an input stream on it, in
     // the output's own formats)
     let (device, loopback) = capture_from(name, find_input(name), || find_output(name), cfg!(windows))?;
@@ -379,33 +468,44 @@ fn open(name: &str, sample_rate: u32, mut ring: rtrb::Producer<f32>) -> Result<(
         let default = if loopback { device.default_output_config() } else { device.default_input_config() };
         default.map_err(|e| e.to_string())?.sample_rate()
     };
-    let config = cpal::StreamConfig {
-        channels,
-        sample_rate: rate,
-        buffer_size: cpal::BufferSize::Default,
-    };
-    let mut resampler = (rate != sample_rate).then(|| Resampler::new(channels as usize, rate, sample_rate));
+    let config = cpal::StreamConfig { channels, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
+    // a device that can't run at the engine's rate: converted on the way (windowed sinc); drift
+    // between its clock and the mixer's is the audio thread's to follow
+    let ch = channels as usize;
+    let ratio = rate as f64 / sample_rate as f64;
+    let mut convert = (rate != sample_rate).then(|| {
+        let out_max = (CONVERT_FRAMES as f64 / ratio).ceil() as usize + 8;
+        (lightair_audio::clock::Resampler::new(ch, ratio, CONVERT_FRAMES), vec![0f32; out_max * ch])
+    });
     let stream = device
         .build_input_stream(
             config,
             move |data: &[f32], _| {
-                let samples: &[f32] = match &mut resampler {
-                    Some(r) => {
-                        r.run(data);
-                        &r.out
-                    }
-                    None => data,
-                };
                 // a full ring means the engine stopped reading: drop rather than block
-                if ring.slots() >= samples.len()
-                    && let Ok(mut chunk) = ring.write_chunk_uninit(samples.len())
-                {
-                    let (a, b) = chunk.as_mut_slices();
-                    for (dst, src) in a.iter_mut().chain(b.iter_mut()).zip(samples) {
-                        dst.write(*src);
+                let mut send = |samples: &[f32]| {
+                    if ring.slots() >= samples.len()
+                        && let Ok(mut chunk) = ring.write_chunk_uninit(samples.len())
+                    {
+                        let (a, b) = chunk.as_mut_slices();
+                        for (dst, src) in a.iter_mut().chain(b.iter_mut()).zip(samples) {
+                            dst.write(*src);
+                        }
+                        // SAFETY: every slot of the chunk was written just above
+                        unsafe { chunk.commit_all() };
                     }
-                    unsafe { chunk.commit_all() };
+                };
+                match &mut convert {
+                    Some((r, out)) => {
+                        for piece in data.chunks(CONVERT_FRAMES * ch) {
+                            r.push_interleaved(piece, &[]);
+                            let n = r.available(ratio).min(out.len() / ch);
+                            let made = r.produce_interleaved(ratio, out, n);
+                            send(&out[..made * ch]);
+                        }
+                    }
+                    None => send(data),
                 }
+                stamp.stamp(crate::clock::now_ns());
             },
             |e| tracing::warn!(%e, "audio input"),
             None,
@@ -416,7 +516,12 @@ fn open(name: &str, sample_rate: u32, mut ring: rtrb::Producer<f32>) -> Result<(
     Ok((stream, channels))
 }
 
-fn open_output(name: &str, sample_rate: u32, mut ring: rtrb::Consumer<f32>) -> Result<cpal::Stream, String> {
+fn open_output(
+    name: &str,
+    sample_rate: u32,
+    mut ring: rtrb::Consumer<f32>,
+    clock: Option<Arc<OutputClock>>,
+) -> Result<cpal::Stream, String> {
     let device = find_output(name).ok_or_else(|| format!("no audio output \"{name}\""))?;
     // the engine's rate, as few channels as it takes (at least two), small buffers
     let config = device
@@ -450,6 +555,9 @@ fn open_output(name: &str, sample_rate: u32, mut ring: rtrb::Consumer<f32>) -> R
                         }
                     }
                     chunk.commit_all();
+                }
+                if let Some(c) = &clock {
+                    c.record(have as u64, frames);
                 }
             },
             |e| tracing::warn!(%e, "monitor output"),
@@ -494,7 +602,10 @@ mod tests {
             capture_from(output, None, || None::<&str>, true),
             Err(format!("no audio input or output \"{output}\""))
         );
-        assert_eq!(capture_from(output, None, || Some("headphones"), false), Err(format!("no audio input \"{output}\"")));
+        assert_eq!(
+            capture_from(output, None, || Some("headphones"), false),
+            Err(format!("no audio input \"{output}\""))
+        );
     }
 
     /// The system's default ("" or "default") is never an output's loopback: plain desktop audio is
@@ -508,7 +619,13 @@ mod tests {
     }
 
     fn range(channels: u16, min: u32, max: u32) -> cpal::SupportedStreamConfigRange {
-        cpal::SupportedStreamConfigRange::new(channels, min, max, cpal::SupportedBufferSize::Unknown, cpal::SampleFormat::F32)
+        cpal::SupportedStreamConfigRange::new(
+            channels,
+            min,
+            max,
+            cpal::SupportedBufferSize::Unknown,
+            cpal::SampleFormat::F32,
+        )
     }
 
     /// A device (an output's loopback as much as an input) opens with all its channels, at the
