@@ -30,6 +30,8 @@ crossbeam-channel.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 libc = "0.2"
 lightair-platform.workspace = true
+# remote guests: their joining page, signalling and WebRTC
+lightair-guests.workspace = true
 lightair-web.workspace = true
 lightair-render.workspace = true
 # live media sources and stingers read by Lightair's own reader

@@ -110,6 +110,7 @@ enum Kind {
     Web,
     Phone,
     PhoneCamera,
+    Guest,
     Avatar,
     CoHost,
     Shared,
@@ -132,6 +133,7 @@ const KINDS: &[(Kind, Group, &str, &str, &str)] = &[
     (Kind::Web, Group::Capture, "globe", "Browser", "A website, overlay or alert widget, live"),
     (Kind::Phone, Group::Capture, "smartphone", "iPhone or iPad", "Its screen and sound, by cable"),
     (Kind::PhoneCamera, Group::Capture, "cast", "Phone camera", "A phone's camera and mic, over Wi-Fi (Lightair Live)"),
+    (Kind::Guest, Group::Capture, "user", "Guest", "Someone joins from a link"),
     (
         Kind::Avatar,
         Group::Capture,
@@ -553,6 +555,7 @@ impl StudioWindow {
                 self.add_avatar(window, cx);
             }
             Kind::PhoneCamera => self.add_phone_camera(cx),
+            Kind::Guest => self.add_guest(window, cx),
             Kind::Video => self.add_video(window, cx),
             Kind::Text => self.add_text(cx),
             Kind::Colour => self.add_colour(cx),

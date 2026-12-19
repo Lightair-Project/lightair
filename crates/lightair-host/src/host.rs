@@ -58,6 +58,8 @@ enum Need {
     Link,
     /// A phone camera: its streams decoded (macOS).
     Phone,
+    /// A remote guest: their pictures decoded, their sound into the mixer (`crate::guests`).
+    Guest,
     /// An avatar: its camera tracked and its posing published (macOS).
     Avatar,
     /// A camera over USB (libgphoto2's live view, macOS).
@@ -117,6 +119,8 @@ fn need(source: &Source) -> Need {
         kinds::APP_AUDIO if mac || cfg!(windows) => Need::SystemSound(Some(text(s, "app"))),
         kinds::DESKTOP_AUDIO | kinds::APP_AUDIO => Need::Missing("desktop or app sound"),
         crate::phone_camera::KIND if mac || cfg!(windows) => Need::Phone,
+        crate::guests::KIND if mac || cfg!(windows) => Need::Guest,
+        crate::guests::KIND => Need::Missing("remote guest"),
         crate::phone_camera::KIND => Need::Missing("phone camera"),
         crate::avatar::KIND if cfg!(any(target_os = "macos", windows)) => Need::Avatar,
         crate::avatar::KIND => Need::Missing("avatar"),
@@ -187,6 +191,7 @@ enum Runtime {
     Link,
     #[cfg(any(target_os = "macos", windows))]
     Phone(crate::phone_run::PhoneCamera),
+    Guest(crate::guests::GuestRuntime),
     #[cfg(any(target_os = "macos", windows))]
     Avatar(crate::avatar_run::AvatarRuntime),
     #[cfg(any(target_os = "macos", windows))]
@@ -605,6 +610,7 @@ impl Host {
             Some(Runtime::Web { page, .. }) => page.set_options(page_options(s)),
             #[cfg(any(target_os = "macos", windows))]
             Some(Runtime::Avatar(avatar)) => avatar.set_settings(s),
+            Some(Runtime::Guest(guest)) => guest.set_settings(s),
             #[cfg(any(target_os = "macos", windows))]
             Some(Runtime::Media { media, playlist, .. }) => match playlist {
                 Some(p) => {
@@ -685,6 +691,7 @@ impl Host {
             }
             #[cfg(any(target_os = "macos", windows))]
             Need::Phone => Runtime::Phone(crate::phone_run::PhoneCamera::new(id)),
+            Need::Guest => Runtime::Guest(crate::guests::GuestRuntime::new(id, s)),
             #[cfg(any(target_os = "macos", windows))]
             Need::Avatar => Runtime::Avatar(crate::avatar_run::AvatarRuntime::new(id, s)),
             #[cfg(any(target_os = "macos", windows))]

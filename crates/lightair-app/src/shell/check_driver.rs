@@ -10,7 +10,7 @@
 //! object's source settings), `anchor-sheet`, `accessory <anchor key> <file>`, `pin <anchor key>`,
 //! `drop-tree <object name|-> <above|into|below> <paths…>`, `drop-assets <paths…>`, `save-scene`, `undo`,
 //! `scroll <px>`, `settings-shortcuts`, `settings-voices`, `say <text>`, `voice-level`, `test-event <kind>`,
-//! `nest-scene <scene name>`, `network-sheet [address]` / `network-add <address>` (Add › Network stream), `add-widget <kind>`, `add-package-widget <folder>`, `widget-test <kind>` / `widget-placeholder <on|off>` (the selected widget),
+//! `nest-scene <scene name>`, `guest-add`, `guest-admit [name]`, `guest-decline [name]`, `guest-stop [name]` (its link stopped), `guest-copy [name]`, `guest-log [name]` (remote guests), `network-sheet [address]` / `network-add <address>` (Add › Network stream), `add-widget <kind>`, `add-package-widget <folder>`, `widget-test <kind>` / `widget-placeholder <on|off>` (the selected widget),
 //! `assets-open <folder>`, `cohost-window <page>`, `cohost <avatar file>` (an AI co-host object),
 //! `install <package id>` (from Lightair's catalog, as the co-host's Install button does),
 //! `revoke <package id> <permission>` (Take back), `piair-call <method> <json>` (one of PiAir's calls),
@@ -801,6 +801,9 @@ impl StudioWindow {
             c if c.starts_with("pkg-") => self.package_check(c, rest, window, cx),
             // script plugins (crate::scripts_host)
             c if c.starts_with("script") => crate::scripts_host::check(c, rest),
+            // remote guests: Add › Guest, and the first guest (or the one named) admitted, its link
+            // copied and logged, its state logged
+            "guest-add" | "guest-admit" | "guest-decline" | "guest-stop" | "guest-copy" | "guest-log" => self.guest_check(cmd, rest, window, cx),
             _ => tracing::warn!(line, "CHECK unknown command"),
         }
         cx.notify();

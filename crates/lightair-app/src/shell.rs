@@ -55,6 +55,7 @@ mod crash_note;
 mod safe_mode_button;
 mod console_panel;
 mod canvas_sheet;
+mod guests;
 mod storage_readout;
 mod plugin_activity_ui;
 mod plugin_panels;
@@ -671,6 +672,8 @@ pub struct StudioWindow {
     dock_panels: Option<docking::DockPanels>,
     /// The Add canvas sheet, while open.
     canvas_sheet: Option<canvas_sheet::CanvasSheet>,
+    /// The Invite a guest sheet, while open.
+    guest_sheet: Option<guests::GuestSheet>,
 }
 
 const HANDLE: f32 = 10.0;
@@ -1197,6 +1200,7 @@ impl StudioWindow {
             packages: Default::default(),
             marquee: None,
             canvas_sheet: None,
+            guest_sheet: None,
             settings_open: false,
             settings_page: settings::Page::General,
             settings_search,
@@ -1513,6 +1517,7 @@ impl StudioWindow {
             || self.library_sheet.is_some()
             || self.anchor_sheet.is_some()
             || self.canvas_sheet.is_some()
+            || self.guest_sheet.is_some()
             || self.outputs.read(cx).dialog_open()
             || self.cohost_window.read(cx).is_open()
             || self.cohost_window.read(cx).sheet().read(cx).is_open()
@@ -2847,6 +2852,10 @@ impl Render for StudioWindow {
             }))
             .on_action(cx.listener(|this, _: &Deselect, window, cx| {
                 // a sheet over everything is closed first (the destination sheet may ask to save)
+                if this.guest_sheet.is_some() {
+                    this.close_guest_sheet(cx);
+                    return;
+                }
                 if this.canvas_sheet.is_some() {
                     this.close_canvas_sheet(cx);
                     return;
@@ -3102,6 +3111,7 @@ impl Render for StudioWindow {
             .children(self.anchor_sheet_overlay(cx))
             .children(self.outputs.update(cx, |o, cx| o.dialog(cx)))
             .children(self.canvas_sheet_overlay(cx))
+            .children(self.guest_sheet_overlay(cx))
             .children(self.go_live_overlay(cx))
             .children(self.package_export_overlay(cx))
             .children(self.full_access_overlay(cx))

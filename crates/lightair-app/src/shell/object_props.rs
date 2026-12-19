@@ -429,6 +429,8 @@ impl StudioWindow {
             Some(self.web_section(source, cx).into_any_element())
         } else if source.kind == super::phone_camera::KIND {
             Some(self.phone_camera_section(source, cx))
+        } else if source.kind == super::guests::KIND {
+            Some(self.guest_section(source, cx))
         } else if source.kind == lightair_host::ndi::KIND {
             Some(self.ndi_section(source, cx).into_any_element())
         } else {

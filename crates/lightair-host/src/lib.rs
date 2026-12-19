@@ -32,6 +32,7 @@ pub mod media_runtime;
 #[cfg(any(target_os = "macos", windows))]
 pub mod frames;
 
+pub mod guests;
 pub mod host;
 pub mod kinds;
 pub mod loudness;

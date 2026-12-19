@@ -385,6 +385,10 @@ impl StudioWindow {
                 .when(object.source.is_some_and(|s| super::cant_read::blocked(s).is_some()), |d| {
                     d.child(super::cant_read::row_warning(i))
                 })
+                .when_some(
+                    object.source.and_then(|s| workspace.sources.get(&s)).filter(|s| s.kind == super::guests::KIND),
+                    |d, s| d.child(super::guests::row_dot(s, i)),
+                )
                 .child(
                     ui::icon_button(
                         ("lock", i),

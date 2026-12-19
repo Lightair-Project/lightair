@@ -52,6 +52,7 @@ lightair-script = { git = "https://github.com/Lightair-Project/lightair-core", r
 lightair-fonts = { git = "https://github.com/Lightair-Project/lightair-core", rev = "d1bb63b6ef9b4df02cd74622138a04a476c1e29e" }
 # Lightair's own engine: the compositor's native pictures and the keyers
 lightair-engine = { git = "https://github.com/Lightair-Project/lightair-core", rev = "d1bb63b6ef9b4df02cd74622138a04a476c1e29e" }
+lightair-guests = { git = "https://github.com/Lightair-Project/lightair-core", rev = "d1bb63b6ef9b4df02cd74622138a04a476c1e29e" }
 # web compositions read (HyperFrames' format): size, rate, timed elements, sound, variables, lint
 lightair-composition = { git = "https://github.com/Lightair-Project/lightair-core", rev = "d1bb63b6ef9b4df02cd74622138a04a476c1e29e" }
 

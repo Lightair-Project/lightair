@@ -1,0 +1,304 @@
+//! Remote guests in the desktop (`lightair-guests`, docs/plans/remote-guests.md): the one guest
+//! server, each Guest source's runtime and the sound each guest hears back.
+//!
+//! - **The server** ([`service`]) is made on first use and listens only while a link exists
+//!   (the app makes and stops links). Its certificate is kept in Lightair's data folder.
+//! - **A guest's picture** arrives as H.264 and is decoded the moment it comes, as a phone
+//!   camera's (`phone_decode`: VideoToolbox on macOS, Media Foundation on Windows); each picture
+//!   is published as the source's newest ([`crate::frames`]), so the compositor draws it like any
+//!   runtime's. The last picture stays while the guest reconnects or after they leave.
+//! - **A guest's sound** goes into the mixer by the source's id (a track takes it like any other
+//!   source).
+//! - **What a guest hears** ([`Hears`]): the program taken from the audio engine, resampled to
+//!   48 kHz and sent to each admitted, connected guest; or nothing. The engine has no per-guest
+//!   mix-minus bus yet, so "everyone but them" sends the program for now (the guest's browser
+//!   cancels its own echo; they still hear their own voice late). See the plan's open items.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use lightair_guests::{Config, Guests, Sink};
+pub use lightair_guests::{Phase, Status};
+use lightair_model::Id;
+use parking_lot::Mutex;
+
+/// The workspace kind of a Guest source.
+pub const KIND: &str = "lightair_guest";
+
+/// What a guest hears.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Hears {
+    /// The show without their own sound (a mix-minus).
+    #[default]
+    Everyone,
+    /// The program mix as it goes out.
+    Program,
+    Silence,
+}
+
+impl Hears {
+    pub fn from_settings(s: &serde_json::Value) -> Hears {
+        match s["hears"].as_str() {
+            Some("program") => Hears::Program,
+            Some("silence") => Hears::Silence,
+            _ => Hears::Everyone,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Hears::Everyone => "everyone",
+            Hears::Program => "program",
+            Hears::Silence => "silence",
+        }
+    }
+}
+
+/// The invite settings a Guest source's settings say.
+pub fn invite_settings(name: &str, s: &serde_json::Value) -> lightair_guests::InviteSettings {
+    lightair_guests::InviteSettings {
+        label: name.to_string(),
+        camera: lightair_guests::Camera::from_label(s["camera"].as_str().unwrap_or("720p")),
+        microphone: lightair_guests::Microphone::from_label(s["microphone"].as_str().unwrap_or("voice")),
+    }
+}
+
+/// A new Guest source's settings.
+pub fn default_settings() -> serde_json::Value {
+    serde_json::json!({"camera": "720p", "microphone": "voice", "hears": "everyone"})
+}
+
+/// Each guest source's way in: its pictures to decode, what it hears.
+struct Route {
+    units: crossbeam_channel::Sender<(Vec<u8>, u64)>,
+    hears: Hears,
+    /// The decoded picture's height, once there is one.
+    height: u32,
+}
+
+#[derive(Default)]
+struct Router {
+    routes: Mutex<HashMap<String, Route>>,
+}
+
+/// A source's id from its key (its id as text).
+pub fn id_of(key: &str) -> Option<Id> {
+    serde_json::from_value(serde_json::Value::String(key.to_string())).ok()
+}
+
+/// Counts changes to any guest's state (the app redraws when it moves).
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+impl Sink for Router {
+    fn video(&self, key: &str, annex_b: &[u8], pts_90k: u64) {
+        if let Some(r) = self.routes.lock().get(key) {
+            let _ = r.units.try_send((annex_b.to_vec(), pts_90k));
+        }
+    }
+
+    fn audio(&self, key: &str, samples: &[f32], channels: u32, rate: u32) {
+        let Some(id) = id_of(key) else { return };
+        let channels = channels.max(1) as usize;
+        let frames = samples.len() / channels;
+        let mut planes = vec![Vec::with_capacity(frames); channels.min(2)];
+        for f in samples.chunks_exact(channels) {
+            for (c, p) in planes.iter_mut().enumerate() {
+                p.push(f[c]);
+            }
+        }
+        let refs: Vec<&[f32]> = planes.iter().map(|p| p.as_slice()).collect();
+        crate::bridge::sound(id, &refs, rate);
+    }
+
+    fn changed(&self, _key: &str) {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn router() -> &'static Arc<Router> {
+    static ROUTER: OnceLock<Arc<Router>> = OnceLock::new();
+    ROUTER.get_or_init(Default::default)
+}
+
+/// The guest server (listening only while a link exists).
+pub fn service() -> &'static Guests {
+    static SERVICE: OnceLock<Guests> = OnceLock::new();
+    SERVICE.get_or_init(|| {
+        let config =
+            Config { identity_dir: Some(lightair_platform::paths::data_dir().join("guests")), ..Config::default() };
+        Guests::new(config, router().clone())
+    })
+}
+
+/// Changes whenever any guest's state does.
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+/// The height of the pictures a guest sends now, once decoded.
+pub fn picture_height(source: Id) -> Option<u32> {
+    router().routes.lock().get(&source.to_string()).map(|r| r.height).filter(|h| *h > 0)
+}
+
+fn set_height(key: &str, height: u32) {
+    if let Some(r) = router().routes.lock().get_mut(key)
+        && r.height != height
+    {
+        r.height = height;
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// One Guest source's runtime: its pictures decoded on a thread of its own while it lasts.
+pub struct GuestRuntime {
+    id: Id,
+}
+
+impl GuestRuntime {
+    pub fn new(id: Id, settings: &serde_json::Value) -> GuestRuntime {
+        // its sound straight into a track of the mixer
+        crate::audio_host::feed_slot(id);
+        let (tx, rx) = crossbeam_channel::bounded::<(Vec<u8>, u64)>(120);
+        let key = id.to_string();
+        router()
+            .routes
+            .lock()
+            .insert(key.clone(), Route { units: tx, hears: Hears::from_settings(settings), height: 0 });
+        let spawned =
+            std::thread::Builder::new().name("lightair-guest-decode".into()).spawn(move || decode(id, key, rx));
+        if spawned.is_err() {
+            tracing::warn!(%id, "guest: couldn't start its decoder");
+        }
+        returns::hold();
+        GuestRuntime { id }
+    }
+
+    pub fn set_settings(&mut self, settings: &serde_json::Value) {
+        if let Some(r) = router().routes.lock().get_mut(&self.id.to_string()) {
+            r.hears = Hears::from_settings(settings);
+        }
+    }
+}
+
+impl Drop for GuestRuntime {
+    fn drop(&mut self) {
+        // (the decoding thread ends once its channel closes)
+        router().routes.lock().remove(&self.id.to_string());
+        crate::audio_host::feeds_itself_no_more(self.id);
+        #[cfg(any(target_os = "macos", windows))]
+        crate::frames::forget(self.id);
+        returns::release();
+    }
+}
+
+/// Decodes a guest's pictures until their route goes.
+#[cfg(any(target_os = "macos", windows))]
+fn decode(id: Id, key: String, units: crossbeam_channel::Receiver<(Vec<u8>, u64)>) {
+    let k = key.clone();
+    #[cfg(target_os = "macos")]
+    let pictures: crate::phone_decode::Pictures = Arc::new(move |image, _pts| {
+        use objc2_core_foundation::Type as _;
+        set_height(&k, objc2_core_video::CVPixelBufferGetHeight(image) as u32);
+        crate::frames::publish(id, image.retain());
+    });
+    #[cfg(windows)]
+    let pictures: crate::phone_decode::Pictures = Arc::new(move |image, _pts| {
+        set_height(&k, image.size().1);
+        crate::frames::publish(id, image.clone());
+    });
+    let mut decoder = crate::phone_decode::Decoder::new(true, pictures);
+    for (unit, pts) in units {
+        decoder.video(false, &unit, pts, None);
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn decode(_id: Id, _key: String, units: crossbeam_channel::Receiver<(Vec<u8>, u64)>) {
+    for _ in units {}
+}
+
+/// The sound sent back to guests: the program, taken from the audio engine while any Guest
+/// source exists, at 48 kHz.
+mod returns {
+    use super::*;
+
+    struct Taking {
+        users: usize,
+        _tap: Option<crate::audio_host::MixTap>,
+    }
+
+    static TAKING: Mutex<Taking> = Mutex::new(Taking { users: 0, _tap: None });
+
+    pub(super) fn hold() {
+        let mut t = TAKING.lock();
+        t.users += 1;
+        if t._tap.is_none() {
+            let mut resampler = Resampler::default();
+            t._tap = Some(crate::audio_host::tap_mix(0, move |block, _ts| {
+                let routes: Vec<(String, Hears)> = {
+                    let r = router().routes.lock();
+                    r.iter().filter(|(_, r)| r.hears != Hears::Silence).map(|(k, r)| (k.clone(), r.hears)).collect()
+                };
+                if routes.is_empty() {
+                    return;
+                }
+                let at_48k = resampler.run(block, crate::audio_host::engine_rate());
+                let guests = service();
+                for (key, _hears) in routes {
+                    // (Everyone: the program until the engine makes a mix-minus per guest)
+                    guests.send_audio(&key, at_48k);
+                }
+            }));
+        }
+    }
+
+    pub(super) fn release() {
+        let mut t = TAKING.lock();
+        t.users = t.users.saturating_sub(1);
+        if t.users == 0 {
+            let tap = t._tap.take();
+            drop(t);
+            drop(tap);
+        }
+    }
+
+    /// Stereo from the engine's rate to 48 kHz (linear: the return is for listening along).
+    #[derive(Default)]
+    struct Resampler {
+        out: Vec<f32>,
+        /// The last frame of the previous block, and where the next output falls after it.
+        last: [f32; 2],
+        phase: f64,
+    }
+
+    impl Resampler {
+        fn run(&mut self, block: &[f32], rate: u32) -> &[f32] {
+            self.out.clear();
+            if rate == 48_000 || rate == 0 {
+                self.out.extend_from_slice(block);
+                return &self.out;
+            }
+            let step = rate as f64 / 48_000.0;
+            let frames = block.len() / 2;
+            let at = |i: isize, c: usize, last: &[f32; 2]| if i < 0 { last[c] } else { block[i as usize * 2 + c] };
+            // positions are measured from the previous block's last frame (index -1)
+            let mut p = self.phase;
+            while p < frames as f64 {
+                let i = p.floor() as isize - 1;
+                let f = (p - p.floor()) as f32;
+                for c in 0..2 {
+                    let a = at(i, c, &self.last);
+                    let b = at(i + 1, c, &self.last);
+                    self.out.push(a + (b - a) * f);
+                }
+                p += step;
+            }
+            self.phase = p - frames as f64;
+            if frames > 0 {
+                self.last = [block[(frames - 1) * 2], block[(frames - 1) * 2 + 1]];
+            }
+            &self.out
+        }
+    }
+}
