@@ -94,6 +94,19 @@ pub fn for_stream(caps: &[String], workspace: &Workspace, d: &Destination) -> En
         // every Nth canvas frame, within what the canvas's rate allows
         fps_divisor: fps_divisor(canvas, e.fps_divisor),
         ten_bit: false,
+        advanced: lightair_model::EncoderAdvanced {
+            // a platform that needs a constant bitrate gets one, whatever was saved
+            rate_control: if platform_of(d).is_some_and(|p| p.cbr) {
+                Some(lightair_model::RateControl::Cbr)
+            } else {
+                e.advanced.rate_control
+            },
+            // B-frames go over RTMP only, and not to a platform that takes none
+            bframes: e.advanced.bframes.map(|b| b.min(2)),
+            ..e.advanced
+        },
+        keyint_ms: None,
+        prores: Default::default(),
     }
 }
 
@@ -157,6 +170,9 @@ pub fn for_recording(caps: &[String], settings: &RecordingSettings, canvas: &Can
         adaptive: false,
         fps_divisor: 1,
         ten_bit: settings.ten_bit && matches!(settings.encoder, VideoEncoder::Hevc | VideoEncoder::Av1),
+        advanced: settings.advanced,
+        keyint_ms: settings.keyframe_ms.map(|ms| ms.clamp(500, 10_000)),
+        prores: settings.prores,
     }
 }
 

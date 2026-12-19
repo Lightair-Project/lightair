@@ -11,7 +11,10 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use lightair_model::{Command, Destination, Encoding, Canvas, Id, StreamOptions, Workspace, VideoEncoder};
+use lightair_model::{
+    Canvas, Command, Destination, EncoderAdvanced, Encoding, Id, RateControl, StreamOptions, VideoEncoder, VideoProfile,
+    Workspace,
+};
 use lightair_host::outputs::{OutputKey, OutputState, StreamProtocol, runtime};
 
 use crate::platforms::{self, PLATFORMS, Platform, Region, Shape};
@@ -69,6 +72,8 @@ struct Edit {
     error: Option<String>,
     /// Closed with changes not saved: the footer asks whether to save them.
     asking_to_close: bool,
+    /// The Quality card's Advanced section is open.
+    advanced_open: bool,
 }
 
 /// Asks the window to open Settings at its Recording page.
@@ -468,7 +473,290 @@ fn toggle(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     crate::ui::switch_small(id, on)
 }
 
+/// A short mono summary of the Advanced settings, for the closed row ("CBR · High · 2 B-frames").
+fn advanced_summary(adv: &EncoderAdvanced, hevc: bool, bframes_shown: bool, default_bframes: u8) -> String {
+    let rate = match adv.rate_control.unwrap_or(RateControl::Cbr) {
+        RateControl::Cqp { q } => format!("CQP {q}"),
+        r => r.label().to_string(),
+    };
+    let profile = adv.profile.unwrap_or(if hevc { VideoProfile::Main } else { VideoProfile::High }).label();
+    let mut parts = vec![rate, profile.to_string()];
+    if let Some(level) = adv.level {
+        parts.push(EncoderAdvanced::level_label(level));
+    }
+    if bframes_shown {
+        let b = adv.bframes.unwrap_or(default_bframes);
+        parts.push(match b {
+            0 => "no B-frames".to_string(),
+            // VideoToolbox takes B-frames on or off, not a count
+            _ if cfg!(target_os = "macos") => "B-frames".to_string(),
+            1 => "1 B-frame".to_string(),
+            b => format!("{b} B-frames"),
+        });
+    }
+    parts.join(" · ")
+}
+
 impl OutputsPanel {
+    /// The Quality card's Advanced row: closed, a summary of what's set; open, rate control,
+    /// B-frames, profile and level (docs/plans/encoder-settings.md).
+    fn advanced_section(
+        &self,
+        e: &Edit,
+        enc: Encoding,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let me = cx.entity().downgrade();
+        // change the dialog's draft encoding
+        let set = move |f: Box<dyn Fn(&mut Encoding)>| {
+            let me = me.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                if let Some(me) = me.upgrade() {
+                    me.update(cx, |this, cx| {
+                        if let Some(Setup::Edit(e)) = &mut this.setup
+                            && let Some(enc) = &mut e.encoding
+                        {
+                            f(enc);
+                        }
+                        cx.notify();
+                    });
+                }
+            }
+        };
+        let p = e.platform;
+        let adv = enc.advanced;
+        let hevc = enc.encoder == VideoEncoder::Hevc;
+        // B-frames go over RTMP only, and not to a platform that takes none
+        let address = match e.server.and_then(|i| p.servers.get(i)) {
+            Some((_, url)) => url.to_string(),
+            None => e.server_input.read(cx).value().to_string(),
+        };
+        let rtmp = matches!(StreamProtocol::of(&address), Some(StreamProtocol::Rtmp) | None);
+        let bframes_shown = rtmp && p.bframes;
+        let rate = adv.rate_control.unwrap_or(RateControl::Cbr);
+        let open = e.advanced_open;
+        let chip = |id: (&'static str, usize), text: String, on: bool, enabled: bool| segment(id, text, on, enabled);
+
+        // Rate control: CBR, VBR, CQP (a platform that needs CBR keeps it)
+        let mut rates = segments();
+        for (i, r) in [RateControl::Cbr, RateControl::Vbr { max_kbps: None }, RateControl::Cqp { q: RateControl::DEFAULT_CQ }]
+            .into_iter()
+            .enumerate()
+        {
+            let on = std::mem::discriminant(&rate) == std::mem::discriminant(&r);
+            let ok = !p.cbr || r == RateControl::Cbr;
+            let mut c = chip(("edit-rate", i), r.label().to_string(), on, ok);
+            if ok && !on {
+                // CBR is a stream's own: kept as the default rather than written out
+                let pick = (r != RateControl::Cbr).then_some(r);
+                c = c.on_click(set(Box::new(move |e| e.advanced.rate_control = pick)));
+            }
+            rates = rates.child(c);
+        }
+        let rate_tip: SharedString = if p.cbr {
+            format!("{} needs a constant bitrate, so Rate control stays on CBR.", p.name).into()
+        } else {
+            "CBR keeps the bitrate steady: what live platforms expect. VBR lets it rise for busy scenes and fall for calm ones. CQP holds the quality and lets the bitrate follow.".into()
+        };
+        // a number with − and + beside it
+        fn stepper(
+            id: &'static str,
+            text: String,
+            down: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+            up: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+        ) -> Div {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(Button::new((id, 0usize)).icon(ui::icon("minus")).xsmall().ghost().on_click(down))
+                .child(div().flex_none().w(px(84.)).text_center().text_size(px(12.)).font_family(crate::ui::MONO).child(text))
+                .child(Button::new((id, 1usize)).icon(ui::icon("plus")).xsmall().ghost().on_click(up))
+        }
+        let max_kbps = match rate {
+            RateControl::Vbr { max_kbps } => max_kbps.unwrap_or(enc.bitrate_kbps * 3 / 2),
+            _ => enc.bitrate_kbps * 3 / 2,
+        };
+        let max_row = {
+            let step = move |delta: i64| {
+                Box::new(move |e: &mut Encoding| {
+                    let now = match e.advanced.rate_control {
+                        Some(RateControl::Vbr { max_kbps: Some(m) }) => m,
+                        _ => e.bitrate_kbps * 3 / 2,
+                    };
+                    let max = (now as i64 + delta).clamp(e.bitrate_kbps as i64, 100_000) as u32;
+                    e.advanced.rate_control = Some(RateControl::Vbr { max_kbps: Some(max) });
+                }) as Box<dyn Fn(&mut Encoding)>
+            };
+            stepper("edit-vbr-max", format!("{:.1} Mbps", max_kbps as f32 / 1000.0), set(step(-500)), set(step(500)))
+        };
+        let cq = match rate {
+            RateControl::Cqp { q } => q,
+            _ => RateControl::DEFAULT_CQ,
+        };
+        let cq_row = {
+            let step = move |delta: i16| {
+                Box::new(move |e: &mut Encoding| {
+                    let now = match e.advanced.rate_control {
+                        Some(RateControl::Cqp { q }) => q,
+                        _ => RateControl::DEFAULT_CQ,
+                    };
+                    let (lo, hi) = (*RateControl::CQ_RANGE.start(), *RateControl::CQ_RANGE.end());
+                    let q = (now as i16 + delta).clamp(lo as i16, hi as i16) as u8;
+                    e.advanced.rate_control = Some(RateControl::Cqp { q });
+                }) as Box<dyn Fn(&mut Encoding)>
+            };
+            stepper("edit-cq", format!("CQ {cq}"), set(step(-1)), set(step(1)))
+        };
+        // B-frames: 0 to 2 for a stream (macOS: off or on, VideoToolbox's own count)
+        let default_b = 2u8;
+        let choices: &[(u8, &str)] =
+            if cfg!(target_os = "macos") { &[(0, "Off"), (2, "On")] } else { &[(0, "0"), (1, "1"), (2, "2")] };
+        let mut bframes = segments();
+        for (i, &(b, text)) in choices.iter().enumerate() {
+            let on = if cfg!(target_os = "macos") {
+                (adv.bframes.unwrap_or(default_b) > 0) == (b > 0)
+            } else {
+                adv.bframes.unwrap_or(default_b) == b
+            };
+            bframes = bframes.child(
+                chip(("edit-bframes", i), text.to_string(), on, true)
+                    .on_click(set(Box::new(move |e| e.advanced.bframes = (b != default_b).then_some(b)))),
+            );
+        }
+        // VideoToolbox sets HEVC's level itself
+        let level_shown = !(hevc && cfg!(target_os = "macos"));
+        // Profile: Auto (and what it picks), then what the codec has
+        let auto_profile = if hevc { VideoProfile::Main } else { VideoProfile::High };
+        let profiles: Vec<VideoProfile> = if hevc {
+            vec![VideoProfile::Main, VideoProfile::Main10]
+        } else {
+            vec![VideoProfile::Baseline, VideoProfile::Main, VideoProfile::High]
+        };
+        let profile_label = match adv.profile.filter(|p| profiles.contains(p)) {
+            Some(p) => p.label().to_string(),
+            None => format!("Auto · {}", auto_profile.label()),
+        };
+        let profile_set = set.clone();
+        let profile_menu = Button::new("edit-profile")
+            .label(profile_label)
+            .small()
+            .outline()
+            .dropdown_caret(true)
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.item(
+                    PopupMenuItem::new(format!("Auto · {}", auto_profile.label()))
+                        .on_click(profile_set(Box::new(|e| e.advanced.profile = None))),
+                );
+                for p in profiles.iter().copied() {
+                    menu = menu.item(
+                        PopupMenuItem::new(p.label()).on_click(profile_set(Box::new(move |e| e.advanced.profile = Some(p)))),
+                    );
+                }
+                menu
+            });
+        let level_label = adv.level.map_or("Auto".to_string(), EncoderAdvanced::level_label);
+        let level_set = set.clone();
+        let level_menu = Button::new("edit-level").label(level_label).small().outline().dropdown_caret(true).dropdown_menu(
+            move |mut menu, _, _| {
+                menu = menu.item(PopupMenuItem::new("Auto").on_click(level_set(Box::new(|e| e.advanced.level = None))));
+                for l in EncoderAdvanced::LEVELS.into_iter().filter(|l| *l <= 52) {
+                    menu = menu.item(
+                        PopupMenuItem::new(EncoderAdvanced::level_label(l))
+                            .on_click(level_set(Box::new(move |e| e.advanced.level = Some(l)))),
+                    );
+                }
+                menu
+            },
+        );
+        let reset = Button::new("edit-advanced-reset")
+            .label("Reset to defaults")
+            .xsmall()
+            .ghost()
+            .disabled(adv.is_default())
+            .on_click(set(Box::new(|e| e.advanced = EncoderAdvanced::default())));
+
+        // the row that opens it: its name, ⓘ, the summary and a chevron turning with it
+        let now = Instant::now();
+        let turn = ui::motion::remembered(&ElementId::Name("edit-advanced-chevron".into()), if open { 1.0 } else { 0.0 }, now);
+        let (t, moving) = (turn.value(now), turn.moving(now));
+        let header = div()
+            .id("edit-advanced")
+            .flex()
+            .items_center()
+            .gap_3()
+            .min_h(px(28.))
+            .cursor_pointer()
+            .child(
+                div()
+                    .w(px(108.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child("Advanced"))
+                    .child(ui::info(
+                        "edit-advanced-info",
+                        "Rate control, B-frames, profile and level. The defaults suit every platform; change them if a platform or a hardware decoder asks.",
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .font_family(crate::ui::MONO)
+                    .text_color(tok::text_tertiary())
+                    .child(advanced_summary(&adv, hevc, bframes_shown, default_b)),
+            )
+            .child(div().flex_none().child(ui::disclosure(t).size(px(12.)).text_color(tok::text_tertiary())))
+            .child(div().absolute().child(ui::motion::ticking(moving)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(Setup::Edit(e)) = &mut this.setup {
+                    e.advanced_open = !e.advanced_open;
+                }
+                cx.notify();
+            }));
+        let vbr = matches!(rate, RateControl::Vbr { .. });
+        let cqp = matches!(rate, RateControl::Cqp { .. });
+        let body = move || {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2p5()
+                .child(form_row("Rate control", Some(rate_tip), rates))
+                .child(ui::motion::reveal("edit-vbr-max-row", 10., vbr, move || {
+                    form_row("Max bitrate", Some("The highest the bitrate may rise to. The Bitrate above is the average.".into()), max_row)
+                }))
+                .child(ui::motion::reveal("edit-cq-row", 10., cqp, move || {
+                    form_row("Quality", Some("Around 18 looks lossless to most eyes, 28 is a small file. Steps of 1.".into()), cq_row)
+                }))
+                .when(bframes_shown, |d| {
+                    d.child(form_row(
+                        "B-frames",
+                        Some("More B-frames compress better and add a little delay. Streams: 0 to 2.".into()),
+                        bframes,
+                    ))
+                })
+                .child(form_row(
+                    "Profile",
+                    Some("Main, High, and so on. Auto picks what the encoder and the platform allow.".into()),
+                    profile_menu,
+                ))
+                .when(level_shown, |d| d.child(form_row("Level", None, level_menu)))
+                .child(div().flex().justify_end().child(reset))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(div().h(px(1.)).bg(tok::border()))
+            .child(header)
+            .child(ui::motion::reveal("edit-advanced-body", 10., open, body))
+            .into_any_element()
+    }
+
     /// Looks up (off the main thread) whether `platform` is signed in.
     fn check_signed_in(&self, platform: &str, cx: &mut Context<Self>) {
         self.asked.borrow_mut().insert(platform.to_string());
@@ -1003,6 +1291,21 @@ impl OutputsPanel {
         cx.notify();
     }
 
+    /// The open sheet's quality on its own with Advanced open, at `what` (`cqp`, `vbr`, `cbr` or
+    /// nothing: the defaults) (a screenshot hook).
+    pub fn check_advanced(&mut self, what: &str, cx: &mut Context<Self>) {
+        if let Some(Setup::Edit(e)) = &mut self.setup {
+            let enc = e.encoding.get_or_insert_with(Encoding::default);
+            enc.advanced.rate_control = match what {
+                "cqp" => Some(RateControl::Cqp { q: RateControl::DEFAULT_CQ }),
+                "vbr" => Some(RateControl::Vbr { max_kbps: None }),
+                _ => None,
+            };
+            e.advanced_open = true;
+        }
+        cx.notify();
+    }
+
     /// Opens a destination's sheet with its Dual Format caps shown (a screenshot hook).
     pub fn open_edit_with_more(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.dual_more = true;
@@ -1056,6 +1359,7 @@ impl OutputsPanel {
             asked_sign_in: false,
             error: None,
             asking_to_close: false,
+            advanced_open: false,
         })));
         self.window = Some(window.window_handle());
         cx.notify();
@@ -1565,6 +1869,8 @@ impl OutputsPanel {
                 );
             }
             let hevc = enc.encoder == VideoEncoder::Hevc;
+            let advanced = self.advanced_section(e, enc, cx);
+            let cqp = matches!(enc.advanced.rate_control, Some(RateControl::Cqp { .. }));
             quality = quality.child(ui::motion::reveal("out-quality", 10., shown_own, move || {
                 div().flex().flex_col().gap_2p5()
                 .child(div().h(px(1.)).bg(tok::border()))
@@ -1575,7 +1881,10 @@ impl OutputsPanel {
                         d.child(div().text_size(px(11.)).text_color(tok::warn()).child("YouTube only"))
                     }).into_any_element(),
                 ))
-                .child(row("Bitrate", None, bitrate.into_any_element()))
+                // nothing to set under constant quality: Rate control's ⓘ says why
+                .child(ui::motion::reveal("out-bitrate", 10., !cqp, move || {
+                    row("Bitrate", None, bitrate.into_any_element())
+                }))
                 .child(row("Resolution", None, heights.into_any_element()))
                 .child(row(
                     "Frame rate",
@@ -1584,6 +1893,7 @@ impl OutputsPanel {
                 ))
                 .child(row("Keyframes", Some("How often a full picture is sent: 2 s is what most platforms ask for."), keys.into_any_element()))
                 .child(row("Audio bitrate", None, audio.into_any_element()))
+                .child(advanced)
             }));
         }
         // Adaptive bitrate: RTMP/RTMPS only (the other protocols manage congestion themselves).

@@ -308,6 +308,14 @@ pub struct EncoderConfig {
     pub fps_divisor: u32,
     /// HEVC and AV1 in 10 bits (HEVC Main 10); the other codecs ignore it.
     pub ten_bit: bool,
+    /// Rate control, B-frames, profile and level as the output's Advanced settings say (rate
+    /// control unset: `constant_bitrate`; B-frames 0: none, whatever `bframes` says).
+    pub advanced: lightair_model::EncoderAdvanced,
+    /// Milliseconds between keyframes when not whole seconds (a recording's own); `None`:
+    /// `keyint_sec`.
+    pub keyint_ms: Option<u32>,
+    /// ProRes's flavour (ProRes only).
+    pub prores: lightair_model::ProResFlavour,
 }
 
 impl EncoderConfig {
@@ -320,16 +328,22 @@ impl EncoderConfig {
             Some("bitrate")
         } else if self.scaled != other.scaled {
             Some("size")
-        } else if self.keyint_sec != other.keyint_sec {
+        } else if self.keyint_sec != other.keyint_sec || self.keyint_ms != other.keyint_ms {
             Some("keyframe interval")
         } else if self.audio_bitrate_kbps != other.audio_bitrate_kbps || self.audio_encoder != other.audio_encoder {
             Some("audio bitrate")
         } else if self.audio_mix != other.audio_mix {
             Some("audio mix")
-        } else if self.bframes != other.bframes {
+        } else if self.bframes != other.bframes || self.advanced.bframes != other.advanced.bframes {
             Some("B-frames")
-        } else if self.constant_bitrate != other.constant_bitrate {
+        } else if self.constant_bitrate != other.constant_bitrate
+            || self.advanced.rate_control != other.advanced.rate_control
+        {
             Some("rate control")
+        } else if self.advanced.profile != other.advanced.profile || self.advanced.level != other.advanced.level {
+            Some("profile")
+        } else if self.prores != other.prores {
+            Some("codec")
         } else if self.fps_divisor != other.fps_divisor {
             Some("frame rate")
         } else if self.adaptive != other.adaptive {
@@ -560,6 +574,9 @@ pub fn default_encoders(available: &[String], video_bitrate_kbps: u32, constant_
         adaptive: false,
         fps_divisor: 1,
         ten_bit: false,
+        advanced: Default::default(),
+        keyint_ms: None,
+        prores: Default::default(),
     }
 }
 

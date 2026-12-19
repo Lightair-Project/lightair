@@ -21,7 +21,8 @@
 //! `window <panel>` (Window › a panel), `float <panel>`, `dock <panel>` (back in the main window), `close-panel <panel>`, `canvas-display`,
 //! `select-panel <panel>`, `stream <platform|presets>` (the Stream panel's card open), `dock-log`, `window-menu` (the menus logged),
 //! `dest <platform>` (Add destination at its details), `dest-sign-in` (its Sign in button),
-//! `dest-edit` (a Kick destination added, its sheet open), `dest-scroll <px>` (that sheet scrolled),
+//! `dest-edit [twitch]` (a Kick or Twitch destination added, its sheet open), `dest-advanced [cqp|vbr]` (its own
+//! quality with Advanced open), `dest-scroll <px>` (that sheet scrolled),
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-move <x,y>[>x1,y1]`, `mouse-drag <x0,y0>x1,y1> [alt]`, `handles` (the selected object's handles in window points, its layout and source size, logged), `program-shot <file>` (the program as composed, a PNG), `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload [kbps]` (tested, or taken as measured), `setup-apply`, `setup-log`
 //! (first-run setup: `shell/onboarding.rs`), `studio-take` (a Studio take started or stopped), `follow-zoom` (the Toggle zoom key),
@@ -248,15 +249,17 @@ impl StudioWindow {
                 None => self.outputs.update(cx, |o, cx| o.open_picker(window, cx)),
             },
             "dest-sign-in" => self.outputs.update(cx, |o, cx| o.sign_in_here(cx)),
-            // a Kick destination added and its sheet open; then the sheet scrolled down by px
+            // a Kick destination (or `twitch`'s) added and its sheet open; then the sheet scrolled
+            // down by px
             "dest-edit" => {
+                let twitch = rest.trim() == "twitch";
                 let destination = lightair_model::Destination {
                     id: lightair_model::Id::new(),
-                    name: "Kick".into(),
-                    server: crate::keys::KICK_INGEST.into(),
+                    name: if twitch { "Twitch" } else { "Kick" }.into(),
+                    server: if twitch { "auto:twitch".into() } else { crate::keys::KICK_INGEST.into() },
                     enabled: true,
                     canvas: None,
-                    platform: Some("kick".into()),
+                    platform: Some(if twitch { "twitch" } else { "kick" }.into()),
                     encoding: None,
                     audio_mix: None,
                     vod_mix: None,
@@ -267,6 +270,8 @@ impl StudioWindow {
                 self.exec(Command::AddDestination { destination }, cx);
                 self.outputs.update(cx, |o, cx| o.open_edit(id, window, cx));
             }
+            // the open sheet's own quality with Advanced open (`cqp`, `vbr`, or the defaults)
+            "dest-advanced" => self.outputs.update(cx, |o, cx| o.check_advanced(rest.trim(), cx)),
             "dest-scroll" => {
                 if let Ok(px_) = rest.trim().parse::<f32>() {
                     self.outputs.update(cx, |o, cx| o.scroll_dialog(px_, cx));

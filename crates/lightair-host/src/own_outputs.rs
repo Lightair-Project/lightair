@@ -57,7 +57,7 @@ use lightair_engine::whip::WhipSender;
 use lightair_feed::net::Bind;
 use lightair_feed::ts::{AudioConfig, Muxer, NalFormat, VideoCodec as TsCodec};
 use lightair_feed::{RtmpAudioTrack, RtmpSender, RtmpTarget, RtmpTrack, RtmpTracks, RtmpVideo, SrtSender};
-use lightair_model::Id;
+use lightair_model::{Id, ProResFlavour, RateControl, VideoProfile};
 use parking_lot::Mutex;
 
 #[cfg(windows)]
@@ -150,10 +150,15 @@ struct VideoKey {
     divisor: u32,
     kbps: u32,
     cbr: bool,
-    keyint: u32,
+    /// Milliseconds between keyframes.
+    keyint_ms: u32,
     reorder: bool,
+    /// B-frames between references when reordering (`None`: the encoder's own).
+    bframes: Option<u32>,
     /// H.264's profile.
     profile: H264Profile,
+    /// The level, ten times it (`None`: the encoder's own).
+    level: Option<u8>,
     /// A ceiling over the average when it isn't constant, kbps (`None`: the encoder's own).
     peak: Option<u32>,
     /// Constant quality instead of the bitrate, percent (`None`: the bitrate).
@@ -652,7 +657,7 @@ impl VideoPipe {
                 // decided under the outputs' lock, as an output joining asks for one: either it
                 // sees this keyframe coming, or this keyframe answers its asking
                 let _subs = self.subs.lock();
-                let every = self.key.keyint.max(1) as i64 * 1_000_000_000;
+                let every = self.key.keyint_ms.max(100) as i64 * 1_000_000;
                 let was = self.next_key_ns.load(Ordering::Acquire);
                 match own_key(was, pts, every) {
                     Some(next) => {
@@ -1287,6 +1292,18 @@ fn video_codec(id: &str) -> VideoCodec {
         VideoCodec::Av1
     } else {
         VideoCodec::H264
+    }
+}
+
+/// ProRes's flavour as the encoder names it.
+fn prores_of(f: ProResFlavour) -> ProRes {
+    match f {
+        ProResFlavour::Proxy => ProRes::Proxy,
+        ProResFlavour::Lt => ProRes::Lt,
+        ProResFlavour::Standard => ProRes::Standard,
+        ProResFlavour::Hq => ProRes::Hq,
+        ProResFlavour::P4444 => ProRes::P4444,
+        ProResFlavour::P4444Xq => ProRes::P4444Xq,
     }
 }
 
@@ -2490,10 +2507,23 @@ impl State {
         let exclusive = exclusive || track.is_some();
         let (cw, ch, num, den) = canvas_shape(canvas).ok_or_else(|| "The canvas isn't ready yet.".to_string())?;
         let (w, h) = enc.scaled.unwrap_or((cw, ch));
+        let adv = enc.advanced;
         let codec = match (video_codec(&enc.video_encoder), &track) {
             (VideoCodec::Hevc { .. }, Some(t)) => VideoCodec::Hevc { main10: t.tune.main10 },
-            (VideoCodec::Hevc { .. }, None) => VideoCodec::Hevc { main10: enc.ten_bit },
+            (VideoCodec::Hevc { .. }, None) => VideoCodec::Hevc {
+                main10: adv.profile == Some(VideoProfile::Main10)
+                    || (enc.ten_bit && adv.profile != Some(VideoProfile::Main)),
+            },
+            (VideoCodec::ProRes(_), _) => VideoCodec::ProRes(prores_of(enc.prores)),
             (codec, _) => codec,
+        };
+        // the Advanced settings (a multitrack stream's track follows the plan instead)
+        let own = track.is_none();
+        let rate = adv.rate_control.filter(|_| own);
+        let cbr = match rate {
+            Some(RateControl::Cbr) => true,
+            Some(_) => false,
+            None => enc.constant_bitrate,
         };
         let av1_ten_bit = codec == VideoCodec::Av1 && enc.ten_bit && track.is_none();
         let prores = matches!(codec, VideoCodec::ProRes(_));
@@ -2503,12 +2533,29 @@ impl State {
             height: h.max(2) & !1,
             divisor: enc.fps_divisor.max(1),
             kbps: if prores { 0 } else { enc.video_bitrate_kbps.max(100) },
-            cbr: enc.constant_bitrate,
-            keyint: enc.keyint_sec.max(1),
-            reorder: reorder && !prores,
-            profile: track.as_ref().map_or(H264Profile::High, |t| t.tune.profile),
-            peak: track.as_ref().and_then(|t| t.tune.peak_kbps).filter(|_| !enc.constant_bitrate),
-            quality: track.as_ref().and_then(|t| t.tune.quality).filter(|_| !prores),
+            cbr,
+            keyint_ms: enc.keyint_ms.filter(|_| own).unwrap_or(enc.keyint_sec.max(1) * 1000).clamp(100, 60_000),
+            reorder: reorder && !prores && !(own && adv.bframes == Some(0)),
+            bframes: adv.bframes.filter(|b| own && *b > 0).map(u32::from),
+            profile: match (&track, adv.profile) {
+                (Some(t), _) => t.tune.profile,
+                (None, Some(VideoProfile::Baseline)) => H264Profile::Baseline,
+                (None, Some(VideoProfile::Main)) => H264Profile::Main,
+                (None, _) => H264Profile::High,
+            },
+            level: adv.level.filter(|_| own),
+            peak: match (&track, rate) {
+                (Some(t), _) => t.tune.peak_kbps,
+                (None, Some(RateControl::Vbr { max_kbps })) => max_kbps,
+                (None, _) => None,
+            }
+            .filter(|_| !cbr),
+            quality: match (&track, rate) {
+                (Some(t), _) => t.tune.quality,
+                (None, Some(r)) => r.quality().map(|q| (q * 100.0).round() as u8),
+                (None, None) => None,
+            }
+            .filter(|_| !prores),
             spatial_aq: track.as_ref().and_then(|t| t.tune.spatial_aq),
             fast_scale: track.as_ref().is_some_and(|t| t.tune.fast_scale),
             av1_ten_bit,
@@ -2521,7 +2568,7 @@ impl State {
             return Ok(p.clone());
         }
         // keyframes come on the program clock (`VideoPipe::push`): the encoder's own never first
-        let keyframe_interval_s = key.keyint as f32 * 2.0 + 1.0;
+        let keyframe_interval_s = key.keyint_ms as f32 / 1000.0 * 2.0 + 1.0;
         let settings = VideoSettings {
             codec,
             width: key.width,
@@ -2541,6 +2588,8 @@ impl State {
             color: Color::SRGB,
             hardware: Hardware::Prefer,
             h264_profile: key.profile,
+            bframes: key.bframes,
+            h264_level: key.level,
             av1_ten_bit: key.av1_ten_bit,
             quality: key.quality.map(|q| f32::from(q) / 100.0),
             spatial_aq: key.spatial_aq,
@@ -3277,6 +3326,9 @@ fn track_encoder(cfg: &StreamConfig, t: &outputs::MultitrackVideo) -> (EncoderCo
         scaled: Some((t.width, t.height)),
         fps_divisor: t.fps_divisor.max(1),
         adaptive: false,
+        // the plan's settings, not the destination's own
+        advanced: Default::default(),
+        keyint_ms: None,
         ..cfg.encoders.clone()
     };
     (enc, bframes, tune)
@@ -4127,6 +4179,9 @@ pub fn start_rtsp(canvas: Id) -> Result<(), String> {
                     adaptive: false,
                     fps_divisor: 1,
                     ten_bit: false,
+                    advanced: Default::default(),
+                    keyint_ms: None,
+                    prores: Default::default(),
                 };
                 st.video_pipe(canvas, &enc, false, false)?
             }

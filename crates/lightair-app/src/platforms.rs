@@ -62,6 +62,8 @@ pub struct Platform {
     /// platform can't take them. Twitch's and YouTube's guidelines recommend two; Kick takes two
     /// as well (owner, 8 December 2026), so it can share an encoder with them.
     pub bframes: bool,
+    /// The platform needs a constant bitrate (Advanced › Rate control stays on CBR).
+    pub cbr: bool,
 }
 
 /// A Twitch destination's server when it is left to Lightair: the nearest ingest, found when
@@ -108,6 +110,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(51_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "youtube-shorts",
@@ -127,6 +130,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Vertical,
         max_kbps: Some(51_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "twitch",
@@ -143,6 +147,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
         bframes: true,
+        cbr: true,
     },
     Platform {
         id: "facebook",
@@ -159,6 +164,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(9_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "kick",
@@ -175,6 +181,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(8_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "tiktok",
@@ -191,6 +198,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Vertical,
         max_kbps: Some(6_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "instagram",
@@ -207,6 +215,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Vertical,
         max_kbps: Some(4_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "x",
@@ -236,6 +245,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(12_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "linkedin",
@@ -252,6 +262,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
         bframes: true,
+        cbr: false,
     },
     // Korea (Twitch left in February 2024)
     Platform {
@@ -269,6 +280,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(8_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "soop",
@@ -285,6 +297,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(8_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "pandatv",
@@ -301,6 +314,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(7_500),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "cime",
@@ -317,6 +331,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: None,
         bframes: true,
+        cbr: false,
     },
     // Japan
     Platform {
@@ -334,6 +349,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "twitcasting",
@@ -350,6 +366,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "showroom",
@@ -366,6 +383,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "17live",
@@ -382,6 +400,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Vertical,
         max_kbps: Some(6_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "mirrativ",
@@ -398,6 +417,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Vertical,
         max_kbps: Some(1_500),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "whowatch",
@@ -417,6 +437,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
         bframes: true,
+        cbr: false,
     },
     // China
     Platform {
@@ -439,6 +460,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: None,
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "huya",
@@ -455,6 +477,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: Some(6_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "douyu",
@@ -471,6 +494,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: None,
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "wechat-channels",
@@ -487,6 +511,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Vertical,
         max_kbps: Some(3_000),
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "xiaohongshu",
@@ -503,6 +528,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Vertical,
         max_kbps: None,
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "rumble",
@@ -519,6 +545,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: None,
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "restream",
@@ -535,6 +562,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: None,
         bframes: true,
+        cbr: false,
     },
     Platform {
         id: "custom",
@@ -551,6 +579,7 @@ pub const PLATFORMS: &[Platform] = &[
         shape: Shape::Landscape,
         max_kbps: None,
         bframes: true,
+        cbr: false,
     },
 ];
 
@@ -581,6 +610,7 @@ const fn service(id: &'static str, name: &'static str, color: u32, mark: &'stati
         shape: Shape::Landscape,
         max_kbps: None,
         bframes: true,
+        cbr: false,
     }
 }
 
