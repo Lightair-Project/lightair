@@ -127,7 +127,7 @@ impl StudioWindow {
             .when(t > 0.0, |d| d.bg(ui::motion::mix_color(tok::bg_panel(), tok::live(), t)))
             .when(t <= 0.0, |d| d.hover(|d| d.bg(tok::bg_selected())))
             .text_color(colour)
-            .child(ui::icon("shield").size(px(15.)).text_color(colour))
+            .child(ui::icon("eye-off").size(px(15.)).text_color(colour))
             .when(!compact || on, |d| {
                 d.child(div().flex_none().whitespace_nowrap().text_size(px(13.)).child(if on { "Privacy on" } else { "Privacy" }))
             })
