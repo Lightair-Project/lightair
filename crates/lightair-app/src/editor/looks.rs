@@ -514,6 +514,23 @@ impl EditSession {
         cx.notify();
     }
 
+    /// File › Import Captions…: an SRT or WebVTT file's cues become caption clips, as the API's
+    /// `editor.captions.add` makes them.
+    pub(super) fn import_captions_dialog(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| this.take_captions_timed(read_caption_file(&path), cx));
+        })
+        .detach();
+    }
+
     /// Changes how the spoken word of every caption is drawn.
     pub(super) fn set_highlight(&mut self, f: impl Fn(&mut lightair_render::highlight::WordHighlight), cx: &mut Context<Self>) {
         self.change(
@@ -911,4 +928,77 @@ impl EditSession {
             self.seek(2_500, cx);
         }
     }
+}
+
+/// The cues of an SRT or WebVTT file: (start ms, end ms, text, no word timings). The timing line
+/// `start --> end` (`,` or `.` before the milliseconds, `mm:ss.mmm` allowed) opens each cue, its
+/// text is the lines under it with basic tags (`<i>`, `<v Name>`) and the common entities taken
+/// out; WEBVTT headers, NOTE, STYLE and REGION blocks are skipped.
+pub(super) fn read_caption_file(path: &std::path::Path) -> Result<Vec<(u64, u64, String, Vec<(u64, u64)>)>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse_caption_cues(&text)
+}
+
+fn parse_caption_cues(text: &str) -> Result<Vec<(u64, u64, String, Vec<(u64, u64)>)>, String> {
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").replace('\r', "\n");
+    let mut cues = Vec::new();
+    for block in text.split("\n\n") {
+        let lines: Vec<&str> = block.lines().collect();
+        let Some(at) = lines.iter().position(|l| l.contains("-->")) else { continue };
+        // a header, note, style or region block never has a timing line of its own
+        let Some((a, b)) = lines[at].split_once("-->") else { continue };
+        let (Some(start), Some(end)) = (caption_time(a), caption_time(b.split_whitespace().next().unwrap_or("")))
+        else {
+            continue;
+        };
+        let words = lines[at + 1..].iter().map(|l| caption_text(l)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        if words.is_empty() || end <= start {
+            continue;
+        }
+        cues.push((start, end, words, Vec::new()));
+    }
+    if cues.is_empty() {
+        return Err("no caption cues in the file (SRT or WebVTT timings like 00:00:01,000 --> 00:00:03,500)".into());
+    }
+    Ok(cues)
+}
+
+/// `hh:mm:ss,mmm`, `hh:mm:ss.mmm`, or `mm:ss.mmm`, in milliseconds.
+fn caption_time(t: &str) -> Option<u64> {
+    let t = t.trim();
+    let (clock, frac) = match t.rfind([',', '.']) {
+        Some(i) => (&t[..i], &t[i + 1..]),
+        None => (t, "0"),
+    };
+    let mut ms = 0u64;
+    let parts: Vec<&str> = clock.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    for p in &parts {
+        ms = ms * 60 + p.parse::<u64>().ok()?;
+    }
+    // the fraction is read as thousandths: "5" is 500 ms, "500" is 500 ms
+    let digits: String = frac.chars().take(3).collect();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let frac: u64 = format!("{digits:0<3}").parse().ok()?;
+    Some(ms * 1000 + frac)
+}
+
+/// A cue's line as shown: the tags taken out, the entities read, the spaces tidied.
+fn caption_text(line: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in line.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }

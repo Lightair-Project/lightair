@@ -423,6 +423,15 @@ impl EditSession {
                 }
                 Ok(json!({"captions": n}))
             }
+            "editor.captions.import" => {
+                // an SRT or WebVTT file's cues, as `editor.captions.add` makes them (no word timings)
+                self.with_canvas(p, cx)?;
+                let path = need(p, "path")?;
+                let lines = super::looks::read_caption_file(std::path::Path::new(path)).map_err(Refusal::Invalid)?;
+                let n = lines.len();
+                self.take_captions_timed(Ok(lines), cx);
+                Ok(json!({"captions": n, "path": path}))
+            }
             "editor.captions.make" => {
                 if !super::looks::model().is_file() {
                     return Err(Refusal::State(
