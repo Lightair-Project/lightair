@@ -178,6 +178,106 @@ struct VideoKey {
     owner: u64,
     /// A software encoder, on the processor ("Software (H.264)", software AV1).
     software: bool,
+    /// The colour it encodes and tags: its canvas's, as its outputs carry it ([`encoded_colour`]).
+    color: Color,
+}
+
+/// How an output carries its canvas's colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carry {
+    /// Streams, the virtual camera, NDI and RTSP: BT.709's primaries and matrix, limited range,
+    /// what platforms and apps expect (a Display P3 canvas converted to Rec.709).
+    Stream,
+    /// Recordings and clips: the canvas's own colour; `range` overrides the canvas's.
+    File { range: Option<lightair_model::ColourRange> },
+}
+
+/// Whether an encoder of `codec` here is fed through a conversion that can change primaries
+/// (VideoToolbox's pixel transfer, macOS). Elsewhere a Display P3 canvas's recordings stay in
+/// BT.709's primaries, as the compositor draws them, and are tagged so.
+fn converts_gamut(codec: VideoCodec) -> bool {
+    cfg!(target_os = "macos") && codec != VideoCodec::Av1
+}
+
+/// The colour an output of a canvas with `colour` is encoded in and tagged with (ITU-T H.273
+/// code points). The compositor draws every canvas sRGB-encoded in BT.709's primaries, so sRGB
+/// and Rec.709 differ in the transfer tag only (the same pixels; Rec.709's is what editing and
+/// broadcast tools expect, sRGB's is what players show as drawn); a Display P3 recording is
+/// converted into P3's primaries where `gamut` allows it.
+pub fn encoded_colour(colour: lightair_model::CanvasColour, carry: Carry, gamut: bool) -> Color {
+    use lightair_model::{ColourMatrix, ColourRange, ColourSpace};
+    let file = match carry {
+        Carry::File { range } => Some(range.unwrap_or(colour.range)),
+        Carry::Stream => None,
+    };
+    let (primaries, transfer) = match (colour.space, file.is_some()) {
+        (ColourSpace::Srgb, _) => (1, 13),
+        (ColourSpace::Rec709, _) | (ColourSpace::DisplayP3, false) => (1, 1),
+        (ColourSpace::DisplayP3, true) if gamut => (12, 13),
+        (ColourSpace::DisplayP3, true) => (1, 13),
+    };
+    let matrix = match (file, colour.matrix()) {
+        (None, _) | (_, ColourMatrix::Bt709) => 1,
+        (_, ColourMatrix::Bt601) => 6,
+        (_, ColourMatrix::Bt2020) => 9,
+    };
+    Color { primaries, transfer, matrix, full_range: file == Some(ColourRange::Full) }
+}
+
+/// What an output of `canvas` (a recording or a stream; `av1`: encoded in AV1) carries, in words
+/// for its settings: "Rec.709 · Limited, converted from Display P3", "sRGB · Full, same as the
+/// canvas".
+pub fn colour_summary(workspace: &lightair_model::Workspace, canvas: Id, carry: Carry, av1: bool) -> String {
+    use lightair_model::{ColourRange, ColourSpace};
+    let colour = workspace.canvas_colour(canvas);
+    let c = encoded_colour(colour, carry, converts_gamut(if av1 { VideoCodec::Av1 } else { VideoCodec::H264 }));
+    let space = match (c.primaries, c.transfer) {
+        (12, _) => ColourSpace::DisplayP3,
+        (_, 13) => ColourSpace::Srgb,
+        _ => ColourSpace::Rec709,
+    };
+    let range = if c.full_range { ColourRange::Full } else { ColourRange::Limited };
+    let ours = format!("{} · {}", space.label(), range.label());
+    if space == colour.space && range == colour.range {
+        format!("{ours}, same as the canvas")
+    } else if space != colour.space {
+        format!("{ours}, converted from {}", colour.space.label())
+    } else {
+        ours
+    }
+}
+
+/// The range recordings are set to (Recording's Quality), `None` following their canvas.
+fn recording_range() -> Option<lightair_model::ColourRange> {
+    crate::show::snapshot().and_then(|s| s.workspace.outputs.recording.range)
+}
+
+/// The colour of `canvas`'s outputs carried as `carry`, from the workspace as it is now.
+fn colour_of(canvas: Id, carry: Carry, codec: VideoCodec) -> Color {
+    let colour = crate::show::snapshot().map(|s| s.workspace.canvas_colour(canvas)).unwrap_or_default();
+    encoded_colour(colour, carry, converts_gamut(codec))
+}
+
+/// What VideoToolbox is given: the compositor's BGRA as it is when the encoder's own conversion
+/// gives the colour (BT.709's matrix, limited range, BT.709's primaries); else Y'CbCr made by the
+/// pixel transfer (the matrix, range and primaries converted there), at the codec's precision.
+#[cfg(target_os = "macos")]
+fn input_for(codec: VideoCodec, color: &Color) -> InputFormat {
+    if color.matrix == 1 && !color.full_range && color.primaries == 1 {
+        return InputFormat::Bgra;
+    }
+    match codec {
+        VideoCodec::Hevc { main10: true } => InputFormat::P010,
+        VideoCodec::ProRes(ProRes::P4444 | ProRes::P4444Xq) => InputFormat::P410,
+        VideoCodec::ProRes(_) => InputFormat::P210,
+        _ => InputFormat::Nv12,
+    }
+}
+
+/// Windows' encoders convert BGRA themselves, to their settings' colour.
+#[cfg(windows)]
+fn input_for(_codec: VideoCodec, _color: &Color) -> InputFormat {
+    InputFormat::Bgra
 }
 
 type Subs = Arc<Mutex<Vec<(u64, Arc<dyn Sink>)>>>;
@@ -388,15 +488,19 @@ struct MemoryEncoder {
 }
 
 /// The pictures a software encoder is copied: BGRA on macOS (converted on the processor), NV12 in
-/// the canvas's colour on Windows (converted on the GPU).
+/// the output's colour on Windows (converted on the GPU).
 #[cfg(target_os = "macos")]
-const MEMORY_FORMAT: TapFormat = TapFormat::Bgra;
+fn memory_format(_color: Color) -> TapFormat {
+    TapFormat::Bgra
+}
 #[cfg(windows)]
-const MEMORY_FORMAT: TapFormat = TapFormat::Nv12Bt709;
+fn memory_format(color: Color) -> TapFormat {
+    TapFormat::Nv12(color)
+}
 
 impl MemoryEncoder {
-    fn open(soft: Soft, (w, h): (u32, u32), skipped: Arc<AtomicU32>) -> Result<MemoryEncoder, String> {
-        let copier = pictures::TapCopier::new(w, h, MEMORY_FORMAT)?;
+    fn open(soft: Soft, (w, h): (u32, u32), color: Color, skipped: Arc<AtomicU32>) -> Result<MemoryEncoder, String> {
+        let copier = pictures::TapCopier::new(w, h, memory_format(color))?;
         let soft = Arc::new(soft);
         // two waiting: a keyframe's longer encode (up to ~90 ms for AV1 at 1080p) drops nothing
         // (Windows' copies: the last, two waiting and one being read, of the four it has)
@@ -541,10 +645,14 @@ fn open_engine(
     skipped: &Arc<AtomicU32>,
 ) -> Result<Engine, lightair_encode::Error> {
     let soft_codec = matches!(settings.codec, VideoCodec::H264 | VideoCodec::Av1);
+    let color = settings.color;
     if !software || !soft_codec {
         match pictures::open_encoder(settings.clone(), cbr, maker, sink()) {
             Ok(encoder) => {
-                return Ok(Engine::Platform { encoder, transfer: Mutex::new(pictures::Copier::new(fast_scale)) });
+                return Ok(Engine::Platform {
+                    encoder,
+                    transfer: Mutex::new(pictures::Copier::new(fast_scale, &color)),
+                });
             }
             Err(e) if soft_codec && settings.hardware == Hardware::Prefer => {
                 tracing::warn!(%e, codec = settings.codec.name(), "own outputs: no hardware encoder took it; encoding in software");
@@ -563,7 +671,7 @@ fn open_engine(
             // Apple's software encoder through VideoToolbox, fed like the media engine
             settings.hardware = Hardware::Never;
             let encoder = pictures::open_encoder(settings, cbr, 0, sink())?;
-            return Ok(Engine::Platform { encoder, transfer: Mutex::new(pictures::Copier::new(fast_scale)) });
+            return Ok(Engine::Platform { encoder, transfer: Mutex::new(pictures::Copier::new(fast_scale, &color)) });
         }
         #[cfg(windows)]
         _ => {
@@ -571,7 +679,9 @@ fn open_engine(
             Soft::H264(lightair_encode::windows::SoftwareH264::new(settings, sink())?)
         }
     };
-    MemoryEncoder::open(soft, size, skipped.clone()).map(Engine::Memory).map_err(lightair_encode::Error::Unsupported)
+    MemoryEncoder::open(soft, size, color, skipped.clone())
+        .map(Engine::Memory)
+        .map_err(lightair_encode::Error::Unsupported)
 }
 
 impl VideoPipe {
@@ -2490,8 +2600,9 @@ impl State {
         enc: &EncoderConfig,
         reorder: bool,
         exclusive: bool,
+        carry: Carry,
     ) -> Result<Arc<VideoPipe>, String> {
-        self.video_pipe_in(canvas, enc, reorder, exclusive, None)
+        self.video_pipe_in(canvas, enc, reorder, exclusive, carry, None)
     }
 
     /// [`State::video_pipe`], a track of a multitrack stream when `track` is given (its own,
@@ -2502,6 +2613,7 @@ impl State {
         enc: &EncoderConfig,
         reorder: bool,
         exclusive: bool,
+        carry: Carry,
         track: Option<TrackSetup>,
     ) -> Result<Arc<VideoPipe>, String> {
         let exclusive = exclusive || track.is_some();
@@ -2563,6 +2675,7 @@ impl State {
             adapts: enc.adaptive,
             owner: if exclusive { next_id() } else { 0 },
             software: outputs::is_software(&enc.video_encoder),
+            color: colour_of(canvas, carry, codec),
         };
         if let Some(p) = self.videos.iter().find(|p| p.matches(&key) && *p.canvas.lock() == canvas) {
             return Ok(p.clone());
@@ -2583,9 +2696,9 @@ impl State {
             keyframe_interval_s,
             realtime: true,
             allow_reordering: key.reorder,
-            input: InputFormat::Bgra,
-            // the canvas's own colour (sRGB-encoded): players show the recording as drawn
-            color: Color::SRGB,
+            input: input_for(codec, &key.color),
+            // the canvas's colour as this output carries it
+            color: key.color,
             hardware: Hardware::Prefer,
             h264_profile: key.profile,
             bframes: key.bframes,
@@ -2750,7 +2863,7 @@ pub fn start_recording(cfg: &RecordingConfig, canvas: Id) -> Result<(), String> 
         if container == FileContainer::Mp4 && matches!(codec, VideoCodec::ProRes(_)) {
             return fail("ProRes is recorded in MOV or MKV, not MP4.".into());
         }
-        let video = match st.video_pipe(canvas, enc, enc.bframes, false) {
+        let video = match st.video_pipe(canvas, enc, enc.bframes, false, Carry::File { range: recording_range() }) {
             Ok(v) => v,
             Err(e) => return fail(e),
         };
@@ -3017,7 +3130,7 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
         // B-frames only over RTMP (the SRT and WebRTC senders give no decode times)
         let reorder = enc.bframes && protocol == Some(StreamProtocol::Rtmp);
         // (with adaptive bitrate too: destinations on one encoder follow the slowest connection)
-        let video = match st.video_pipe(canvas, &enc, reorder, false) {
+        let video = match st.video_pipe(canvas, &enc, reorder, false, Carry::Stream) {
             Ok(v) => v,
             Err(e) => return fail(e),
         };
@@ -3594,7 +3707,7 @@ pub fn start_multitrack_stream(cfg: &StreamConfig, plan: &outputs::Multitrack, c
         let mut videos: Vec<Arc<VideoPipe>> = Vec::with_capacity(encoders.len());
         for ((canvas, (enc, reorder, tune)), place) in canvases.iter().zip(&encoders).zip(&places) {
             let track = TrackSetup { gop: gop.clone(), place: *place, tune: *tune };
-            match st.video_pipe_in(*canvas, enc, *reorder, true, Some(track)) {
+            match st.video_pipe_in(*canvas, enc, *reorder, true, Carry::Stream, Some(track)) {
                 Ok(v) => videos.push(v),
                 Err(e) => {
                     for v in &videos {
@@ -3804,7 +3917,7 @@ pub fn start_clips(cfg: &ClipsConfig, canvas: Id) -> Result<(), String> {
             Err(why)
         };
         let enc = &cfg.encoders;
-        let video = match st.video_pipe(canvas, enc, enc.bframes, false) {
+        let video = match st.video_pipe(canvas, enc, enc.bframes, false, Carry::File { range: None }) {
             Ok(v) => v,
             Err(e) => return fail(e),
         };
@@ -3982,7 +4095,8 @@ mod camera {
 mod camera {
     use super::{Picture, TapFormat};
     pub use crate::vcam::win::{FPS, SIZE};
-    pub const FORMAT: TapFormat = TapFormat::Nv12Bt601;
+    /// BT.709, limited range, as the camera's media type says (the streams' rule).
+    pub const FORMAT: TapFormat = TapFormat::Nv12(lightair_encode::Color::BT709);
 
     /// Lightair's Windows camera always takes its own size.
     pub struct Follow;
@@ -4183,7 +4297,7 @@ pub fn start_rtsp(canvas: Id) -> Result<(), String> {
                     keyint_ms: None,
                     prores: Default::default(),
                 };
-                st.video_pipe(canvas, &enc, false, false)?
+                st.video_pipe(canvas, &enc, false, false, Carry::Stream)?
             }
         };
         let shared = st.audios.iter().find(|a| a.key.mix == 0 && a.key.codec == AudioCodec::Aac).cloned();
@@ -4337,6 +4451,47 @@ mod pictures {
         }
     }
 
+    /// The colour the compositor's frames are in: sRGB-encoded, BT.709's primaries (attached to
+    /// a frame before a conversion that changes primaries, so the transfer knows what it reads).
+    fn tag_source(src: &CVPixelBuffer) {
+        use objc2_core_video::{
+            CVAttachmentMode, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimariesKey,
+            kCVImageBufferTransferFunction_sRGB, kCVImageBufferTransferFunctionKey,
+        };
+        // SAFETY: CoreVideo's constant keys and values, attached to a live buffer.
+        unsafe {
+            src.set_attachment(
+                kCVImageBufferColorPrimariesKey,
+                kCVImageBufferColorPrimaries_ITU_R_709_2.as_ref(),
+                CVAttachmentMode::ShouldPropagate,
+            );
+            src.set_attachment(
+                kCVImageBufferTransferFunctionKey,
+                kCVImageBufferTransferFunction_sRGB.as_ref(),
+                CVAttachmentMode::ShouldPropagate,
+            );
+        }
+    }
+
+    /// Sets what `session` converts to: `color`'s matrix, and its primaries and transfer when its
+    /// primaries aren't BT.709's (the only change of primaries an output makes).
+    fn destination_colour(session: &VTPixelTransferSession, color: &lightair_encode::Color) {
+        use objc2_video_toolbox::{
+            VTSessionSetProperty, kVTPixelTransferPropertyKey_DestinationColorPrimaries,
+            kVTPixelTransferPropertyKey_DestinationTransferFunction,
+            kVTPixelTransferPropertyKey_DestinationYCbCrMatrix,
+        };
+        let (primaries, transfer, matrix) = lightair_encode::apple::color_keys(color);
+        // SAFETY: VideoToolbox's constant keys and CoreVideo's constant values, read only.
+        unsafe {
+            VTSessionSetProperty(session, kVTPixelTransferPropertyKey_DestinationYCbCrMatrix, Some(matrix));
+            if color.primaries != 1 {
+                VTSessionSetProperty(session, kVTPixelTransferPropertyKey_DestinationColorPrimaries, Some(primaries));
+                VTSessionSetProperty(session, kVTPixelTransferPropertyKey_DestinationTransferFunction, Some(transfer));
+            }
+        }
+    }
+
     /// Whether `src` is already what `encoder` takes: its size, BGRA, IOSurface-backed.
     fn takes_as_is(encoder: &VideoEncoder, src: &CVPixelBuffer) -> bool {
         use objc2_core_video::{
@@ -4352,8 +4507,13 @@ mod pictures {
 
     impl Copier {
         /// `fast`: scaled down by picking pixels, not averaging them (the plan's point scaler).
-        pub fn new(fast: bool) -> Copier {
+        /// `color`: what the encoder's Y'CbCr buffers are converted to (its matrix, and its
+        /// primaries and transfer when they aren't the compositor's), when it takes Y'CbCr.
+        pub fn new(fast: bool, color: &lightair_encode::Color) -> Copier {
             let session = transfer_session();
+            if let Some(s) = &session {
+                destination_colour(s, color);
+            }
             if fast && let Some(s) = &session {
                 use objc2_video_toolbox::{
                     VTSessionSetProperty, kVTDownsamplingMode_Decimate, kVTPixelTransferPropertyKey_DownsamplingMode,
@@ -4398,6 +4558,9 @@ mod pictures {
                 return None;
             }
             let dst = unsafe { CFRetained::from_raw(NonNull::new(out)?) };
+            if encoder.settings().color.primaries != 1 {
+                tag_source(src);
+            }
             let status = unsafe { session.transfer_image(src, &dst) };
             (status == 0).then_some(dst)
         }

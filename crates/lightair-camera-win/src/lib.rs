@@ -381,7 +381,7 @@ fn media_type() -> Result<IMFMediaType> {
         t.SetUINT32(&MF_MT_DEFAULT_STRIDE, p::WIDTH)?;
         t.SetUINT32(&MF_MT_AVG_BITRATE, p::FRAME_SIZE as u32 * 8 * p::FPS)?;
         // the colours as Lightair writes them (protocol.rs)
-        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601.0 as u32)?;
+        t.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
         t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
         t.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
         t.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;

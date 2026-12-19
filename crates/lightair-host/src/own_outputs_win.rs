@@ -51,14 +51,10 @@ pub type TapFn = Box<dyn FnMut(&Picture<'_>, i64) + Send>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TapFormat {
     Bgra,
-    /// NV12 in BT.601's matrix, limited range: what apps take a webcam's NV12 to be.
-    Nv12Bt601,
-    /// NV12 in BT.709's matrix, limited range: the canvas's own colour, for a software encoder.
-    Nv12Bt709,
+    /// NV12 in this colour's matrix and range (converted on the GPU): the virtual camera's
+    /// (BT.709, limited), a software encoder's (its output's colour).
+    Nv12(Color),
 }
-
-/// BT.601, limited range.
-const BT601: Color = Color { primaries: 6, transfer: 6, matrix: 6, full_range: false };
 
 /// Input textures each encoder copies frames into (B-frames keep a few inside the encoder).
 const ENCODER_SLOTS: u32 = 6;
@@ -189,8 +185,9 @@ pub struct Copier {
 unsafe impl Send for Copier {}
 
 impl Copier {
-    /// `fast`: the plan's point scaler (Windows' video processor scales one way only).
-    pub fn new(fast: bool) -> Copier {
+    /// `fast`: the plan's point scaler (Windows' video processor scales one way only). The
+    /// colour is the encoder's own to convert to (its settings' matrix and range).
+    pub fn new(fast: bool, _color: &Color) -> Copier {
         let _ = fast;
         Copier { opened: None }
     }
@@ -280,7 +277,7 @@ impl TapCopier {
             .map_err(|e| format!("Couldn't copy the canvas's pictures ({e})."))?;
         let dxgi = match format {
             TapFormat::Bgra => DXGI_FORMAT_B8G8R8A8_UNORM,
-            TapFormat::Nv12Bt601 | TapFormat::Nv12Bt709 => DXGI_FORMAT_NV12,
+            TapFormat::Nv12(_) => DXGI_FORMAT_NV12,
         };
         let size = (width, height);
         let mut ring = Vec::with_capacity(TAP_DEPTH);
@@ -307,7 +304,10 @@ impl TapCopier {
         if staged.format == TapFormat::Bgra && src.size() == staged.size {
             unsafe { self.context.CopyResource(&staged.staging, &texture) };
         } else {
-            let color = if staged.format == TapFormat::Nv12Bt709 { Color::SRGB } else { BT601 };
+            let color = match staged.format {
+                TapFormat::Nv12(c) => c,
+                TapFormat::Bgra => Color::SRGB,
+            };
             if let Err(e) = self.blit.copy(&texture, &staged.target, &color) {
                 tracing::debug!(%e, "own outputs: a picture wasn't copied for a tap");
                 return None;
@@ -339,7 +339,7 @@ impl TapPicture {
             let rows = p.height as usize;
             match p.format {
                 TapFormat::Bgra => f(Frame::Bgra { data: p.data, stride: p.stride }),
-                TapFormat::Nv12Bt601 | TapFormat::Nv12Bt709 => {
+                TapFormat::Nv12(_) => {
                     let (y, uv) = p.data.split_at(p.stride * rows);
                     f(Frame::Nv12 { y, uv, y_stride: p.stride, uv_stride: p.stride })
                 }
@@ -374,7 +374,7 @@ impl TapPicture {
         let (w, h) = s.size;
         let rows = match s.format {
             TapFormat::Bgra => h as usize,
-            TapFormat::Nv12Bt601 | TapFormat::Nv12Bt709 => h as usize + h as usize / 2,
+            TapFormat::Nv12(_) => h as usize + h as usize / 2,
         };
         let stride = mapped.RowPitch as usize;
         // SAFETY: a mapped staging texture is `rows` rows of `RowPitch` bytes (NV12's chroma

@@ -172,7 +172,7 @@ pub mod win {
 
     use super::protocol as p;
 
-    /// The pictures the camera takes: its own size, at most its rate (NV12, BT.601 limited).
+    /// The pictures the camera takes: its own size, at most its rate (NV12, BT.709 limited).
     pub const SIZE: Option<(u32, u32)> = Some((p::WIDTH, p::HEIGHT));
     pub const FPS: u32 = p::FPS;
 
@@ -436,7 +436,7 @@ pub mod win {
             Ok(Sink { memory: None, tried: None })
         }
 
-        /// Writes a picture for the camera: NV12 (BT.601, limited range) of `size`, which must
+        /// Writes a picture for the camera: NV12 (BT.709, limited range) of `size`, which must
         /// be the camera's, `stride` bytes from row to row, the chroma rows after the luma
         /// rows. The tap's thread.
         pub fn send(&mut self, nv12: &[u8], stride: usize, size: (u32, u32), _pts_ns: i64) {
