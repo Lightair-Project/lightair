@@ -50,6 +50,7 @@ pub enum Cmd {
     MarkOut,
     ClearMarks,
     Snapping,
+    Magnet,
     ZoomIn,
     ZoomOut,
     ZoomFit,
@@ -110,6 +111,7 @@ pub const COMMANDS: &[(Cmd, &str, &str, Menu, &str)] = &[
     (Cmd::MarkOut, "mark-out", "Mark Out", Menu::Playback, "o"),
     (Cmd::ClearMarks, "clear-marks", "Clear In and Out", Menu::Playback, "alt-x"),
     (Cmd::Snapping, "snapping", "Snapping", Menu::Timeline, "s"),
+    (Cmd::Magnet, "magnet", "Magnet", Menu::Timeline, ""),
     (Cmd::ZoomIn, "zoom-in", "Zoom In", Menu::Timeline, "cmd-="),
     (Cmd::ZoomOut, "zoom-out", "Zoom Out", Menu::Timeline, "cmd--"),
     (Cmd::ZoomFit, "zoom-fit", "Fit the Timeline", Menu::Timeline, "shift-0"),
@@ -370,6 +372,7 @@ menu_actions!(
     MarkOut => EditorMarkOut,
     ClearMarks => EditorClearMarks,
     Snapping => EditorSnapping,
+    Magnet => EditorMagnet,
     ZoomIn => EditorZoomIn,
     ZoomOut => EditorZoomOut,
     ZoomFit => EditorZoomFit,
@@ -483,6 +486,10 @@ impl EditSession {
             Cmd::ClearMarks => self.change(|s| s.range = None, cx),
             Cmd::Snapping => {
                 self.snapping = !self.snapping;
+                cx.notify();
+            }
+            Cmd::Magnet => {
+                self.magnet = !self.magnet;
                 cx.notify();
             }
             Cmd::ZoomIn => {

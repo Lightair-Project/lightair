@@ -610,6 +610,10 @@ impl EditSession {
                 this.snapping = !this.snapping;
                 cx.notify();
             })))
+            .child(toggle("ed-t-magnet", "magnet", "Magnet: the main track keeps its clips end to end (what's cut or moved out closes up, with the clips on top of it)", self.magnet).on_click(cx.listener(|this, _, _, cx| {
+                this.magnet = !this.magnet;
+                cx.notify();
+            })))
             .child(toggle("ed-t-link", if self.linkage { "link" } else { "unlink" }, "Linkage: linked clips go together (⌥-drag moves one alone)", self.linkage).on_click(cx.listener(|this, _, _, cx| {
                 let on = !this.linkage;
                 this.set_linkage(on, cx)

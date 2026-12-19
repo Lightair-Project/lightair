@@ -27,6 +27,9 @@ pub struct Model {
     pub(super) playhead: u64,
     /// Linked clips (a video and its sound) go along with each other.
     pub(super) linkage: bool,
+    /// The magnet: the main track keeps its clips end to end (an edit that opens a gap in it
+    /// closes the gap, the clips on other tracks that belong to a clip going with it).
+    pub(super) magnet: bool,
     /// The project before a field's drag began (the drag is one undo step, ending with it).
     pub(super) field_before: Option<Version>,
     /// Counts the project's changes.
@@ -49,6 +52,7 @@ impl Default for Model {
             selected: None,
             playhead: 0,
             linkage: true,
+            magnet: true,
             field_before: None,
             revision: 0,
             exporting: None,
@@ -171,9 +175,24 @@ impl Model {
             return false;
         }
         let Some(before) = self.version() else { return false };
+        let packed = self.main_packed();
         let Some(mut s) = self.seq_mut() else { return false };
         f(&mut s);
+        self.keep_magnet(packed);
         self.step(before)
+    }
+
+    /// Whether the magnet is on and the main track's clips are end to end now (what an edit
+    /// should leave them as; a timeline that already has gaps is left as it is).
+    pub(super) fn main_packed(&self) -> bool {
+        self.magnet && self.seq().is_some_and(|s| s.main_is_packed())
+    }
+
+    /// After an edit made with the main track `packed`: closes the gap the edit opened in it.
+    pub(super) fn keep_magnet(&mut self, packed: bool) {
+        if packed && let Some(s) = self.sequence_mut() {
+            s.close_main_gaps();
+        }
     }
 
     /// A change to the project as a whole (its media, its canvases), as `apply`.

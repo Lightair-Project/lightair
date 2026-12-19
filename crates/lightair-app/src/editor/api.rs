@@ -724,10 +724,13 @@ impl Model {
                 let at = ms(p, "at_ms").ok_or_else(|| Refusal::Invalid("`at_ms` is needed".into()))?;
                 let mut moved = false;
                 let to = track_of(p);
+                // (placed exactly where asked: the magnet is for the window's edits)
+                let magnet = std::mem::replace(&mut self.magnet, false);
                 self.edit(|s| {
                     let (cur, _) = s.find(clip).unwrap_or((0, 0));
                     moved = s.move_clip(clip, to.unwrap_or(cur), at);
                 });
+                self.magnet = magnet;
                 if moved {
                     Ok(json!({}))
                 } else {

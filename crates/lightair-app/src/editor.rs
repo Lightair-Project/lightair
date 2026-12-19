@@ -383,6 +383,8 @@ pub struct EditSession {
     canvas_naming: Option<(Id, Entity<InputState>)>,
     /// The project when a drag began (its undo step).
     drag_before: Option<Version>,
+    /// The main track was end to end when the drag began (the magnet closes what it opens).
+    drag_packed: bool,
     renderer: Arc<Mutex<Option<SequenceRenderer>>>,
     /// The sequence as last changed, for the renderer to studio_take before its next frame (it may be
     /// busy, or still being made, when the change happens).
@@ -819,6 +821,7 @@ impl EditSession {
             library_thumbs: Default::default(),
             canvas_naming: None,
             drag_before: None,
+            drag_packed: false,
             renderer: Arc::new(Mutex::new(None)),
             pending: Arc::new(Mutex::new(Pending { seq: None, preview: Some(PREVIEW_BOXES[2]), zooms_hidden: false, proxies: true })),
             retired: None,
@@ -1786,6 +1789,7 @@ impl EditSession {
 
     fn begin_drag(&mut self, d: Drag) {
         self.drag_before = self.version();
+        self.drag_packed = self.main_packed();
         self.drag = Some(d);
     }
 
@@ -1959,6 +1963,11 @@ impl EditSession {
             return;
         }
         if let Some(before) = self.drag_before.take() {
+            // (a ripple keeps its gaps: it moves the clips after it itself)
+            if !matches!(drag, Drag::Ripple { .. }) {
+                let packed = std::mem::take(&mut self.drag_packed);
+                self.keep_magnet(packed);
+            }
             if let Some(s) = self.sequence_mut() {
                 s.tidy();
             }
