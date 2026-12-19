@@ -800,7 +800,17 @@ impl EditSession {
                     ));
                 }
                 if matches!(s.video, VideoCodec::Hevc | VideoCodec::Av1) {
-                    body = body.child(row("Colour", self.menu_button("exp-bits", vec![("8-bit".into(), false), ("10-bit (HDR-ready)".into(), true)], s.ten_bit, |this, v, cx| this.set_export(|x| x.ten_bit = v, cx), cx).into_any_element()));
+                    let bits = self.menu_button("exp-bits", vec![("8-bit".into(), false), ("10-bit".into(), true)], s.ten_bit, |this, v, cx| this.set_export(|x| x.ten_bit = v, cx), cx);
+                    body = body.child(row(
+                        "Colour",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(bits)
+                            .child(crate::ui::info("exp-bits-tip", "Encodes in 10 bits for smoother gradients. HDR comes later."))
+                            .into_any_element(),
+                    ));
                 }
                 if s.video.rate_controlled() {
                     let by_rate = matches!(s.rate, Rate::Bitrate(_));
