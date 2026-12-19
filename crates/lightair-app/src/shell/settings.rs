@@ -17,13 +17,40 @@ use crate::ui::ScrollY;
 
 pub(super) mod search;
 
+/// The canvas frame rates offered, as numerator and denominator: the broadcast ones are n/1001.
+const CANVAS_RATES: [(u32, u32); 10] = [
+    (24000, 1001),
+    (24, 1),
+    (25, 1),
+    (30000, 1001),
+    (30, 1),
+    (48, 1),
+    (50, 1),
+    (60000, 1001),
+    (60, 1),
+    (120, 1),
+];
+
+/// "29.97", "60": a canvas's frame rate as people name it.
+pub(crate) fn canvas_fps_label(num: u32, den: u32) -> String {
+    let fps = num as f64 / den.max(1) as f64;
+    match (num, den) {
+        (24000, 1001) => "23.976".into(),
+        (30000, 1001) => "29.97".into(),
+        (60000, 1001) => "59.94".into(),
+        _ if (fps - fps.round()).abs() < 0.0005 => format!("{}", fps.round() as u32),
+        _ => format!("{fps:.3}").trim_end_matches('0').trim_end_matches('.').to_string(),
+    }
+}
+
 /// A canvas being edited: its name and size fields, and the frame rate picked.
 pub(crate) struct CanvasEdit {
     id: lightair_model::Id,
     name: Entity<InputState>,
     width: Entity<InputState>,
     height: Entity<InputState>,
-    fps: u32,
+    /// The frame rate picked, as numerator and denominator (29.97 is 30000/1001).
+    fps: (u32, u32),
     error: Option<String>,
 }
 
@@ -329,7 +356,7 @@ impl StudioWindow {
         let name = field(f.name.clone(), window, cx);
         let width = field(f.width.to_string(), window, cx);
         let height = field(f.height.to_string(), window, cx);
-        let fps = f.fps_num / f.fps_den.max(1);
+        let fps = (f.fps_num, f.fps_den.max(1));
         self.canvas_edit = Some(CanvasEdit { id, name, width, height, fps, error: None });
         cx.notify();
     }
@@ -355,8 +382,8 @@ impl StudioWindow {
             name: if name.is_empty() { old.name.clone() } else { name },
             width: w & !1,
             height: h & !1,
-            fps_num: edit.fps,
-            fps_den: 1,
+            fps_num: edit.fps.0,
+            fps_den: edit.fps.1,
             ..old.clone()
         };
         let commands = crate::setup::canvas_commands(&workspace, &old, &new);
@@ -2077,7 +2104,7 @@ impl StudioWindow {
                 list = list.child(self.canvas_editor(f, edit, busy, cx));
                 continue;
             }
-            let detail = format!("{}×{} · {} fps", f.width, f.height, f.fps_num / f.fps_den.max(1));
+            let detail = format!("{}×{} · {} fps", f.width, f.height, canvas_fps_label(f.fps_num, f.fps_den));
             let actions = div()
                 .flex()
                 .gap_1()
@@ -2144,8 +2171,13 @@ impl StudioWindow {
                     }),
                 ));
         }
-        let mut rates = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
-        for (i, r) in [24, 25, 30, 50, 60].into_iter().enumerate() {
+        // a rate the list doesn't hold (set by a script or an older project) shows first, as it is
+        let mut offered = CANVAS_RATES.to_vec();
+        if !offered.contains(&edit.fps) {
+            offered.insert(0, edit.fps);
+        }
+        let mut rates = div().flex().flex_wrap().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+        for (i, r) in offered.into_iter().enumerate() {
             let on = edit.fps == r;
             rates = rates.child(
                 div()
@@ -2159,7 +2191,7 @@ impl StudioWindow {
                     .cursor_pointer()
                     .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
                     .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
-                    .child(format!("{r} fps"))
+                    .child(canvas_fps_label(r.0, r.1))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(e) = &mut this.canvas_edit {
                             e.fps = r;

@@ -71,6 +71,7 @@ pub(crate) mod mixer_props;
 mod palette;
 mod screen_zoom_pointer;
 mod settings;
+pub(crate) use settings::canvas_fps_label;
 mod onboarding;
 mod voices_page;
 mod source;
@@ -5795,7 +5796,7 @@ impl StudioWindow {
                     if scene.objects.len() == 1 { "" } else { "s" },
                     canvas.width,
                     canvas.height,
-                    canvas.fps_num / canvas.fps_den.max(1)
+                    settings::canvas_fps_label(canvas.fps_num, canvas.fps_den)
                 ));
                 // How switching to this scene looks on air: the show's default, or its own.
                 let transition = self

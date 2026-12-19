@@ -458,7 +458,11 @@ pub fn recommend(
     if canvas.width >= canvas.height {
         out.items.push(Item {
             title: "Canvas",
-            now: canvas_label(canvas.width, canvas.height, now_fps),
+            now: canvas_label(
+                canvas.width,
+                canvas.height,
+                crate::shell::canvas_fps_label(canvas.fps_num, canvas.fps_den),
+            ),
             then: canvas_label(size.width, size.height, size.fps),
             why: size_why,
             same: (canvas.width, canvas.height, now_fps, canvas.fps_den) == (size.width, size.height, size.fps, 1),
@@ -658,7 +662,7 @@ fn recording_label(r: &RecordingSettings) -> String {
 }
 
 /// "1080p60" for a 16:9 canvas, "1920×1200 60 fps" for another.
-fn canvas_label(width: u32, height: u32, fps: u32) -> String {
+fn canvas_label(width: u32, height: u32, fps: impl std::fmt::Display) -> String {
     if width * 9 == height * 16 { format!("{height}p{fps}") } else { format!("{width}×{height} {fps} fps") }
 }
 
