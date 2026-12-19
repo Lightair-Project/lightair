@@ -116,12 +116,60 @@ actions!(
         GoLiveMenu,
         SaveClipMenu,
         KeyboardShortcuts,
+        LightairHelp,
+        ShowLogs,
+        CopySystemInfo,
         InstallPackage,
         ExportAsPackage,
         ExportWorkspaceWithPackages,
         ShowPackages
     ]
 );
+
+/// Lightair's documentation, opened by Help › Lightair Help.
+const HELP_URL: &str = "https://docs.lightair.app";
+
+/// The plain-text summary Help › Copy System Info puts on the clipboard: what a support request
+/// needs. Cheap to gather (no permission, no camera probing); `scale` is the window's display's.
+fn system_info(scale: f32, caps: &[String]) -> String {
+    use std::fmt::Write;
+    let encoders = crate::setup::Encoders::of(caps);
+    let machine = crate::machine::now();
+    let mut text = format!("Lightair {}\n", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(text, "OS: {} {}", crate::ui::OS, machine.os_version);
+    let _ = writeln!(
+        text,
+        "CPU: {}, {} cores ({} logical)",
+        machine.cpu_name.as_deref().unwrap_or("unknown"),
+        machine.physical_cores,
+        machine.logical_cores
+    );
+    let _ = writeln!(text, "Memory: {:.1} GB", machine.memory_total as f64 / (1u64 << 30) as f64);
+    let gpus: Vec<&str> = machine.gpus.iter().map(|g| g.model.as_str()).collect();
+    let _ = writeln!(text, "GPU: {}", if gpus.is_empty() { "unknown".into() } else { gpus.join(", ") });
+    for d in crate::setup::displays() {
+        let hz = d.hz.map_or(String::new(), |hz| format!(" at {hz:.0} Hz"));
+        let main = if d.main { " (main)" } else { "" };
+        let _ = writeln!(text, "Display: {} {}×{}{hz}{main}", d.name, d.pixels.0, d.pixels.1);
+    }
+    let _ = writeln!(text, "Display scale: {scale}× (the window's display)");
+    if let Some(mic) = lightair_host::devices::input_devices().into_iter().find(|d| d.default) {
+        let _ = writeln!(text, "Audio input: {}, {} Hz", mic.name, mic.sample_rate);
+    }
+    let hardware = encoders.h264.map(|maker| format!("H.264 ({maker})"));
+    let mut found: Vec<String> = hardware.into_iter().collect();
+    if encoders.hevc {
+        found.push("HEVC".into());
+    }
+    if encoders.prores {
+        found.push("ProRes".into());
+    }
+    if encoders.x264 {
+        found.push("H.264 (x264)".into());
+    }
+    let _ = writeln!(text, "Encoders: {}", if found.is_empty() { "none".into() } else { found.join(", ") });
+    text
+}
 
 fn act(name: &str, action: impl Action) -> MenuItem {
     MenuItem::action(name.to_string(), action)
@@ -307,7 +355,13 @@ pub(super) fn place_menus(
         ]),
         window_menu,
         Menu::new("Help")
-            .items([act("Keyboard Shortcuts", KeyboardShortcuts)])
+            .items([
+                act("Lightair Help", LightairHelp),
+                act("Keyboard Shortcuts", KeyboardShortcuts),
+                MenuItem::separator(),
+                act("Show Logs", ShowLogs),
+                act("Copy System Info", CopySystemInfo),
+            ])
             .with(windows_only([MenuItem::separator(), act("About Lightair", About)])),
     ];
     // the Editor: its own menus after Edit, and not Live's Object and Record
@@ -328,6 +382,8 @@ pub fn bind(cx: &mut App) {
     cx.on_action(|_: &HideApp, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &LightairHelp, cx| cx.open_url(HELP_URL));
+    cx.on_action(|_: &ShowLogs, _| crate::crash::reveal_logs());
     cx.bind_keys([
         KeyBinding::new(crate::ui::key("cmd-q"), Quit, None),
         KeyBinding::new(crate::ui::key("cmd-h"), HideApp, None),
@@ -353,6 +409,11 @@ impl StudioWindow {
             .on_action(
                 cx.listener(|this, _: &KeyboardShortcuts, _, cx| this.open_settings(settings::Page::Shortcuts, cx)),
             )
+            .on_action(cx.listener(|this, _: &CopySystemInfo, window, cx| {
+                let caps = this.studio.read(cx).engine().capabilities.encoders.clone();
+                let text = system_info(window.scale_factor(), &caps);
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }))
             .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| {
                 this.show_place(Place::Library, cx);
                 this.library.update(cx, |l, cx| l.start_new_workspace(window, cx));
