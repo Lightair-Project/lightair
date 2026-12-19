@@ -27,6 +27,8 @@
 //!   cargo xtask precommit      clippy for macOS and for Windows, `cargo deny check` (when
 //!                              cargo-deny is installed), then `cargo xtask test`: what a commit
 //!                              needs (0 warnings, 0 failures)
+//!   cargo xtask soak [--hours N] [--record] [--stream stream-check]  the soak and leak run before a
+//!                              release (xtask/src/soak.rs; a CSV and a report in target/soak)
 //!   cargo xtask prune          delete object files no program in target/debug/deps uses
 //!   cargo xtask tidy [--dry-run]  free space in target/: every incremental directory, and all
 //!                              but the newest 3 hashed copies of each crate (--dry-run lists
@@ -45,6 +47,7 @@ mod dist;
 mod fonts;
 mod licences;
 mod rules;
+mod soak;
 mod tidy;
 mod update;
 
@@ -738,6 +741,7 @@ fn main() -> anyhow::Result<()> {
         Some("test") => test(std::env::args().skip(2).collect()),
         Some("check") => check(std::env::args().any(|a| a == "--changed")),
         Some("precommit") => precommit(),
+        Some("soak") => soak::run(&args),
         #[cfg(target_os = "macos")]
         Some("dist") => dist::dist(),
         #[cfg(windows)]
@@ -760,7 +764,7 @@ fn main() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask (modules | fonts | bundle | dist | dev | virtual-camera [--uninstall] | test [--machine] [filter] | check [--changed] | precommit | prune [--all] | tidy [--dry-run] [--budget] [--all] | rules-key | rules-sign <file> | update-key | update-manifest <version> <folder> [notes] | ci-secrets)"
+                "usage: cargo xtask (modules | fonts | bundle | dist | dev | virtual-camera [--uninstall] | test [--machine] [filter] | check [--changed] | precommit | soak [--hours N] [--record] [--stream stream-check] | prune [--all] | tidy [--dry-run] [--budget] [--all] | rules-key | rules-sign <file> | update-key | update-manifest <version> <folder> [notes] | ci-secrets)"
             );
             Ok(())
         }

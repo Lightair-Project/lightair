@@ -32,7 +32,7 @@
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
 //! (this run only), `settings-general`, `settings-recording`, `settings-streaming`, `settings-permissions`, `settings-search <text>`, `settings-page <name>` (a search left in place), `dns <system|cloudflare|google|quad9|mullvad|custom>`
 //! (Settings › Streaming's DNS choice), `vcam-panel`, `vcam-shows`, `vcam-window` (the virtual camera's
-//! panel, its list of scenes, its window), `settings-camera`, `canvas-edit [n]` (Settings › Canvases,
+//! panel, its list of scenes, its window), `soak-dest <rtmp address> <key>` / `soak-record-folder <dir>` / `soak-sample <file>` (`cargo xtask soak`), `settings-camera`, `canvas-edit [n]` (Settings › Canvases,
 //! the nth canvas's editor open).
 
 use std::path::PathBuf;
@@ -174,6 +174,51 @@ impl StudioWindow {
                 let call = lightair_remote::Call::new("check", method, params);
                 let result = self.remote_call(&call, cx);
                 tracing::info!(method, ?result, "CHECK api");
+            }
+            // the soak harness (`cargo xtask soak`): `soak-dest <rtmp address> <key>` (a custom
+            // destination whose key is held for the run) and `soak-sample <file>` (one JSON line
+            // appended: the app's stats, the outputs' state and the audio shortfall counters)
+            "soak-dest" => {
+                let (server, key) = rest.split_once(' ').unwrap_or((rest, "soak"));
+                let destination = lightair_model::Destination {
+                    id: Id::new(),
+                    name: "Soak".into(),
+                    server: server.trim().into(),
+                    enabled: true,
+                    canvas: None,
+                    platform: Some("custom".into()),
+                    encoding: None,
+                    audio_mix: None,
+                    vod_mix: None,
+                    chat: None,
+                    options: Default::default(),
+                };
+                let set = crate::secrets::set_stream_key(destination.id, key.trim());
+                let added = self.studio.update(cx, |s, cx| s.execute(Command::AddDestination { destination }, cx).is_ok());
+                tracing::info!(added, key_held = set.is_ok(), "CHECK soak-dest");
+            }
+            "soak-record-folder" => {
+                let mut settings = workspace.outputs.recording.clone();
+                settings.folder = Some(PathBuf::from(rest.trim()));
+                let set = self.studio.update(cx, |s, cx| s.execute(Command::SetRecordingSettings { settings }, cx).is_ok());
+                tracing::info!(set, "CHECK soak-record-folder");
+            }
+            "soak-sample" => {
+                use std::io::Write as _;
+                use std::sync::atomic::Ordering::Relaxed;
+                let value = |method: &str, this: &mut Self, cx: &mut Context<Self>| {
+                    this.remote_call(&lightair_remote::Call::new("soak", method, serde_json::json!({})), cx).unwrap_or(serde_json::Value::Null)
+                };
+                let line = serde_json::json!({
+                    "stats": value("stats.get", self, cx),
+                    "stream": value("stream.status", self, cx)["active"],
+                    "record": value("record.status", self, cx)["state"],
+                    "shortfalls": lightair_host::audio_host::SHORTFALLS.load(Relaxed),
+                    "monitor_shortfalls": lightair_host::devices::MONITOR_SHORTFALLS.load(Relaxed),
+                });
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(rest.trim()) {
+                    let _ = writeln!(f, "{line}");
+                }
             }
             // the program as Lightair's compositor draws it, written to a PNG: `program-shot <file>`
             "program-shot" => {
