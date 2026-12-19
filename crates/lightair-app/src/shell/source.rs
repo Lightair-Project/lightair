@@ -878,7 +878,7 @@ impl StudioWindow {
     /// The Deinterlace row of a camera, capture card or media source, and (with a mode on) its
     /// Field order row. Off unless chosen; a source whose pictures say they're interlaced shows
     /// "Off · interlaced source".
-    fn deinterlace_rows(&self, id: Id, s: &Value, cx: &mut Context<Self>) -> Vec<Div> {
+    fn deinterlace_rows(&self, id: Id, s: &Value, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use lightair_host::deinterlace::{Mode, Order, Setting};
         if !DEINTERLACE {
             return Vec::new();
@@ -911,15 +911,15 @@ impl StudioWindow {
                 "Moving edges comb-like, as if drawn with teeth? The picture is interlaced. Bob and Adaptive double the frame rate; Adaptive keeps the most detail.",
             )),
             cx,
-        )];
-        if setting.on() {
-            let options = Order::ALL
-                .into_iter()
-                .map(|o| {
-                    (o.label().to_string(), o == setting.order, set("field_order", o.key().map(|k| json!(k))))
-                })
-                .collect();
-            rows.push(self.capture_menu(
+        )
+        .into_any_element()];
+        // Field order grows open under it with a mode on, and closes when it's off
+        let options = Order::ALL
+            .into_iter()
+            .map(|o| (o.label().to_string(), o == setting.order, set("field_order", o.key().map(|k| json!(k)))))
+            .collect();
+        rows.push(ui::motion::reveal("capture-field-order-row", 8., setting.on(), || {
+            self.capture_menu(
                 "capture-field-order",
                 "Field order",
                 setting.order.label().to_string(),
@@ -930,8 +930,8 @@ impl StudioWindow {
                     "Motion jerking back and forth? Try the other order. Auto uses what the source says.",
                 )),
                 cx,
-            ));
-        }
+            )
+        }));
         rows
     }
 
