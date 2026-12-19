@@ -1862,7 +1862,7 @@ impl EditSession {
             }
             Drag::Ripple { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. } => {
                 // from the timeline as it was when the drag began
-                let before = self.drag_before.as_ref().and_then(|v| v.canvases.iter().find(|c| c.id == v.canvas)).map(|c| c.sequence.clone());
+                let before = self.drag_before.as_ref().and_then(|v| v.canvases.iter().chain(v.compounds.iter()).find(|c| c.id == v.canvas)).map(|c| c.sequence.clone());
                 let Some(before) = before else { return };
                 let alone = self.drag_alone;
                 let snapped = |this: &Self, except: Id| this.snap(t as i64, Some(except));

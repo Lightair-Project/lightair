@@ -324,7 +324,7 @@ impl EditSession {
         let Some(before) = self
             .drag_before
             .as_ref()
-            .and_then(|v| v.canvases.iter().find(|c| c.id == v.canvas))
+            .and_then(|v| v.canvases.iter().chain(v.compounds.iter()).find(|c| c.id == v.canvas))
             .map(|c| c.sequence.clone())
         else {
             return false;
