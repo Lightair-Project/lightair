@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use la::clock::{DriftInput, DriftOutput, FrameClock, Pulled, PushStamp, Resampler};
+use la::clock::{Delay, DriftInput, DriftOutput, FrameClock, Pulled, PushStamp, Resampler};
 use lightair_audio as la;
 use lightair_model::Id;
 use parking_lot::Mutex;
@@ -46,6 +46,43 @@ pub static RT_INPUTS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomic
 pub static RT_INPUTS_PLAYING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// Blocks the audio thread has processed (diagnostics).
 pub static RT_BLOCKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The latency (frames) the mixer's effects add to what recordings and streams take: the slowest
+/// path through them (voice isolation's 93 ms, a plugin's look-ahead), which every mix, multitrack
+/// file and the program are lined up to. The mixes' time stamps already account for it.
+pub static PROGRAM_LATENCY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// [`PROGRAM_LATENCY`] in nanoseconds: how much later the sound leaves the mixer than without
+/// effects (what a picture shown live beside it would wait to line up).
+pub fn program_latency_ns() -> u64 {
+    (PROGRAM_LATENCY.load(Ordering::Relaxed) as f64 * 1e9 / engine_rate() as f64) as u64
+}
+
+/// The longest an output is held to line it up with slower paths (frames: half a second).
+const ALIGN_MOST: usize = 24_000;
+
+/// `src` (silence when `None`) into `l`/`r`, delayed by `delay` to line it up.
+fn aligned<'a>(
+    src: Option<(&[f32], &[f32])>,
+    delay: usize,
+    align: &mut Delay,
+    block: usize,
+    l: &'a mut [f32],
+    r: &'a mut [f32],
+) -> (&'a [f32], &'a [f32]) {
+    match src {
+        Some((a, b)) => {
+            l[..block].copy_from_slice(&a[..block]);
+            r[..block].copy_from_slice(&b[..block]);
+        }
+        None => {
+            l[..block].fill(0.0);
+            r[..block].fill(0.0);
+        }
+    }
+    align.process(&mut l[..block], &mut r[..block], delay);
+    (&l[..block], &r[..block])
+}
 
 /// Times an input ran short (a gap in its audio), for diagnostics and tests.
 pub static SHORTFALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -350,6 +387,8 @@ struct MultitrackRt {
     tap: la::Tap,
     channels: u16,
     ring: rtrb::Producer<f32>,
+    /// Lines it up with the slowest path through the effects.
+    align: Delay,
 }
 
 /// Rate of the sound [`AudioHost::listen`] hands out (mono, 16-bit): what speech recognition
@@ -556,6 +595,8 @@ fn rt_loop(
     // the engine's output is stamped this far behind real time: what the inputs buffer
     let latency_ns = PRIME as f64 * ns_per_frame;
     let mut load = 0f64;
+    // an output's block, lined up
+    let (mut al, mut ar) = (vec![0f32; la::MAX_BLOCK], vec![0f32; la::MAX_BLOCK]);
     while !stop.load(Ordering::Relaxed) {
         while let Ok(cmd) = commands.pop() {
             match cmd {
@@ -692,25 +733,32 @@ fn rt_loop(
         RT_BLOCKS.fetch_add(1, Ordering::Relaxed);
         let graph = renderer.process(&inputs, block);
         let (t0, t1) = clock.advance(block);
-        let ts = (t0 - latency_ns).max(0.0) as u64;
+        // what the outputs take is lined up with the slowest path through the effects, so its
+        // sound was captured that much earlier
+        let slowest = graph.latency();
+        PROGRAM_LATENCY.store(slowest, Ordering::Relaxed);
+        let ts = (t0 - latency_ns - slowest as f64 * ns_per_frame).max(0.0) as u64;
+        let behind =
+            |id: la::NodeId, tap: la::Tap| slowest.saturating_sub(graph.output_latency(id, tap).unwrap_or(slowest));
         // input frames (the mixer's) per output frame (the system clock's) for this block
         let ratio = (period_ns / (t1 - t0).max(1.0)).clamp(0.99, 1.01);
         // the mixes, taken (silence for a mix with nothing routed to it)
         for tap in &mut taps {
-            let out = match tap.mix {
-                0 => Some(graph.program()),
-                OUT_MIXES => cue.and_then(|m| graph.mix(m)),
-                k => mixes.get(k - 1).copied().flatten().and_then(|m| graph.mix(m)),
+            let node = match tap.mix {
+                0 => Some(la::PROGRAM),
+                OUT_MIXES => cue,
+                k => mixes.get(k - 1).copied().flatten(),
             };
+            let out = node.and_then(|m| if m == la::PROGRAM { Some(graph.program()) } else { graph.mix(m) });
+            let delay = node.map_or(0, |m| behind(m, la::Tap::PostFader));
+            let (l, r) = aligned(out, delay, &mut tap.align, block, &mut al, &mut ar);
             if tap.ring.is_full() {
                 continue;
             }
             let mut p = MixPacket { ts, frames: block, ratio, data: [0.0; 2 * la::MAX_BLOCK] };
-            if let Some((l, r)) = out {
-                for k in 0..block.min(l.len()).min(r.len()) {
-                    p.data[2 * k] = l[k];
-                    p.data[2 * k + 1] = r[k];
-                }
+            for k in 0..block {
+                p.data[2 * k] = l[k];
+                p.data[2 * k + 1] = r[k];
             }
             let _ = tap.ring.push(p);
         }
@@ -749,6 +797,8 @@ fn rt_loop(
                     } else {
                         graph.tap(track_file.id, track_file.tap)
                     };
+                    let delay = behind(track_file.id, track_file.tap);
+                    let src = Some(aligned(src, delay, &mut track_file.align, block, &mut al, &mut ar));
                     let n = block * track_file.channels as usize;
                     let Ok(mut chunk) = track_file.ring.write_chunk_uninit(n) else { continue };
                     let (a, b) = chunk.as_mut_slices();
@@ -819,6 +869,8 @@ struct MixTapRt {
     id: u64,
     mix: usize,
     ring: rtrb::Producer<MixPacket>,
+    /// Lines it up with the slowest path through the effects.
+    align: Delay,
 }
 
 /// Taps the audio thread hasn't taken yet (new, or kept across an engine restart), and taps
@@ -858,7 +910,8 @@ pub fn tap_mix(mix: usize, mut f: impl FnMut(&[f32], u64) + Send + 'static) -> M
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (ring, mut packets) = rtrb::RingBuffer::<MixPacket>::new(TAP_PACKETS);
-    TAPS_NEW.lock().push(MixTapRt { id, mix, ring });
+    let align = Delay::new(ALIGN_MOST, la::MAX_BLOCK);
+    TAPS_NEW.lock().push(MixTapRt { id, mix, ring, align });
     TAPS_CHANGED.store(true, Ordering::Release);
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
@@ -1124,7 +1177,8 @@ impl AudioHost {
             let (producer, consumer) = rtrb::RingBuffer::new(sample_rate as usize * 10 * spec.channels as usize);
             let to_system = Resampler::new(spec.channels as usize, 1.0, self.block * 2);
             writers.push((writer, consumer, spec.float, to_system));
-            rts.push(MultitrackRt { id: spec.id, tap: spec.tap, channels: spec.channels, ring: producer });
+            let align = Delay::new(ALIGN_MOST, la::MAX_BLOCK);
+            rts.push(MultitrackRt { id: spec.id, tap: spec.tap, channels: spec.channels, ring: producer, align });
             files.push(spec.path.clone());
         }
         STEMS_START_NS.store(0, Ordering::Relaxed);
