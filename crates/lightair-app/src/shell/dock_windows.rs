@@ -789,9 +789,11 @@ impl StudioWindow {
             window_min_size: Some(size(px(240.), px(160.))),
             display_id,
             focus: true,
-            // macOS: a utility panel, kept above the main window and hidden while Lightair
-            // isn't the app in front
-            kind: if cfg!(target_os = "macos") { WindowKind::Floating } else { WindowKind::Normal },
+            // an ordinary window on every platform, like the projector windows: a macOS
+            // utility panel (`WindowKind::Floating`) hides while Lightair isn't the app in
+            // front, and a panel floated onto a second monitor to watch (Scopes, meters)
+            // must keep drawing while the operator works in another app
+            kind: WindowKind::Normal,
             ..Default::default()
         };
         // opened once this update is over: a panel drawn through this window's view (the
