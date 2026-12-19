@@ -65,12 +65,14 @@
 //!
 //! Scenes shown in the program's place (`Preview::set_source` with a scene: Studio mode's
 //! preview of the scene not on air, the phones' and the remote's shots, thumbnails, a
-//! multiview's views) are drawn by the compositor of the canvas they're laid out in, each by a
-//! renderer of its own at the view's size ([`View`]), from the same pictures the program is
-//! drawn from that frame: their sources are gathered and captured with the program's, so
-//! nothing is captured twice. A view is drawn only while its preview is active, at its own rate
-//! (`Preview::set_rate`; a view a quarter of the canvas's area or smaller at most
-//! [`THUMBNAIL_FPS`] a second), without the show's overlays.
+//! multiview's tiles, a projector's scene) are drawn by the compositor of the canvas they're
+//! laid out in, each by a renderer of its own at the view's size ([`View`]), from the same
+//! pictures the program is drawn from that frame: their sources are gathered and captured with
+//! the program's, so nothing is captured twice. A view is drawn only while its preview is
+//! active, at its own rate (`Preview::set_rate`; a view a quarter of the canvas's area or smaller
+//! at most [`THUMBNAIL_FPS`] a second), without the show's overlays. A source named in a scene's
+//! place (a source's projector or multiview tile) is drawn alone, fitted whole into the canvas
+//! (`solo_scene`).
 //!
 //! Switches: a stinger plays its video (`stinger`, decoded here) for the video's length,
 //! cutting at its cut point; a stinger with no video, and a Scene transition with no scene to
@@ -562,10 +564,14 @@ impl State {
                 out
             }
         };
-        let base = self.doc.update(&prepared);
+        let asked = scene_views(self.canvas);
+        // a source shown alone (its projector) is drawn as a scene of its own, with its id
+        let solos: Vec<Id> =
+            asked.iter().map(|(_, v)| v.scene).filter(|id| prepared.sources.contains_key(id)).collect();
+        let base = self.doc.update(&prepared, &solos, &canvas);
         // the scenes previews show in the program's place (those still in the document)
         let wanted: Vec<(Arc<Shared>, SceneView)> =
-            scene_views(self.canvas).into_iter().filter(|(_, v)| base.scene(v.scene).is_some()).collect();
+            asked.into_iter().filter(|(_, v)| base.scene(v.scene).is_some()).collect();
         // and those drawn for outputs on their own (the virtual camera's one scene)
         let targets: Vec<program_source::SceneTarget> =
             program_source::scene_targets(self.canvas).into_iter().filter(|t| base.scene(t.scene).is_some()).collect();
@@ -1301,19 +1307,32 @@ struct Doc {
     shown: Option<(Id, Vec<Id>, HashSet<Id>)>,
     /// The objects pinned to avatars' anchors in a canvas: (canvas, pins).
     pins: Option<(Id, Vec<Pinned>)>,
+    /// The sources `base` has a scene of their own for, and the canvas's size they're fitted to.
+    solos: (Vec<Id>, u32, u32),
 }
 
 impl Default for Doc {
     fn default() -> Doc {
-        Doc { from: None, base: None, drawn: None, overlays: None, overlays_id: Id::new(), shown: None, pins: None }
+        Doc {
+            from: None,
+            base: None,
+            drawn: None,
+            overlays: None,
+            overlays_id: Id::new(),
+            shown: None,
+            pins: None,
+            solos: (Vec::new(), 0, 0),
+        }
     }
 }
 
 impl Doc {
-    /// The engine's workspace `ws` with the overlays' scene.
-    fn update(&mut self, ws: &Arc<Workspace>) -> Arc<Workspace> {
+    /// The engine's workspace `ws` with the overlays' scene, and a scene for each source in
+    /// `solos` showing it alone, fitted to `canvas` (the scene has the source's id).
+    fn update(&mut self, ws: &Arc<Workspace>, solos: &[Id], canvas: &Canvas) -> Arc<Workspace> {
+        let alone = (solos.to_vec(), canvas.width, canvas.height);
         match (&self.from, &self.base) {
-            (Some(from), Some(base)) if Arc::ptr_eq(from, ws) => base.clone(),
+            (Some(from), Some(base)) if Arc::ptr_eq(from, ws) && self.solos == alone => base.clone(),
             _ => {
                 // (a scene shown inside another is drawn as its objects)
                 let mut base = ws.expand_nested().unwrap_or_else(|| Workspace::clone(ws));
@@ -1321,6 +1340,10 @@ impl Doc {
                     base.scenes.push(Arc::new(scene));
                     self.overlays_id
                 });
+                for source in solos {
+                    base.scenes.push(Arc::new(solo_scene(*source, canvas)));
+                }
+                self.solos = alone;
                 let base = Arc::new(base);
                 self.from = Some(ws.clone());
                 self.base = Some(base.clone());
@@ -1540,6 +1563,18 @@ fn overlay_scene(ws: &Workspace, id: Id) -> Option<Scene> {
     scene.id = id;
     scene.objects = objects;
     Some(scene)
+}
+
+/// A scene showing only `source`, fitted whole into `canvas` (a source's projector); the scene
+/// and its one object have the source's id.
+fn solo_scene(source: Id, canvas: &Canvas) -> Scene {
+    let layout = Layout::boxed(0.0, 0.0, canvas.width as f32, canvas.height as f32);
+    let mut object = lightair_model::Object::new("", source, [(canvas.id, layout)]);
+    object.id = source;
+    let mut scene = Scene::new("");
+    scene.id = source;
+    scene.objects = vec![object];
+    scene
 }
 
 /// `ws` with no effects on the sources not in `kept`: their pictures, if any, came with their
@@ -2238,20 +2273,20 @@ fn overlay_renderer(size: (u32, u32)) -> Option<SceneRenderer> {
 
 /// An output buffer: a BGRA IOSurface-backed pixel buffer (macOS) or shared Direct3D 11 texture
 /// (Windows), and a texture over its memory that frames are drawn into.
-struct Out {
-    buffer: Frame,
-    texture: wgpu::Texture,
+pub(crate) struct Out {
+    pub(crate) buffer: Frame,
+    pub(crate) texture: wgpu::Texture,
 }
 
 impl Out {
     #[cfg(windows)]
-    fn new(device: &wgpu::Device, size: (u32, u32)) -> Option<Out> {
+    pub(crate) fn new(device: &wgpu::Device, size: (u32, u32)) -> Option<Out> {
         let (buffer, texture) = crate::win_gpu::new_output(device, size)?;
         Some(Out { buffer, texture })
     }
 
     #[cfg(target_os = "macos")]
-    fn new(device: &wgpu::Device, size: (u32, u32)) -> Option<Out> {
+    pub(crate) fn new(device: &wgpu::Device, size: (u32, u32)) -> Option<Out> {
         use objc2::rc::Retained;
         use objc2::runtime::ProtocolObject;
         use objc2_core_video::{CVPixelBufferGetIOSurface, kCVPixelFormatType_32BGRA};
@@ -2312,17 +2347,22 @@ impl Out {
 }
 
 /// The output buffers.
-struct Ring {
-    size: (u32, u32),
-    slots: Vec<Out>,
+pub(crate) struct Ring {
+    pub(crate) size: (u32, u32),
+    pub(crate) slots: Vec<Out>,
     /// The ones handed on last, newest first.
     recent: VecDeque<usize>,
 }
 
 impl Ring {
+    /// No buffers yet, for pictures of `size`.
+    pub(crate) fn new(size: (u32, u32)) -> Ring {
+        Ring { size, slots: Vec::new(), recent: VecDeque::new() }
+    }
+
     /// A buffer nothing else holds and not handed on lately; a new one while there are fewer
     /// than [`MOST`].
-    fn free(&mut self, device: &wgpu::Device) -> Option<usize> {
+    pub(crate) fn free(&mut self, device: &wgpu::Device) -> Option<usize> {
         let free = (0..self.slots.len())
             .find(|i| !self.recent.contains(i) && !buffer_gpu::held_elsewhere(&self.slots[*i].buffer));
         match free {
@@ -2335,7 +2375,7 @@ impl Ring {
         }
     }
 
-    fn handed(&mut self, i: usize) {
+    pub(crate) fn handed(&mut self, i: usize) {
         self.recent.push_front(i);
         self.recent.truncate(RECENT);
     }

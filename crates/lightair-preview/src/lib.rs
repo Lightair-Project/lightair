@@ -28,6 +28,9 @@ mod timed;
 mod pace;
 #[cfg(any(target_os = "macos", windows))]
 mod compose;
+// many scenes and sources in one picture, for a multiview projector
+#[cfg(any(target_os = "macos", windows))]
+pub mod multiview;
 #[cfg(any(target_os = "macos", windows))]
 pub mod providers;
 #[cfg(any(target_os = "macos", windows))]

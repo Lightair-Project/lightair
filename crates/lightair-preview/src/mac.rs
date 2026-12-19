@@ -86,6 +86,8 @@ pub(crate) struct Shared {
     rate: AtomicU32,
     /// Keeps the program's frames to `rate`.
     pace: crate::pace::Pace,
+    /// Told of each frame shown (a multiview's tile).
+    tap: Mutex<Option<crate::multiview::Tap>>,
 }
 
 /// The scene shown instead of the program.
@@ -130,6 +132,14 @@ impl Shared {
         *self.latest.lock() = Some(frame.clone());
         self.frames.fetch_add(1, Ordering::Relaxed);
         self.show(frame, taken_ns);
+        self.tell(frame);
+    }
+
+    /// The tap, if any, told of `frame`.
+    fn tell(&self, frame: &Frame) {
+        if let Some(tap) = self.tap.lock().as_ref() {
+            tap(frame);
+        }
     }
 
     /// `frame` in the layer: presented in a Metal layer, or as a layer's contents.
@@ -178,6 +188,8 @@ impl Shared {
         *self.latest.lock() = Some(frame.clone());
         self.frames.fetch_add(1, Ordering::Relaxed);
         self.show(frame, None);
+        drop(shown);
+        self.tell(frame);
     }
 
     /// The compositor no longer draws the scene shown: nothing else draws it, so nothing to do.
@@ -276,6 +288,7 @@ impl Preview {
             scene: Mutex::new(Shown::default()),
             rate: AtomicU32::new(0),
             pace: crate::pace::Pace::default(),
+            tap: Mutex::new(None),
         });
         Self(Arc::new(Handle { shared, composed: AtomicBool::new(false), scenes: AtomicBool::new(false) }))
     }
@@ -355,6 +368,22 @@ impl Preview {
         let old_presenter = std::mem::replace(&mut *self.0.shared.presenter.lock(), presenter);
         drop(old);
         drop(old_presenter);
+    }
+
+    /// Tells `tap` of every frame this preview shows from now on (on the compositor's thread),
+    /// or no one with `None`.
+    pub(crate) fn set_tap(&self, tap: Option<crate::multiview::Tap>) {
+        *self.0.shared.tap.lock() = tap;
+    }
+
+    /// Shows `frame`, drawn by something other than the compositor (a multiview), as a frame
+    /// of this preview's: to the UI and the layer.
+    pub(crate) fn push(&self, frame: &Frame) {
+        let shared = &self.0.shared;
+        frame.remove_attachment(&nv12_key());
+        *shared.latest.lock() = Some(frame.clone());
+        shared.frames.fetch_add(1, Ordering::Relaxed);
+        shared.show(frame, None);
     }
 
     /// The scene shown instead of the program, if any, and its canvas.

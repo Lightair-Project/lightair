@@ -62,6 +62,9 @@ pub(crate) struct Shared {
     /// Windows: where frames are read back through (a staging texture of the frames' size).
     #[cfg(windows)]
     staging: Mutex<Option<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>>,
+    /// Windows: told of each frame shown (a multiview's tile).
+    #[cfg(windows)]
+    tap: Mutex<Option<crate::multiview::Tap>>,
 }
 
 // SAFETY: every field is atomic or behind a mutex; the Direct3D 11 objects are free-threaded.
@@ -137,6 +140,8 @@ impl Preview {
             layer: Mutex::new(None),
             #[cfg(windows)]
             staging: Mutex::new(None),
+            #[cfg(windows)]
+            tap: Mutex::new(None),
         });
         Self(Arc::new(Handle {
             shared,
@@ -226,6 +231,20 @@ impl Preview {
         let _ = layer;
     }
 
+    /// Tells `tap` of every frame this preview shows from now on (on the compositor's thread),
+    /// or no one with `None`.
+    #[cfg(windows)]
+    pub(crate) fn set_tap(&self, tap: Option<crate::multiview::Tap>) {
+        *self.0.shared.tap.lock() = tap;
+    }
+
+    /// Shows `frame`, drawn by something other than the compositor (a multiview), as a frame
+    /// of this preview's.
+    #[cfg(windows)]
+    pub(crate) fn push(&self, frame: &lightair_host::buffers::Buffer) {
+        self.0.shared.show(frame);
+    }
+
     /// The scene shown instead of the program, if any, and its canvas.
     pub fn source(&self) -> Option<(Id, Id)> {
         self.0.shared.scene.lock().at
@@ -263,6 +282,14 @@ impl Shared {
             return;
         }
         self.show(frame);
+        self.tell(frame);
+    }
+
+    /// The tap, if any, told of `frame`.
+    fn tell(&self, frame: &lightair_host::buffers::Buffer) {
+        if let Some(tap) = self.tap.lock().as_ref() {
+            tap(frame);
+        }
     }
 
     /// The compositor stopped.
@@ -295,6 +322,7 @@ impl Shared {
         }
         drop(shown);
         self.show(frame);
+        self.tell(frame);
     }
 
     /// The compositor no longer draws the scene shown.
