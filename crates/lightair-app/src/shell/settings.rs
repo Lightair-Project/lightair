@@ -2435,29 +2435,40 @@ impl StudioWindow {
         if !offered.contains(&edit.fps) {
             offered.insert(0, edit.fps);
         }
-        let mut rates = div().flex().flex_wrap().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
-        for (i, r) in offered.into_iter().enumerate() {
-            let on = edit.fps == r;
-            rates = rates.child(
-                div()
-                    .id(("canvas-fps", i))
-                    .px_2()
-                    .h(px(24.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(5.))
-                    .text_size(px(11.))
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
-                    .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
-                    .child(canvas_fps_label(r.0, r.1))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(e) = &mut this.canvas_edit {
-                            e.fps = r;
-                        }
-                        cx.notify();
-                    })),
-            );
+        // five to a row, so the rates fall in even rows whatever the width
+        let mut rates = div().flex().flex_col().flex_1().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+        for (n, chunk) in offered.chunks(5).enumerate() {
+            let mut line = div().flex().gap_0p5();
+            for (j, r) in chunk.iter().copied().enumerate() {
+                let on = edit.fps == r;
+                line = line.child(
+                    div()
+                        .id(("canvas-fps", n * 5 + j))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.))
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
+                        .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
+                        .child(canvas_fps_label(r.0, r.1))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(e) = &mut this.canvas_edit {
+                                e.fps = r;
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            // (a short last row keeps its chips the width of the others')
+            for _ in chunk.len()..5 {
+                line = line.child(div().flex_1().min_w_0());
+            }
+            rates = rates.child(line);
         }
         let label = |t: &'static str| div().w(px(90.)).text_size(px(12.)).text_color(tok::text_secondary()).child(t);
         div()
@@ -2489,7 +2500,21 @@ impl StudioWindow {
                     .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("pixels")),
             )
             .child(div().flex().items_center().gap_2().child(div().w(px(90.))).child(sizes))
-            .child(div().flex().items_center().gap_2().child(label("Frame rate")).child(rates))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        div().w(px(90.)).h(px(24.)).flex().items_center().gap_1().child(
+                            div().text_size(px(12.)).text_color(tok::text_secondary()).child("Frame rate"),
+                        ).child(ui::info(
+                            "canvas-fps-info",
+                            "23.976, 29.97 and 59.94 are the broadcast rates: 24, 30 and 60 slowed by 0.1 %. Use them to match cameras and TV delivery.",
+                        )),
+                    )
+                    .child(rates),
+            )
             .child(self.canvas_colour_rows(edit.colour, busy, cx))
             .when(busy, |d| {
                 d.child(
