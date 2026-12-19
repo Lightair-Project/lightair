@@ -12,6 +12,9 @@ struct SavedLook {
     look: lightair_render::edit::Look,
     pointer: lightair_render::edit::Pointer,
     zoom_feel: lightair_render::edit::ZoomFeel,
+    /// How the take's camera is arranged (its layouts' style), when it had layouts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    camera: Option<lightair_render::edit::CamStyle>,
 }
 
 thread_local! {
@@ -119,7 +122,7 @@ impl EditSession {
         with_hint(row, tip)
     }
 
-    fn fold(&self, id: &'static str, title: &'static str, summary: String, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn fold(&self, id: &'static str, title: &'static str, summary: String, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = self.look_open.contains(id);
         div()
             .id(SharedString::from(format!("ed-fold-{id}")))
@@ -216,7 +219,7 @@ impl EditSession {
             "{} · {}{}",
             if f.instant { "Instant".to_string() } else { format!("{:.1}×", f.speed) },
             if f.ease == 1 { "Springy" } else { "Smooth" },
-            ""
+            if f.camera_shrink { " · Camera shrinks" } else { "" }
         );
         let pointer_body = {
             div()
@@ -396,6 +399,23 @@ impl EditSession {
                     move |this, v, cx| this.change_look(mid, |e| e.zoom_feel.instant = v, cx),
                     cx,
                 ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_h(px(28.))
+                        .child(
+                            with_hint(
+                                div().text_size(px(12.)).text_color(tok::text_secondary()).child("Camera shrinks while zoomed"),
+                                "When zoomed in, the camera bubble gets smaller so it does not cover the zoomed picture.",
+                            )
+                            .flex_1(),
+                        )
+                        .child(ui::switch_small("ed-zshrink", f.camera_shrink).on_click(cx.listener(move |this, _, _, cx| {
+                            this.change_look(mid, |e| e.zoom_feel.camera_shrink = !e.zoom_feel.camera_shrink, cx)
+                        }))),
+                )
         };
         let mut saved_rows = div().flex().flex_col().gap_1();
         for (n, (path, saved)) in saved_looks().into_iter().enumerate() {
@@ -448,7 +468,21 @@ impl EditSession {
                                         e.zoom_feel = a.zoom_feel;
                                     },
                                     cx,
-                                )
+                                );
+                                // the camera's layouts over the take take its style
+                                if let Some(style) = a.camera {
+                                    let spans = this.spans_of(mid);
+                                    this.change(
+                                        |s| {
+                                            for l in s.layouts.iter_mut().filter(|l| {
+                                                spans.iter().any(|(x, y)| l.start_ms < *y && *x < l.end_ms)
+                                            }) {
+                                                l.style = style;
+                                            }
+                                        },
+                                        cx,
+                                    );
+                                }
                             })),
                     )
                     .child(
@@ -470,11 +504,17 @@ impl EditSession {
                     let e = this.medium(mid).map(|m| this.look_of(m));
                     let Some(e) = e else { return };
                     let count = saved_looks().len();
+                    // the style of the first layout over the take
+                    let spans = this.spans_of(mid);
+                    let camera = this.seq().and_then(|s| {
+                        s.layouts.iter().find(|l| spans.iter().any(|(x, y)| l.start_ms < *y && *x < l.end_ms)).map(|l| l.style)
+                    });
                     let saved = SavedLook {
                         name: format!("Look {}", count + 1),
                         look: e.look,
                         pointer: e.pointer,
                         zoom_feel: e.zoom_feel,
+                        camera,
                     };
                     let _ = std::fs::create_dir_all(saved_dir());
                     let stamp =

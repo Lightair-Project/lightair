@@ -45,6 +45,7 @@ impl EditSession {
     pub(super) fn pick_only(&mut self, clip: Option<Id>) {
         if clip.is_some() {
             self.zoom_sel = None;
+            self.layout_sel = None;
         }
         self.picked = clip.into_iter().collect();
         self.selected = clip;
@@ -53,6 +54,7 @@ impl EditSession {
     /// A click on a clip with ⌘ (add or studio_take away) or ⇧ (the range from the last picked).
     pub(super) fn pick_click(&mut self, clip: Id, range: bool, cx: &mut Context<Self>) {
         self.zoom_sel = None;
+        self.layout_sel = None;
         let Some(seq) = self.seq().cloned() else { return };
         match (range, self.selected) {
             (true, Some(anchor)) if anchor != clip => {
@@ -102,6 +104,7 @@ impl EditSession {
         its.sort();
         let just_its_link = now == its;
         self.zoom_sel = None;
+        self.layout_sel = None;
         if alone || !self.is_picked(clip) || (!self.linkage && just_its_link) {
             self.picked = if self.linkage && !alone { group } else { vec![clip] };
         }
@@ -138,6 +141,7 @@ impl EditSession {
 
     pub(super) fn begin_marquee(&mut self, at: Point<Pixels>, adding: bool) {
         self.zoom_sel = None;
+        self.layout_sel = None;
         let base = if adding { self.picked_clips() } else { Vec::new() };
         if !adding {
             self.pick_only(None);

@@ -51,7 +51,9 @@ impl EditSession {
 
     /// Where the tracks start, from the timeline's top: under the ruler and the zoom track.
     pub(super) fn tracks_top(&self) -> f32 {
-        RULER_H + if self.has_zoomable() { ZOOM_H } else { 0.0 }
+        RULER_H
+            + if self.has_zoomable() { ZOOM_H } else { 0.0 }
+            + if self.has_layouts_lane() { super::layouts::LAYOUT_H } else { 0.0 }
     }
 
     /// A video, picture or take on a picture track: there's something to zoom.
@@ -98,6 +100,7 @@ impl EditSession {
     fn pick_zoom(&mut self, i: Option<usize>, cx: &mut Context<Self>) {
         if i.is_some() {
             self.pick_only(None);
+            self.layout_sel = None;
         }
         self.zoom_sel = i.map(|i| (Id::nil(), i));
         // to the zoom, so what it shows (and its region) is in the player

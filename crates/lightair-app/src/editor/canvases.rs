@@ -98,6 +98,7 @@ impl EditSession {
         self.stop(cx);
         self.pick_only(None);
         self.zoom_sel = None;
+        self.layout_sel = None;
         self.marquee = None;
         self.ghost = None;
         self.text_edit = None;
@@ -120,6 +121,7 @@ impl EditSession {
         // what's picked and dragged is the other canvas's (its clips' ids aren't this one's)
         self.pick_only(None);
         self.zoom_sel = None;
+        self.layout_sel = None;
         self.marquee = None;
         self.ghost = None;
         self.text_edit = None;
@@ -203,6 +205,26 @@ impl EditSession {
 
     /// For the check driver: the `n`th clip of the canvas shown picked (its inspector shown).
     pub fn check_pick(&mut self, n: usize, tab: &str, cx: &mut Context<Self>) {
+        // ("layout", "layout-open": the nth stretch on the layouts track picked, its Camera fold
+        // shut or open; "layout-add": a side by side added at the playhead, n ms in)
+        if tab.starts_with("layout") {
+            self.look_open.remove("camera");
+            if tab == "layout-open" {
+                self.look_open.insert("camera");
+            }
+            if tab == "layout-add" {
+                self.seek(n as u64, cx);
+                self.add_layout_at(n as u64, lightair_render::edit::LayoutKind::SideBySide, cx);
+                tracing::info!(layouts = ?self.seq().map(|s| s.layouts.iter().map(|l| (l.start_ms, l.end_ms, l.kind)).collect::<Vec<_>>()), "CHECK layout added");
+            } else {
+                self.pick_layout(Some(n), cx);
+            }
+            return;
+        }
+        // ("video": its Video tab)
+        if tab == "video" {
+            self.tab = super::InspectorTab::Video;
+        }
         let id = self.seq().and_then(|s| s.tracks.iter().flat_map(|t| t.clips.iter()).nth(n)).map(|c| c.id);
         self.pick_only(id);
         // ("draw": its Compose tab, a mask's shape being drawn)

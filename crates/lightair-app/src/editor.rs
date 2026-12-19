@@ -85,6 +85,7 @@ mod trim;
 mod voiceover;
 mod words;
 mod zooms;
+mod layouts;
 use lightair_render::sequence::Content;
 use looks::{heading, label, label_hint, line};
 use crate::ui::ScrollY;
@@ -290,6 +291,8 @@ enum Drag {
     /// A zoom block on the zoom track (its studio_take, its place in the studio_take's zooms, the clip it's
     /// over).
     Zoom { media: Id, index: usize, clip: Id, part: zooms::ZoomPart },
+    /// A stretch on the layouts track (its place in the canvas's layouts).
+    Layout { index: usize, part: layouts::LayoutPart },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -439,6 +442,8 @@ pub struct EditSession {
     drag_alone: bool,
     /// The zoom picked on the zoom track (`Id::nil()`, its place in the project's zooms).
     zoom_sel: Option<(Id, usize)>,
+    /// The stretch picked on the layouts track (its place in the canvas's layouts).
+    layout_sel: Option<usize>,
     axis: bool,
     hover: Option<u64>,
     clipboard: Vec<tools::Copied>,
@@ -873,6 +878,7 @@ impl EditSession {
             snapping: true,
             drag_alone: false,
             zoom_sel: None,
+            layout_sel: None,
             axis: false,
             hover: None,
             clipboard: Vec::new(),
@@ -1411,7 +1417,7 @@ impl EditSession {
     }
 
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        if self.delete_zoom(cx) {
+        if self.delete_zoom(cx) || self.delete_layout(cx) {
             return;
         }
         // with linkage, what's linked to it goes too
@@ -1915,6 +1921,7 @@ impl EditSession {
                 self.after_drag_change();
             }
             Drag::Zoom { media, index, clip, part } => self.drag_zoom(media, index, clip, part, t),
+            Drag::Layout { index, part } => self.drag_layout(index, part, t),
             Drag::TrackHeight { track, y, from } => {
                 // (dragged as drawn; kept at the height it is with the slider at its middle)
                 let h = ((from + f32::from(pos.y) - y) / self.rows_zoom).clamp(26.0, 220.0).round();
@@ -2699,7 +2706,9 @@ impl EditSession {
         // the head and the tabs stay; the sections scroll under them
         let mut head: Option<AnyElement> = None;
         let mut tab_row: Option<AnyElement> = None;
-        if let Some((h, b)) = self.source_inspector().or_else(|| self.zoom_inspector(cx)) {
+        if let Some((h, b)) =
+            self.source_inspector().or_else(|| self.zoom_inspector(cx)).or_else(|| self.layout_inspector(cx))
+        {
             head = Some(h);
             body = b;
         } else {
@@ -2844,7 +2853,7 @@ impl EditSession {
                             body = div();
                         }
                     }
-                    InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.stabilise_section(&c, self.hidden_section(&c, self.transform_section(&c, self.angle_section(&c, body, cx), cx), cx), cx), cx),
+                    InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.stabilise_section(&c, self.hidden_section(&c, self.camera_role_section(&c, self.transform_section(&c, self.angle_section(&c, body, cx), cx), cx), cx), cx), cx),
                     InspectorTab::Filter => body = self.grade_section(&c, self.filter_section(&c, body, cx), cx),
                     InspectorTab::Compose => body = self.compose_section(&c, body, cx),
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
@@ -3350,6 +3359,7 @@ impl EditSession {
         // empty room under the last track, to start a box in
         let rows = rows.child(div().h(px(SPARE_H)).flex_none());
         let zoom_lane = self.zoom_lane(cx);
+        let layout_lane = self.layout_lane(cx);
         let scroll_y = self.scroll_y();
         let head = HEADER_W + self.x_of(self.playhead);
         // markers on the ruler; the moment under the pointer (preview axis)
@@ -3367,6 +3377,8 @@ impl EditSession {
             Some(Drag::TrackHeight { .. }) => Some(CursorStyle::ResizeRow),
             Some(Drag::Move { .. } | Drag::Zoom { part: zooms::ZoomPart::Body { .. }, .. }) => Some(CursorStyle::ClosedHand),
             Some(Drag::Zoom { .. }) => Some(CursorStyle::ResizeLeftRight),
+            Some(Drag::Layout { part: layouts::LayoutPart::Body { .. }, .. }) => Some(CursorStyle::ClosedHand),
+            Some(Drag::Layout { .. }) => Some(CursorStyle::ResizeLeftRight),
             _ => None,
         };
         div()
@@ -3405,6 +3417,8 @@ impl EditSession {
             )
             // the zoom track, under the ruler (when there's a screen studio_take)
             .children(zoom_lane)
+            // the layouts track, under it (when there's a take's camera)
+            .children(layout_lane)
             // the tracks, scrolled up and down under the ruler and the zoom track
             .child(div().relative().flex_1().min_h_0().overflow_hidden().child(rows.absolute().left_0().right_0().top(px(-scroll_y))))
             // in and out: the range between them shaded on the ruler, a bracket at each
