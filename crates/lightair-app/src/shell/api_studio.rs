@@ -61,7 +61,7 @@ impl StudioWindow {
         if !(0.0..=1.0).contains(&position) {
             return Err(ApiError::invalid("`position` is 0 to 1"));
         }
-        self.tbar_hold(position as f32, cx);
+        self.tbar_hold(position, cx);
         if p.get("release").and_then(Value::as_bool).unwrap_or(true) {
             self.tbar_up(cx);
         }

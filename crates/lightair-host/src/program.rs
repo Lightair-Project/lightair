@@ -184,7 +184,7 @@ pub mod privacy {
             let blacks = blacks.get_or_insert_with(HashMap::new);
             let held = blacks.entry((w, h)).or_insert_with(|| {
                 let mut rgba = vec![0u8; (w * h * 4) as usize];
-                for px in rgba.chunks_exact_mut(4) {
+                for px in rgba.as_chunks_mut::<4>().0 {
                     px[3] = 255;
                 }
                 let buffer = crate::buffers::from_rgba(&rgba, w, h)
