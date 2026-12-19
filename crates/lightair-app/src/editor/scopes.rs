@@ -208,14 +208,36 @@ pub(crate) trait ScopesHost: Sized + 'static {
         }
         let st = self.scopes_state();
         let (width, body) = (st.width.clone(), st.body.clone());
-        let compact = st.width.get() > 0.0 && st.width.get() < 440.0;
+        let compact = self.scopes_compact();
+        let (me, below) = (cx.entity().downgrade(), self.scopes_compact_below());
+        let body_me = me.clone();
         div()
             .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(tok::bg_panel())
-            .child(canvas(move |b, _, _| width.set(f32::from(b.size.width)), |_, _, _, _| {}).absolute().size_full())
+            .child(
+                canvas(
+                    move |b, _, cx| {
+                        // measured from the layout: when the width crosses the threshold (or is
+                        // first known), the panel draws again once with the right bar
+                        let now = f32::from(b.size.width);
+                        let was = width.replace(now);
+                        if (was > 0.0 && was < below) != (now > 0.0 && now < below) {
+                            let me = me.clone();
+                            cx.defer(move |cx| {
+                                if let Some(me) = me.upgrade() {
+                                    me.update(cx, |_, cx| cx.notify());
+                                }
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(self.scopes_bar(compact, cx))
             .child(self.scopes_options(cx))
             .child(
@@ -227,7 +249,20 @@ pub(crate) trait ScopesHost: Sized + 'static {
                     .m_2()
                     .child(
                         canvas(
-                            move |b, _, _| body.set((f32::from(b.size.width), f32::from(b.size.height))),
+                            move |b, _, cx| {
+                                // measured from the layout: drawn again once when the size is first
+                                // known or changes (the graticule needs it), never at rest
+                                let now = (f32::from(b.size.width), f32::from(b.size.height));
+                                let was = body.replace(now);
+                                if (was.0 - now.0).abs() > 0.5 || (was.1 - now.1).abs() > 0.5 {
+                                    let me = body_me.clone();
+                                    cx.defer(move |cx| {
+                                        if let Some(me) = me.upgrade() {
+                                            me.update(cx, |_, cx| cx.notify());
+                                        }
+                                    });
+                                }
+                            },
                             |_, _, _, _| {},
                         )
                         .absolute()

@@ -34,6 +34,8 @@ pub struct ScopesPanel {
     /// What the shell was last aimed at: the source and whether Studio mode was on.
     aimed: Option<(Source, bool)>,
     focus: FocusHandle,
+    /// Watching the shell for Studio mode going on or off.
+    watching: bool,
 }
 
 impl ScopesPanel {
@@ -46,6 +48,7 @@ impl ScopesPanel {
             polling: false,
             aimed: None,
             focus: cx.focus_handle(),
+            watching: false,
         }
     }
 
@@ -126,6 +129,21 @@ impl ScopesHost for ScopesPanel {
 impl Render for ScopesPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cue = self.shell.upgrade().is_some_and(|s| s.read(cx).cue_scenes);
+        // drawn again when Studio mode goes on or off (the header differs), in any window
+        if !self.watching
+            && let Some(s) = self.shell.upgrade()
+        {
+            self.watching = true;
+            let mut was = cue;
+            cx.observe(&s, move |_, s, cx| {
+                let now = s.read(cx).cue_scenes;
+                if now != was {
+                    was = now;
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         // outside Studio mode there's only the picture on air
         if !cue {
             self.source = Source::Program;
