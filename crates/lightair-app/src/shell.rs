@@ -595,6 +595,9 @@ pub struct StudioWindow {
     /// Canvases whose engine canvas is being asked for (their previews come with the answer).
     canvases_asked: HashSet<Id>,
     program_monitor: Option<Preview>,
+    /// What the Program column's picture last showed: frames seen, a signature of the picture and
+    /// how many times it changed (`StudioWindow::monitor_changes`).
+    monitor_seen: std::cell::Cell<(u64, u64, u64)>,
     /// Inspector content sections (text field, media status).
     props: object_props::ObjectProps,
     /// Safe-area overlay shown on landscape and on vertical stages.
@@ -1192,6 +1195,7 @@ impl StudioWindow {
             studio_preview_asked: None,
             canvases_asked: HashSet::new(),
             program_monitor: None,
+            monitor_seen: Default::default(),
             props: Default::default(),
             safe_landscape: None,
             safe_vertical: None,
@@ -1549,9 +1553,12 @@ impl StudioWindow {
             self.studio_ui = Default::default();
         }
         self.program_monitor = on.then(Preview::attach);
+        self.monitor_seen.set((0, 0, 0));
         if let Some(m) = &self.program_monitor {
             let f = self.studio.read(cx).workspace().primary_canvas().clone();
             m.set_size(Some((512, 512 * f.height / f.width.max(1))));
+            // a monitor, not the stage: a moving picture draws 15 times a second at most
+            m.set_rate(Some(15));
             // Lightair's own compositor draws the program here too, as on the stage and outputs
             #[cfg(any(target_os = "macos", windows))]
             m.compose_program();
@@ -2720,7 +2727,7 @@ impl StudioWindow {
             // drawn under the UI: a new frame needn't redraw the panel
             docking::Region::Canvas if self.native.borrow().is_some() => 0,
             docking::Region::Canvas => self.previews.values().map(|p| p.frames()).sum(),
-            docking::Region::Inspector => self.program_monitor.as_ref().map_or(0, |p| p.frames()),
+            docking::Region::Inspector => self.monitor_changes(),
             _ => 0,
         }
     }

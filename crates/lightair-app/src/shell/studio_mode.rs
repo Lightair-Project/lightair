@@ -36,6 +36,8 @@ pub(super) struct StudioUi {
     spring: Cell<Option<(Instant, f32)>>,
     /// A take or quick transition under way: when it began and how long it lasts (ms).
     taking: Cell<Option<(Instant, u32)>>,
+    /// The scenes a take under way goes between: what was on air, and what it takes to air.
+    taking_between: Cell<Option<(Id, Id)>>,
     /// The track's bounds, as last drawn.
     track: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// A transition preview plays on the stage until then.
@@ -94,6 +96,7 @@ impl StudioWindow {
         self.studio_ui.drag.set(None);
         let playing = w.program.is_some() && w.program != Some(scene) && t.kind != TransitionKind::Cut;
         self.studio_ui.taking.set(playing.then(|| (Instant::now(), t.duration_ms)));
+        self.studio_ui.taking_between.set(w.program.filter(|_| playing).map(|from| (from, scene)));
         self.exec(Command::SetProgram { scene: Some(scene) }, cx);
         self.motion_frame.set(true);
         cx.notify();
@@ -122,6 +125,28 @@ impl StudioWindow {
         self.studio_ui.previewing.set(Some(now + Duration::from_millis(t.duration_ms.max(1) as u64) + Duration::from_millis(120)));
         self.motion_frame.set(true);
         cx.notify();
+    }
+
+    /// How many times the Program column's picture has changed: the compositor hands it a frame
+    /// every tick, still or not, so a frame only counts when its pixels differ from the last
+    /// one's (a still scene lets the window rest).
+    pub(super) fn monitor_changes(&self) -> u64 {
+        let Some(monitor) = &self.program_monitor else { return 0 };
+        let (seen, signature, changes) = self.monitor_seen.get();
+        let frames = monitor.frames();
+        if frames == seen {
+            return changes;
+        }
+        let now = monitor.latest_frame().and_then(|f| lightair_preview::frame_rgba(&f, 512)).map(|(_, _, px)| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            px.hash(&mut h);
+            h.finish()
+        });
+        // (a picture that can't be read counts as changed)
+        let changes = if now.is_some_and(|n| n == signature) { changes } else { changes + 1 };
+        self.monitor_seen.set((frames, now.unwrap_or(0), changes));
+        changes
     }
 
     /// Ends the mix the compositor draws (a preview, or the T-bar's).
@@ -198,10 +223,28 @@ impl StudioWindow {
     }
 
     fn tbar_down(&mut self, y: Pixels, cx: &mut Context<Self>) {
-        if self.studio_ui.taking.get().is_some() || self.cued_scene(cx).is_none() {
+        if self.studio_ui.taking.get().is_some() {
+            self.tbar_take_over(cx);
+        }
+        if self.cued_scene(cx).is_none() {
             return;
         }
         self.tbar_to(y, cx);
+    }
+
+    /// The hand takes over a take under way (as on a hardware switcher): what was on air is put
+    /// back under the mix with a cut, the scene it was taking is cued again, and the handle is
+    /// where the take had got to, to be moved from there.
+    fn tbar_take_over(&mut self, cx: &mut Context<Self>) {
+        let ui = &self.studio_ui;
+        let (Some((since, ms)), Some((from, to))) = (ui.taking.take(), ui.taking_between.take()) else { return };
+        let p = (Instant::now().saturating_duration_since(since).as_millis() as f32 / ms.max(1) as f32).clamp(0.0, AT_BOTTOM - 0.01);
+        let cut = TransitionSettings { kind: TransitionKind::Cut, ..self.studio.read(cx).workspace().transition };
+        self.studio.read(cx).engine().call(move |s| s.reconciler.next_transition = Some(cut));
+        self.exec(Command::SetProgram { scene: Some(from) }, cx);
+        self.studio.update(cx, |s, _| s.select_scene(to));
+        self.sync_studio_preview(cx);
+        self.tbar_hold(p, cx);
     }
 
     /// Let go: at the bottom the scene is taken; before it the handle goes back.
@@ -218,6 +261,7 @@ impl StudioWindow {
             let cut = TransitionSettings { kind: TransitionKind::Cut, ..self.studio.read(cx).workspace().transition };
             self.studio.read(cx).engine().call(move |s| s.reconciler.next_transition = Some(cut));
             self.studio_ui.taking.set(None);
+            self.studio_ui.taking_between.set(None);
             self.exec(Command::SetProgram { scene: Some(scene) }, cx);
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(Duration::from_millis(300)).await;
@@ -428,18 +472,26 @@ impl StudioWindow {
             .p_3()
             .child(label("ON AIR", program_name, tok::live()))
             .child(
+                // the picture is as big as the room lets it be, at the canvas's shape, centred
                 div()
-                    .relative()
                     .w_full()
-                    .h(px(240. * f.height as f32 / f.width.max(1) as f32))
-                    .rounded(px(4.))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(tok::live())
-                    .bg(tok::bg_canvas_well())
-                    .when_some(frame, |d, frame| {
-                        d.child(crate::frame_view::frame(frame).absolute().size_full().object_fit(ObjectFit::Contain))
-                    }),
+                    .h(px(((COLUMN_W - STRIP_W - 24.) * f.height as f32 / f.width.max(1) as f32).min(240.)))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .relative()
+                            .h_full()
+                            .aspect_ratio(f.width as f32 / f.height.max(1) as f32)
+                            .rounded(px(4.))
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(tok::live())
+                            .bg(tok::bg_canvas_well())
+                            .when_some(frame, |d, frame| {
+                                d.child(crate::frame_view::frame(frame).absolute().size_full().object_fit(ObjectFit::Contain))
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -524,7 +576,7 @@ impl StudioWindow {
                     .w_full()
                     .cursor_pointer()
                     .tooltip(ui::tip(
-                        "Drag to mix by hand. Release at the bottom to take it, or let go early to go back. Uses the transition set under Take. Cut, Stinger and Scene transitions play with Take only.",
+                        "Drag to mix by hand; release at the bottom to take it. Cut, Stinger and Scene play with Take only.",
                     ))
                     .on_mouse_down(
                         MouseButton::Left,
