@@ -354,7 +354,7 @@ impl EditSession {
                     .background_executor()
                     .spawn(async move {
                         let mut px = lightair_render::media::frame_at(&file, at, STILL).ok()?;
-                        for p in px.chunks_exact_mut(4) {
+                        for p in px.as_chunks_mut::<4>().0 {
                             p.swap(0, 2);
                         }
                         image_of(px, STILL)
