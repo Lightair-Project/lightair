@@ -76,7 +76,9 @@ fn vs_sprite(@builtin(vertex_index) i: u32) -> Out {
     );
     let c = corners[i];
     // pixels from the hot spot, turned about it (y down, as the picture's pixels are)
-    let local = (c - sprite.hot) * sprite.size;
+    // (pad0: a wider than tall picture's width over its height; 0 for a square one)
+    let aspect = select(1.0, sprite.pad0, sprite.pad0 > 0.0);
+    let local = (c - sprite.hot) * vec2<f32>(sprite.size * aspect, sprite.size);
     let s = sin(sprite.angle);
     let k = cos(sprite.angle);
     let px = sprite.at + vec2<f32>(local.x * k - local.y * s, local.x * s + local.y * k);
@@ -238,6 +240,8 @@ pub(crate) struct Pointers {
     art: HashMap<(Art, u32), wgpu::BindGroup>,
     /// The system pointer's picture, by its serial.
     system: Option<(u64, wgpu::BindGroup)>,
+    /// The keycaps' pictures as textures, by their ids.
+    strips: HashMap<u64, wgpu::BindGroup>,
 }
 
 /// The pointer each of `shown` draws here, when the compositor draws it: a pointer (a screen
@@ -300,7 +304,7 @@ impl Pointers {
         let zoom = drawn.pointer.zoom().filter(|_| on_air && style.badge());
         lightair_host::pointer::report_zoom(badge_key(source.id), zoom);
         let drawing = drawn.pointer.drawing(size);
-        if drawing.view.is_none() && drawing.sprites.iter().all(|s| s.opacity <= 0.001) {
+        if drawing.view.is_none() && drawing.keys.is_empty() && drawing.sprites.iter().all(|s| s.opacity <= 0.001) {
             return None;
         }
         let device = gpu.device();
@@ -336,8 +340,10 @@ impl Pointers {
             ],
         });
         // the sprites' uniforms and art
-        let sprites: Vec<_> = drawing.sprites.iter().filter(|s| s.opacity > 0.001).take(MOST).collect();
-        let mut uniforms = vec![0u8; SLOT as usize * sprites.len().max(1)];
+        let sprites: Vec<_> = drawing.sprites.iter().filter(|s| s.opacity > 0.001).take(MOST - 3).collect();
+        // the keycaps follow the sprites, each a picture of its own size
+        let keys: Vec<_> = drawing.keys.iter().take(3).collect();
+        let mut uniforms = vec![0u8; SLOT as usize * (sprites.len() + keys.len()).max(1)];
         for (n, s) in sprites.iter().enumerate() {
             let at = n * SLOT as usize;
             let values = [
@@ -354,6 +360,12 @@ impl Pointers {
                 0.0,
                 0.0,
             ];
+            uniforms[at..at + 48].copy_from_slice(&floats(&values));
+        }
+        for (n, k) in keys.iter().enumerate() {
+            let at = (sprites.len() + n) * SLOT as usize;
+            let (w, h) = (k.raster.size.0 as f32, k.raster.size.1 as f32);
+            let values = [k.x, k.y, h, 0.0, 0.0, 0.0, size.0 as f32, size.1 as f32, k.opacity, w / h, 0.0, 0.0];
             uniforms[at..at + 48].copy_from_slice(&floats(&values));
         }
         queue.write_buffer(&pass.sprite_uniforms, 0, &uniforms);
@@ -378,6 +390,17 @@ impl Pointers {
                         .clone()
                 }
             });
+        }
+        for k in &keys {
+            if self.strips.len() > 64 {
+                self.strips.clear();
+            }
+            let group = self
+                .strips
+                .entry(k.id)
+                .or_insert_with(|| art_group_wh(device, queue, pass, &k.raster.rgba, k.raster.size))
+                .clone();
+            groups.push(group);
         }
         let target_view = target.create_view(&Default::default());
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -442,9 +465,19 @@ fn bitmap(art: Art, color: u32) -> Vec<u8> {
 
 /// A `side`-square RGBA picture as a texture, bound for the sprite pipeline.
 fn art_group(device: &wgpu::Device, queue: &wgpu::Queue, pass: &Pass, rgba: &[u8], side: u32) -> wgpu::BindGroup {
+    art_group_wh(device, queue, pass, rgba, (side, side))
+}
+
+fn art_group_wh(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    pass: &Pass,
+    rgba: &[u8],
+    (w, h): (u32, u32),
+) -> wgpu::BindGroup {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("pointer art"),
-        size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -452,12 +485,12 @@ fn art_group(device: &wgpu::Device, queue: &wgpu::Queue, pass: &Pass, rgba: &[u8
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    if rgba.len() >= (side * side * 4) as usize {
+    if rgba.len() >= (w * h * 4) as usize {
         queue.write_texture(
             texture.as_image_copy(),
-            &rgba[..(side * side * 4) as usize],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) },
-            wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+            &rgba[..(w * h * 4) as usize],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
     }
     let view = texture.create_view(&Default::default());

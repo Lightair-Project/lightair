@@ -51,6 +51,11 @@ struct Clicks {
     /// when a typing follow-zoom last asked (keys are looked into only while one does).
     last_click: Option<(f32, f32)>,
     typing_wanted: Option<Instant>,
+    /// Keys for the keycaps: kept only while a look asks (and for what it asks), as `at` ms
+    /// since `started`; `keys_open` are the codes held that were kept.
+    keys: VecDeque<lightair_render::keycaps::KeyEv>,
+    keys_wanted: Option<(Instant, lightair_model::KeyWhich)>,
+    keys_open: std::collections::HashSet<u16>,
     users: usize,
 }
 
@@ -64,6 +69,9 @@ fn clicks_join() {
         recent: VecDeque::new(),
         last_click: None,
         typing_wanted: None,
+        keys: VecDeque::new(),
+        keys_wanted: None,
+        keys_open: Default::default(),
         users: 0,
     });
     c.users += 1;
@@ -88,7 +96,25 @@ fn recent_clicks() -> Vec<(Instant, f32, f32)> {
     let mut guard = CLICKS.lock().unwrap();
     let Some(c) = guard.as_mut() else { return Vec::new() };
     if let Some(r) = &c.recorder {
+        // typed in a password field (secure input): never shown, never kept
+        let secure = input::secure_input();
         for s in r.take() {
+            if let Some((_, which)) = c.keys_wanted.filter(|(t, _)| t.elapsed() < Duration::from_secs(2))
+                && !secure
+            {
+                use lightair_render::keycaps::{KeyEv, is_shown};
+                let at_ms = s.at.as_millis() as u64;
+                match s.event {
+                    Event::KeyDown { code, modifiers } if is_shown(code, modifiers, which) => {
+                        c.keys_open.insert(code);
+                        c.keys.push_back(KeyEv { at_ms, down: true, code, modifiers });
+                    }
+                    Event::KeyUp { code, modifiers } if c.keys_open.remove(&code) => {
+                        c.keys.push_back(KeyEv { at_ms, down: false, code, modifiers });
+                    }
+                    _ => {}
+                }
+            }
             match s.event {
                 Event::Down { x, y, .. } => {
                     c.recent.push_back((c.started + s.at, x, y));
@@ -111,6 +137,30 @@ fn recent_clicks() -> Vec<(Instant, f32, f32)> {
         c.recent.pop_front();
     }
     c.recent.iter().copied().collect()
+}
+
+/// The keys pressed lately that the keycaps show with `which` (what `is_shown` lets through,
+/// kept for 15 s), and now in ms on their clock; asking switches the keys' listening on for a
+/// moment. Nothing is kept when nobody asks, or in secure input.
+fn live_keys(which: lightair_model::KeyWhich) -> (Vec<lightair_render::keycaps::KeyEv>, u64) {
+    {
+        let mut guard = CLICKS.lock().unwrap();
+        let Some(c) = guard.as_mut() else { return (Vec::new(), 0) };
+        let first = c.keys_wanted.is_none_or(|(t, w)| w != which || t.elapsed() > Duration::from_secs(2));
+        c.keys_wanted = Some((Instant::now(), which));
+        if first {
+            c.keys.clear();
+            c.keys_open.clear();
+        }
+    }
+    recent_clicks();
+    let mut guard = CLICKS.lock().unwrap();
+    let Some(c) = guard.as_mut() else { return (Vec::new(), 0) };
+    let now = c.started.elapsed().as_millis() as u64;
+    while c.keys.front().is_some_and(|k| now.saturating_sub(k.at_ms) > 15_000) {
+        c.keys.pop_front();
+    }
+    (c.keys.iter().copied().collect(), now)
 }
 
 /// When a key was last typed into a text field, and where to look: its caret, else the last
@@ -204,6 +254,8 @@ pub struct Style {
     zoom_typing: bool,
     /// Tells the badge by the real pointer when it's live and zoomed in.
     zoom_badge: bool,
+    /// The keys pressed, drawn over the capture.
+    keys: lightair_model::Keycaps,
 }
 
 impl Style {
@@ -230,6 +282,7 @@ impl Style {
             zoom_motion: float("zoom_motion", 0.5).clamp(0.0, 1.0),
             zoom_typing: flag("zoom_typing", true),
             zoom_badge: flag("zoom_badge", true),
+            keys: s.get("keys").and_then(|k| serde_json::from_value(k.clone()).ok()).unwrap_or_default(),
         }
     }
 
@@ -322,6 +375,8 @@ fn cam_step(
 pub struct Drawing {
     pub view: Option<(f32, f32, f32, f32)>,
     pub sprites: Vec<Sprite>,
+    /// The keys pressed (`lightair_render::keycaps`), in the capture's pixels, not zoomed.
+    pub keys: Vec<lightair_render::keycaps::Shown>,
 }
 
 /// A picture drawn square, `size` pixels on a side, with its hot spot (a fraction of the size)
@@ -472,7 +527,8 @@ impl Pointer {
         let view_px = self.cam.filter(|c| c.scale > 1.001).map(|c| view_rect(c.center, c.scale, size_px));
         let view = view_px.map(|(x, y, w, h)| (x / size_px.0, y / size_px.1, w / size_px.0, h / size_px.1));
         let mut sprites = Vec::new();
-        let Some((px, py)) = self.pos.filter(|_| self.look.draw) else { return Drawing { view, sprites } };
+        let keys = self.keys(size);
+        let Some((px, py)) = self.pos.filter(|_| self.look.draw) else { return Drawing { view, sprites, keys } };
         // display points → the capture's pixels → the view's
         let (dx, dy, dw, _) = self.frame.unwrap_or_else(input::main_display);
         let scale = if dw > 0.0 { tw as f32 / dw } else { 1.0 };
@@ -512,7 +568,20 @@ impl Pointer {
             _ => (Art::Arrow, arrow_hot, self.tilt),
         };
         sprites.push(Sprite { art, at: place(px, py), size, hot, angle, opacity: self.opacity });
-        Drawing { view, sprites }
+        Drawing { view, sprites, keys }
+    }
+
+    /// The keycaps showing now over a capture `size` pixels big.
+    fn keys(&self, size: (u32, u32)) -> Vec<lightair_render::keycaps::Shown> {
+        let k = self.look.keys;
+        if !k.on || !input::can_listen() {
+            return Vec::new();
+        }
+        let (events, now) = live_keys(k.which);
+        if events.is_empty() {
+            return Vec::new();
+        }
+        lightair_render::keycaps::Track::build(&events, &k, &[]).shown(now, size)
     }
 
     /// The follow-zoom, a step on.
@@ -643,6 +712,7 @@ pub fn look_settings(l: &lightair_model::ScreenZoomPointer) -> serde_json::Value
         "zoom_motion": l.zoom_motion,
         "zoom_typing": l.zoom_typing,
         "zoom_badge": l.zoom_badge,
+        "keys": l.keys,
     })
 }
 

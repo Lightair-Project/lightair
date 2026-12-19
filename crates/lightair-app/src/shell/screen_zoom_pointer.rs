@@ -348,7 +348,55 @@ impl StudioWindow {
                     cx,
                 ));
         }
-        body
+        body.child(self.keys_part(look, set, cx))
+    }
+
+    /// KEYS: the keys pressed, drawn over the screen (docs/plans/keycaps.md).
+    fn keys_part(&self, look: ScreenZoomPointer, set: impl Fn(ScreenZoomPointer) -> Command + Copy + 'static, cx: &mut Context<Self>) -> Div {
+        use lightair_model::{KeyPosition as P, KeyStyle as S, KeyWhich as W, Keycaps};
+        let k = look.keys;
+        let with = move |keys: Keycaps| set(ScreenZoomPointer { keys, ..look });
+        let on = super::settings::switch("screen-keys-on", k.on)
+            .on_click(cx.listener(move |this, _, _, cx| this.exec(with(Keycaps { on: !k.on, ..k }), cx)));
+        let mut part = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(heading("KEYS", "Draws the keys you press over the screen, so viewers can follow your shortcuts. Keys typed into password fields are never shown or recorded."))
+            .child(tip_row("Show keys", "Off by default. Keys are drawn over this scene's screen, live and in a recording that isn't a take; a take keeps its keys so you can change how they look in the Editor.", div().flex().child(on)));
+        if !k.on {
+            return part;
+        }
+        if !CAN_LISTEN.get() {
+            part = part.child(note("Keys need Input Monitoring for Lightair (see Clicks above)."));
+        }
+        let opts = |v: Vec<(&'static str, Keycaps, bool)>| -> Vec<(&'static str, Command, bool)> {
+            v.into_iter().map(|(n, kk, on)| (n, with(kk), on)).collect()
+        };
+        let which = self.segmented(
+            "screen-keys-which",
+            opts(vec![("Shortcuts", Keycaps { which: W::Shortcuts, ..k }, k.which == W::Shortcuts), ("All keys", Keycaps { which: W::All, ..k }, k.which == W::All)]),
+            cx,
+        );
+        let style = self.segmented(
+            "screen-keys-style",
+            opts(vec![
+                ("Dark", Keycaps { style: S::Dark, ..k }, k.style == S::Dark),
+                ("Light", Keycaps { style: S::Light, ..k }, k.style == S::Light),
+                ("Outline", Keycaps { style: S::Outline, ..k }, k.style == S::Outline),
+                ("Plain", Keycaps { style: S::Plain, ..k }, k.style == S::Plain),
+            ]),
+            cx,
+        );
+        let spots = |names: [(&'static str, P); 3]| opts(names.into_iter().map(|(n, p)| (n, Keycaps { position: p, ..k }, k.position == p)).collect());
+        let top = self.segmented("screen-keys-top", spots([("Top left", P::TopLeft), ("Top", P::TopCentre), ("Top right", P::TopRight)]), cx);
+        let bottom = self.segmented("screen-keys-bottom", spots([("Bottom left", P::BottomLeft), ("Bottom", P::BottomCentre), ("Bottom right", P::BottomRight)]), cx);
+        let size = self.slider("screen-keys-size".to_string(), (0.5, 2.0, 0.1), k.size, move |v| with(Keycaps { size: v, ..k }), cx);
+        part.child(tip_row("Which", "Shortcuts: keys held with ⌘, ⌃ or ⌥, and Return, Esc, Tab, the arrows and function keys. All keys also shows typed letters, grouped into words. Keys typed into password fields are never shown, whichever you choose.", which))
+            .child(row("Style", style))
+            .child(tip_row("Position", "Where the keys sit over the picture. They stay put while the picture zooms.", div().flex().flex_col().gap_1().child(top).child(bottom)))
+            .child(slider_row("Size", size, format!("{:.0}%", k.size * 100.0)))
+            .child(note("Keys are recorded with the take, so you can change them later in the Editor."))
     }
 }
 

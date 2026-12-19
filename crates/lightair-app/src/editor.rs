@@ -29,6 +29,7 @@ use crate::ui::{self, tok};
 
 pub mod api;
 mod take_look;
+mod keys_ui;
 mod audio;
 pub(crate) mod compositions;
 mod templates;
@@ -2856,7 +2857,10 @@ impl EditSession {
                         // a ramp: speed keyed over the clip (◇ at two moments, then shape the curve)
                         body = body.child(label("RAMP")).child(self.keyed(&c, "speed", "Speed", std::rc::Rc::new(|v| format!("{v:.2}×")), 0.1, (0.1, 16.0), cx));
                     }
-                    InspectorTab::Screen => body = self.take_look_section(&m, body, cx),
+                    InspectorTab::Screen => {
+                        body = self.take_look_section(&m, body, cx);
+                        body = self.take_keys_section(&m, body, cx);
+                    }
                 }
             }
             _ => {

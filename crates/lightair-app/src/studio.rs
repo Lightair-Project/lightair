@@ -98,8 +98,11 @@ impl StudioTakeRun {
 
     /// Input samples as log records, on the files' clock (paused ones dropped).
     fn records(&self, samples: Vec<lightair_platform::input::Sample>) -> Vec<lightair_store::input_log::Record> {
+        // keys typed in a password field (secure input) are never written
+        let secure = lightair_platform::input::secure_input();
         samples
             .into_iter()
+            .filter(|s| !(secure && matches!(s.event, lightair_platform::input::Event::KeyDown { .. } | lightair_platform::input::Event::KeyUp { .. })))
             .filter_map(|s| {
                 Some(lightair_store::input_log::Record { at: self.file_time(s.at)?, entry: log_entry(s.event) })
             })
@@ -177,7 +180,11 @@ pub fn seed_take_look(looks: &Path, item: Id, folder: &Path, duration_ms: u64, w
     let Some(screen) = screen else { return };
     let log = lightair_store::input_log::Log::read(&folder.join("input.bin")).ok();
     let mut edit = lightair_render::edit::Edit::new(duration_ms.max(1));
-    edit.zooms = take_zooms(lightair_host::pointer::look_for(ws, screen), log.as_ref(), &[], duration_ms);
+    let screen_look = lightair_host::pointer::look_for(ws, screen);
+    edit.zooms = take_zooms(screen_look, log.as_ref(), &[], duration_ms);
+    if let Some(l) = screen_look {
+        edit.keys = l.keys;
+    }
     let _ = edit.save(&look);
 }
 
@@ -1472,6 +1479,10 @@ impl Studio {
         let log = lightair_store::input_log::Log::read(&t.folder.join("input.bin")).ok();
         let mut edit = lightair_render::edit::Edit::new(duration_ms.max(1));
         edit.zooms = t.zooms(log.as_ref(), duration_ms);
+        // the keys as its screen showed them live, so the Editor starts from them
+        if let Some(look) = t.zoom {
+            edit.keys = look.keys;
+        }
         let edit_json = t.folder.join("edit.json");
         let edit_saved = edit.save(&edit_json).is_ok();
         t.item.files.extend(t.audio.iter().map(|(f, _)| ItemFile::new(f.clone())));
