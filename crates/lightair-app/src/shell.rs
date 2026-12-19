@@ -69,6 +69,7 @@ mod projectors;
 mod vcam_panel;
 mod privacy;
 mod studio_mode;
+mod scopes_panel;
 mod live_api;
 mod package_export;
 pub(crate) mod packages;
@@ -595,6 +596,8 @@ pub struct StudioWindow {
     /// Canvases whose engine canvas is being asked for (their previews come with the answer).
     canvases_asked: HashSet<Id>,
     program_monitor: Option<Preview>,
+    /// The Scopes panel's link and which picture it measures, while the panel is shown.
+    scope_aim: Option<(lightair_render::scopes::ScopeLink, scopes_panel::Source)>,
     /// What the Program column's picture last showed: frames seen, a signature of the picture and
     /// how many times it changed (`StudioWindow::monitor_changes`).
     monitor_seen: std::cell::Cell<(u64, u64, u64)>,
@@ -1195,6 +1198,7 @@ impl StudioWindow {
             studio_preview_asked: None,
             canvases_asked: HashSet::new(),
             program_monitor: None,
+            scope_aim: None,
             monitor_seen: Default::default(),
             props: Default::default(),
             safe_landscape: None,
@@ -1564,7 +1568,41 @@ impl StudioWindow {
             m.compose_program();
         }
         self.sync_studio_preview(cx);
+        self.apply_scope_aim(cx);
         cx.notify();
+    }
+
+    /// The Scopes panel is shown (or not): which picture it measures, with its link.
+    fn aim_scopes(&mut self, aim: Option<(lightair_render::scopes::ScopeLink, scopes_panel::Source)>, cx: &mut Context<Self>) {
+        self.scope_aim = aim;
+        self.apply_scope_aim(cx);
+    }
+
+    /// Hands the Scopes panel's link to the preview it measures, and takes it from the rest.
+    fn apply_scope_aim(&self, cx: &App) {
+        use scopes_panel::Source;
+        let stage = self.previews.get(&self.studio.read(cx).workspace().primary_canvas().id);
+        let (on_monitor, on_stage) = match &self.scope_aim {
+            Some((_, Source::Program)) if self.cue_scenes => (true, false),
+            Some((_, Source::Program)) => (false, true),
+            Some((_, Source::Preview)) => (false, self.cue_scenes),
+            None => (false, false),
+        };
+        let link = self.scope_aim.as_ref().map(|(l, _)| l.clone());
+        if let Some(m) = &self.program_monitor {
+            m.set_scope_link(link.clone().filter(|_| on_monitor));
+        }
+        if let Some(s) = stage {
+            s.set_scope_link(link.filter(|_| on_stage));
+        }
+    }
+
+    /// Opens the Scopes panel on `source` (the monitors' and stage's menus).
+    fn open_scopes(&mut self, source: scopes_panel::Source, cx: &mut Context<Self>) {
+        if let Some(p) = &self.dock_panels {
+            p.scopes.update(cx, |p, cx| p.set_source(source, cx));
+        }
+        self.show_panel("scopes", cx);
     }
 
     /// In Studio mode the primary stage shows the selected scene rather than Program.

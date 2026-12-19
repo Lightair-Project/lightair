@@ -33,7 +33,7 @@
 //! (this run only), `settings-general`, `settings-recording`, `settings-streaming`, `settings-permissions`, `settings-search <text>`, `settings-page <name>` (a search left in place), `dns <system|cloudflare|google|quad9|mullvad|custom>`
 //! (Settings › Streaming's DNS choice), `vcam-panel`, `vcam-shows`, `vcam-window` (the virtual camera's
 //! panel, its list of scenes, its window), `soak-dest <rtmp address> <key>` / `soak-record-folder <dir>` / `soak-sample <file>` (`cargo xtask soak`), `settings-camera`, `canvas-edit [n]` (Settings › Canvases,
-//! the nth canvas's editor open).
+//! the nth canvas's editor open), `studio-mode [off]`, `scopes [preview]` (the Studio's Scopes panel open on the Program or the Preview).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -266,6 +266,9 @@ impl StudioWindow {
             "layout" => self.switch_mode(rest, window, cx),
             "reset-layout" => self.reset_layout(window, cx),
             "window" => self.show_panel(rest, cx),
+            // Studio mode on or off, and the Scopes panel opened on the Program or the Preview
+            "studio-mode" => self.set_cue_scenes(rest != "off", cx),
+            "scopes" => self.open_scopes(if rest == "preview" { super::scopes_panel::Source::Preview } else { super::scopes_panel::Source::Program }, cx),
             "float" | "close-panel" => {
                 if let Some(id) = self
                     .main_dock()

@@ -114,7 +114,7 @@ pub fn texture_of(device: &wgpu::Device, buffer: &Buffer) -> Option<wgpu::Textur
 /// `device` as a render target.
 pub fn new_output(device: &wgpu::Device, size: (u32, u32)) -> Option<(Buffer, wgpu::Texture)> {
     let buffer = lightair_host::buffers::bgra_buffer(size.0, size.1)?;
-    let texture = open_buffer(device, &buffer, wgpu::TextureUsages::RENDER_ATTACHMENT)?;
+    let texture = open_buffer(device, &buffer, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)?;
     Some((buffer, texture))
 }
 

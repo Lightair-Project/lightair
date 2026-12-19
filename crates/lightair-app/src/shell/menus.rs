@@ -6,6 +6,7 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use lightair_model::{Clip, Command, Id, Layout, Scene};
 
 use super::*;
+use super::scopes_panel::Source;
 use crate::rows::RowTarget;
 use crate::ui;
 
@@ -225,7 +226,9 @@ pub(super) fn object_menu(
         // the stage: a projector of the canvas
         let canvas = w.read(cx).studio.read(cx).workspace().clone();
         let canvas = w.read(cx).current_canvas(&canvas).id;
-        return super::projectors::open_item(blank_menu(menu, shell, cx).separator(), super::projectors::What::Canvas(canvas), window, cx);
+        let source = if w.read(cx).cue_scenes { Source::Preview } else { Source::Program };
+        let menu = blank_menu(menu, shell, cx).separator().item(scopes_item(shell.clone(), source));
+        return super::projectors::open_item(menu, super::projectors::What::Canvas(canvas), window, cx);
     };
     let shell = shell.clone();
     let paste = clip_on_clipboard(cx);
@@ -301,6 +304,15 @@ pub(super) fn object_menu(
             });
         }
     }))
+}
+
+/// The menu line that opens the Scopes panel on a picture (the stage's, the Program monitor's).
+pub(super) fn scopes_item(shell: WeakEntity<StudioWindow>, source: Source) -> PopupMenuItem {
+    PopupMenuItem::new("Scopes").icon(ui::icon("activity")).on_click(move |_, _, cx| {
+        if let Some(s) = shell.upgrade() {
+            s.update(cx, |w, cx| w.open_scopes(source, cx));
+        }
+    })
 }
 
 /// The menu for empty space in the Hierarchy or on the canvas.

@@ -96,6 +96,7 @@ use lightair_host::{avatar, bridge};
 use lightair_model::{Canvas, Fit, Id, Layout, Scene, Source, Stinger, TransitionKind, TransitionSettings, Workspace};
 use lightair_render::SharedGpu;
 use lightair_render::media::Picture;
+use lightair_render::scopes::{ScopeLink, ScopeTap};
 use lightair_render::scene::{Pictures, SceneRenderer, Shot};
 use parking_lot::Mutex;
 
@@ -792,7 +793,9 @@ impl State {
                 _ => ws.clone(),
             };
             let mut pictures = Ready { shots: &shots, stinger: stinger.clone() };
-            let drawn = draw_program(&self.gpu, drawer, &ws, switch.as_ref(), overlays, canvas.id, &mut pictures, time);
+            let scopes = showing.iter().find_map(|p| p.scope_link());
+            let drawn =
+                draw_program(&self.gpu, drawer, &ws, switch.as_ref(), overlays, canvas.id, &mut pictures, time, scopes);
             if let Some((frame, submitted)) = drawn {
                 for preview in &showing {
                     if !self.fed.iter().any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(preview))) {
@@ -840,7 +843,8 @@ impl State {
                 }
             }
             let Some(i) = drawer.ring.free(&self.gpu.device) else { continue };
-            if !drawer.blit.copy(&self.gpu, drawer.renderer.target(), None, &drawer.ring.slots[i].texture) {
+            let tap = scope_tap(&mut drawer.scope, preview.as_ref().and_then(|p| p.scope_link()));
+            if !drawer.blit.copy(&self.gpu, drawer.renderer.target(), None, &drawer.ring.slots[i].texture, tap) {
                 continue;
             }
             drawer.ring.handed(i);
@@ -1131,6 +1135,7 @@ fn draw_program(
     canvas: Id,
     pictures: &mut Ready,
     time: f32,
+    scopes: Option<ScopeLink>,
 ) -> Option<(Frame, wgpu::SubmissionIndex)> {
     match switch {
         Some(p) => {
@@ -1153,8 +1158,14 @@ fn draw_program(
         _ => None,
     };
     let i = drawer.ring.free(&gpu.device)?;
-    let submitted =
-        drawer.blit.submit(gpu, drawer.renderer.target(), over.map(|r| r.target()), &drawer.ring.slots[i].texture);
+    let tap = scope_tap(&mut drawer.scope, scopes);
+    let submitted = drawer.blit.submit(
+        gpu,
+        drawer.renderer.target(),
+        over.map(|r| r.target()),
+        &drawer.ring.slots[i].texture,
+        tap,
+    );
     drawer.ring.handed(i);
     Some((drawer.ring.slots[i].buffer.clone(), submitted))
 }
@@ -2246,6 +2257,21 @@ struct Drawer {
     over: Option<SceneRenderer>,
     ring: Ring,
     blit: Blit,
+    /// The scopes panel measuring these frames (made while one is open on the preview shown).
+    scope: Option<(ScopeLink, ScopeTap)>,
+}
+
+/// The tap for the scopes panel open on a preview (`link`), kept while it's the same one; none
+/// (and its GPU resources let go) once no panel is open.
+fn scope_tap(slot: &mut Option<(ScopeLink, ScopeTap)>, link: Option<ScopeLink>) -> Option<&mut ScopeTap> {
+    let Some(link) = link else {
+        *slot = None;
+        return None;
+    };
+    if !slot.as_ref().is_some_and(|(l, _)| l.same(&link)) {
+        *slot = Some((link.clone(), ScopeTap::new(link)));
+    }
+    slot.as_mut().map(|(_, t)| t)
 }
 
 impl Drawer {
@@ -2257,7 +2283,7 @@ impl Drawer {
         let mut ring = Ring { size, slots: Vec::new(), recent: VecDeque::new() };
         // one to start with: none means this device can't draw into Lightair's pictures
         ring.free(&gpu.device)?;
-        Some(Drawer { size, renderer, over: None, ring, blit })
+        Some(Drawer { size, renderer, over: None, ring, blit, scope: None })
     }
 }
 
@@ -2336,7 +2362,7 @@ impl Out {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: wgpu::TextureFormat::Bgra8Unorm,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 },
                 wgpu::TextureUses::UNINITIALIZED,
@@ -2507,6 +2533,7 @@ impl Blit {
         frame: &wgpu::Texture,
         over: Option<&wgpu::Texture>,
         out: &wgpu::Texture,
+        scope: Option<&mut ScopeTap>,
     ) -> wgpu::SubmissionIndex {
         let source = frame.create_view(&Default::default());
         let over = over.map(|t| t.create_view(&Default::default()));
@@ -2548,13 +2575,28 @@ impl Blit {
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
-        gpu.queue.submit([encoder.finish()])
+        // a scopes panel is open on this preview (and one is due): the scopes' passes read the
+        // frame just drawn, in the same submission, and only their small pictures come back
+        let mut scope = scope;
+        let scoped = scope.as_mut().is_some_and(|t| t.encode(&gpu.device, &gpu.queue, &mut encoder, out));
+        let submitted = gpu.queue.submit([encoder.finish()]);
+        if scoped && let Some(t) = scope {
+            t.collect(&gpu.device);
+        }
+        submitted
     }
 
     /// [`Blit::submit`], then waits for the GPU to finish (so the buffer is complete when it's
     /// handed on). False when the GPU didn't finish in time.
-    fn copy(&self, gpu: &SharedGpu, frame: &wgpu::Texture, over: Option<&wgpu::Texture>, out: &wgpu::Texture) -> bool {
-        let submitted = self.submit(gpu, frame, over, out);
+    fn copy(
+        &self,
+        gpu: &SharedGpu,
+        frame: &wgpu::Texture,
+        over: Option<&wgpu::Texture>,
+        out: &wgpu::Texture,
+        scope: Option<&mut ScopeTap>,
+    ) -> bool {
+        let submitted = self.submit(gpu, frame, over, out, scope);
         gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: Some(GPU_WAIT) }).is_ok()
     }
 }

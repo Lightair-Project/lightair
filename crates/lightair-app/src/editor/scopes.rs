@@ -18,7 +18,7 @@ use gpui_kit::component::Selectable;
 use super::*;
 
 /// What the panel holds: the link to the viewer's renderer, the choices, and the pictures drawn.
-pub(super) struct ScopesState {
+pub(crate) struct ScopesState {
     pub link: ScopeLink,
     settings: ScopeSettings,
     /// The scale in percent, not codes (0 to 255).
@@ -30,6 +30,8 @@ pub(super) struct ScopesState {
     asked: Option<ScopeSettings>,
     /// The set of pictures shown, and their images.
     shown: u64,
+    /// The fingerprint of the set shown (a panel polling for new pictures draws only on a change).
+    shown_signature: u64,
     images: Vec<(ScopeKind, Arc<RenderImage>)>,
     stats: Option<ScopeStats>,
     /// The body's size in pixels, measured as it's drawn, and the panel's width.
@@ -75,6 +77,7 @@ impl ScopesState {
             legal: p.legal,
             asked: None,
             shown: 0,
+            shown_signature: 0,
             images: Vec::new(),
             stats: None,
             body: Default::default(),
@@ -82,6 +85,12 @@ impl ScopesState {
             bar: Default::default(),
             dragging: false,
         }
+    }
+
+    /// Whether the link holds pictures the panel doesn't show yet (and not just the same again).
+    pub(crate) fn has_news(&self) -> bool {
+        self.asked.is_some()
+            && self.link.latest().is_some_and(|f| f.signature != self.shown_signature || f.settings != self.settings)
     }
 
     fn save(&self) {
@@ -128,16 +137,24 @@ const TARGETS: [(&str, [f32; 3]); 6] = [
     ("Mg", [1.0, 0.0, 1.0]),
 ];
 
-impl EditSession {
-    /// The panel is the tab shown (or isn't): the measuring runs only while it is.
-    pub(super) fn scopes_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        if active {
-            return;
-        }
-        let st = &mut self.scopes;
+/// What the Scopes panel needs of the view hosting it: the Editor's session, or the Studio's
+/// dock panel. The drawing is all here; a host gives its state and what to do when the panel
+/// asks for frames.
+pub(crate) trait ScopesHost: Sized + 'static {
+    fn scopes_state(&self) -> &ScopesState;
+    fn scopes_state_mut(&mut self) -> &mut ScopesState;
+    /// Whether there is anything to measure (else the panel says why not).
+    fn scopes_have_frames(&self) -> bool;
+    /// The panel asked for scopes (or asked for others): the host makes sure a frame comes.
+    fn scopes_asked(&mut self, cx: &mut Context<Self>);
+
+    /// The panel is the tab shown no more: the measuring stops.
+    fn scopes_deactivate(&mut self, cx: &mut Context<Self>) {
+        let st = self.scopes_state_mut();
         st.link.want(None);
         st.asked = None;
         st.shown = 0;
+        st.shown_signature = 0;
         st.stats = None;
         for (_, image) in st.images.drain(..) {
             cx.drop_image(image, None);
@@ -146,41 +163,33 @@ impl EditSession {
 
     /// A choice changed: kept for next time, and the frame measured again.
     fn scopes_changed(&mut self, cx: &mut Context<Self>) {
-        self.scopes.save();
+        self.scopes_state().save();
         cx.notify();
     }
 
-    /// The viewer's False colour on or off (the frame drawn again).
-    pub(super) fn set_false_colour(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.scopes.link.set_false_colour(on);
-        if self.playing.is_none() {
-            self.request(self.playhead);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn scopes_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn scopes_pane_of(&mut self, cx: &mut Context<Self>) -> AnyElement {
         // shown: the renderer is asked for it, and (at rest) for the frame on show
-        let settings = self.scopes.settings;
-        if self.scopes.asked != Some(settings) {
-            self.scopes.asked = Some(settings);
-            self.scopes.link.want(Some(settings));
-            if self.playing.is_none() && self.project.is_some() {
-                self.request(self.playhead);
-            }
+        let settings = self.scopes_state().settings;
+        if self.scopes_state().asked != Some(settings) {
+            let st = self.scopes_state_mut();
+            st.asked = Some(settings);
+            st.link.want(Some(settings));
+            self.scopes_asked(cx);
         }
         // the newest pictures, as images
-        let latest = self.scopes.link.latest();
-        if let Some(f) = latest.filter(|f| f.generation != self.scopes.shown && f.settings == settings) {
+        let latest = self.scopes_state().link.latest();
+        if let Some(f) = latest.filter(|f| f.generation != self.scopes_state().shown && f.settings == settings) {
             let images: Vec<_> =
                 f.pictures.iter().filter_map(|p| Some((p.kind, image_of(p.bgra.clone(), p.size)?))).collect();
-            for (_, old) in std::mem::replace(&mut self.scopes.images, images) {
+            let st = self.scopes_state_mut();
+            for (_, old) in std::mem::replace(&mut st.images, images) {
                 cx.drop_image(old, None);
             }
-            self.scopes.shown = f.generation;
-            self.scopes.stats = Some(f.stats);
+            st.shown = f.generation;
+            st.shown_signature = f.signature;
+            st.stats = Some(f.stats);
         }
-        let st = &self.scopes;
+        let st = self.scopes_state();
         let (width, body) = (st.width.clone(), st.body.clone());
         let compact = st.width.get() > 0.0 && st.width.get() < 440.0;
         div()
@@ -215,7 +224,7 @@ impl EditSession {
 
     /// The scope picked (a segmented control, or a menu when narrow), All four, and ⋯.
     fn scopes_bar(&self, compact: bool, cx: &mut Context<Self>) -> Div {
-        let st = &self.scopes;
+        let st = self.scopes_state();
         let kinds = [
             (ScopeKind::Waveform, "Waveform"),
             (ScopeKind::Parade, "Parade"),
@@ -241,8 +250,8 @@ impl EditSession {
                                 move |_, _, cx| {
                                     if let Some(me) = me.upgrade() {
                                         me.update(cx, |this, cx| {
-                                            this.scopes.settings.kind = kind;
-                                            this.scopes.settings.all = false;
+                                            this.scopes_state_mut().settings.kind = kind;
+                                            this.scopes_state_mut().settings.all = false;
                                             this.scopes_changed(cx);
                                         });
                                     }
@@ -253,7 +262,7 @@ impl EditSession {
                         menu.item(PopupMenuItem::new("All four").checked(all).on_click(move |_, _, cx| {
                             if let Some(me) = me.upgrade() {
                                 me.update(cx, |this, cx| {
-                                    this.scopes.settings.all = true;
+                                    this.scopes_state_mut().settings.all = true;
                                     this.scopes_changed(cx);
                                 });
                             }
@@ -288,7 +297,7 @@ impl EditSession {
                         .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
                         .child(name)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.scopes.settings.kind = kind;
+                            this.scopes_state_mut().settings.kind = kind;
                             this.scopes_changed(cx);
                         })),
                 );
@@ -315,7 +324,7 @@ impl EditSession {
                         .selected(all)
                         .tooltip("The four scopes at once")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.scopes.settings.all = !this.scopes.settings.all;
+                            this.scopes_state_mut().settings.all = !this.scopes_state_mut().settings.all;
                             this.scopes_changed(cx);
                         })),
                 )
@@ -324,8 +333,8 @@ impl EditSession {
     }
 
     /// ⋯: the scale, the waveform's legal limits, and back to how it began.
-    fn scopes_more(&self, me: WeakEntity<EditSession>, _: &mut Context<Self>) -> impl IntoElement {
-        let st = &self.scopes;
+    fn scopes_more(&self, me: WeakEntity<Self>, _: &mut Context<Self>) -> impl IntoElement {
+        let st = self.scopes_state();
         let (percent, legal) = (st.percent, st.legal);
         Button::new("ed-scopes-more").icon(ui::icon("ellipsis")).xsmall().ghost().tooltip("Options").dropdown_menu(
             move |menu, _, _| {
@@ -334,7 +343,7 @@ impl EditSession {
                     PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| {
                         if let Some(me) = me.upgrade() {
                             me.update(cx, |this, cx| {
-                                f(&mut this.scopes);
+                                f(this.scopes_state_mut());
                                 this.scopes_changed(cx);
                             });
                         }
@@ -379,7 +388,7 @@ impl EditSession {
                     menu = menu.item(PopupMenuItem::new(*name).checked(v == now).on_click(move |_, _, cx| {
                         if let Some(me) = me.upgrade() {
                             me.update(cx, |this, cx| {
-                                apply(&mut this.scopes, v);
+                                apply(this.scopes_state_mut(), v);
                                 this.scopes_changed(cx);
                             });
                         }
@@ -392,7 +401,7 @@ impl EditSession {
 
     /// The choices of the scopes shown: channels, targets, skin line, histogram, brightness.
     fn scopes_options(&self, cx: &mut Context<Self>) -> Div {
-        let st = &self.scopes;
+        let st = self.scopes_state();
         let s = st.settings;
         // (all four: just the brightness; each scope's choices are on its own)
         let shows = |k: ScopeKind| !s.all && s.kind == k;
@@ -439,7 +448,7 @@ impl EditSession {
                         .child("Skin line")
                         .child(ui::switch_small("ed-scopes-skin-switch", st.skin_line))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.scopes.skin_line = !this.scopes.skin_line;
+                            this.scopes_state_mut().skin_line = !this.scopes_state_mut().skin_line;
                             this.scopes_changed(cx);
                         })),
                 )
@@ -479,14 +488,14 @@ impl EditSession {
 
     /// The trace's brightness: a slider, dragged or clicked along (a log scale, 0.2× to 3×).
     fn scopes_brightness(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let st = &self.scopes;
+        let st = self.scopes_state();
         let bounds = st.bar.clone();
         let width = 84.0;
         let place = ((st.settings.brightness / 0.2).ln() / (3.0f32 / 0.2).ln()).clamp(0.0, 1.0);
         let set = |this: &mut Self, x: Pixels, cx: &mut Context<Self>| {
-            let Some(b) = *this.scopes.bar.borrow() else { return };
+            let Some(b) = *this.scopes_state_mut().bar.borrow() else { return };
             let t = (f32::from(x - b.origin.x) / f32::from(b.size.width)).clamp(0.0, 1.0);
-            this.scopes.settings.brightness = 0.2 * (3.0f32 / 0.2).powf(t);
+            this.scopes_state_mut().settings.brightness = 0.2 * (3.0f32 / 0.2).powf(t);
             this.scopes_changed(cx);
         };
         div()
@@ -515,23 +524,23 @@ impl EditSession {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            this.scopes.dragging = true;
+                            this.scopes_state_mut().dragging = true;
                             set(this, ev.position.x, cx);
                         }),
                     )
                     .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                        if this.scopes.dragging {
+                        if this.scopes_state_mut().dragging {
                             set(this, ev.position.x, cx);
                         }
                     }))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.scopes.dragging = false))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.scopes.dragging = false)),
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.scopes_state_mut().dragging = false))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.scopes_state_mut().dragging = false)),
             )
     }
 
     /// The scope, or the four.
     fn scopes_scopes(&self) -> Div {
-        let st = &self.scopes;
+        let st = self.scopes_state();
         let (w, h) = st.body.get();
         let s = st.settings;
         if st.images.is_empty() {
@@ -542,7 +551,7 @@ impl EditSession {
                 .justify_center()
                 .text_size(px(12.))
                 .text_color(tok::text_tertiary())
-                .child(if self.project.is_some() { "Waiting for a frame" } else { "No project open" });
+                .child(if self.scopes_have_frames() { "Waiting for a frame" } else { "No project open" });
         }
         if s.all {
             let (cw, ch) = (((w - 8.0) / 2.0).max(1.0), ((h - 8.0) / 2.0).max(1.0));
@@ -585,7 +594,7 @@ impl EditSession {
 
     /// One scope's picture in a box of at most `w`×`h` (a vectorscope square), with its graticule.
     fn scope_view(&self, kind: ScopeKind, w: f32, h: f32) -> Div {
-        let st = &self.scopes;
+        let st = self.scopes_state();
         let (w, h) = if kind == ScopeKind::Vectorscope { (w.min(h), w.min(h)) } else { (w, h) };
         let mut view = div()
             .relative()
@@ -673,7 +682,7 @@ impl EditSession {
     /// The lines behind the trace: levels, the vectorscope's ring and axes and skin line, the
     /// histogram's quarters.
     fn graticule(&self, kind: ScopeKind, legal: bool) -> AnyElement {
-        let skin = self.scopes.skin_line;
+        let skin = self.scopes_state().skin_line;
         let line = tok::border_strong().opacity(0.55);
         let warn = tok::warn().opacity(0.45);
         canvas(
@@ -742,7 +751,7 @@ impl EditSession {
 
     /// The lowest and highest code of each channel, and the clipped highlights.
     fn scopes_readout(&self) -> Div {
-        let st = &self.scopes;
+        let st = self.scopes_state();
         let value = |v: u8| if st.percent { format!("{:.0}", v as f32 * 100.0 / 255.0) } else { v.to_string() };
         let row = div()
             .flex()
@@ -774,6 +783,50 @@ impl EditSession {
         })
     }
 }
+
+impl ScopesHost for EditSession {
+    fn scopes_state(&self) -> &ScopesState {
+        &self.scopes
+    }
+
+    fn scopes_state_mut(&mut self) -> &mut ScopesState {
+        &mut self.scopes
+    }
+
+    fn scopes_have_frames(&self) -> bool {
+        self.project.is_some()
+    }
+
+    fn scopes_asked(&mut self, _: &mut Context<Self>) {
+        // (at rest the frame is drawn again for the new scopes)
+        if self.playing.is_none() && self.project.is_some() {
+            self.request(self.playhead);
+        }
+    }
+}
+
+impl EditSession {
+    /// The panel is the tab shown (or isn't): the measuring runs only while it is.
+    pub(super) fn scopes_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if !active {
+            self.scopes_deactivate(cx);
+        }
+    }
+
+    pub(super) fn scopes_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.scopes_pane_of(cx)
+    }
+
+    /// The viewer's False colour on or off (the frame drawn again).
+    pub(super) fn set_false_colour(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.scopes.link.set_false_colour(on);
+        if self.playing.is_none() {
+            self.request(self.playhead);
+        }
+        cx.notify();
+    }
+}
+
 
 /// Lines (from and to as fractions of `b`) painted in `colour`.
 type Line = ((f32, f32), (f32, f32));

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use lightair_model::Id;
+use lightair_render::scopes::ScopeLink;
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 use objc2_core_video::{
     CVAttachmentMode, CVPixelBuffer, CVPixelBufferCreate, CVPixelBufferGetIOSurface,
@@ -88,6 +89,15 @@ pub(crate) struct Shared {
     pace: crate::pace::Pace,
     /// Told of each frame shown (a multiview's tile).
     tap: Mutex<Option<crate::multiview::Tap>>,
+    /// The scopes panel measuring this preview's frames (`Preview::set_scope_link`).
+    scope: Mutex<Option<ScopeLink>>,
+}
+
+impl Shared {
+    /// The scopes panel waiting on this preview's frames, if one is open.
+    pub(crate) fn scope_link(&self) -> Option<ScopeLink> {
+        self.scope.lock().clone().filter(|l| l.wanted().is_some())
+    }
 }
 
 /// The scene shown instead of the program.
@@ -289,6 +299,7 @@ impl Preview {
             rate: AtomicU32::new(0),
             pace: crate::pace::Pace::default(),
             tap: Mutex::new(None),
+            scope: Mutex::new(None),
         });
         Self(Arc::new(Handle { shared, composed: AtomicBool::new(false), scenes: AtomicBool::new(false) }))
     }
@@ -368,6 +379,16 @@ impl Preview {
         let old_presenter = std::mem::replace(&mut *self.0.shared.presenter.lock(), presenter);
         drop(old);
         drop(old_presenter);
+    }
+
+    /// Measures this preview's frames for a scopes panel (`ScopeLink::want`): the compositor
+    /// appends the scopes' passes to the frames it draws for this preview only while the panel is
+    /// open, and `None` stops. The link is made a monitor's (at most 15 scopes a second).
+    pub fn set_scope_link(&self, link: Option<ScopeLink>) {
+        if let Some(l) = &link {
+            l.set_monitor(true);
+        }
+        *self.0.shared.scope.lock() = link;
     }
 
     /// Tells `tap` of every frame this preview shows from now on (on the compositor's thread),

@@ -39,7 +39,7 @@ mod render_process;
 // the compositions' screens (docs/plans/editor-compositions-design.md)
 mod batch;
 mod blocks_panel;
-mod scopes;
+pub(crate) mod scopes;
 mod comp_ui;
 mod lanes;
 mod new_sheet;

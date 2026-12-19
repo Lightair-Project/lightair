@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -480,6 +480,7 @@ impl StudioWindow {
                     .justify_center()
                     .child(
                         div()
+                            .id("program-monitor")
                             .relative()
                             .h_full()
                             .aspect_ratio(f.width as f32 / f.height.max(1) as f32)
@@ -490,6 +491,10 @@ impl StudioWindow {
                             .bg(tok::bg_canvas_well())
                             .when_some(frame, |d, frame| {
                                 d.child(crate::frame_view::frame(frame).absolute().size_full().object_fit(ObjectFit::Contain))
+                            })
+                            .context_menu({
+                                let shell = cx.entity().downgrade();
+                                move |m, _, _| m.item(super::menus::scopes_item(shell.clone(), super::scopes_panel::Source::Program))
                             }),
                     ),
             )

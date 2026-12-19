@@ -39,6 +39,7 @@ pub(super) struct DockPanels {
     notes: Entity<crate::show_panel::NotesPanel>,
     rundown: Entity<crate::show_panel::RundownPanel>,
     ptz: Entity<crate::show_panel::PtzPanel>,
+    pub(super) scopes: Entity<super::scopes_panel::ScopesPanel>,
     pub(super) packages: Entity<super::packages::PackagesPanel>,
     pub(super) plugin_panels: Entity<super::plugin_panels::PluginPanels>,
 }
@@ -57,7 +58,7 @@ impl<P: Panel> AnyPanel for Entity<P> {
 impl DockPanels {
     /// Every panel, as the dock holds them.
     fn all(&self) -> Vec<Arc<dyn gpui_kit::component::dock::BasePanelView>> {
-        let all: [&dyn AnyPanel; 17] = [
+        let all: [&dyn AnyPanel; 18] = [
             &self.objects,
             &self.scenes,
             &self.canvas,
@@ -73,6 +74,7 @@ impl DockPanels {
             &self.notes,
             &self.rundown,
             &self.ptz,
+            &self.scopes,
             &self.packages,
             &self.plugin_panels,
         ];
@@ -109,6 +111,7 @@ impl DockPanels {
         reg!("notes", self.notes);
         reg!("rundown", self.rundown);
         reg!("ptz", self.ptz);
+        reg!("scopes", self.scopes);
         reg!("packages", self.packages);
         reg!("plugin-panels", self.plugin_panels);
     }
@@ -441,6 +444,10 @@ impl StudioWindow {
             notes: cx.new(|cx| crate::show_panel::NotesPanel::new(self.studio.clone(), cx)),
             rundown: cx.new(|cx| crate::show_panel::RundownPanel::new(self.studio.clone(), cx)),
             ptz: cx.new(|cx| crate::show_panel::PtzPanel::new(self.studio.clone(), cx)),
+            scopes: {
+                let shell = cx.entity().downgrade();
+                cx.new(|cx| super::scopes_panel::ScopesPanel::new(shell, cx))
+            },
             packages: {
                 let (shell, studio) = (cx.entity(), self.studio.clone());
                 cx.new(|cx| super::packages::PackagesPanel::new(shell, studio, window, cx))

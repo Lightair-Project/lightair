@@ -40,6 +40,7 @@ pub(super) const PANELS: &[&[(&str, &str, DockPlacement)]] = &[
     ],
     &[("mixer", "Audio Mixer", DockPlacement::Bottom), ("soundboard", "Soundboard", DockPlacement::Bottom)],
     &[
+        ("scopes", "Scopes", DockPlacement::Right),
         ("outputs", "Outputs", DockPlacement::Right),
         ("chat", "Chat", DockPlacement::Right),
         ("activity", "Activity", DockPlacement::Right),
@@ -412,6 +413,7 @@ actions!(
         WindowOutputs,
         WindowChat,
         WindowActivity,
+        WindowScopes,
         WindowStream,
         WindowRundown,
         WindowNotes,
@@ -452,6 +454,7 @@ fn panel_item(name: &str, title: &str, checked: bool) -> MenuItem {
         "outputs" => MenuItem::action(title.to_string(), WindowOutputs),
         "chat" => MenuItem::action(title.to_string(), WindowChat),
         "activity" => MenuItem::action(title.to_string(), WindowActivity),
+        "scopes" => MenuItem::action(title.to_string(), WindowScopes),
         "stream" => MenuItem::action(title.to_string(), WindowStream),
         "rundown" => MenuItem::action(title.to_string(), WindowRundown),
         "notes" => MenuItem::action(title.to_string(), WindowNotes),
@@ -510,6 +513,7 @@ pub(super) fn bind(cx: &mut App) {
     show!(WindowOutputs, "outputs");
     show!(WindowChat, "chat");
     show!(WindowActivity, "activity");
+    show!(WindowScopes, "scopes");
     show!(WindowStream, "stream");
     show!(WindowRundown, "rundown");
     show!(WindowNotes, "notes");

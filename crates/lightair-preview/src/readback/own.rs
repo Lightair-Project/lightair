@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
 use lightair_model::Id;
+use lightair_render::scopes::ScopeLink;
 use parking_lot::Mutex;
 
 use super::Frame;
@@ -65,6 +66,16 @@ pub(crate) struct Shared {
     /// Windows: told of each frame shown (a multiview's tile).
     #[cfg(windows)]
     tap: Mutex<Option<crate::multiview::Tap>>,
+    /// The scopes panel measuring this preview's frames (`Preview::set_scope_link`).
+    scope: Mutex<Option<ScopeLink>>,
+}
+
+impl Shared {
+    /// The scopes panel waiting on this preview's frames, if one is open.
+    #[cfg(windows)]
+    pub(crate) fn scope_link(&self) -> Option<ScopeLink> {
+        self.scope.lock().clone().filter(|l| l.wanted().is_some())
+    }
 }
 
 // SAFETY: every field is atomic or behind a mutex; the Direct3D 11 objects are free-threaded.
@@ -142,6 +153,7 @@ impl Preview {
             staging: Mutex::new(None),
             #[cfg(windows)]
             tap: Mutex::new(None),
+            scope: Mutex::new(None),
         });
         Self(Arc::new(Handle {
             shared,
@@ -229,6 +241,16 @@ impl Preview {
         }
         #[cfg(not(windows))]
         let _ = layer;
+    }
+
+    /// Measures this preview's frames for a scopes panel (`ScopeLink::want`): the compositor
+    /// appends the scopes' passes to the frames it draws for this preview only while the panel is
+    /// open, and `None` stops. The link is made a monitor's (at most 15 scopes a second).
+    pub fn set_scope_link(&self, link: Option<ScopeLink>) {
+        if let Some(l) = &link {
+            l.set_monitor(true);
+        }
+        *self.0.shared.scope.lock() = link;
     }
 
     /// Tells `tap` of every frame this preview shows from now on (on the compositor's thread),
