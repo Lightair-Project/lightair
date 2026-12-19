@@ -851,6 +851,8 @@ impl Pictures {
                 }
                 let gpu = self.gpu.get_or_insert_with(crate::phone_decode::Gpu::new).as_mut()?;
                 let (_, _, w, h) = t.visible();
+                // the file's own colour tags (HDR is tone-mapped to SDR by the processor)
+                gpu.set_colour(if image.colour == Colour::UNSPECIFIED { look.colour } else { image.colour });
                 return crate::phone_decode::texture_on_gpu(
                     t.texture(),
                     t.array_slice(),

@@ -21,6 +21,8 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::core::{BOOL, GUID, Interface};
 
+use lightair_media::Colour;
+
 use crate::buffers::{Buffer, Copier};
 use crate::phone_units::{adts, nals, parameter_set};
 
@@ -151,6 +153,8 @@ pub(crate) struct Gpu {
     video_context: ID3D11VideoContext1,
     query: ID3D11Query,
     convert: Option<Convert>,
+    /// How the next pictures are tagged (what the decoder's output type or the file says).
+    colour: Colour,
 }
 
 // SAFETY: a multithread-protected device; used by the decoding thread only.
@@ -170,7 +174,14 @@ impl Gpu {
         let desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
         let mut query = None;
         unsafe { device.CreateQuery(&desc, Some(&mut query)) }.ok()?;
-        Some(Gpu { device, context, manager, video, video_context, query: query?, convert: None })
+        Some(Gpu { device, context, manager, video, video_context, query: query?, convert: None, colour: Colour::UNSPECIFIED })
+    }
+
+    /// Says how the pictures converted from now on are tagged: their primaries, transfer, matrix
+    /// and range. What isn't specified is filled the way players do (BT.709 from HD up, BT.601
+    /// below, video range); HDR10 and HLG pictures are tone-mapped to SDR BT.709.
+    pub(crate) fn set_colour(&mut self, colour: Colour) {
+        self.colour = colour;
     }
 
     /// The conversion for `texture`'s pictures at `shown` size, turned by `rotation`.
@@ -178,9 +189,9 @@ impl Gpu {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut desc) };
         let coded = (desc.Width, desc.Height);
-        let key = (coded, shown, rotation);
+        let key = (coded, shown, rotation, desc.Format, self.colour);
         if self.convert.as_ref().is_none_or(|c| c.key != key) {
-            self.convert = Convert::new(&self.video, &self.video_context, coded, shown, rotation);
+            self.convert = Convert::new(&self.video, &self.video_context, coded, shown, rotation, desc.Format, self.colour);
         }
         self.convert.as_mut()
     }
@@ -298,11 +309,110 @@ fn shared_video_device() -> Option<ID3D11Device> {
     Some(device)
 }
 
+/// A picture's colour tags from a Media Foundation type (its primaries, transfer function,
+/// matrix and range attributes), as ITU-T H.273 code points (what the decoder read from the
+/// stream's VUI, or the container said); 2 where it says nothing.
+pub(crate) fn colour_of(t: &IMFMediaType) -> Colour {
+    let get = |key: &GUID| unsafe { t.GetUINT32(key) }.unwrap_or(0) as i32;
+    let primaries = match get(&MF_MT_VIDEO_PRIMARIES) {
+        2 => 1,  // BT.709
+        3 => 4,  // BT.470 system M
+        4 => 5,  // BT.470 system B, G
+        5 => 6,  // SMPTE 170M
+        6 => 7,  // SMPTE 240M
+        8 => 6,  // SMPTE C
+        9 => 9,  // BT.2020
+        11 => 11, // DCI-P3
+        _ => 2,
+    };
+    let transfer = match get(&MF_MT_TRANSFER_FUNCTION) {
+        1 => 8,   // linear
+        4 => 4,   // gamma 2.2
+        5 => 1,   // BT.709
+        6 => 7,   // SMPTE 240M
+        7 => 13,  // sRGB
+        8 => 5,   // gamma 2.8
+        15 => 16, // PQ
+        16 => 18, // HLG
+        _ => 2,
+    };
+    let matrix = match get(&MF_MT_YUV_MATRIX) {
+        1 => 1,     // BT.709
+        2 => 6,     // BT.601
+        3 => 7,     // SMPTE 240M
+        4 | 5 => 9, // BT.2020 non-constant luminance
+        _ => 2,
+    };
+    let full_range = get(&MF_MT_VIDEO_NOMINAL_RANGE) == MFNominalRange_0_255.0;
+    Colour { primaries, transfer, matrix, full_range }
+}
+
+/// The DXGI colour space the video processor reads a YCbCr picture as, for a picture tagged
+/// `colour` (unspecified parts filled as players do), and whether it is HDR (PQ or HLG: the
+/// processor then tone-maps it to SDR BT.709). `wide` is BT.2020 as an SDR picture instead (what
+/// an HDR one falls back to when the GPU's processor can't tone-map it).
+fn space_of(colour: Colour, shown: (u32, u32), wide: bool) -> (DXGI_COLOR_SPACE_TYPE, bool) {
+    let c = colour.or_default_for(shown.0, shown.1);
+    let full = c.full_range;
+    let bt2020 = matches!(c.matrix, 9 | 10) || c.primaries == 9;
+    if !wide && c.transfer == 16 {
+        // HDR10 (studio range is the only PQ space DXGI names)
+        return (DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020, true);
+    }
+    if !wide && c.transfer == 18 {
+        let space = if full {
+            DXGI_COLOR_SPACE_YCBCR_FULL_GHLG_TOPLEFT_P2020
+        } else {
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020
+        };
+        return (space, true);
+    }
+    let space = match (bt2020, matches!(c.matrix, 5 | 6), full) {
+        (true, _, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P2020,
+        (true, _, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P2020,
+        (false, true, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601,
+        (false, true, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
+        (false, false, true) => DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709,
+        (false, false, false) => DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+    };
+    (space, false)
+}
+
+/// The colour space the processor reads pictures of `format` tagged `colour` as: the picture's
+/// own where the GPU's processor converts it to SDR BT.709 RGB, else the nearest it does (an
+/// HDR picture as wide-gamut SDR, then as plain HD).
+fn input_space(
+    enumerator: &ID3D11VideoProcessorEnumerator,
+    format: DXGI_FORMAT,
+    colour: Colour,
+    shown: (u32, u32),
+) -> DXGI_COLOR_SPACE_TYPE {
+    let supported = |space| {
+        enumerator.cast::<ID3D11VideoProcessorEnumerator1>().is_ok_and(|e| {
+            unsafe { e.CheckVideoProcessorFormatConversion(format, space, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) }
+                .is_ok_and(|ok| ok.as_bool())
+        })
+    };
+    let (space, hdr) = space_of(colour, shown, false);
+    if supported(space) {
+        return space;
+    }
+    if hdr {
+        tracing::info!(transfer = colour.transfer, "decode: this GPU's video processor can't tone-map HDR; drawn as SDR");
+        let (wide, _) = space_of(colour, shown, true);
+        if supported(wide) {
+            return wide;
+        }
+    }
+    // when it can't say (an old driver), HD or SD plain
+    if colour.or_default_for(shown.0, shown.1).full_range { DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709 } else { DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709 }
+}
+
 /// NV12 of one size to BGRA of another (turned clockwise by `rotation` degrees): into Lightair's
 /// buffers directly when they're on the decoder's device, else into a shared texture of its own
 /// ([`Own`], made the first time it's needed).
 struct Convert {
-    key: ((u32, u32), (u32, u32), u32),
+    key: ((u32, u32), (u32, u32), u32, DXGI_FORMAT, Colour),
     /// The turned size.
     out: (u32, u32),
     enumerator: ID3D11VideoProcessorEnumerator,
@@ -324,6 +434,8 @@ impl Convert {
         coded: (u32, u32),
         shown: (u32, u32),
         rotation: u32,
+        format: DXGI_FORMAT,
+        colour: Colour,
     ) -> Option<Convert> {
         let turned = rotation == 90 || rotation == 270;
         let out = if turned { (shown.1, shown.0) } else { shown };
@@ -340,12 +452,7 @@ impl Convert {
         };
         let enumerator = unsafe { video.CreateVideoProcessorEnumerator(&content) }.ok()?;
         let processor = unsafe { video.CreateVideoProcessor(&enumerator, 0) }.ok()?;
-        // HD's colours from 720 lines up, SD's below; the picture's coded margin cut off
-        let input_space = if shown.1 >= 720 {
-            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
-        } else {
-            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601
-        };
+        let input_space = input_space(&enumerator, format, colour, shown);
         let source = RECT { left: 0, top: 0, right: shown.0.min(coded.0) as i32, bottom: shown.1.min(coded.1) as i32 };
         unsafe {
             context.VideoProcessorSetStreamFrameFormat(&processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
@@ -361,7 +468,7 @@ impl Convert {
             };
             context.VideoProcessorSetStreamRotation(&processor, 0, rotation != 0, turn);
         }
-        Some(Convert { key: (coded, shown, rotation), out, enumerator, processor, own: None })
+        Some(Convert { key: (coded, shown, rotation, format, colour), out, enumerator, processor, own: None })
     }
 
     /// Its own shared texture to convert into, made once.
@@ -440,6 +547,8 @@ struct Video {
     /// The pictures' coded size and the size shown (the coded margin cut off).
     coded: (u32, u32),
     shown: (u32, u32),
+    /// How the stream says its pictures' colours are (what the decoder read from its VUI).
+    colour: Colour,
 }
 
 impl Video {
@@ -467,7 +576,7 @@ impl Video {
             let _ = input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32);
             mft.SetInputType(0, &input, 0).ok()?;
         }
-        let mut v = Video { hevc, params, mft, gpu, coded: (0, 0), shown: (0, 0) };
+        let mut v = Video { hevc, params, mft, gpu, coded: (0, 0), shown: (0, 0), colour: Colour::UNSPECIFIED };
         v.choose_output();
         unsafe {
             let _ = v.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
@@ -476,22 +585,38 @@ impl Video {
         Some(v)
     }
 
-    /// NV12 out, and the sizes it gives; `false` when it offers none.
+    /// NV12 out (P010 for an HDR stream when the decoder draws on the GPU), and the sizes and
+    /// colour it gives; `false` when it offers none.
     fn choose_output(&mut self) -> bool {
+        let mut nv12 = None;
+        let mut p010 = None;
+        let mut hdr = false;
         for i in 0..32 {
-            let Ok(t) = (unsafe { self.mft.GetOutputAvailableType(0, i) }) else { return false };
-            if unsafe { t.GetGUID(&MF_MT_SUBTYPE) }.ok() != Some(MFVideoFormat_NV12) {
-                continue;
+            let Ok(t) = (unsafe { self.mft.GetOutputAvailableType(0, i) }) else { break };
+            let subtype = unsafe { t.GetGUID(&MF_MT_SUBTYPE) }.ok();
+            hdr |= colour_of(&t).is_hdr();
+            if subtype == Some(MFVideoFormat_NV12) && nv12.is_none() {
+                nv12 = Some(t);
+            } else if subtype == Some(MFVideoFormat_P010) && p010.is_none() {
+                p010 = Some(t);
             }
-            if unsafe { self.mft.SetOutputType(0, &t, 0) }.is_err() {
-                return false;
-            }
-            let packed = unsafe { t.GetUINT64(&MF_MT_FRAME_SIZE) }.unwrap_or(0);
-            self.coded = ((packed >> 32) as u32, packed as u32);
-            self.shown = aperture(&t).unwrap_or(self.coded);
-            return true;
         }
-        false
+        // 10 bits kept for HDR (8 would band); the in-memory path only reads NV12
+        let chosen = match p010 {
+            Some(t) if hdr && self.gpu => Some(t),
+            _ => nv12,
+        };
+        let Some(t) = chosen else { return false };
+        if unsafe { self.mft.SetOutputType(0, &t, 0) }.is_err() {
+            return false;
+        }
+        // the type in force may say more than the one offered (the stream's VUI, once read)
+        let current = unsafe { self.mft.GetOutputCurrentType(0) }.unwrap_or(t);
+        let packed = unsafe { current.GetUINT64(&MF_MT_FRAME_SIZE) }.unwrap_or(0);
+        self.coded = ((packed >> 32) as u32, packed as u32);
+        self.shown = aperture(&current).unwrap_or(self.coded);
+        self.colour = colour_of(&current);
+        true
     }
 
     /// One access unit (Annex B, as received) decoded; each picture to `pictures`.
@@ -510,23 +635,26 @@ impl Video {
     }
 
     fn take(&mut self, rotation: u32, mut gpu: Option<&mut Gpu>, copier: &mut Copier, pictures: &Pictures) {
-        let (mut coded, mut shown) = (self.coded, self.shown);
+        let (mut coded, mut shown, mut colour) = (self.coded, self.shown, self.colour);
         let mut outs = Vec::new();
         drain(
             &self.mft,
             |mft| {
-                let mut v = Video { hevc: self.hevc, params: Vec::new(), mft: mft.clone(), gpu: false, coded, shown };
+                let mut v = Video { hevc: self.hevc, params: Vec::new(), mft: mft.clone(), gpu: self.gpu, coded, shown, colour };
                 let ok = v.choose_output();
-                (coded, shown) = (v.coded, v.shown);
+                (coded, shown, colour) = (v.coded, v.shown, v.colour);
                 ok
             },
             |sample| outs.push(sample),
         );
-        (self.coded, self.shown) = (coded, shown);
+        (self.coded, self.shown, self.colour) = (coded, shown, colour);
         for sample in outs {
             let pts = unsafe { sample.GetSampleTime() }.ok().map(|hns| (hns.max(0) as u64) * 9 / 1000);
             let picture = if self.gpu {
-                gpu.as_deref_mut().and_then(|g| on_gpu(&sample, g, self.shown, rotation, copier))
+                gpu.as_deref_mut().and_then(|g| {
+                    g.set_colour(self.colour);
+                    on_gpu(&sample, g, self.shown, rotation, copier)
+                })
             } else {
                 in_memory(&sample, self.coded, self.shown, copier)
             };
