@@ -51,6 +51,8 @@ pub(crate) struct CanvasEdit {
     height: Entity<InputState>,
     /// The frame rate picked, as numerator and denominator (29.97 is 30000/1001).
     fps: (u32, u32),
+    /// The colour space, range and matrix picked.
+    colour: lightair_model::CanvasColour,
     error: Option<String>,
 }
 
@@ -357,7 +359,8 @@ impl StudioWindow {
         let width = field(f.width.to_string(), window, cx);
         let height = field(f.height.to_string(), window, cx);
         let fps = (f.fps_num, f.fps_den.max(1));
-        self.canvas_edit = Some(CanvasEdit { id, name, width, height, fps, error: None });
+        let colour = self.studio.read(cx).workspace().canvas_colour(id);
+        self.canvas_edit = Some(CanvasEdit { id, name, width, height, fps, colour, error: None });
         cx.notify();
     }
 
@@ -386,7 +389,10 @@ impl StudioWindow {
             fps_den: edit.fps.1,
             ..old.clone()
         };
-        let commands = crate::setup::canvas_commands(&workspace, &old, &new);
+        let mut commands = crate::setup::canvas_commands(&workspace, &old, &new);
+        if edit.colour != workspace.canvas_colour(old.id) {
+            commands.push(Command::SetCanvasColour { canvas: old.id, colour: edit.colour });
+        }
         self.canvas_edit = None;
         self.exec(Command::Batch { label: format!("Change {}", new.name.to_lowercase()), commands }, cx);
     }
@@ -1637,6 +1643,23 @@ impl StudioWindow {
                     )
                 })
                 .collect();
+        // the range recordings are made in, and the colour the first recorded canvas gets
+        let ranges: Vec<(String, bool, bool, Command)> =
+            [(None, "Canvas"), (Some(lightair_model::ColourRange::Limited), "Limited"), (Some(lightair_model::ColourRange::Full), "Full")]
+                .into_iter()
+                .map(|(r, label)| {
+                    let settings = RecordingSettings { range: r, ..rec.clone() };
+                    (label.to_string(), rec.range == r, true, Command::SetRecordingSettings { settings })
+                })
+                .collect();
+        let colour_line = targets.first().map_or_else(String::new, |c| {
+            lightair_host::own_outputs::colour_summary(
+                &workspace,
+                *c,
+                lightair_host::own_outputs::Carry::File { range: rec.range },
+                av1,
+            )
+        });
         // 10 bits: HEVC (Main 10) and AV1
         let ten_bit_offered = matches!(rec.encoder, VideoEncoder::Hevc | VideoEncoder::Av1);
         let ten_bit = RecordingSettings { ten_bit: !rec.ten_bit, ..rec.clone() };
@@ -1755,6 +1778,13 @@ impl StudioWindow {
                         "Resolution",
                         Some("Smaller than the canvas is scaled down."),
                         chips("rec-height", heights, cx),
+                    ))
+                    .child(row_status(
+                        "Range",
+                        &colour_line,
+                        "Canvas uses each canvas's range (Settings › Canvases). Full (0–255) keeps every \
+                         shade for editing; players that assume limited show it washed out.",
+                        chips("rec-range", ranges, cx),
                     ))
                     .when(cfg!(windows), |g| {
                         g.child(row(
@@ -2145,7 +2175,13 @@ impl StudioWindow {
                 list = list.child(self.canvas_editor(f, edit, busy, cx));
                 continue;
             }
-            let detail = format!("{}×{} · {} fps", f.width, f.height, canvas_fps_label(f.fps_num, f.fps_den));
+            let detail = format!(
+                "{}×{} · {} fps · {}",
+                f.width,
+                f.height,
+                canvas_fps_label(f.fps_num, f.fps_den),
+                workspace.canvas_colour(id).label()
+            );
             let actions = div()
                 .flex()
                 .gap_1()
@@ -2187,6 +2223,134 @@ impl StudioWindow {
         pages()
             .child(list)
             .child(group("Add a canvas").child(div().px_3().py_2().child(add)))
+    }
+
+    /// A canvas's Colour section in its editor: colour space, range and matrix (applied with the
+    /// rest of the edit; held while anything records or streams).
+    fn canvas_colour_rows(&self, colour: lightair_model::CanvasColour, busy: bool, cx: &mut Context<Self>) -> Div {
+        use lightair_model::{ColourMatrix, ColourRange, ColourSpace};
+        let me = cx.entity().downgrade();
+        let set = move |f: Box<dyn Fn(&mut lightair_model::CanvasColour)>| {
+            let me = me.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let _ = me.update(cx, |this, cx| {
+                    if let Some(e) = &mut this.canvas_edit {
+                        f(&mut e.colour);
+                    }
+                    cx.notify();
+                });
+            }
+        };
+        let label = |t: &'static str| div().w(px(90.)).text_size(px(12.)).text_color(tok::text_secondary()).child(t);
+        let line = |name: &'static str, control: AnyElement, tip: &'static str| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(label(name))
+                .child(control)
+                .child(ui::info(name, tip))
+        };
+        let s = set.clone();
+        let space = Button::new("canvas-colour-space")
+            .label(colour.space.label())
+            .w(px(220.))
+            .small()
+            .outline()
+            .dropdown_caret(true)
+            .disabled(busy)
+            .dropdown_menu(move |mut menu, _, _| {
+                for sp in ColourSpace::ALL {
+                    menu = menu.item(
+                        PopupMenuItem::new(sp.label())
+                            .checked(sp == colour.space)
+                            .on_click(s(Box::new(move |c| c.space = sp))),
+                    );
+                }
+                menu
+            });
+        let mut range = div().flex().gap_0p5().p_0p5().w(px(180.)).rounded(px(7.)).bg(tok::bg_panel());
+        for (i, r) in [ColourRange::Limited, ColourRange::Full].into_iter().enumerate() {
+            let on = colour.range == r;
+            let eid = ElementId::from(("canvas-colour-range", i));
+            let (lit, moving) = chip_lit(&eid, on);
+            range = range.child(
+                div()
+                    .id(eid)
+                    .flex_1()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .text_size(px(11.))
+                    .bg(tok::bg_selected().opacity(lit))
+                    .text_color(ui::motion::mix_color(tok::text_secondary(), tok::text(), lit))
+                    .when(!on && !busy, |d| d.cursor_pointer().hover(|d| d.bg(tok::bg_raised())))
+                    .when(busy, |d| d.opacity(0.5))
+                    .child(r.label())
+                    .child(ui::motion::ticking(moving))
+                    .when(!busy && !on, |d| d.on_click(set(Box::new(move |c| c.range = r)))),
+            );
+        }
+        let auto = colour.space.matrix().label();
+        let s = set.clone();
+        let matrix = Button::new("canvas-colour-matrix")
+            .label(match colour.matrix {
+                Some(m) => SharedString::from(m.label()),
+                None => SharedString::from(format!("Auto · {auto}")),
+            })
+            .w(px(220.))
+            .small()
+            .outline()
+            .dropdown_caret(true)
+            .disabled(busy)
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.item(
+                    PopupMenuItem::new(format!("Auto · {auto}"))
+                        .checked(colour.matrix.is_none())
+                        .on_click(s(Box::new(|c| c.matrix = None))),
+                );
+                for m in ColourMatrix::ALL {
+                    menu = menu.item(
+                        PopupMenuItem::new(m.label())
+                            .checked(colour.matrix == Some(m))
+                            .on_click(s(Box::new(move |c| c.matrix = Some(m)))),
+                    );
+                }
+                menu
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .pt_1()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tok::text_tertiary())
+                    .child("COLOUR"),
+            )
+            .child(line(
+                "Colour space",
+                space.into_any_element(),
+                "The colours this canvas's outputs carry. sRGB (the default) is how Lightair draws: \
+                 players show recordings as you see them here. Rec.709 is the broadcast standard \
+                 editing apps expect. Display P3 tags recordings for Apple's wide-colour displays. \
+                 Streams and the virtual camera always go out as Rec.709.",
+            ))
+            .child(line(
+                "Range",
+                range.into_any_element(),
+                "Limited (16–235) is what video uses and what every platform expects. Full (0–255) \
+                 is for recordings you will edit and for screens that show it.",
+            ))
+            .child(line(
+                "Matrix",
+                matrix.into_any_element(),
+                "How colour is packed into recordings. Auto follows the colour space.",
+            ))
     }
 
     /// Editing one canvas: name, size (presets for its shape, or typed), frame rate.
@@ -2272,6 +2436,7 @@ impl StudioWindow {
             )
             .child(div().flex().items_center().gap_2().child(div().w(px(90.))).child(sizes))
             .child(div().flex().items_center().gap_2().child(label("Frame rate")).child(rates))
+            .child(self.canvas_colour_rows(edit.colour, busy, cx))
             .when(busy, |d| {
                 d.child(
                     div()

@@ -2058,6 +2058,52 @@ impl OutputsPanel {
                     cx.notify();
                 }))),
         );
+        // the colour it streams in: its canvas's, as streams carry it (nothing to set here)
+        let canvas_id = e.canvas.unwrap_or(workspace.primary_canvas().id);
+        let colour = lightair_host::own_outputs::colour_summary(
+            workspace,
+            canvas_id,
+            lightair_host::own_outputs::Carry::Stream,
+            false,
+        );
+        quality = quality.child(div().h(px(1.)).bg(tok::border())).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(13.))
+                        .child("Colour")
+                        .child(ui::info(
+                            "edit-colour-info",
+                            "Follows the canvas (Settings › Canvases). Streams and the virtual camera are \
+                             always BT.709 and limited range, so a wider canvas is converted on the way out.",
+                        )),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(div().flex_none().size(px(6.)).rounded_full().bg(tok::ok()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .font_family(crate::ui::MONO)
+                                .text_color(tok::text_secondary())
+                                .child(colour),
+                        ),
+                ),
+        );
         // When the connection drops: the shared tries and delay (Settings › Streaming), or its own.
         let shared_rc = workspace.outputs.reconnect;
         let own_rc = e.options.reconnect;

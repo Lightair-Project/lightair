@@ -32,7 +32,8 @@
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
 //! (this run only), `settings-general`, `settings-recording`, `settings-streaming`, `settings-permissions`, `settings-search <text>`, `settings-page <name>` (a search left in place), `dns <system|cloudflare|google|quad9|mullvad|custom>`
 //! (Settings › Streaming's DNS choice), `vcam-panel`, `vcam-shows`, `vcam-window` (the virtual camera's
-//! panel, its list of scenes, its window), `settings-camera`.
+//! panel, its list of scenes, its window), `settings-camera`, `canvas-edit [n]` (Settings › Canvases,
+//! the nth canvas's editor open).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -415,6 +416,15 @@ impl StudioWindow {
                 let text = rest.trim().to_string();
                 self.settings_search.update(cx, |s, cx| s.set_value(text, window, cx));
                 self.settings_search_changed(window, cx);
+            }
+            // Settings › Canvases with the nth canvas's editor open (its Colour section): `canvas-edit [n]`
+            "canvas-edit" => {
+                let n = rest.trim().parse::<usize>().unwrap_or(0);
+                self.go_to_settings_page(super::settings::Page::Canvases, window, cx);
+                let id = self.studio.read(cx).workspace().canvases.get(n).map(|c| c.id);
+                if let Some(id) = id {
+                    self.edit_canvas(id, window, cx);
+                }
             }
             // Settings at this page (General, Audio…), a search left as it is
             "settings-page" => {
