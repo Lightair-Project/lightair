@@ -707,6 +707,13 @@ impl Host {
         self.monitor.clone().map(|(d, program)| (d, if program { lightair_audio::PROGRAM } else { crate::audio::CUE }))
     }
 
+    /// The privacy cut went on or off ([`crate::program::privacy`]): the sent mixes' sound follows.
+    pub fn privacy_changed(&mut self) {
+        if let Some(ws) = self.workspace.clone() {
+            self.sync_audio(&ws);
+        }
+    }
+
     /// Brings the audio engine up to date: opens the interfaces and microphones tracks use,
     /// takes every other track's source from the runtime feeding it, lets go of what no track
     /// uses, and plays the workspace's mixer.

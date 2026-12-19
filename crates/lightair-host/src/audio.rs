@@ -253,7 +253,8 @@ pub fn spec(workspace: &Workspace) -> la::GraphSpec {
             name: m.name.clone(),
             inserts: inserts(&m.effects),
             gain_db: fader(m.volume_db),
-            mute: m.muted,
+            // (the privacy cut mutes what's sent; the cue mix is the monitor's, never muted by it)
+            mute: m.muted || crate::program::privacy::mutes_sound(),
             to_program: m.to_program,
             pan: m.pan,
             trim_db: m.trim_db,
@@ -275,7 +276,7 @@ pub fn spec(workspace: &Workspace) -> la::GraphSpec {
         program: la::Master {
             inserts: inserts(&master.effects),
             gain_db: fader(master.volume_db),
-            mute: master.muted,
+            mute: master.muted || crate::program::privacy::mutes_sound(),
             trim_db: master.trim_db,
             to_cue: master.cue,
         },

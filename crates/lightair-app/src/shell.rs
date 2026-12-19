@@ -61,6 +61,7 @@ pub(crate) fn install_screen_text(p: &crate::packages::Prepared) -> (String, Str
 }
 mod panel_window;
 mod vcam_panel;
+mod privacy;
 mod live_api;
 mod package_export;
 pub(crate) mod packages;
@@ -637,6 +638,8 @@ pub struct StudioWindow {
     canvas_full: Option<AnyWindowHandle>,
     /// The virtual camera's panel (its ⌄) and its window.
     vcam: vcam_panel::VcamUi,
+    /// The privacy cut's popover (the cut itself is `lightair_host::program::privacy`).
+    privacy_ui: privacy::PrivacyUi,
     /// This window (the canvas tells it from its own).
     main_window: Option<AnyWindowHandle>,
     native_rects: std::rc::Rc<RefCell<HashMap<Id, Bounds<Pixels>>>>,
@@ -1195,6 +1198,7 @@ impl StudioWindow {
             layers_out: false,
             canvas_full: None,
             vcam: Default::default(),
+            privacy_ui: Default::default(),
             main_window: None,
             native_rects: Default::default(),
         }
@@ -1583,6 +1587,7 @@ impl StudioWindow {
             }
             A::PiAirStop => self.piair.kill_switch(),
             A::SkipSpeech => crate::voice::stop(false),
+            A::Privacy => self.toggle_privacy(cx),
             A::Automation(i) => {
                 if let Some(id) = crate::shortcuts::automation_for(i)
                     && let Err(e) = self.automations.run(&id, None, &[])
@@ -3799,12 +3804,14 @@ impl StudioWindow {
             let tools = if recording && !taking { 84.0 } else { 0.0 };
             // "● Record ⌄" about 100 wide, just "● ⌄" 58; recording, its time shows too
             let record = if recording || taking { 160.0 } else if compact { 58.0 } else { 104.0 };
+            // [shield Privacy | ⌄]
+            let privacy = if self.privacy_on() { 150.0 } else if compact { 66.0 } else { 118.0 };
             // [Clip | Replay], and (not on Windows: they're on the left) [virtual camera | ⌄] and Settings
             let clips = if self.studio.read(cx).last_clip.is_some() { 66.0 } else { 36.0 };
             let settings_and_camera = if cfg!(windows) { 0.0 } else { 64.0 + 28.0 };
-            let items = 3.0 + if tools > 0.0 { 1.0 } else { 0.0 } + if cfg!(windows) { 0.0 } else { 2.0 };
+            let items = 4.0 + if tools > 0.0 { 1.0 } else { 0.0 } + if cfg!(windows) { 0.0 } else { 2.0 };
             // the gaps between them and before them, and the bar's own margin
-            live + tools + record + clips + settings_and_camera + 12.0 * items + 12.0 + window_controls_width()
+            live + tools + record + privacy + clips + settings_and_camera + 12.0 * items + 12.0 + window_controls_width()
         };
         let compact = left > half || right(false) > half;
         let narrow = left > half || right(true) > half;
@@ -3930,6 +3937,7 @@ impl StudioWindow {
                     .when(editor, |d| d.child(self.editor.update(cx, |e, cx| e.title_right(cx))))
                     .children((!editor || streaming).then(|| self.revealed("go-live-w", true, 0.0, false, false, go_live)).flatten())
                     .children(recording_tools)
+                    .when(!editor, |d| d.child(self.privacy_control(compact, cx)))
                     .when(!editor || recording || taking, |d| d.child(record))
                     .when(!editor, |d| d.child(self.clip_control(cx)))
                     .when(!editor && !cfg!(windows), |d| d.child(self.virtual_camera_control(cx)))
@@ -5508,6 +5516,7 @@ impl StudioWindow {
                     })
                     .children(stages)
                     .children(self.canvas_text_overlay(cx))
+                    .children(self.privacy_overlay(cx))
                     // last: the stages have said where their pictures are this frame
                     .when(native, |d| {
                         let (n, rects) = (layer.clone(), self.native_rects.clone());

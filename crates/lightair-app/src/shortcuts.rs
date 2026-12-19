@@ -37,7 +37,12 @@ pub enum GlobalAction {
     PiAirStop,
     /// Stops what the Voice track is saying (the next thing waiting is said).
     SkipSpeech,
+    /// The privacy cut: what's sent goes to black or a slate, and back.
+    Privacy,
 }
+
+/// The privacy cut's keys until the streamer picks others (⌃⌘P; Ctrl+P is taken, so Ctrl+Alt+P on Windows).
+pub const PRIVACY_KEYS: &str = if cfg!(windows) { "ctrl-alt-p" } else { "ctrl-cmd-p" };
 
 /// The kill switch's keys until the streamer picks others (⌃⌥⌘K; Ctrl+Alt+K on Windows).
 pub const PIAIR_STOP_KEYS: &str = "ctrl-alt-cmd-k";
@@ -77,6 +82,7 @@ impl GlobalAction {
         GlobalAction::Scene(5),
         GlobalAction::PiAirStop,
         GlobalAction::SkipSpeech,
+        GlobalAction::Privacy,
     ];
 
     pub fn label(self) -> String {
@@ -98,6 +104,7 @@ impl GlobalAction {
             GlobalAction::PushToTalk(_) => "A PNGtuber's push to talk".into(),
             GlobalAction::PiAirStop => "Stop PiAir (kill switch)".into(),
             GlobalAction::SkipSpeech => "Skip what's being said (Voice track)".into(),
+            GlobalAction::Privacy => "Privacy cut (black or slate, and back)".into(),
         }
     }
 }
@@ -118,6 +125,10 @@ pub fn register_all(base: &[(GlobalAction, String)]) -> Vec<GlobalAction> {
     // PiAir's kill switch is always on a key: its own unless the streamer gave it another
     if !all.iter().any(|(a, k)| *a == GlobalAction::PiAirStop || k == PIAIR_STOP_KEYS) {
         all.push((GlobalAction::PiAirStop, PIAIR_STOP_KEYS.to_string()));
+    }
+    // the privacy cut is always on a key: its own unless the streamer gave it another
+    if !all.iter().any(|(a, _)| *a == GlobalAction::Privacy) && !all.iter().any(|(_, k)| k == PRIVACY_KEYS) {
+        all.push((GlobalAction::Privacy, PRIVACY_KEYS.to_string()));
     }
     for (i, (_, keys)) in AUTOMATIONS.lock().unwrap().iter().enumerate() {
         // a key already taken by Settings' shortcuts stays theirs

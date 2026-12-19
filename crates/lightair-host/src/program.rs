@@ -81,7 +81,132 @@ pub fn scene_targets(canvas: Id) -> Vec<SceneTarget> {
 /// `key`. Any thread.
 #[cfg(any(target_os = "macos", windows))]
 pub fn publish_scene(key: Id, frame: &crate::buffers::Buffer) {
+    // the privacy cut's slate is kept to be sent in the program's place, not sent as it is
+    if key == *privacy::SLATE_KEY {
+        privacy::keep_slate(frame);
+        return;
+    }
+    if privacy::get().is_some() {
+        frames::to_outputs(key, &privacy::black_for(key));
+        return;
+    }
     frames::to_outputs(key, frame);
+}
+
+// ------------------------------------------------------------------ the privacy cut
+
+/// The privacy cut: everything sent out (streams, recordings, the virtual camera, NDI) shows black
+/// or a slate scene instead of the program, and the sound can be muted. Not part of the document
+/// (never saved, never in undo, never on at launch): the app sets it here, and the frames on
+/// their way to the outputs ([`publish`], [`publish_scene`]) and the audio mix ([`privacy::mutes_sound`])
+/// read it. The compositors' own previews keep the real picture.
+pub mod privacy {
+    use std::sync::LazyLock;
+
+    use lightair_model::Id;
+    use parking_lot::Mutex;
+
+    /// What the cut sends.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Cut {
+        /// A scene sent in the program's place (`None`: black).
+        pub slate: Option<Id>,
+        /// The sound of every sent mix is muted.
+        pub mute: bool,
+    }
+
+    /// The feed the slate scene is drawn for (its frames are kept, not sent).
+    pub static SLATE_KEY: LazyLock<Id> = LazyLock::new(Id::new);
+
+    static CUT: Mutex<Option<Cut>> = Mutex::new(None);
+
+    /// The cut now, when it's on. Any thread.
+    pub fn get() -> Option<Cut> {
+        *CUT.lock()
+    }
+
+    /// Whether the cut is on and mutes the sound.
+    pub fn mutes_sound() -> bool {
+        get().is_some_and(|c| c.mute)
+    }
+
+    /// Turns the cut on (or changes it) or off (`None`); a slate is drawn by the primary
+    /// canvas's compositor from now on.
+    pub fn set(cut: Option<Cut>) {
+        let was = std::mem::replace(&mut *CUT.lock(), cut);
+        if was == cut {
+            return;
+        }
+        match cut.and_then(|c| c.slate).zip(super::primary_canvas()) {
+            Some((scene, canvas)) => {
+                super::add_scene_target(super::SceneTarget { key: *SLATE_KEY, scene, canvas, fps: (30, 1) })
+            }
+            None => super::remove_scene_target(*SLATE_KEY),
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            *sent::SLATE.lock() = None;
+            if cut.is_none() {
+                *sent::BLACKS.lock() = None;
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub use sent::*;
+
+    #[cfg(any(target_os = "macos", windows))]
+    mod sent {
+        use std::collections::HashMap;
+
+        use super::*;
+        use crate::buffers::Buffer;
+
+        /// A buffer held across threads (reference counted; never written once finished).
+        pub(super) struct Held(pub Buffer);
+        // SAFETY: Lightair's buffers are reference counted thread-safely, and a finished picture
+        // isn't written while it's held.
+        unsafe impl Send for Held {}
+        unsafe impl Sync for Held {}
+
+        pub(super) static SLATE: Mutex<Option<Held>> = Mutex::new(None);
+        pub(super) static BLACKS: Mutex<Option<HashMap<(u32, u32), Held>>> = Mutex::new(None);
+
+        /// The slate scene's newest picture.
+        pub fn keep_slate(frame: &Buffer) {
+            *SLATE.lock() = Some(Held(frame.clone()));
+        }
+
+        /// A black picture the size of `key`'s output (or a small one when it's not known).
+        pub fn black_for(key: Id) -> Buffer {
+            let (w, h) = super::super::output_shape(key).map_or((16, 16), |s| (s.0, s.1));
+            let mut blacks = BLACKS.lock();
+            let blacks = blacks.get_or_insert_with(HashMap::new);
+            let held = blacks.entry((w, h)).or_insert_with(|| {
+                let mut rgba = vec![0u8; (w * h * 4) as usize];
+                for px in rgba.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+                let buffer = crate::buffers::from_rgba(&rgba, w, h)
+                    .or_else(|| crate::buffers::from_rgba(&[0, 0, 0, 255], 1, 1))
+                    .expect("a black buffer");
+                Held(buffer)
+            });
+            held.0.clone()
+        }
+
+        /// What goes to `canvas`'s outputs in place of its program `frame` while the cut is on: the
+        /// slate (on the primary canvas, once it's drawn) or black.
+        pub fn replacement(canvas: Id, cut: &Cut) -> Buffer {
+            if cut.slate.is_some()
+                && super::super::primary_canvas() == Some(canvas)
+                && let Some(s) = SLATE.lock().as_ref()
+            {
+                return s.0.clone();
+            }
+            black_for(canvas)
+        }
+    }
 }
 
 // ------------------------------------------------------------------ each canvas's program
@@ -126,7 +251,11 @@ mod frames {
             .0
             .get_or_insert_with(HashMap::new)
             .insert(canvas, Published { buffer: frame.clone(), at: Instant::now() });
-        to_outputs(canvas, frame);
+        // (the real picture is kept for what shows it here; the outputs get the privacy cut's)
+        match super::privacy::get() {
+            Some(cut) => to_outputs(canvas, &super::privacy::replacement(canvas, &cut)),
+            None => to_outputs(canvas, frame),
+        }
     }
 
     /// `frame` to Lightair's own outputs as `key`'s newest picture.

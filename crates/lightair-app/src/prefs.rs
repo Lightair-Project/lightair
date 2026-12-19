@@ -5,6 +5,24 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// What the privacy cut sends and whether it mutes (the title bar's Privacy button, its key).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyCut {
+    /// A slate scene instead of black.
+    pub slate: bool,
+    /// The slate: a scene; none chosen is the first scene named "Be right back", else black.
+    pub slate_scene: Option<lightair_model::Id>,
+    /// Mute the sent sound while it's on.
+    pub mute: bool,
+}
+
+impl Default for PrivacyCut {
+    fn default() -> Self {
+        Self { slate: true, slate_scene: None, mute: true }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -37,6 +55,8 @@ pub struct Preferences {
     pub global_shortcuts: Vec<GlobalShortcut>,
     /// What the record button records.
     pub record_mode: RecordMode,
+    /// The privacy cut's options (the cut itself is never saved).
+    pub privacy: PrivacyCut,
     /// The workspace open last: the one Lightair opens next.
     #[serde(alias = "last_project")]
     pub last_workspace: Option<PathBuf>,
@@ -196,6 +216,7 @@ impl Default for Preferences {
             global_shortcuts: Vec::new(),
             last_workspace: None,
             record_mode: RecordMode::Program,
+            privacy: PrivacyCut::default(),
             macos_background_before: None,
             remote: RemoteApi::default(),
             check_updates: true,
