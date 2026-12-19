@@ -1023,7 +1023,11 @@ impl StudioWindow {
         let input_buffer = prefs.input_buffer;
         let mut input_buffers = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
         for (i, frames) in lightair_host::devices::INPUT_BUFFERS.into_iter().enumerate() {
-            let label = if frames == 0 { "Auto".to_string() } else { frames.to_string() };
+            let label = match frames {
+                0 => "Auto".to_string(),
+                1000.. => format!("{},{:03}", frames / 1000, frames % 1000),
+                _ => frames.to_string(),
+            };
             input_buffers = input_buffers.child(
                 pref_chip(("input-buffer", i), label, input_buffer == frames)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_input_buffer(frames, cx))),
@@ -1086,7 +1090,9 @@ impl StudioWindow {
                     ))
                     .child(row(
                         "Input buffer",
-                        Some("The interfaces' own. Smaller: a microphone heard sooner. Auto: the device's."),
+                        Some(
+                            "Frames an audio interface collects before the mixer has them. Smaller: a microphone heard sooner, but it can crackle. 64 frames is 1.3 ms at 48 kHz. Auto uses the device's own. Interfaces open again when this changes, with a brief gap.",
+                        ),
                         input_buffers,
                     ))
                     .when(rate != running, |g| {
