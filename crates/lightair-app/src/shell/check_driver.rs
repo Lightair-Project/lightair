@@ -26,7 +26,7 @@
 //! `canvas <w>x<h> [copy]`, `canvas show <n>`, `mouse-move <x,y>[>x1,y1]`, `mouse-drag <x0,y0>x1,y1> [alt]`, `handles` (the selected object's handles in window points, its layout and source size, logged), `program-shot <file>` (the program as composed, a PNG), `setup [step]`,
 //! `setup-answer <stream|record|both> <fast|talking>`, `setup-upload [kbps]` (tested, or taken as measured), `setup-apply`, `setup-log`
 //! (first-run setup: `shell/onboarding.rs`), `studio-take` (a Studio take started or stopped), `follow-zoom` (the Toggle zoom key),
-//! `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
+//! `minimise` / `unminimise` (the main window to the Dock and back), `raise` / `lower` (the window, and the panels in windows of their own, in front without taking
 //! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `library-play <path>` (the Library playing a file), `library-take <folder>` (a Studio take, composed), `mixer-effect <n>` (the first track with one's nth effect, as a click on
 //! its mixer row opens it), `resize [main] <w>x<h>` (the panels in
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
@@ -107,6 +107,8 @@ impl StudioWindow {
                     });
                 }
             }
+            // the main window minimised to the Dock, or back (the background throttling's check)
+            "minimise" | "unminimise" => minimise_window(window, cmd == "minimise"),
             // the virtual camera's panel opened or shut, its list of scenes, its window
             "vcam-panel" => self.toggle_vcam_panel(cx),
             "vcam-shows" => self.toggle_vcam_shows(cx),
@@ -941,3 +943,32 @@ fn order_window(window: &Window, front: bool) {
 
 #[cfg(not(target_os = "macos"))]
 fn order_window(_: &Window, _: bool) {}
+
+/// Minimises the window to the Dock, or brings it back.
+#[cfg(target_os = "macos")]
+fn minimise_window(window: &Window, minimise: bool) {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else { return };
+    let view = h.ns_view.as_ptr() as *mut AnyObject;
+    unsafe {
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if ns_window.is_null() {
+            return;
+        }
+        if minimise {
+            let _: () = msg_send![ns_window, miniaturize: std::ptr::null::<AnyObject>()];
+        } else {
+            let _: () = msg_send![ns_window, deminiaturize: std::ptr::null::<AnyObject>()];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn minimise_window(window: &Window, minimise: bool) {
+    if minimise {
+        window.minimize_window();
+    }
+}

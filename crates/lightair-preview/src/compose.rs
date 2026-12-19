@@ -366,7 +366,9 @@ fn run(canvas: Id, stop: &AtomicBool) {
         next = if locked { drawn_at + period.mul_f64(LATE) } else { next + period };
         let now = Instant::now();
         if next <= now {
-            // behind: the frames missed are dropped, not caught up
+            // behind: the frames missed are dropped, not caught up (and counted)
+            let missed = (now - next).as_secs_f64() / period.as_secs_f64().max(1e-6);
+            lightair_host::program::count_skipped(canvas, missed as u32);
             next = now;
             locked = false;
             continue;

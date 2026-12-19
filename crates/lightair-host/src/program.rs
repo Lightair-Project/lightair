@@ -298,7 +298,8 @@ pub fn primary_canvas() -> Option<Id> {
 #[derive(Default)]
 struct Counts {
     total: u32,
-    /// Frames that took longer to draw than their period.
+    /// Frames that were late against the canvas's clock: those that took longer to draw than
+    /// their period, and the ticks skipped because the compositor was still behind.
     lagged: u32,
     /// How long a frame takes to draw (ms), smoothed.
     average_ms: f64,
@@ -307,6 +308,17 @@ struct Counts {
 }
 
 static COUNTS: Mutex<Option<Counts>> = Mutex::new(None);
+
+/// The compositor found itself `missed` canvas ticks behind (those frames are dropped, not caught
+/// up): counted as lagged for the primary canvas. The compositor's thread.
+pub fn count_skipped(canvas: Id, missed: u32) {
+    if missed == 0 || primary_canvas() != Some(canvas) {
+        return;
+    }
+    let mut c = COUNTS.lock();
+    let c = c.get_or_insert_with(Counts::default);
+    c.lagged = c.lagged.wrapping_add(missed);
+}
 
 /// The compositor drew a frame of `canvas`'s program in `took` (its period `period`): counted
 /// for the primary canvas. The compositor's thread.

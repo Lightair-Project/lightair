@@ -391,6 +391,11 @@ pub struct StudioWindow {
     confirm_end: Option<Instant>,
     /// One preview per canvas (the primary one renders the main canvas).
     previews: HashMap<Id, Preview>,
+    /// Some window of the app is on screen (not minimised, hidden or fully covered); the previews
+    /// and monitors rest while none is.
+    awake: bool,
+    /// This window is on screen (as the platform last told).
+    window_visible: bool,
     /// Library, Live or Editor.
     place: Place,
     library: Entity<crate::library::Library>,
@@ -708,6 +713,17 @@ impl StudioWindow {
         // drawn again when it comes back to the front (changes made while another window or
         // Space covered it, the canvas full screen, weren't drawn)
         cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach();
+        // minimised, hidden or covered: the stage and monitors stop being drawn at once; shown
+        // again, drawn at once (the compositor idles meanwhile unless an output needs it)
+        let me = cx.weak_entity();
+        window
+            .observe_window_visibility(move |v, _, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    this.window_visible = v.is_visible();
+                    this.sync_activity(cx);
+                });
+            })
+            .detach();
         // the system turned light or dark: followed when Lightair looks as the system does
         cx.observe_window_appearance(window, |_, window, cx| crate::ui::system_appearance_changed(window.appearance(), cx))
             .detach();
@@ -740,6 +756,7 @@ impl StudioWindow {
                         this.sync_avatars(cx);
                         // (also when the window isn't drawing)
                         this.take_thumbnails(cx);
+                        this.sync_activity(cx);
                     })
                     .is_err()
                 {
@@ -1040,6 +1057,8 @@ impl StudioWindow {
             #[cfg(windows)]
             menu_bar: app_menu::menu_bar(cx),
             previews: HashMap::from([(primary, preview)]),
+            awake: true,
+            window_visible: window.is_visible(),
             place: Place::Live,
             library,
             editor_view: cx.new(|cx| crate::editor::EditorView::new(editor.clone(), cx)),
@@ -1558,6 +1577,7 @@ impl StudioWindow {
         }
         self.program_monitor = on.then(Preview::attach);
         self.monitor_seen.set((0, 0, 0));
+        self.apply_activity();
         if let Some(m) = &self.program_monitor {
             let f = self.studio.read(cx).workspace().primary_canvas().clone();
             m.set_size(Some((512, 512 * f.height / f.width.max(1))));
@@ -1834,6 +1854,7 @@ impl StudioWindow {
                     #[cfg(not(any(target_os = "macos", windows)))]
                     let _ = f;
                     this.previews.insert(id, preview);
+                    this.apply_activity();
                     cx.notify();
                 });
             })
@@ -3216,10 +3237,32 @@ impl StudioWindow {
             self.library.update(cx, |l, cx| l.reload(cx));
         }
         // the canvas previews rest while they aren't seen
-        for p in self.previews.values() {
-            p.set_active(place == Place::Live);
-        }
+        self.apply_activity();
         cx.notify();
+    }
+
+    /// The previews (and the Studio monitor) draw while the Live place is shown in a window on
+    /// screen; otherwise they rest. Only these: what an output, the virtual camera's or a
+    /// projector's window needs is drawn by the compositor on its own say (`in_use`) and by their
+    /// own previews.
+    fn apply_activity(&self) {
+        for p in self.previews.values() {
+            p.set_active(self.awake && self.place == Place::Live);
+        }
+        if let Some(m) = &self.program_monitor {
+            m.set_active(self.awake);
+        }
+    }
+
+    /// Whether any window of the app is on screen, as the previews' activity follows it (another
+    /// window may show the stage: the canvas full screen).
+    fn sync_activity(&mut self, cx: &mut Context<Self>) {
+        let awake = self.window_visible
+            || cx.windows().into_iter().any(|w| w.update(cx, |_, window, _| window.is_visible()).unwrap_or(false));
+        if awake != self.awake {
+            self.awake = awake;
+            self.apply_activity();
+        }
     }
 
     /// Takes the Library's stills: a program preview, kept until it has drawn a few frames.

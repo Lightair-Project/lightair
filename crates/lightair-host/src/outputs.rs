@@ -590,7 +590,15 @@ pub static LAST_CLIP: Mutex<Option<(Id, std::time::Instant)>> = Mutex::new(None)
 
 pub use crate::outputs_host::VirtualCameraScene;
 
-/// Frames the primary canvas's encoders skipped. Lightair's compositor keeps no such count yet.
+/// Frames the primary canvas's encoders skipped because they were too slow: the most any running
+/// recording or stream has seen since it began (outputs on one canvas see the same frames, each
+/// counted from its own start).
 pub fn primary_skipped_frames() -> u32 {
-    0
+    let status = runtime().status.lock();
+    status
+        .iter()
+        .filter(|(k, s)| matches!(k, OutputKey::Recording(_) | OutputKey::Stream(_)) && s.state.is_running())
+        .map(|(_, s)| s.encoder_skipped)
+        .max()
+        .unwrap_or(0)
 }
