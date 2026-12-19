@@ -10,6 +10,7 @@ mod browser_import;
 mod console;
 mod crash;
 mod native_crash;
+mod safe_mode;
 mod stall_watch;
 mod triggers;
 mod updater;
@@ -132,6 +133,8 @@ pub fn run() {
     // the log (stdout and a file), the crash log and how the last launch ended (crash.rs); such a
     // copy leaves the last launch's note to the one people use
     crash::start(!background);
+    // safe mode (plugins off): asked for, or the question after a crash, asked before the window
+    let safe_mode_question = safe_mode::decide(background);
     // the computer stays awake while any stream or recording runs
     lightair_host::awake::watch(|| {
         let outputs = lightair_host::outputs::runtime();
@@ -224,94 +227,102 @@ pub fn run() {
         shell::bind_keys(cx);
         shell::app_menu::bind(cx);
 
-        let starter: fn() -> lightair_model::Workspace = match std::env::var("LIGHTAIR_STARTER").as_deref() {
-            Ok("plain") => starter::plain_workspace,
-            _ => starter::starter_workspace,
-        };
-        // official sign-ins' tokens: the Keychain (before the studio: a destination with no chat
-        // channel reads its account's, looked up as the studio opens)
-        lightair_live::oauth::set_store(
-            Box::new(secrets::connection_token),
-            Box::new(|k, v| {
-                let _ = secrets::set_connection_token(k, v);
-            }),
-        );
-        let studio = cx.new(|_| Studio::open(engine.clone(), workspace_dir.clone(), starter));
+        // the studio and its window: at once, or once the question after a crash is answered
+        // (safe_mode.rs: plugins load only after it)
+        let open = move |cx: &mut App| {
+            let starter: fn() -> lightair_model::Workspace = match std::env::var("LIGHTAIR_STARTER").as_deref() {
+                Ok("plain") => starter::plain_workspace,
+                _ => starter::starter_workspace,
+            };
+            // official sign-ins' tokens: the Keychain (before the studio: a destination with no chat
+            // channel reads its account's, looked up as the studio opens)
+            lightair_live::oauth::set_store(
+                Box::new(secrets::connection_token),
+                Box::new(|k, v| {
+                    let _ = secrets::set_connection_token(k, v);
+                }),
+            );
+            let studio = cx.new(|_| Studio::open(engine.clone(), workspace_dir.clone(), starter));
 
-        // Stats at 1 Hz; journal flush and periodic compaction.
-        let ticker = studio.downgrade();
-        cx.spawn(async move |cx| {
-            let mut ticks = 0u32;
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                ticks += 1;
-                let alive = ticker.update(cx, |s, cx| {
-                    s.refresh_stats(cx);
-                    s.refit_imported(cx);
-                    s.run_timer_ends(cx);
-                    s.refresh_plugins();
-                    s.end_replays(cx);
-                    s.flush();
-                    if ticks.is_multiple_of(60) {
-                        s.compact();
+            // Stats at 1 Hz; journal flush and periodic compaction.
+            let ticker = studio.downgrade();
+            cx.spawn(async move |cx| {
+                let mut ticks = 0u32;
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    ticks += 1;
+                    let alive = ticker.update(cx, |s, cx| {
+                        s.refresh_stats(cx);
+                        s.refit_imported(cx);
+                        s.run_timer_ends(cx);
+                        s.refresh_plugins();
+                        s.end_replays(cx);
+                        s.flush();
+                        if ticks.is_multiple_of(60) {
+                            s.compact();
+                        }
+                        // the window draws only for what changed (the readout has its own redraw); the
+                        // engine stopping shows its note once
+                        if s.ui_changed() || crash::engine_stop_news() {
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
+                        break;
                     }
-                    // the window draws only for what changed (the readout has its own redraw); the
-                    // engine stopping shows its note once
-                    if s.ui_changed() || crash::engine_stop_news() {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
 
-        let on_quit = studio.clone();
-        cx.on_app_quit(move |cx| {
-            // (saved before quitting: the package writes on a thread of its own)
-            on_quit.update(cx, |s, _| s.save_and_wait());
-            // a clean quit: the next launch has nothing to say about this one
-            crash::quit_cleanly();
-            async {}
-        })
-        .detach();
-        // closing the main window quits (a panel's own window docks it again: shell/panel_window)
-        let main_window: std::rc::Rc<std::cell::Cell<Option<WindowId>>> = Default::default();
-        let main_id = main_window.clone();
-        cx.on_window_closed(move |cx, closed| {
-            if main_id.get().is_none_or(|main| main == closed) {
-                cx.quit();
-            }
-        })
-        .detach();
+            let on_quit = studio.clone();
+            cx.on_app_quit(move |cx| {
+                // (saved before quitting: the package writes on a thread of its own)
+                on_quit.update(cx, |s, _| s.save_and_wait());
+                // a clean quit: the next launch has nothing to say about this one
+                crash::quit_cleanly();
+                async {}
+            })
+            .detach();
+            // closing the main window quits (a panel's own window docks it again: shell/panel_window)
+            let main_window: std::rc::Rc<std::cell::Cell<Option<WindowId>>> = Default::default();
+            let main_id = main_window.clone();
+            cx.on_window_closed(move |cx, closed| {
+                if main_id.get().is_none_or(|main| main == closed) {
+                    cx.quit();
+                }
+            })
+            .detach();
 
-        // LIGHTAIR_STALLS=1: where the UI thread is when the window stops answering
-        stall_watch::start(cx);
-        // its size; a screenshot hook can ask for another ("900x700")
-        let (w, h) = std::env::var("LIGHTAIR_WINDOW")
-            .ok()
-            .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
-            .unwrap_or((1440.0, 900.0));
-        let options = WindowOptions {
-            focus: !background,
-            // the canvas preview is drawn under the UI, showing where the UI leaves room
-            window_background: if native_preview::on() { WindowBackgroundAppearance::Transparent } else { WindowBackgroundAppearance::Opaque },
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(w), px(h)), cx))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Lightair".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(16.), px(15.))),
-            }),
-            ..Default::default()
+            // LIGHTAIR_STALLS=1: where the UI thread is when the window stops answering
+            stall_watch::start(cx);
+            // its size; a screenshot hook can ask for another ("900x700")
+            let (w, h) = std::env::var("LIGHTAIR_WINDOW")
+                .ok()
+                .and_then(|v| v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+                .unwrap_or((1440.0, 900.0));
+            let options = WindowOptions {
+                focus: !background,
+                // the canvas preview is drawn under the UI, showing where the UI leaves room
+                window_background: if native_preview::on() { WindowBackgroundAppearance::Transparent } else { WindowBackgroundAppearance::Opaque },
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(w), px(h)), cx))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Lightair".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(16.), px(15.))),
+                }),
+                ..Default::default()
+            };
+            let preview = preview.clone();
+            let (main, _) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| StudioWindow::new(studio, preview, window, cx)))
+                .expect("open window");
+            main_window.set(Some(main.window_id()));
+            if !background {
+                cx.activate(true);
+            }
         };
-        let preview = preview.clone();
-        let (main, _) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| StudioWindow::new(studio, preview, window, cx)))
-            .expect("open window");
-        main_window.set(Some(main.window_id()));
-        if !background {
-            cx.activate(true);
+        match safe_mode_question {
+            Some(question) => safe_mode::ask(question, background, cx, open),
+            None => open(cx),
         }
     });
 }

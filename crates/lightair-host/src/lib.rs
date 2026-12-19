@@ -68,6 +68,7 @@ pub mod playlists;
 pub mod plugins;
 pub mod pointer;
 pub mod rtsp;
+pub mod safe_mode;
 pub mod shared_video;
 pub mod show;
 pub mod text_focus;

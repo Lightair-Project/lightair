@@ -189,11 +189,19 @@ fn find_vst3(id: &str) -> Option<String> {
     })
 }
 
+/// Why a plugin insert isn't loaded in safe mode ([`Status::Failed`]).
+pub const OFF_IN_SAFE_MODE: &str = "off in safe mode";
+
 /// The running instance for a plugin insert, starting it if needed (`None` until it's ready).
 /// A changed "state" setting (undo, a preset) is given to the running instance.
 pub fn instance(e: &Effect) -> Option<Arc<dyn Plugin>> {
     let (format, id) = (setting(e, "format")?, setting(e, "id")?);
     if format != "au" && format != "vst3" {
+        return None;
+    }
+    // safe mode: not loaded; the slot keeps its place and passes audio through
+    if crate::safe_mode::on() {
+        ENTRIES.lock().insert(e.id, Entry { id: id.to_string(), slot: Slot::Failed(OFF_IN_SAFE_MODE.into()), applied: None });
         return None;
     }
     let state = setting(e, "state").map(str::to_string);

@@ -119,6 +119,8 @@ actions!(
         LightairHelp,
         ShowLogs,
         CopySystemInfo,
+        RestartWithoutPlugins,
+        RestartNormally,
         InstallPackage,
         ExportAsPackage,
         ExportWorkspaceWithPackages,
@@ -361,6 +363,13 @@ pub(super) fn place_menus(
                 MenuItem::separator(),
                 act("Show Logs", ShowLogs),
                 act("Copy System Info", CopySystemInfo),
+                MenuItem::separator(),
+                // safe mode (safe_mode.rs): plugins off until the next launch
+                if crate::safe_mode::on() {
+                    act("Restart Normally", RestartNormally)
+                } else {
+                    act("Restart Without Plugins", RestartWithoutPlugins)
+                },
             ])
             .with(windows_only([MenuItem::separator(), act("About Lightair", About)])),
     ];
@@ -384,6 +393,8 @@ pub fn bind(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &LightairHelp, cx| cx.open_url(HELP_URL));
     cx.on_action(|_: &ShowLogs, _| crate::crash::reveal_logs());
+    cx.on_action(|_: &RestartWithoutPlugins, cx| crate::safe_mode::restart(true, cx));
+    cx.on_action(|_: &RestartNormally, cx| crate::safe_mode::restart(false, cx));
     cx.bind_keys([
         KeyBinding::new(crate::ui::key("cmd-q"), Quit, None),
         KeyBinding::new(crate::ui::key("cmd-h"), HideApp, None),

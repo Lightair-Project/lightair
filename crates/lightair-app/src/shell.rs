@@ -52,6 +52,7 @@ mod canvas_text;
 mod colour_field;
 mod connections;
 mod crash_note;
+mod safe_mode_button;
 mod console_panel;
 mod canvas_sheet;
 mod storage_readout;
@@ -3868,8 +3869,10 @@ impl StudioWindow {
             let clips = if self.studio.read(cx).last_clip.is_some() { 66.0 } else { 36.0 };
             let settings_and_camera = if cfg!(windows) { 0.0 } else { 64.0 + 28.0 };
             let items = 4.0 + if tools > 0.0 { 1.0 } else { 0.0 } + if cfg!(windows) { 0.0 } else { 2.0 };
+            // Safe mode, while plugins are off
+            let safe = if crate::safe_mode::on() { safe_mode_button::WIDTH + 12.0 } else { 0.0 };
             // the gaps between them and before them, and the bar's own margin
-            live + tools + record + privacy + clips + settings_and_camera + 12.0 * items + 12.0 + window_controls_width()
+            live + tools + record + privacy + clips + settings_and_camera + safe + 12.0 * items + 12.0 + window_controls_width()
         };
         let compact = left > half || right(false) > half;
         let narrow = left > half || right(true) > half;
@@ -3993,6 +3996,8 @@ impl StudioWindow {
                     .occlude()
                     // the Editor: undo, redo and export here; what records and streams only while it does
                     .when(editor, |d| d.child(self.editor.update(cx, |e, cx| e.title_right(cx))))
+                    // plugins are off (safe_mode.rs)
+                    .when(!editor && crate::safe_mode::on(), |d| d.child(self.safe_mode_control(cx)))
                     .children((!editor || streaming).then(|| self.revealed("go-live-w", true, 0.0, false, false, go_live)).flatten())
                     .children(recording_tools)
                     .when(!editor, |d| d.child(self.privacy_control(compact, cx)))

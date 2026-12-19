@@ -62,6 +62,11 @@ pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
 }
 
+/// How many scripts would run outside safe mode (safe mode's list of what's off).
+pub fn wanted_count() -> usize {
+    wanted().len()
+}
+
 fn running(id: &str) -> Option<Arc<Run>> {
     host().running.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
 }
@@ -156,7 +161,8 @@ fn script_folder(i: &Installed) -> Option<PathBuf> {
 }
 
 fn sync() {
-    let want = wanted();
+    // safe mode: none start
+    let want = if lightair_host::safe_mode::on() { BTreeMap::new() } else { wanted() };
     let held = host().held.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut map = host().running.lock().unwrap_or_else(|e| e.into_inner());
     let stale: Vec<String> = map

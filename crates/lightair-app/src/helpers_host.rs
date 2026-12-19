@@ -306,6 +306,11 @@ impl Running {
     }
 }
 
+/// How many helpers would run outside safe mode (safe mode's list of what's off).
+pub fn wanted_count() -> usize {
+    wanted().keys().filter(|id| enabled(id)).count()
+}
+
 fn running(id: &str) -> Option<Arc<Running>> {
     host().running.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
 }
@@ -389,7 +394,9 @@ pub fn restart(id: &str) {
 }
 
 fn sync() {
-    let want: BTreeMap<String, Installed> = wanted().into_iter().filter(|(id, _)| enabled(id)).collect();
+    // safe mode: none start
+    let safe = lightair_host::safe_mode::on();
+    let want: BTreeMap<String, Installed> = wanted().into_iter().filter(|(id, _)| enabled(id) && !safe).collect();
     let mut map = host().running.lock().unwrap_or_else(|e| e.into_inner());
     // gone, off, withdrawn, a new version, or permissions changed: stop
     let stale: Vec<String> = map

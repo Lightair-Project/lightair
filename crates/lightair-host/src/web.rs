@@ -455,7 +455,8 @@ impl WebPage {
 
     fn ensure_open(&self) {
         let mut page = self.page.lock();
-        if page.is_none() {
+        // safe mode: browser sources stay empty (no Chromium)
+        if page.is_none() && !crate::safe_mode::on() {
             #[cfg(windows)]
             win::use_buffers_adapter();
             let o = self.options.lock().clone();
