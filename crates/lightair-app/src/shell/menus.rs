@@ -18,6 +18,8 @@ struct ObjectFacts {
     locked: bool,
     /// The source whose source (display, camera, window…) can be changed.
     device: Option<Id>,
+    /// The object's source (its projector).
+    source: Option<Id>,
 }
 
 fn clip_on_clipboard(cx: &App) -> bool {
@@ -43,6 +45,7 @@ impl StudioWindow {
             visible: object.layouts.get(&canvas).is_some_and(|l| l.visible),
             locked: object.locked,
             device,
+            source: object.source,
         })
     }
 
@@ -218,7 +221,12 @@ pub(super) fn object_menu(
         let w = w.read(cx);
         (w.object_facts(cx), w.focus.clone())
     };
-    let Some(f) = facts else { return blank_menu(menu, shell, cx) };
+    let Some(f) = facts else {
+        // the stage: a projector of the canvas
+        let canvas = w.read(cx).studio.read(cx).workspace().clone();
+        let canvas = w.read(cx).current_canvas(&canvas).id;
+        return super::projectors::open_item(blank_menu(menu, shell, cx).separator(), super::projectors::What::Canvas(canvas), window, cx);
+    };
     let shell = shell.clone();
     let paste = clip_on_clipboard(cx);
     let mut menu = menu
@@ -274,6 +282,9 @@ pub(super) fn object_menu(
     if !f.empty {
         menu = menu.separator().menu_with_icon("Fill canvas", ui::icon("maximize"), Box::new(FillCanvas));
     }
+    if let Some(source) = f.source.filter(|_| f.count == 1) {
+        menu = super::projectors::open_item(menu.separator(), super::projectors::What::Source(source), window, cx);
+    }
     menu = menu.separator();
     if f.count == 1 {
         menu = menu.menu_with_icon("Save as prefab", ui::icon("package-plus"), Box::new(SaveAsPrefab));
@@ -316,6 +327,7 @@ pub(super) fn scene_menu(
     scene: Id,
     menu: PopupMenu,
     shell: &WeakEntity<StudioWindow>,
+    window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let Some(w) = shell.upgrade() else { return menu };
@@ -375,6 +387,7 @@ pub(super) fn scene_menu(
             .disabled(index + 1 >= count)
             .on_click(run(Command::MoveScene { scene, to: index + 1 })),
     );
+    let menu = super::projectors::open_item(menu.separator(), super::projectors::What::Scene(scene), window, cx);
     // over every scene (a downstream keyer)
     let overlay = workspace.show.overlays.contains(&scene);
     let mut show = workspace.show.clone();

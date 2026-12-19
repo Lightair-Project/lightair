@@ -64,6 +64,7 @@ pub(crate) fn install_screen_text(p: &crate::packages::Prepared) -> (String, Str
     packages::catalog_ui::install_screen(p)
 }
 mod panel_window;
+mod projectors;
 mod vcam_panel;
 mod privacy;
 mod studio_mode;
@@ -4000,6 +4001,8 @@ impl StudioWindow {
                     .when(!editor && crate::safe_mode::on(), |d| d.child(self.safe_mode_control(cx)))
                     .children((!editor || streaming).then(|| self.revealed("go-live-w", true, 0.0, false, false, go_live)).flatten())
                     .children(recording_tools)
+                    // while projectors are open: their count and list
+                    .when(!editor, |d| d.children(self.projectors_button(cx)))
                     .when(!editor, |d| d.child(self.privacy_control(compact, cx)))
                     .when(!editor || recording || taking, |d| d.child(record))
                     .when(!editor, |d| d.child(self.clip_control(cx)))
@@ -4637,7 +4640,7 @@ impl StudioWindow {
                 .when(indented, |d| d.ml(px(22.)))
                 .context_menu({
                     let shell = shell.clone();
-                    move |m, _, cx| menus::scene_menu(id, m, &shell, cx)
+                    move |m, window, cx| menus::scene_menu(id, m, &shell, window, cx)
                 })
                 .into_any_element()
         };

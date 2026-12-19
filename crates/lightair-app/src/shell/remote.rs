@@ -739,6 +739,10 @@ impl StudioWindow {
         if let Some(reply) = self.more_api(call, cx) {
             return reply;
         }
+        // projectors and the multiview (projectors.rs)
+        if let Some(reply) = self.projector_api(call, cx) {
+            return reply;
+        }
         let p = &call.params;
         let who = call.client;
         let w = self.studio.read(cx).workspace().clone();

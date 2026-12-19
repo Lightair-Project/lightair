@@ -557,6 +557,11 @@ fn with_shell(cx: &mut App, f: impl FnOnce(&mut StudioWindow, AnyWindowHandle, &
     let _ = me.update(cx, |s, cx| f(s, main, cx));
 }
 
+/// The main window's view, if it's open (projectors, opened from any window).
+pub(super) fn shell(_: &App) -> Option<Entity<StudioWindow>> {
+    SHELL.with(|s| s.borrow().as_ref().and_then(|(_, me)| me.upgrade()))
+}
+
 // ------------------------------------------------------------------------------- the shell
 
 impl StudioWindow {
@@ -1176,6 +1181,12 @@ impl StudioWindow {
                 menu = menu.item(PopupMenuItem::new("Close Tab").on_click(move |_, _, cx| {
                     let _ = me.update(cx, |s, cx| s.close_panel(id, cx));
                 }));
+            }
+            // the Live canvas: a projector of the canvas it shows
+            if name == "canvas" {
+                let ws = shell.read(cx).studio.read(cx).workspace().clone();
+                let canvas = shell.read(cx).current_canvas(&ws).id;
+                menu = super::projectors::tab_items(menu, canvas, cx);
             }
             menu
         })

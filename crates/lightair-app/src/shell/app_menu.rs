@@ -317,8 +317,10 @@ pub(super) fn place_menus(
             act("Zoom to Fit", ZoomToFit),
             act("Actual Size", ZoomToActual),
             MenuItem::separator(),
-            act("Command Palette…", OpenPalette),
-        ]),
+        ]
+        .into_iter()
+        .chain(super::projectors::view_items())
+        .chain([MenuItem::separator(), act("Command Palette…", OpenPalette)])),
         Menu::new("Object").items([
             act("New Scene", AddSceneMenu),
             act("Screen Recording Scenes", AddScreenScenes),
@@ -405,6 +407,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new(crate::ui::key("cmd-r"), ToggleRecord, Some("Studio")),
     ]);
     super::dock_windows::bind(cx);
+    super::projectors::bind(cx);
     // the Editor's menu items run its commands
     crate::editor::commands::bind(
         cx,
