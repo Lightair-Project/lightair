@@ -592,7 +592,11 @@ impl StudioWindow {
         let avatar = source.as_ref().filter(|i| i.kind == super::avatar_props::KIND);
         if let Some(avatar) = avatar {
             col = col.children(self.avatar_sections(scene, object, avatar, cx));
-        } else if let Some(source) = source.as_ref().and_then(|i| self.source_section(i, cx)) {
+        } else if let Some(source) = source
+            .as_ref()
+            .filter(|i| !lightair_host::network_stream::is_network(i))
+            .and_then(|i| self.source_section(i, cx))
+        {
             col = col.child(source);
         }
         col = col.children(source.as_ref().and_then(|i| self.capture_section(i, cx)));

@@ -40,6 +40,7 @@ pub mod media;
 mod media_pictures;
 #[cfg(any(target_os = "macos", windows))]
 pub mod media_source;
+pub mod network_stream;
 pub mod meters;
 pub mod monitoring;
 pub mod ndi;

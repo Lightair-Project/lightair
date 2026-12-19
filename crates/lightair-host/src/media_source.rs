@@ -462,12 +462,12 @@ fn make_pictures(
 
 /// A buffer's size in pixels.
 #[cfg(target_os = "macos")]
-fn b_size(b: &crate::buffers::Buffer) -> (u32, u32) {
+pub(crate) fn b_size(b: &crate::buffers::Buffer) -> (u32, u32) {
     (objc2_core_video::CVPixelBufferGetWidth(b) as u32, objc2_core_video::CVPixelBufferGetHeight(b) as u32)
 }
 
 #[cfg(windows)]
-fn b_size(b: &crate::buffers::Buffer) -> (u32, u32) {
+pub(crate) fn b_size(b: &crate::buffers::Buffer) -> (u32, u32) {
     b.size()
 }
 
@@ -858,12 +858,16 @@ fn pick(tracks: &[Track], kind: TrackKind) -> Option<Track> {
 fn play_stream(job: Job) -> Result<Opened, Option<Error>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let stop = job.stop.clone();
+    let live = lightair_media::net::is_live(&job.input);
     std::thread::Builder::new()
         .name("lightair-media-stream".into())
         .spawn(move || stream(job, tx))
         .map_err(|e| Some(Error::Io(e)))?;
     match rx.recv_timeout(OPENING) {
         Ok(opened) => opened.map_err(Some),
+        // a live input that's not there yet keeps trying: connecting, with no picture (size 0×0)
+        // until it comes
+        Err(_) if live => Ok(Opened { size: (0, 0), duration_ms: 0, damaged: false }),
         Err(_) => {
             // too slow (or gone): left to the tool, and this one stops once it opens
             stop.store(true, Ordering::Relaxed);
@@ -910,7 +914,13 @@ fn stream(job: Job, opened: std::sync::mpsc::Sender<Result<Opened, Error>>) {
     let mut s = match Stream::open(&job.input, job.stop.clone()) {
         Ok(s) => s,
         Err(e) => {
-            let _ = opened.send(Err(e));
+            // (when the opener has stopped waiting, the Inspector is told why)
+            if let Err(std::sync::mpsc::SendError(Err(e))) = opened.send(Err(e))
+                && !job.stop.load(Ordering::Relaxed)
+            {
+                tracing::info!(id = %job.id, "media: a network input didn't open ({e})");
+                note(Some(job.id), &job.input, CantRead::of(&e));
+            }
             return;
         }
     };

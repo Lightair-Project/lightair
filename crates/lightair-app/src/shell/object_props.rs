@@ -419,6 +419,8 @@ impl StudioWindow {
             Some(self.text_section(source, cx).into_any_element())
         } else if is_colour(&source.kind) {
             Some(self.colour_section(source, cx).into_any_element())
+        } else if lightair_host::network_stream::is_network(source) {
+            Some(self.network_section(source, cx))
         } else if is_media(&source.kind) {
             Some(self.media_section(source, cx).into_any_element())
         } else if is_web(&source.kind) && source.settings.get("widget").is_some() {

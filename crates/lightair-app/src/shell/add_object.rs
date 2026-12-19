@@ -20,6 +20,8 @@ pub(super) enum Step {
     /// A display, window or app (the picker's mode).
     Screens,
     Web,
+    /// A network stream's address (SRT, RTMP, RTSP, UDP or HLS).
+    Network,
     /// An iPhone's or iPad's screen, by cable.
     Phones,
     /// Another app's picture shared on this computer (Syphon on a Mac, Spout on Windows).
@@ -59,6 +61,12 @@ pub(super) struct AddObject {
     /// A web page's address, and its size (CSS pixels).
     web_url: Entity<InputState>,
     web_size: (u32, u32),
+    /// A network stream's address and passphrase, SRT's latency (ms), and the stream being
+    /// changed (none: a new one).
+    pub(super) net_url: Entity<InputState>,
+    pub(super) net_pass: Entity<InputState>,
+    pub(super) net_latency: u32,
+    pub(super) net_change: Option<lightair_model::Id>,
     pub(super) screens: Option<super::screen_pick::ScreenPick>,
     /// The types' list (scrolled to the highlight as it moves).
     scroll: ScrollHandle,
@@ -75,6 +83,7 @@ pub(super) struct AddObject {
     /// How highlighted each type is (0 to 1), so the highlight fades from one to the next.
     lit: std::cell::RefCell<crate::ui::motion::EasedMap<usize>>,
     _events: Subscription,
+    _net_events: Subscription,
 }
 
 impl AddObject {
@@ -104,6 +113,7 @@ enum Kind {
     Shared,
     Ndi,
     Link,
+    Network,
     Dslr,
 }
 
@@ -136,6 +146,7 @@ const KINDS: &[(Kind, Group, &str, &str, &str)] = &[
         "A camera, computer or app sending NDI on your network. NDI® is a registered trademark of Vizrt NDI AB.",
     ),
     (Kind::Link, Group::Capture, "monitor-smartphone", "Another computer", "Another computer's Lightair or OBS, sent here over the network (SRT)"),
+    (Kind::Network, Group::Capture, "radio", "Network stream", "SRT, RTMP, RTSP, UDP or HLS"),
     (Kind::Dslr, Group::Capture, "aperture", "Camera over USB", "A mirrorless or DSLR camera's live view, without a capture card (libgphoto2)"),
     (Kind::Image, Group::Media, "image", "Image", "A picture or logo"),
     (Kind::Video, Group::Media, "clapperboard", "Video", "A video file, looped"),
@@ -291,6 +302,11 @@ impl StudioWindow {
         }
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search objects and widgets"));
         let web_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://…"));
+        let net_url = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("srt://, rtmp://, rtsp://, udp:// or https://…m3u8")
+        });
+        let net_pass = cx.new(|cx| InputState::new(window, cx).placeholder("Optional"));
+        let net_events = cx.observe(&net_url, |_, _, cx| cx.notify());
         search.update(cx, |s, cx| s.focus(window, cx));
         let events = cx.subscribe_in(&search, window, |this, search, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
@@ -315,6 +331,10 @@ impl StudioWindow {
             search,
             web_url,
             web_size: (1920, 1080),
+            net_url,
+            net_pass,
+            net_latency: lightair_host::network_stream::DEFAULT_LATENCY_MS,
+            net_change: None,
             screens: None,
             scroll: ScrollHandle::new(),
             phones: Vec::new(),
@@ -327,6 +347,7 @@ impl StudioWindow {
             )),
             lit: std::cell::RefCell::new(ui::motion::EasedMap::new(ui::motion::FAST, ui::motion::Curve::Out)),
             _events: events,
+            _net_events: net_events,
         });
         cx.notify();
     }
@@ -347,6 +368,31 @@ impl StudioWindow {
         self.pick(kind, window, cx);
     }
 
+    /// Opens the network stream step, empty for a new stream or showing `source`'s address (the
+    /// Inspector's Change).
+    pub(super) fn open_network_sheet(
+        &mut self,
+        source: Option<&lightair_model::Source>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.add_object.is_none() {
+            self.open_add_object(window, cx);
+        }
+        self.add_object_step(Step::Network, window, cx);
+        let Some(a) = &mut self.add_object else { return };
+        let address = source.map(|s| lightair_host::network_stream::address(s).to_string()).unwrap_or_default();
+        let latency = lightair_host::network_stream::latency_ms(&address);
+        let pass = lightair_host::network_stream::passphrase(&address);
+        let latency_of_srt = lightair_host::network_stream::detect(&address) == Some(lightair_host::network_stream::Protocol::Srt);
+        a.net_change = source.map(|s| s.id);
+        a.net_latency = latency;
+        let (url, pass_input) = (a.net_url.clone(), a.net_pass.clone());
+        url.update(cx, |i, cx| i.set_value(if latency_of_srt { lightair_host::network_stream::plain(&address) } else { address.clone() }, window, cx));
+        pass_input.update(cx, |i, cx| i.set_value(pass, window, cx));
+        cx.notify();
+    }
+
     /// Moves the sheet to `step`, with the search cleared and saying what it searches.
     fn add_object_step(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         let Some(a) = &mut self.add_object else { return };
@@ -363,13 +409,15 @@ impl StudioWindow {
             (Step::Screens, _) => "Search windows",
             _ => "Search objects and widgets",
         };
-        let (search, web_url) = (a.search.clone(), a.web_url.clone());
+        let (search, web_url, net_url) = (a.search.clone(), a.web_url.clone(), a.net_url.clone());
         search.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.set_placeholder(placeholder, window, cx);
         });
         if step == Step::Web {
             web_url.update(cx, |i, cx| i.focus(window, cx));
+        } else if step == Step::Network {
+            net_url.update(cx, |i, cx| i.focus(window, cx));
         } else {
             search.update(cx, |s, cx| s.focus(window, cx));
         }
@@ -522,6 +570,10 @@ impl StudioWindow {
                 return;
             }
             Kind::Link => self.add_link(cx),
+            Kind::Network => {
+                self.open_network_sheet(None, window, cx);
+                return;
+            }
             Kind::Dslr => {
                 if self.studio.read(cx).engine().call(|_| lightair_host::dslr::available()) {
                     self.add_placed_object("Camera over USB", lightair_host::dslr::KIND, serde_json::json!({}), (1920.0, 1080.0), (0.5, 0.5), false, cx);
@@ -991,6 +1043,7 @@ impl StudioWindow {
                     )
                     .into_any_element()
             }
+            Step::Network => self.network_sheet(state, cx),
             Step::Screens => {
                 use lightair_model::kinds::{APP, DISPLAY};
                 let pick = state.screens.as_ref()?;
@@ -1272,6 +1325,7 @@ impl StudioWindow {
                 _ => "Window",
             }),
             Step::Web => Some("Browser"),
+            Step::Network => Some("Network stream"),
         };
         let header = div()
             .flex()
@@ -1301,10 +1355,10 @@ impl StudioWindow {
                         .on_click(cx.listener(|this, _, window, cx| this.add_object_step(Step::Types, window, cx))),
                 )
                 .child(div().flex_none().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                .when(step != Step::Web, |d| d.child(div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(tok::border())))
+                .when(!matches!(step, Step::Web | Step::Network), |d| d.child(div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(tok::border())))
             })
             .map(|d| {
-                if step == Step::Web {
+                if matches!(step, Step::Web | Step::Network) {
                     d.child(div().flex_1())
                 } else {
                     d.child(
@@ -1334,7 +1388,7 @@ impl StudioWindow {
                 Step::Types => {
                     d.child(key_hint("↑ ↓ ← →", "Move")).child(key_hint("↵", "Add")).child(key_hint("esc", "Close"))
                 }
-                Step::Web => d.child(key_hint("↵", "Add")).child(key_hint("esc", "Close")),
+                Step::Web | Step::Network => d.child(key_hint("↵", "Add")).child(key_hint("esc", "Close")),
                 _ => d
                     .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("Click one to add it"))
                     .child(key_hint("esc", "Close")),

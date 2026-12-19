@@ -10,7 +10,7 @@
 //! object's source settings), `anchor-sheet`, `accessory <anchor key> <file>`, `pin <anchor key>`,
 //! `drop-tree <object name|-> <above|into|below> <paths…>`, `drop-assets <paths…>`, `save-scene`, `undo`,
 //! `scroll <px>`, `settings-shortcuts`, `settings-voices`, `say <text>`, `voice-level`, `test-event <kind>`,
-//! `add-widget <kind>`, `add-package-widget <folder>`, `widget-test <kind>` / `widget-placeholder <on|off>` (the selected widget),
+//! `network-sheet [address]` / `network-add <address>` (Add › Network stream), `add-widget <kind>`, `add-package-widget <folder>`, `widget-test <kind>` / `widget-placeholder <on|off>` (the selected widget),
 //! `assets-open <folder>`, `cohost-window <page>`, `cohost <avatar file>` (an AI co-host object),
 //! `install <package id>` (from Lightair's catalog, as the co-host's Install button does),
 //! `revoke <package id> <permission>` (Take back), `piair-call <method> <json>` (one of PiAir's calls),
@@ -733,6 +733,17 @@ impl StudioWindow {
             "test-event" => {
                 if let Some(w) = &self.studio.read(cx).widgets {
                     w.test(rest, "twitch");
+                }
+            }
+            // Add › Network stream: its sheet open with an address typed (`network-sheet [address]`),
+            // or the stream added from it (`network-add <address>`)
+            "network-sheet" | "network-add" => {
+                self.open_network_sheet(None, window, cx);
+                if let Some(input) = self.add_object.as_ref().map(|a| a.net_url.clone()) {
+                    input.update(cx, |i, cx| i.set_value(rest.to_string(), window, cx));
+                }
+                if cmd == "network-add" {
+                    self.add_network_stream(window, cx);
                 }
             }
             // a widget added and selected, Source and Transform folded so its settings show
