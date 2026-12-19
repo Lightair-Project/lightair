@@ -443,6 +443,26 @@ fn stream_format(configs: &[cpal::SupportedStreamConfigRange], sample_rate: u32)
     Some((channels, at_rate))
 }
 
+/// The buffer audio inputs are opened with (frames; 0: each device's own).
+static INPUT_BUFFER: AtomicU32 = AtomicU32::new(0);
+
+/// The buffer (frames, 0: each device's own) audio interfaces are opened with from now on
+/// (Settings › Audio): smaller hears a microphone sooner, larger is safer on a busy computer.
+/// Interfaces already open take it when they're opened again (`AudioHost::open_device` does
+/// when it changed). macOS takes any size the device allows (clamped to its range); Windows'
+/// shared-mode WASAPI keeps the system's.
+pub fn set_input_buffer(frames: u32) {
+    INPUT_BUFFER.store(frames, Ordering::Relaxed);
+}
+
+/// The buffer set with [`set_input_buffer`].
+pub fn input_buffer() -> u32 {
+    INPUT_BUFFER.load(Ordering::Relaxed)
+}
+
+/// The input buffers offered (frames; 0: Auto).
+pub const INPUT_BUFFERS: [u32; 6] = [0, 64, 128, 256, 512, 1024];
+
 /// Input frames converted at a time (a callback with more is taken in pieces).
 const CONVERT_FRAMES: usize = 4_096;
 
@@ -468,7 +488,15 @@ fn open(
         let default = if loopback { device.default_output_config() } else { device.default_input_config() };
         default.map_err(|e| e.to_string())?.sample_rate()
     };
-    let config = cpal::StreamConfig { channels, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
+    // the device's buffer: Settings › Audio's choice where the device takes it, else its own
+    let buffer_size = match (input_buffer(), configs.iter().find(|c| c.channels() == channels).map(|c| c.buffer_size()))
+    {
+        (0, _) | (_, None | Some(cpal::SupportedBufferSize::Unknown)) => cpal::BufferSize::Default,
+        (frames, Some(cpal::SupportedBufferSize::Range { min, max })) => {
+            cpal::BufferSize::Fixed(frames.clamp(*min, *max))
+        }
+    };
+    let config = cpal::StreamConfig { channels, sample_rate: rate, buffer_size };
     // a device that can't run at the engine's rate: converted on the way (windowed sinc); drift
     // between its clock and the mixer's is the audio thread's to follow
     let ch = channels as usize;
@@ -512,7 +540,7 @@ fn open(
         )
         .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    tracing::info!(device = name, channels, rate, "audio input open");
+    tracing::info!(device = name, channels, rate, ?buffer_size, "audio input open");
     Ok((stream, channels))
 }
 

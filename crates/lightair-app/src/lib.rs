@@ -184,6 +184,8 @@ pub fn run() {
     let monitor = prefs.low_latency_headphones.then(|| prefs.headphones_device.clone().map_or(String::new(), |(_, id)| id));
     let program = prefs.headphones_hear_program;
     let block = prefs.audio_block;
+    // audio interfaces open with the buffer chosen in Settings › Audio
+    lightair_host::devices::set_input_buffer(prefs.input_buffer);
     engine.call(move |s| {
         s.reconciler.set_headphones(monitor, program);
         // before the engine starts: nothing to restart

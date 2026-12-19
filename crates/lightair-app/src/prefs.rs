@@ -48,6 +48,8 @@ pub struct Preferences {
     pub loudness_target: i32,
     /// Frames the audio engine processes at a time (128: low latency for music; 512: lighter).
     pub audio_block: usize,
+    /// The buffer audio interfaces are opened with (frames; 0: each device's own).
+    pub input_buffer: u32,
     /// Defaults for newly added cameras.
     pub camera: CameraDefaults,
     /// Shortcuts that work while Lightair isn't in front.
@@ -218,6 +220,7 @@ impl Default for Preferences {
             headphones_hear_program: false,
             loudness_target: -14,
             audio_block: 256,
+            input_buffer: 0,
             camera: CameraDefaults::default(),
             global_shortcuts: Vec::new(),
             last_workspace: None,

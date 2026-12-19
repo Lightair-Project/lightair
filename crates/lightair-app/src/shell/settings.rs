@@ -463,6 +463,16 @@ impl StudioWindow {
         }
     }
 
+    /// The buffer audio interfaces open with, now (they're opened again) and from now on.
+    fn set_input_buffer(&mut self, frames: u32, cx: &mut Context<Self>) {
+        let workspace = self.studio.read(cx).workspace().clone();
+        self.studio.read(cx).engine().call(move |s| {
+            lightair_host::devices::set_input_buffer(frames);
+            s.reconciler.refresh_audio(&workspace);
+        });
+        self.set_pref(|p| p.input_buffer = frames, cx);
+    }
+
     /// Sets the mixer up as a template (one undo step), with the settings it wants.
     pub(super) fn use_audio_template(&mut self, t: lightair_model::templates::Template, cx: &mut Context<Self>) {
         let workspace = self.studio.read(cx).workspace().clone();
@@ -1003,6 +1013,16 @@ impl StudioWindow {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_audio_block(frames, cx))),
             );
         }
+        // the interfaces' own buffer (what a microphone waits for before the mixer has it)
+        let input_buffer = prefs.input_buffer;
+        let mut input_buffers = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+        for (i, frames) in lightair_host::devices::INPUT_BUFFERS.into_iter().enumerate() {
+            let label = if frames == 0 { "Auto".to_string() } else { frames.to_string() };
+            input_buffers = input_buffers.child(
+                pref_chip(("input-buffer", i), label, input_buffer == frames)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_input_buffer(frames, cx))),
+            );
+        }
         let mut templates = group_tip("Start from a template", "Replaces the mixer's tracks, buses and mixes. Undo brings them back.");
         for (i, t) in lightair_model::templates::Template::ALL.into_iter().enumerate() {
             templates = templates.child(row(
@@ -1057,6 +1077,11 @@ impl StudioWindow {
                             "Smaller: less delay when you hear yourself. Larger: lighter on the Mac."
                         }),
                         blocks,
+                    ))
+                    .child(row(
+                        "Input buffer",
+                        Some("The interfaces' own. Smaller: a microphone heard sooner. Auto: the device's."),
+                        input_buffers,
                     ))
                     .when(rate != running, |g| {
                         g.child(

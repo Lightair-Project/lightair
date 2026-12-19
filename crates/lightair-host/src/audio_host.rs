@@ -526,6 +526,7 @@ enum ToRt {
 
 /// Running state handed back from the audio thread to be freed.
 #[allow(dead_code)] // held only so they're freed on the main side, never on the audio thread
+#[allow(clippy::large_enum_variant)] // boxing would allocate on the audio thread
 enum FromRt {
     Tap(MixTapRt),
     Input(RtInput),
@@ -1020,8 +1021,9 @@ pub struct AudioHost {
     sample_rate: u32,
     /// Frames per block.
     block: usize,
-    /// Open interfaces: their device name and channel count, by input.
-    devices: HashMap<Id, (String, u16)>,
+    /// Open interfaces: their device name, channel count and the buffer they were opened with,
+    /// by input.
+    devices: HashMap<Id, (String, u16, u32)>,
     device_thread: Option<crate::devices::Devices>,
     /// The direct monitor: its output device and what it plays.
     monitor: Option<(String, la::NodeId)>,
@@ -1137,7 +1139,9 @@ impl AudioHost {
     /// Opens an audio interface for `input`, every channel ("" for the default input). A
     /// device delivers small, regular buffers: it needs little buffering.
     pub fn open_device(&mut self, input: Id, device: &str) -> Result<u16, String> {
-        if self.devices.get(&input).is_some_and(|(d, _)| d == device) {
+        // (opened again when the input buffer setting changed)
+        let buffer = crate::devices::input_buffer();
+        if self.devices.get(&input).is_some_and(|(d, _, b)| d == device && *b == buffer) {
             return Ok(self.devices[&input].1);
         }
         self.close_device(input);
@@ -1162,7 +1166,7 @@ impl AudioHost {
             self.block * 2,
         );
         let _ = self.commands.push(ToRt::AddInput(rt));
-        self.devices.insert(input, (device.to_string(), channels));
+        self.devices.insert(input, (device.to_string(), channels, buffer));
         Ok(channels)
     }
 
