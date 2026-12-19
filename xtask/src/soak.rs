@@ -251,7 +251,7 @@ fn busy_scene(d: &mut Driver, media: &Path, page: &Path, dir: &Path, o: &Options
         d.send("api record.start {}")?;
     }
     if o.stream {
-        d.send("soak-dest rtmp://127.0.0.1:1935/live soak_key")?;
+        d.send("soak-dest rtmp://localhost:1935/live soak_key")?;
         d.send("api stream.start {}")?;
     }
     // let the sources start
