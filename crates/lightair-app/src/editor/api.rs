@@ -362,6 +362,18 @@ impl EditSession {
                 Ok(self.tracking_json())
             }
             "editor.tracking.status" => Ok(self.tracking_json()),
+            "editor.stabilise.set" => {
+                // a video clip's camera shake taken out: switched on (studied in the background)
+                // or off, and its strength, smoothness and crop
+                self.with_canvas(p, cx)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                self.api_stabilise(clip, p, cx).map_err(Refusal::State)?;
+                Ok(self.stabilise_json(clip))
+            }
+            "editor.stabilise.status" => {
+                let clip = self.clip_named(need(p, "clip")?)?;
+                Ok(self.stabilise_json(clip))
+            }
             "editor.tracking.follow" => {
                 let mask = p.get("mask").and_then(Value::as_u64).map(|n| n as usize);
                 let follower = match text(p, "follower") {

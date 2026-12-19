@@ -73,6 +73,7 @@ mod mixer;
 mod panels;
 mod speaker;
 mod speed;
+mod stabilise;
 mod select;
 mod source;
 mod stage;
@@ -148,6 +149,10 @@ enum Done {
     /// Motion tracked: each point as it's found (with how far it's got), then them all.
     TrackPoint(lightair_render::tracking::TrackPoint, f32),
     Tracked(Result<Vec<lightair_render::tracking::TrackPoint>, String>),
+    /// A clip being studied for stabilisation (how far it's got), then studied (the stretch), or
+    /// why not (empty: stopped).
+    Stabilising(Id, f32),
+    Stabilised(Id, Result<(u64, u64), String>),
     /// The ducking curve, worked out for a revision.
     Ducked(u64, Option<lightair_render::duck::DuckCurve>),
     /// A composition's folder changed on disk (saved by a person or an agent).
@@ -507,6 +512,8 @@ pub struct EditSession {
     downloading: bool,
     /// Waveforms by file (`None`: being read).
     peaks: std::collections::HashMap<(PathBuf, Option<u32>), Option<Peaks>>,
+    /// Clips being studied for stabilisation, and those that couldn't be (`stabilise.rs`).
+    stabilising: stabilise::Stabilising,
     cleaning: bool,
     /// The proxy being made (its medium's name, how far), and files whose proxy failed.
     proxying: Option<(SharedString, f32)>,
@@ -912,6 +919,7 @@ impl EditSession {
             captioning: false,
             downloading: false,
             peaks: Default::default(),
+            stabilising: Default::default(),
             cleaning: false,
             proxying: None,
             proxy_failed: Vec::new(),
@@ -1093,6 +1101,8 @@ impl EditSession {
                             Done::Multicam(r, ids) => this.take_multicam(r, ids, cx),
                             Done::TrackPoint(p, f) => this.take_track_point(p, f, cx),
                             Done::Tracked(r) => this.take_tracked(r, cx),
+                            Done::Stabilising(c, f) => this.take_stabilising(c, f, cx),
+                            Done::Stabilised(c, r) => this.take_stabilised(c, r, cx),
                             Done::Ducked(rev, c) => this.take_duck_curve(rev, c, cx),
                             Done::Reversed(c, r) => this.take_reversed(c, r, cx),
                             Done::StudioTakeParts(id, parts) => {
@@ -2827,7 +2837,7 @@ impl EditSession {
                             body = div();
                         }
                     }
-                    InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.hidden_section(&c, self.transform_section(&c, self.angle_section(&c, body, cx), cx), cx), cx),
+                    InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.stabilise_section(&c, self.hidden_section(&c, self.transform_section(&c, self.angle_section(&c, body, cx), cx), cx), cx), cx),
                     InspectorTab::Filter => body = self.grade_section(&c, self.filter_section(&c, body, cx), cx),
                     InspectorTab::Compose => body = self.compose_section(&c, body, cx),
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
