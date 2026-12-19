@@ -245,7 +245,8 @@ fn shutdown(state: EngineState) {
 }
 
 /// The encoder ids Lightair's own encoders take (macOS: VideoToolbox's H.264, HEVC and ProRes,
-/// Apple's AAC, and Opus for WebRTC), by the ids the app's settings use.
+/// Apple's AAC, and Opus for WebRTC), by the ids the app's settings use, and the software
+/// encoders (H.264 always, AV1 when this build has SVT-AV1).
 fn encoders() -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
@@ -256,6 +257,7 @@ fn encoders() -> Vec<String> {
             .chain(PRORES_ENCODERS)
             .filter(|id| id.contains("videotoolbox"))
             .copied()
+            .chain(software_encoders())
             .chain(["CoreAudio_AAC", "ffmpeg_opus"])
             .map(String::from)
             .collect()
@@ -268,6 +270,14 @@ fn encoders() -> Vec<String> {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     Vec::new()
+}
+
+/// The software video encoders this build has: H.264 (the system's own encoder) and AV1 when
+/// SVT-AV1 was linked.
+#[cfg(any(target_os = "macos", windows))]
+fn software_encoders() -> impl Iterator<Item = &'static str> {
+    use crate::outputs::{SOFTWARE_AV1, SOFTWARE_H264};
+    std::iter::once(SOFTWARE_H264).chain(lightair_encode::software::av1::AVAILABLE.then_some(SOFTWARE_AV1))
 }
 
 /// Windows: the GPU's encoders through their makers' own interfaces (NVENC, AMF, oneVPL: the
@@ -286,8 +296,8 @@ pub fn set_media_foundation_encoders(media_foundation: bool) {
 
 /// Windows: the GPU encoders found (their makers' own interfaces', then Media Foundation's), by
 /// the ids the app's settings use for their maker (NVENC, Quick Sync, AMF), then AAC (Media
-/// Foundation's) and Opus. AV1 where the GPU has an AV1 encoder (through its maker's interface
-/// only).
+/// Foundation's), the software encoders, then AAC (Media Foundation's) and Opus. AV1 where the GPU
+/// has an AV1 encoder (through its maker's interface only).
 #[cfg(windows)]
 fn windows_encoders() -> Vec<String> {
     use lightair_encode::VideoCodec;
@@ -309,8 +319,9 @@ fn windows_encoders() -> Vec<String> {
         }
     }
     if ids.is_empty() {
-        tracing::warn!("no GPU encoder found: recording and streaming aren't available on this PC");
+        tracing::warn!("no GPU encoder found: recording and streaming use the software encoders");
     }
+    ids.extend(software_encoders().map(String::from));
     ids.extend(["ffmpeg_aac", "ffmpeg_opus"].map(String::from));
     ids
 }

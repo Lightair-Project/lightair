@@ -2041,7 +2041,7 @@ impl Studio {
                 })
                 .collect(),
             encoder: encoder_ok.then(|| match encoders.video_encoder.as_str() {
-                "obs_x264" => "x264 (software)".to_string(),
+                id if lightair_host::outputs::is_software(id) => "Software H.264".to_string(),
                 id => format!("{} H.264", lightair_host::outputs::encoder_maker(id)),
             }),
             encoders: canvases.len() as u32,

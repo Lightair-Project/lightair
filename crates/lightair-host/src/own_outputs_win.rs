@@ -53,6 +53,8 @@ pub enum TapFormat {
     Bgra,
     /// NV12 in BT.601's matrix, limited range: what apps take a webcam's NV12 to be.
     Nv12Bt601,
+    /// NV12 in BT.709's matrix, limited range: the canvas's own colour, for a software encoder.
+    Nv12Bt709,
 }
 
 /// BT.601, limited range.
@@ -278,7 +280,7 @@ impl TapCopier {
             .map_err(|e| format!("Couldn't copy the canvas's pictures ({e})."))?;
         let dxgi = match format {
             TapFormat::Bgra => DXGI_FORMAT_B8G8R8A8_UNORM,
-            TapFormat::Nv12Bt601 => DXGI_FORMAT_NV12,
+            TapFormat::Nv12Bt601 | TapFormat::Nv12Bt709 => DXGI_FORMAT_NV12,
         };
         let size = (width, height);
         let mut ring = Vec::with_capacity(TAP_DEPTH);
@@ -305,7 +307,8 @@ impl TapCopier {
         if staged.format == TapFormat::Bgra && src.size() == staged.size {
             unsafe { self.context.CopyResource(&staged.staging, &texture) };
         } else {
-            if let Err(e) = self.blit.copy(&texture, &staged.target, &BT601) {
+            let color = if staged.format == TapFormat::Nv12Bt709 { Color::SRGB } else { BT601 };
+            if let Err(e) = self.blit.copy(&texture, &staged.target, &color) {
                 tracing::debug!(%e, "own outputs: a picture wasn't copied for a tap");
                 return None;
             }
@@ -325,6 +328,28 @@ impl TapPicture {
     /// Reads the picture back (once the GPU has copied it) and gives it to the tap's function.
     /// The tap's thread.
     pub fn give(&self, f: &mut TapFn, pts: i64) {
+        self.read(|picture| f(picture, pts));
+    }
+
+    /// The picture as a software encoder takes it (NV12 or BGRA in memory), given to `f`; `None`
+    /// when it wasn't read back.
+    pub fn frame<R>(&self, f: impl FnOnce(lightair_encode::software::vp9::Frame<'_>) -> R) -> Option<R> {
+        use lightair_encode::software::vp9::Frame;
+        self.read(|p| {
+            let rows = p.height as usize;
+            match p.format {
+                TapFormat::Bgra => f(Frame::Bgra { data: p.data, stride: p.stride }),
+                TapFormat::Nv12Bt601 | TapFormat::Nv12Bt709 => {
+                    let (y, uv) = p.data.split_at(p.stride * rows);
+                    f(Frame::Nv12 { y, uv, y_stride: p.stride, uv_stride: p.stride })
+                }
+            }
+        })
+    }
+
+    /// Reads the picture back (once the GPU has copied it) and gives it to `f`; `None` when it
+    /// couldn't be.
+    fn read<R>(&self, f: impl FnOnce(&Picture<'_>) -> R) -> Option<R> {
         let s = &self.0;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // asked again until the copy is done, so the device isn't held while the GPU works
@@ -344,18 +369,19 @@ impl TapPicture {
         s.hold.lock().take();
         if let Err(e) = result {
             tracing::debug!(%e, "own outputs: a tap's picture wasn't read back");
-            return;
+            return None;
         }
         let (w, h) = s.size;
         let rows = match s.format {
             TapFormat::Bgra => h as usize,
-            TapFormat::Nv12Bt601 => h as usize + h as usize / 2,
+            TapFormat::Nv12Bt601 | TapFormat::Nv12Bt709 => h as usize + h as usize / 2,
         };
         let stride = mapped.RowPitch as usize;
         // SAFETY: a mapped staging texture is `rows` rows of `RowPitch` bytes (NV12's chroma
         // right after its luma), readable until it's unmapped below.
         let data = unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, stride * rows) };
-        f(&Picture { width: w, height: h, stride, format: s.format, data }, pts);
+        let out = f(&Picture { width: w, height: h, stride, format: s.format, data });
         unsafe { s.context.Unmap(&s.staging, 0) };
+        Some(out)
     }
 }

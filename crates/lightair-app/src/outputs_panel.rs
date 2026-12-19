@@ -1483,7 +1483,7 @@ impl OutputsPanel {
         }
         if let Some(enc) = e.encoding.or_else(|| LAST_ENCODING.with(|l| l.get())) {
             let mut encoders = seg();
-            for (i, choice) in [VideoEncoder::H264, VideoEncoder::Hevc, VideoEncoder::X264].into_iter().enumerate() {
+            for (i, choice) in [VideoEncoder::H264, VideoEncoder::Hevc, VideoEncoder::Software].into_iter().enumerate() {
                 let ok = crate::encoding::available(&caps, choice);
                 let mut c = chip(("edit-encoder", i), choice.label().to_string(), enc.encoder == choice, ok);
                 if ok {
@@ -1570,7 +1570,7 @@ impl OutputsPanel {
                 .child(div().h(px(1.)).bg(tok::border()))
                 .child(row(
                     "Encoder",
-                    Some("H.264 plays everywhere; HEVC streams to YouTube (most other platforms need H.264); x264 encodes on the CPU."),
+                    Some("H.264 plays everywhere; HEVC streams to YouTube (most other platforms need H.264); Software encodes H.264 on the processor, for a computer without a hardware encoder."),
                     div().flex().items_center().gap_2().child(encoders).when(hevc, |d| {
                         d.child(div().text_size(px(11.)).text_color(tok::warn()).child("YouTube only"))
                     }).into_any_element(),

@@ -171,6 +171,8 @@ struct VideoKey {
     adapts: bool,
     /// Non-zero: one output's own (a multitrack stream's track).
     owner: u64,
+    /// A software encoder, on the processor ("Software (H.264)", software AV1).
+    software: bool,
 }
 
 type Subs = Arc<Mutex<Vec<(u64, Arc<dyn Sink>)>>>;
@@ -180,9 +182,7 @@ struct VideoPipe {
     key: VideoKey,
     /// The canvas whose frames it encodes (another when the primary canvas moves).
     canvas: Mutex<Id>,
-    encoder: VideoEncoder,
-    /// Copies the compositor's frames into the encoder's pictures; keeps the last.
-    transfer: Mutex<pictures::Copier>,
+    encoder: Engine,
     subs: Subs,
     /// Frames not encoded: the copy failed or the encoder dropped them.
     skipped: Arc<AtomicU32>,
@@ -332,6 +332,243 @@ fn own_key(next: i64, pts: i64, every: i64) -> Option<i64> {
     Some(after + (skipped + 1) * every)
 }
 
+/// What encodes a canvas's pictures.
+enum Engine {
+    /// The platform's encoder, fed on the GPU: VideoToolbox on macOS (the media engine, or
+    /// Apple's software encoder for the software choice), the graphics card's on Windows.
+    /// `transfer` copies the compositor's frames into the encoder's pictures and keeps the last.
+    Platform { encoder: VideoEncoder, transfer: Mutex<pictures::Copier> },
+    /// A software encoder fed from memory on a thread of its own (SVT-AV1; Microsoft's H.264 on
+    /// Windows).
+    Memory(MemoryEncoder),
+}
+
+/// A software encoder that takes its pictures from memory.
+enum Soft {
+    Av1(lightair_encode::software::av1::Encoder),
+    #[cfg(windows)]
+    H264(lightair_encode::windows::SoftwareH264),
+}
+
+impl Soft {
+    fn encode(
+        &self,
+        frame: lightair_encode::software::vp9::Frame<'_>,
+        pts: i64,
+        key: bool,
+    ) -> Result<(), lightair_encode::Error> {
+        match self {
+            Soft::Av1(e) => e.encode(frame, pts, key),
+            #[cfg(windows)]
+            Soft::H264(e) => e.encode(frame, pts, key),
+        }
+    }
+
+    fn encoder(&self) -> &dyn lightair_encode::VideoEncode {
+        match self {
+            Soft::Av1(e) => e,
+            #[cfg(windows)]
+            Soft::H264(e) => e,
+        }
+    }
+}
+
+/// A software encoder's side on the canvas's thread: each frame copied (and scaled) into memory
+/// there, then encoded on the encoder's own thread, so a slow encode never holds up the canvas.
+struct MemoryEncoder {
+    soft: Arc<Soft>,
+    copy: Mutex<(pictures::TapCopier, Option<pictures::TapPicture>)>,
+    tx: Mutex<Option<Sender<(pictures::TapPicture, i64, bool)>>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// The pictures a software encoder is copied: BGRA on macOS (converted on the processor), NV12 in
+/// the canvas's colour on Windows (converted on the GPU).
+#[cfg(target_os = "macos")]
+const MEMORY_FORMAT: TapFormat = TapFormat::Bgra;
+#[cfg(windows)]
+const MEMORY_FORMAT: TapFormat = TapFormat::Nv12Bt709;
+
+impl MemoryEncoder {
+    fn open(soft: Soft, (w, h): (u32, u32), skipped: Arc<AtomicU32>) -> Result<MemoryEncoder, String> {
+        let copier = pictures::TapCopier::new(w, h, MEMORY_FORMAT)?;
+        let soft = Arc::new(soft);
+        // two waiting: a keyframe's longer encode (up to ~90 ms for AV1 at 1080p) drops nothing
+        // (Windows' copies: the last, two waiting and one being read, of the four it has)
+        let (tx, rx) = bounded::<(pictures::TapPicture, i64, bool)>(2);
+        let s = soft.clone();
+        let thread = std::thread::Builder::new()
+            .name("lightair-software-encoder".into())
+            .spawn(move || {
+                while let Ok((picture, pts, key)) = rx.recv() {
+                    match picture.frame(|frame| s.encode(frame, pts, key)) {
+                        Some(Ok(())) => {}
+                        Some(Err(e)) => {
+                            skipped.fetch_add(1, Ordering::Relaxed);
+                            tracing::debug!(%e, "own outputs: the software encoder refused a frame");
+                        }
+                        None => {
+                            skipped.fetch_add(1, Ordering::Relaxed);
+                            if key {
+                                s.encoder().request_keyframe();
+                            }
+                        }
+                    }
+                }
+                s.encoder().flush();
+            })
+            .map_err(|e| format!("Couldn't start the software encoder: {e}"))?;
+        Ok(MemoryEncoder {
+            soft,
+            copy: Mutex::new((copier, None)),
+            tx: Mutex::new(Some(tx)),
+            thread: Mutex::new(Some(thread)),
+        })
+    }
+
+    fn feed(&self, frame: Option<&Buffer>, pts: i64, key: bool) -> pictures::Fed {
+        let picture = {
+            let mut c = self.copy.lock();
+            if let Some(src) = frame {
+                match c.0.copy(src) {
+                    Some(p) => c.1 = Some(p),
+                    None => return pictures::Fed::NotCopied,
+                }
+            }
+            match c.1.clone() {
+                Some(p) => p,
+                None => return pictures::Fed::NoPicture,
+            }
+        };
+        let sent = match self.tx.lock().as_ref() {
+            Some(tx) => tx.try_send((picture, pts, key)).is_ok(),
+            None => false,
+        };
+        if sent {
+            pictures::Fed::Encoded(Ok(()))
+        } else {
+            // the encoder is behind: this frame goes, and a keyframe with the next one
+            if key {
+                self.soft.encoder().request_keyframe();
+            }
+            pictures::Fed::Encoded(Err(lightair_encode::Error::Unsupported("the software encoder is behind".into())))
+        }
+    }
+
+    /// Its last pictures encoded and sent; it takes no more.
+    fn finish(&self) {
+        self.tx.lock().take();
+        if let Some(t) = self.thread.lock().take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Engine {
+    fn feed(&self, frame: Option<&Buffer>, pts: i64, key: bool) -> pictures::Fed {
+        match self {
+            Engine::Platform { encoder, transfer } => transfer.lock().feed(encoder, frame, pts, key),
+            Engine::Memory(m) => m.feed(frame, pts, key),
+        }
+    }
+
+    fn request_keyframe(&self) {
+        match self {
+            Engine::Platform { encoder, .. } => encoder.request_keyframe(),
+            Engine::Memory(m) => m.soft.encoder().request_keyframe(),
+        }
+    }
+
+    fn set_bitrate(&self, kbps: u32) {
+        match self {
+            Engine::Platform { encoder, .. } => encoder.set_bitrate(kbps),
+            Engine::Memory(m) => m.soft.encoder().set_bitrate(kbps),
+        }
+    }
+
+    fn flush(&self) {
+        match self {
+            Engine::Platform { encoder, .. } => encoder.flush(),
+            Engine::Memory(m) => m.finish(),
+        }
+    }
+
+    fn packets(&self) -> u64 {
+        match self {
+            Engine::Platform { encoder, .. } => encoder.packets(),
+            Engine::Memory(m) => m.soft.encoder().packets(),
+        }
+    }
+
+    fn using_hardware(&self) -> bool {
+        match self {
+            Engine::Platform { encoder, .. } => encoder.using_hardware(),
+            Engine::Memory(_) => false,
+        }
+    }
+}
+
+/// SVT-AV1's preset for a live encode of this many pixels a second: as good as keeps up on a
+/// few cores (10 up to 1080p30, faster above).
+fn av1_speed(settings: &VideoSettings) -> u8 {
+    let fps = settings.fps_num.max(1) as f64 / settings.fps_den.max(1) as f64;
+    let rate = settings.width as f64 * settings.height as f64 * fps;
+    if rate <= 1920.0 * 1080.0 * 30.0 * 1.01 {
+        10
+    } else if rate <= 1920.0 * 1080.0 * 60.0 * 1.01 {
+        12
+    } else {
+        13
+    }
+}
+
+/// Opens the encoder for `settings`: a software one when `software` (Apple's H.264 encoder
+/// through VideoToolbox on macOS; SVT-AV1, or Microsoft's H.264 on Windows, from memory), else
+/// the platform's, falling back to software H.264 or AV1 when no hardware encoder takes the
+/// settings.
+fn open_engine(
+    mut settings: VideoSettings,
+    software: bool,
+    cbr: bool,
+    maker: u32,
+    fast_scale: bool,
+    sink: impl Fn() -> lightair_encode::encoder::VideoSink,
+    skipped: &Arc<AtomicU32>,
+) -> Result<Engine, lightair_encode::Error> {
+    let soft_codec = matches!(settings.codec, VideoCodec::H264 | VideoCodec::Av1);
+    if !software || !soft_codec {
+        match pictures::open_encoder(settings.clone(), cbr, maker, sink()) {
+            Ok(encoder) => {
+                return Ok(Engine::Platform { encoder, transfer: Mutex::new(pictures::Copier::new(fast_scale)) });
+            }
+            Err(e) if soft_codec && settings.hardware == Hardware::Prefer => {
+                tracing::warn!(%e, codec = settings.codec.name(), "own outputs: no hardware encoder took it; encoding in software");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let size = (settings.width, settings.height);
+    let soft = match settings.codec {
+        VideoCodec::Av1 => {
+            let options = lightair_encode::software::av1::Options { speed: av1_speed(&settings), ..Default::default() };
+            Soft::Av1(lightair_encode::software::av1::Encoder::new(settings, options, sink())?)
+        }
+        #[cfg(target_os = "macos")]
+        _ => {
+            // Apple's software encoder through VideoToolbox, fed like the media engine
+            settings.hardware = Hardware::Never;
+            let encoder = pictures::open_encoder(settings, cbr, 0, sink())?;
+            return Ok(Engine::Platform { encoder, transfer: Mutex::new(pictures::Copier::new(fast_scale)) });
+        }
+        #[cfg(windows)]
+        _ => {
+            settings.hardware = Hardware::Never;
+            Soft::H264(lightair_encode::windows::SoftwareH264::new(settings, sink())?)
+        }
+    };
+    MemoryEncoder::open(soft, size, skipped.clone()).map(Engine::Memory).map_err(lightair_encode::Error::Unsupported)
+}
+
 impl VideoPipe {
     fn open(
         key: VideoKey,
@@ -345,7 +582,7 @@ impl VideoPipe {
         let format: Arc<Mutex<Option<Arc<VideoFormat>>>> = Arc::default();
         let out_ns = Arc::new(AtomicI64::new(i64::MIN));
         let (s, k, o) = (subs.clone(), skipped.clone(), out_ns.clone());
-        let sink = Box::new(move |out: VideoOutput| match out {
+        let sink = move |out: VideoOutput| match out {
             VideoOutput::Packet(p) => {
                 let fmt = match p.format {
                     Some(new) => {
@@ -368,16 +605,20 @@ impl VideoPipe {
                 k.fetch_add(1, Ordering::Relaxed);
             }
             VideoOutput::Failed(e) => tracing::warn!(%e, "own outputs: a picture wasn't encoded"),
-        });
+        };
+        let sink = Arc::new(Mutex::new(sink));
+        let make_sink = || -> lightair_encode::encoder::VideoSink {
+            let sink = sink.clone();
+            Box::new(move |out| (sink.lock())(out))
+        };
         let name = settings.codec.name();
-        let encoder = pictures::open_encoder(settings, key.cbr, key.maker, sink)
+        let encoder = open_engine(settings, key.software, key.cbr, key.maker, fast_scale, make_sink, &skipped)
             .map_err(|e| format!("Couldn't open the {name} encoder ({e})."))?;
         tracing::info!(%canvas, codec = name, width = key.width, height = key.height, kbps = key.kbps,
             hardware = encoder.using_hardware(), "own outputs: video encoder open");
         Ok(Arc::new(VideoPipe {
             canvas: Mutex::new(canvas),
             encoder,
-            transfer: Mutex::new(pictures::Copier::new(fast_scale)),
             subs,
             skipped,
             fed: AtomicU64::new(0),
@@ -429,7 +670,7 @@ impl VideoPipe {
                 }
             }
         };
-        match self.transfer.lock().feed(&self.encoder, frame, pts, key) {
+        match self.encoder.feed(frame, pts, key) {
             pictures::Fed::NotCopied => {
                 self.skipped.fetch_add(1, Ordering::Relaxed);
                 if key {
@@ -2274,6 +2515,7 @@ impl State {
             maker: pictures::maker_of(&enc.video_encoder),
             adapts: enc.adaptive,
             owner: if exclusive { next_id() } else { 0 },
+            software: outputs::is_software(&enc.video_encoder),
         };
         if let Some(p) = self.videos.iter().find(|p| p.matches(&key) && *p.canvas.lock() == canvas) {
             return Ok(p.clone());
@@ -4187,6 +4429,30 @@ mod pictures {
         /// Gives the picture to the tap's function. The tap's thread.
         pub fn give(&self, f: &mut TapFn, pts: i64) {
             f(&self.0, pts);
+        }
+
+        /// The picture as a software encoder takes it (BGRA in memory), given to `f`; `None`
+        /// when it couldn't be read.
+        pub fn frame<R>(&self, f: impl FnOnce(lightair_encode::software::vp9::Frame<'_>) -> R) -> Option<R> {
+            use objc2_core_video::{
+                CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
+                CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+            };
+            let buffer = &*self.0;
+            let flags = CVPixelBufferLockFlags::ReadOnly;
+            if unsafe { CVPixelBufferLockBaseAddress(buffer, flags) } != 0 {
+                return None;
+            }
+            let base = CVPixelBufferGetBaseAddress(buffer);
+            let (stride, rows) = (CVPixelBufferGetBytesPerRow(buffer), CVPixelBufferGetHeight(buffer));
+            let out = (!base.is_null()).then(|| {
+                // SAFETY: a locked BGRA buffer is `rows` rows of `stride` bytes, readable until
+                // it's unlocked below.
+                let data = unsafe { std::slice::from_raw_parts(base as *const u8, stride * rows) };
+                f(lightair_encode::software::vp9::Frame::Bgra { data, stride })
+            });
+            unsafe { CVPixelBufferUnlockBaseAddress(buffer, flags) };
+            out
         }
     }
 }

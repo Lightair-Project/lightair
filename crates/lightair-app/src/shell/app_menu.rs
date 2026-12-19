@@ -165,7 +165,7 @@ fn system_info(scale: f32, caps: &[String]) -> String {
         found.push("ProRes".into());
     }
     if encoders.x264 {
-        found.push("H.264 (x264)".into());
+        found.push("H.264 (software)".into());
     }
     let _ = writeln!(text, "Encoders: {}", if found.is_empty() { "none".into() } else { found.join(", ") });
     text

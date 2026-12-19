@@ -4,22 +4,22 @@
 
 use lightair_model::{Destination, Encoding, Canvas, Workspace, RecordingSettings, VideoEncoder};
 use lightair_host::outputs::{
-    AV1_ENCODERS, EncoderConfig, StreamProtocol, H264_ENCODERS, HEVC_ENCODERS, PRORES_ENCODERS, aac_encoder,
-    first_available,
+    AV1_ENCODERS, EncoderConfig, StreamProtocol, H264_ENCODERS, HEVC_ENCODERS, PRORES_ENCODERS, SOFTWARE_H264,
+    aac_encoder, first_available,
 };
 
 use crate::platforms;
 
-/// The encoder id for a choice, among those this machine has; hardware H.264 (then x264)
-/// when the choice isn't available.
+/// The encoder id for a choice, among those this machine has; hardware H.264 (then software
+/// H.264) when the choice isn't available. AV1 is the graphics card's, else software.
 pub fn encoder_id(available: &[String], choice: VideoEncoder) -> String {
-    let h264 = || first_available(available, H264_ENCODERS).unwrap_or_else(|| "obs_x264".into());
+    let h264 = || first_available(available, H264_ENCODERS).unwrap_or_else(|| SOFTWARE_H264.into());
     match choice {
         VideoEncoder::H264 => h264(),
         VideoEncoder::Hevc => first_available(available, HEVC_ENCODERS).unwrap_or_else(h264),
         VideoEncoder::ProRes => first_available(available, PRORES_ENCODERS).unwrap_or_else(h264),
         VideoEncoder::Av1 => first_available(available, AV1_ENCODERS).unwrap_or_else(h264),
-        VideoEncoder::X264 => "obs_x264".into(),
+        VideoEncoder::Software => SOFTWARE_H264.into(),
     }
 }
 
@@ -31,7 +31,7 @@ pub fn available(available: &[String], choice: VideoEncoder) -> bool {
         VideoEncoder::Hevc => HEVC_ENCODERS.contains(&id.as_str()),
         VideoEncoder::ProRes => id.contains("prores"),
         VideoEncoder::Av1 => AV1_ENCODERS.contains(&id.as_str()),
-        VideoEncoder::X264 => available.iter().any(|e| e == "obs_x264"),
+        VideoEncoder::Software => available.iter().any(|e| e == SOFTWARE_H264),
     }
 }
 

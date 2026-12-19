@@ -80,18 +80,19 @@ pub struct Encoders {
     pub h264: Option<&'static str>,
     pub hevc: bool,
     pub prores: bool,
+    /// H.264 in software, on the processor (Apple's or Microsoft's encoder).
     pub x264: bool,
 }
 
 impl Encoders {
     pub fn of(caps: &[String]) -> Encoders {
-        use lightair_host::outputs::{H264_ENCODERS, HEVC_ENCODERS, PRORES_ENCODERS};
+        use lightair_host::outputs::{H264_ENCODERS, HEVC_ENCODERS, PRORES_ENCODERS, SOFTWARE_H264, is_software};
         let has = |id: &str| caps.iter().any(|c| c == id);
         Encoders {
-            h264: H264_ENCODERS.iter().copied().filter(|id| *id != "obs_x264").find(|id| has(id)).map(maker),
+            h264: H264_ENCODERS.iter().copied().filter(|id| !is_software(id)).find(|id| has(id)).map(maker),
             hevc: HEVC_ENCODERS.iter().any(|id| has(id)),
             prores: PRORES_ENCODERS.iter().any(|id| has(id)),
-            x264: caps.iter().any(|c| c == "obs_x264"),
+            x264: caps.iter().any(|c| c == SOFTWARE_H264),
         }
     }
 }
@@ -411,7 +412,7 @@ pub fn recommend(
     let mut sizes: Vec<Size> = if fast { vec![P1080_60, P720_60, P720_30] } else { vec![P1080_30, P720_30] };
     if tier == Tier::Light {
         sizes.retain(|s| s.height <= 720);
-        // x264 on a few cores: 30 frames a second (OBS's CPU tiers say the same)
+        // software H.264 on a few cores: 30 frames a second (OBS's CPU tiers say the same)
         if f.encoders.h264.is_none() && f.machine.physical_cores < 6 {
             sizes.retain(|s| s.fps <= 30);
         }
@@ -476,7 +477,7 @@ pub fn recommend(
     if purpose.streams() {
         out.notes.push(match f.encoders.h264 {
             Some(maker) => format!("Streams are encoded as H.264 on the {maker}, which leaves the processor free."),
-            None => "No hardware video encoder was found: streams are encoded by the processor (x264).".into(),
+            None => "No hardware video encoder was found: streams are encoded in software, on the processor.".into(),
         });
         let kbps = match video_budget {
             Some(b) => b.min(generous_kbps(size)).max(1000),
@@ -565,7 +566,7 @@ pub fn recommend(
         } else if f.encoders.h264.is_some() {
             VideoEncoder::H264
         } else {
-            VideoEncoder::X264
+            VideoEncoder::Software
         };
         let new = RecordingSettings {
             encoder,
@@ -583,7 +584,7 @@ pub fn recommend(
                 "H.264 on the hardware encoder, at a bitrate that looks like the original. MP4 that survives a crash; full-quality sound."
             }
             _ => {
-                "x264 on the processor (no hardware encoder was found). MP4 that survives a crash; full-quality sound."
+                "H.264 in software, on the processor (no hardware encoder was found). MP4 that survives a crash; full-quality sound."
             }
         };
         out.items.push(Item {

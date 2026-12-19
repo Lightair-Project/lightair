@@ -461,7 +461,7 @@ impl StudioWindow {
             names.push("ProRes");
         }
         if names.is_empty() && f.encoders.x264 {
-            names.push("x264");
+            names.push("Software H.264");
         }
         for n in names {
             chips = chips.child(

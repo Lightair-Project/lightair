@@ -284,7 +284,7 @@ impl Container {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EncoderConfig {
     /// Video encoder id, as workspaces store them (e.g.
-    /// `com.apple.videotoolbox.videoencoder.ave.avc`, `obs_x264`).
+    /// `com.apple.videotoolbox.videoencoder.ave.avc`, [`SOFTWARE_H264`]).
     pub video_encoder: String,
     pub video_bitrate_kbps: u32,
     pub audio_encoder: String,
@@ -473,7 +473,22 @@ pub struct MultitrackVideo {
     pub scale: Option<String>,
 }
 
-/// H.264 encoders, best first: Apple's (macOS); NVIDIA, AMD and Intel hardware (Windows); x264.
+/// H.264 in software, on the processor: Apple's encoder on macOS, Microsoft's on Windows. The
+/// automatic choice where there's no hardware H.264 encoder.
+pub const SOFTWARE_H264: &str = "lightair_software_h264";
+/// AV1 in software (SVT-AV1), where no graphics card encodes AV1.
+pub const SOFTWARE_AV1: &str = "lightair_software_av1";
+/// The software H.264 choice's old id (OBS's x264, which Lightair never ran), as older settings
+/// and platforms' plans name it: taken as [`SOFTWARE_H264`].
+pub const OLD_SOFTWARE_H264: &str = "obs_x264";
+
+/// Whether an encoder id is one of the software encoders (the old x264 id included).
+pub fn is_software(id: &str) -> bool {
+    id == SOFTWARE_H264 || id == SOFTWARE_AV1 || id == OLD_SOFTWARE_H264
+}
+
+/// H.264 encoders, best first: Apple's (macOS); NVIDIA, AMD and Intel hardware (Windows);
+/// software.
 pub const H264_ENCODERS: &[&str] = &[
     "com.apple.videotoolbox.videoencoder.ave.avc",
     "com.apple.videotoolbox.videoencoder.h264",
@@ -481,7 +496,7 @@ pub const H264_ENCODERS: &[&str] = &[
     "jim_nvenc",
     "h264_texture_amf",
     "obs_qsv11_v2",
-    "obs_x264",
+    SOFTWARE_H264,
 ];
 
 /// HEVC encoders, best first.
@@ -494,8 +509,8 @@ pub const HEVC_ENCODERS: &[&str] = &[
     "obs_qsv11_hevc",
 ];
 
-/// AV1 encoders, best first (Windows' graphics cards; macOS has none).
-pub const AV1_ENCODERS: &[&str] = &["jim_av1_nvenc", "av1_texture_amf", "obs_qsv11_av1"];
+/// AV1 encoders, best first: Windows' graphics cards (macOS has none), then software.
+pub const AV1_ENCODERS: &[&str] = &["jim_av1_nvenc", "av1_texture_amf", "obs_qsv11_av1", SOFTWARE_AV1];
 
 /// ProRes encoders (Apple's; Windows has none).
 pub const PRORES_ENCODERS: &[&str] =
@@ -511,9 +526,11 @@ pub fn aac_encoder(available: &[String]) -> String {
     first_available(available, &["CoreAudio_AAC"]).unwrap_or_else(|| "ffmpeg_aac".into())
 }
 
-/// Who makes an encoder, for people: "Apple hardware", "NVIDIA NVENC", "x264 (software)".
+/// Who makes an encoder, for people: "Apple hardware", "NVIDIA NVENC", "Software".
 pub fn encoder_maker(id: &str) -> &'static str {
-    if id.contains("videotoolbox") {
+    if is_software(id) || id == "com.apple.videotoolbox.videoencoder.h264" {
+        "Software"
+    } else if id.contains("videotoolbox") {
         "Apple hardware"
     } else if id.contains("nvenc") {
         "NVIDIA NVENC"
@@ -521,16 +538,14 @@ pub fn encoder_maker(id: &str) -> &'static str {
         "AMD AMF"
     } else if id.contains("qsv") {
         "Intel Quick Sync"
-    } else if id == "obs_x264" {
-        "x264 (software)"
     } else {
         "Encoder"
     }
 }
 
-/// Picks the best available encoders: hardware H.264 when present.
+/// Picks the best available encoders: hardware H.264 when present, else software.
 pub fn default_encoders(available: &[String], video_bitrate_kbps: u32, constant_bitrate: bool) -> EncoderConfig {
-    let video = first_available(available, H264_ENCODERS).unwrap_or_else(|| "obs_x264".into());
+    let video = first_available(available, H264_ENCODERS).unwrap_or_else(|| SOFTWARE_H264.into());
     let audio = aac_encoder(available);
     EncoderConfig {
         video_encoder: video,
