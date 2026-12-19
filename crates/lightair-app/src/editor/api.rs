@@ -372,21 +372,31 @@ impl EditSession {
                 Ok(json!({}))
             }
             "editor.captions.add" => {
-                // caption lines given (each [start_ms, end_ms, "words"]), on the captions track
+                // caption lines given (each [start_ms, end_ms, "words", [[word start, word end], …]?]), on the
+                // captions track; `highlight` ({colour, box_colour, scale, lead_ms}) draws the spoken word
                 self.with_canvas(p, cx)?;
-                let lines: Vec<(u64, u64, String)> = p
+                let lines: Vec<(u64, u64, String, Vec<(u64, u64)>)> = p
                     .get("lines")
                     .and_then(Value::as_array)
                     .ok_or_else(|| Refusal::Invalid("`lines` is needed: [[start_ms, end_ms, \"words\"], …]".into()))?
                     .iter()
                     .filter_map(|l| {
                         let l = l.as_array()?;
-                        Some((l.first()?.as_u64()?, l.get(1)?.as_u64()?, l.get(2)?.as_str()?.to_string()))
+                        let words = l
+                            .get(3)
+                            .and_then(Value::as_array)
+                            .map(|w| w.iter().filter_map(|w| Some((w.get(0)?.as_u64()?, w.get(1)?.as_u64()?))).collect())
+                            .unwrap_or_default();
+                        Some((l.first()?.as_u64()?, l.get(1)?.as_u64()?, l.get(2)?.as_str()?.to_string(), words))
                     })
-                    .filter(|(a, b, _)| b > a)
+                    .filter(|(a, b, _, _)| b > a)
                     .collect();
                 let n = lines.len();
-                self.take_captions(Ok(lines), cx);
+                self.take_captions_timed(Ok(lines), cx);
+                if let Some(h) = p.get("highlight") {
+                    let h: lightair_render::highlight::WordHighlight = serde_json::from_value(h.clone()).map_err(|e| Refusal::Invalid(format!("`highlight`: {e}")))?;
+                    self.set_highlight(move |x| *x = h, cx);
+                }
                 Ok(json!({"captions": n}))
             }
             "editor.captions.make" => {

@@ -103,7 +103,7 @@ enum Done {
     /// a track, if given).
     Media(Vec<Part>, Put, Option<usize>),
     /// Caption lines heard in the project's sound.
-    Captions(Result<Vec<(u64, u64, String)>, String>),
+    Captions(Result<Vec<(u64, u64, String, Vec<(u64, u64)>)>, String>),
     Downloaded(Result<(), String>),
     /// Files an import couldn't read, and why (cant_read.rs).
     Rejected(Vec<(String, lightair_render::unreadable::Cause)>),
@@ -1073,7 +1073,7 @@ impl EditSession {
                             Done::Comp(d) => this.take_comp(d, cx),
                             Done::BakeTick => this.bake_when_still(cx),
                             Done::Rendering(_) => {}
-                            Done::Captions(r) => this.take_captions(r, cx),
+                            Done::Captions(r) => this.take_captions_timed(r, cx),
                             Done::Peaks(f, p) => {
                                 this.peaks.insert(f, p);
                             }

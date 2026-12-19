@@ -272,6 +272,158 @@ impl EditSession {
                         cx,
                     )
                 }, cx))
+                .child(self.highlight_section(cx))
+            })
+    }
+
+    /// Captions › Highlight spoken word (docs/plans/word-captions.md).
+    fn highlight_section(&self, cx: &mut Context<Self>) -> Div {
+        use lightair_render::highlight::WordHighlight;
+        let first = self.seq().and_then(|s| s.tracks.iter().find(|t| t.captions)).and_then(|t| t.clips.first());
+        let hl = first.map(|c| c.highlight).unwrap_or_default();
+        let timed = first.is_some_and(|c| !c.words.is_empty());
+        let head = heading_hint("HIGHLIGHT SPOKEN WORD", "Each caption lights the word being said, from the transcript's own timing. Colour and box can go together.");
+        if !timed {
+            return div().flex().flex_col().gap_2().child(head).child(line("Make captions again to highlight words"));
+        }
+        #[derive(Clone, Copy, PartialEq)]
+        enum Card {
+            None,
+            Colour,
+            Box,
+            Scale,
+        }
+        let cards = [(Card::None, "None"), (Card::Colour, "Colour"), (Card::Box, "Box"), (Card::Scale, "Scale")];
+        let on = |c: Card| match c {
+            Card::None => !hl.on(),
+            Card::Colour => hl.colour.is_some(),
+            Card::Box => hl.box_colour.is_some(),
+            Card::Scale => hl.scale.is_some(),
+        };
+        let mut moving = false;
+        let mut grid = div().flex().flex_wrap().gap_2();
+        for (n, (card, name)) in cards.into_iter().enumerate() {
+            let selected = on(card);
+            let (ring_colour, m) = super::backgrounds::ring(&ElementId::from(("ed-hl-ring", n)), selected);
+            moving |= m;
+            // the style drawn with its second word active
+            let word = |t: &'static str, active: bool| {
+                let d = div().px(px(3.)).rounded(px(3.)).child(t);
+                match (card, active) {
+                    (Card::Colour, true) => d.text_color(hex(0xFACC15)),
+                    (Card::Box, true) => d.bg(hex(0xFACC15)).text_color(hex(0x000000)),
+                    (Card::Scale, true) => d.text_size(px(15.)).font_weight(FontWeight::BOLD),
+                    _ => d,
+                }
+            };
+            grid = grid.child(
+                div()
+                    .id(("ed-hl-card", n))
+                    .w(px(120.))
+                    .flex_none()
+                    .rounded(px(8.))
+                    .border_2()
+                    .border_color(ring_colour)
+                    .p(px(2.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .h(px(44.))
+                            .rounded(px(6.))
+                            .bg(hex(0x1B1D22))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(1.))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(hex(0xFFFFFF))
+                            .child(word("so", false))
+                            .child(word("far", true))
+                            .child(word("here", false)),
+                    )
+                    .child(div().pt_1().text_size(px(11.5)).text_color(if selected { tok::text() } else { tok::text_secondary() }).child(name))
+                    .child(ui::motion::ticking(moving))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_highlight(
+                            move |h: &mut WordHighlight| match card {
+                                Card::None => {
+                                    h.colour = None;
+                                    h.box_colour = None;
+                                    h.scale = None;
+                                }
+                                Card::Colour => {
+                                    h.scale = None;
+                                    h.colour = if h.colour.is_some() && h.box_colour.is_some() { None } else { Some(h.colour.unwrap_or(0xFACC15)) };
+                                }
+                                Card::Box => {
+                                    h.scale = None;
+                                    let alone = h.colour.is_none();
+                                    h.box_colour = if h.box_colour.is_some() && h.colour.is_some() { None } else { Some(h.box_colour.unwrap_or(if alone { 0xFACC15 } else { 0x000000 })) };
+                                }
+                                Card::Scale => {
+                                    h.colour = None;
+                                    h.box_colour = None;
+                                    h.scale = Some(h.scale.unwrap_or(1.15));
+                                }
+                            },
+                            cx,
+                        )
+                    })),
+            );
+        }
+        let colours = |id: &'static str, list: &'static [u32], current: Option<u32>, set: fn(&mut WordHighlight, u32), cx: &mut Context<Self>| {
+            let mut row = div().flex().flex_wrap().gap_1p5();
+            for (n, c) in list.iter().copied().enumerate() {
+                row = row.child(
+                    div()
+                        .id((id, n))
+                        .size(px(22.))
+                        .rounded(px(5.))
+                        .border_2()
+                        .border_color(if current == Some(c) { tok::accent_primary() } else { tok::border() })
+                        .bg(hex(c))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_highlight(move |h| set(h, c), cx))),
+                );
+            }
+            row
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(head)
+            .child(grid)
+            .when_some(hl.colour, |d, c| {
+                d.child(line("Word colour")).child(colours("ed-hl-col", &[0xFFFFFF, 0xFACC15, 0x22C55E, 0x3B82F6, 0xF43F5E], Some(c), |h, c| h.colour = Some(c), cx))
+            })
+            .when_some(hl.box_colour, |d, c| {
+                d.child(line("Box colour")).child(colours("ed-hl-box", &[0xFACC15, 0xFFFFFF, 0x000000, 0xF43F5E], Some(c), |h, c| h.box_colour = Some(c), cx))
+            })
+            .when_some(hl.scale, |d, sc| {
+                d.child(with_hint(div(), "How much bigger the spoken word grows. 100% keeps it the same size.").child(div().flex_1().child(self.stepper(
+                    "ed-hl-scale",
+                    "Scale",
+                    sc * 100.0,
+                    "%",
+                    0.5,
+                    1.0,
+                    |this, v, cx| this.set_highlight(move |h| h.scale = Some((v / 100.0).clamp(1.0, 1.5)), cx),
+                    cx,
+                ))))
+            })
+            .when(hl.on(), |d| {
+                d.child(with_hint(div(), "Highlights the word a moment before it is heard, so it reads as it's said. Words come from the transcript's own timing.").child(div().flex_1().child(self.stepper(
+                    "ed-hl-lead",
+                    "Look ahead",
+                    hl.lead_ms as f32,
+                    " ms",
+                    1.0,
+                    1.0,
+                    |this, v, cx| this.set_highlight(move |h| h.lead_ms = v.clamp(0.0, 200.0) as u32, cx),
+                    cx,
+                ))))
             })
     }
 
@@ -328,15 +480,15 @@ impl EditSession {
                     Err(e) => Err(e),
                 };
                 let _ = std::fs::remove_dir_all(&dir);
-                Ok(lightair_render::speech::caption_lines(&words?, 42))
+                Ok(lightair_render::speech::caption_lines_timed(&words?, 42))
             })();
             let _ = tx.send(Done::Captions(r));
         });
         cx.notify();
     }
 
-    /// The captions heard: on the captions track (in the look they had, if any).
-    pub(super) fn take_captions(&mut self, r: Result<Vec<(u64, u64, String)>, String>, cx: &mut Context<Self>) {
+    /// The captions heard with their words' timings (the highlight they had is kept).
+    pub(super) fn take_captions_timed(&mut self, r: Result<Vec<(u64, u64, String, Vec<(u64, u64)>)>, String>, cx: &mut Context<Self>) {
         self.captioning = false;
         match r {
             Ok(lines) if lines.is_empty() => self.note = Some("No words were heard.".into()),
@@ -344,12 +496,14 @@ impl EditSession {
                 let n = lines.len();
                 self.change(
                     |s| {
-                        let had = s.tracks.iter().find(|t| t.captions).and_then(|t| t.clips.first()).and_then(|c| match &c.content {
+                        let first = s.tracks.iter().find(|t| t.captions).and_then(|t| t.clips.first());
+                        let highlight = first.map(|c| c.highlight).unwrap_or_default();
+                        let had = first.and_then(|c| match &c.content {
                             Some(Content::Text(t)) => Some((t.clone(), c.transform)),
                             _ => None,
                         });
                         let (style, place) = had.unwrap_or_else(|| s.caption_style());
-                        s.set_captions(&lines, &style, place);
+                        s.set_captions_timed(&lines, &style, place, highlight);
                     },
                     cx,
                 );
@@ -358,6 +512,20 @@ impl EditSession {
             Err(e) => self.note = Some(format!("Captions couldn't be made: {e}").into()),
         }
         cx.notify();
+    }
+
+    /// Changes how the spoken word of every caption is drawn.
+    pub(super) fn set_highlight(&mut self, f: impl Fn(&mut lightair_render::highlight::WordHighlight), cx: &mut Context<Self>) {
+        self.change(
+            |s| {
+                for t in s.tracks.iter_mut().filter(|t| t.captions) {
+                    for c in &mut t.clips {
+                        f(&mut c.highlight);
+                    }
+                }
+            },
+            cx,
+        );
     }
 
     /// Changes the look of every caption.
