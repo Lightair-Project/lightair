@@ -193,6 +193,23 @@ impl StudioWindow {
                 Command::UpdateTrack { track: Track { trim_db: v, ..t.clone() } }
             }, cx)
         };
+        let sync = {
+            let t = track.clone();
+            let field = self.number_snapped(
+                format!("sync:{}", track.id),
+                div().into_any_element(),
+                track.sync_ms.clamp(0, 1000) as f32,
+                " ms",
+                1.0,
+                5.0,
+                move |v| Command::UpdateTrack { track: Track { sync_ms: v.round().clamp(0.0, 1000.0) as i32, ..t.clone() } },
+                cx,
+            );
+            div().flex().items_center().gap_2().child(div().flex_1().min_w_0().child(field)).child(ui::info(
+                "sync-info",
+                "Holds this track's sound back to line up with a late picture, such as a capture card's.",
+            ))
+        };
         let (invert, mono) = (track.invert, track.mono);
         let flip_invert = upd(&|n: &mut Track| n.invert = !invert);
         let flip_mono = upd(&|n: &mut Track| n.mono = !mono);
@@ -215,6 +232,7 @@ impl StudioWindow {
             .child(labelled("Trim", div().flex().items_center().gap_2().child(div().flex_1().child(trim)).child(
                 div().w(px(36.)).text_right().text_size(px(11.)).font_family(crate::ui::MONO).child(format!("{:+.1}", track.trim_db)),
             )))
+            .child(labelled("Sync offset", sync))
             .child(
                 div()
                     .flex()

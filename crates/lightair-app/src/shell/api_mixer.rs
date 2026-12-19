@@ -588,7 +588,10 @@ impl StudioWindow {
             t.invert = v;
         }
         if let Some(v) = p.get("sync_ms").and_then(Value::as_f64) {
-            t.sync_ms = v.round().clamp(-2000.0, 2000.0) as i32;
+            t.sync_ms = v.round().clamp(0.0, 1000.0) as i32;
+        }
+        if let Some(v) = p.get("solo").and_then(Value::as_bool) {
+            t.solo = v;
         }
         let mut cmds = vec![];
         if t != **old {

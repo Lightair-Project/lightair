@@ -209,11 +209,12 @@ pub fn spec(workspace: &Workspace) -> la::GraphSpec {
                 trim_db: t.trim_db,
                 invert: t.invert,
                 mono: t.mono,
+                delay_ms: t.sync_ms.clamp(0, 1000) as f32,
                 inserts: inserts(&t.effects),
                 gain_db: fader(t.volume_db),
                 pan: t.pan,
                 mute: t.muted,
-                solo: false,
+                solo: t.solo,
                 dest: dest(t.route),
                 sends: {
                     let mut s = sends(&t.sends);
@@ -261,7 +262,7 @@ pub fn spec(workspace: &Workspace) -> la::GraphSpec {
         })
         .collect();
     let a = &workspace.audio;
-    let cued = workspace.tracks.iter().any(|t| t.cue)
+    let cued = workspace.tracks.iter().any(|t| t.cue || t.solo)
         || a.buses.iter().any(|b| b.cue)
         || a.mixes.iter().any(|m| m.cue)
         || master.cue;
