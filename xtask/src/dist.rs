@@ -124,6 +124,8 @@ fn build() -> anyhow::Result<()> {
     crate::stream_deck_plugin(&c.join("Resources/Lightair.streamDeckPlugin"))?;
     // the agent skill for the MCP server (skills/lightair), matching this build's tools
     crate::copy_dir(&root.join("skills"), &c.join("Resources/skills"))?;
+    // the Editor's blocks (web compositions a person adds and edits)
+    crate::copy_dir(&root.join("assets/blocks"), &c.join("Resources/blocks"))?;
     // the bundled fonts text clips and styles draw with
     crate::copy_dir(&crate::fonts::ensure()?, &c.join("Resources/fonts"))?;
     crate::speech_helper(&c.join("MacOS/lightair-speech"))?;

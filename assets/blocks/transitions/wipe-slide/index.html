@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Panel",
+      "default": "#141414"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Edge",
+      "default": "#FF3B4A"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Slide</title>
+<style>
+:root {
+  --panel: #141414;
+  --accent: #FF3B4A;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.layer { position: absolute; top: 0; bottom: 0; left: 0; width: 1920px; }
+.a { background: var(--accent);
+  animation: slide-in-left 550ms cubic-bezier(0.22, 1, 0.36, 1) 0s both, slide-out-right 550ms cubic-bezier(0.55, 0, 0.75, 0.15) 0.85s forwards; }
+.b { background: var(--panel);
+  animation: slide-in-left 550ms cubic-bezier(0.22, 1, 0.36, 1) 0.1s both, slide-out-right 550ms cubic-bezier(0.55, 0, 0.75, 0.15) 0.75s forwards; }
+@keyframes slide-in-left { from { transform: translateX(-120%); } to { transform: translateX(0); } }
+@keyframes slide-out-right { from { transform: translateX(0); } to { transform: translateX(120%); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="wipe-slide" data-start="0" data-duration="1.4" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="wipe" class="clip" data-start="0" data-duration="1.4" data-track-index="0">
+    <div class="layer a"></div>
+    <div class="layer b"></div>
+  </div>
+</div>
+</body>
+</html>

@@ -21,6 +21,7 @@ pub(super) fn medium(name: &str, kind: MediaKind, ms: u64) -> Media {
         MediaKind::Video => "video",
         MediaKind::Audio => "audio",
         MediaKind::Image => "image",
+        MediaKind::Composition => "composition",
     };
     serde_json::from_value(serde_json::json!({
         "id": Id::new(),

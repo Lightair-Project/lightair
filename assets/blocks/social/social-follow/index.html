@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "name",
+      "type": "string",
+      "label": "Name",
+      "default": "Riley Chen"
+    },
+    {
+      "id": "handle",
+      "type": "string",
+      "label": "Handle",
+      "default": "@rileymakes"
+    },
+    {
+      "id": "avatar",
+      "type": "image",
+      "label": "Avatar",
+      "default": "assets/avatar.svg"
+    },
+    {
+      "id": "button",
+      "type": "string",
+      "label": "Button",
+      "default": "Follow"
+    },
+    {
+      "id": "done",
+      "type": "string",
+      "label": "Button after",
+      "default": "Following"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Button colour",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Card",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Follow card</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --panel: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.place { position: absolute; left: 160px; bottom: 140px; max-width: 1200px; }
+.card { display: flex; align-items: center; gap: 24px; padding: 22px 24px 22px 22px; border-radius: 28px; background: var(--panel);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4);
+  animation: wipe-up 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.15s both, wipe-down-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.3s forwards; }
+.avatar { width: 104px; height: 104px; flex: none; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 4px var(--accent);
+  animation: pop 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.4s both; }
+.words { min-width: 0; flex: 1; }
+.mask { overflow: hidden; }
+.name { font-weight: 700; font-size: 42px; line-height: 1.2; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 550ms cubic-bezier(0.22, 1, 0.36, 1) 0.45s both; }
+.handle { font-weight: 500; font-size: 28px; line-height: 1.35; opacity: 0.65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 550ms cubic-bezier(0.22, 1, 0.36, 1) 0.55s both; }
+.btn { display: grid; flex: none; height: 72px; margin-left: 12px; padding: 0 34px; border-radius: 999px; overflow: hidden;
+  background: var(--accent); font-weight: 700; font-size: 30px; color: #FFFFFF;
+  animation: pop 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.7s both, press 240ms ease-out 2.2s none, done-bg 250ms ease-out 2.3s both; }
+.btn span { grid-area: 1 / 1; display: flex; align-items: center; justify-content: center; gap: 10px; white-space: nowrap; }
+.btn .a { animation: lift-out 260ms cubic-bezier(0.55, 0, 0.75, 0.15) 2.3s forwards; }
+.btn .b { animation: rise 320ms cubic-bezier(0.22, 1, 0.36, 1) 2.4s both; }
+.btn .b svg { color: var(--accent); }
+@keyframes press { 0% { scale: 1; } 45% { scale: 0.92; } 100% { scale: 1; } }
+@keyframes done-bg { from { background-color: var(--accent); box-shadow: inset 0 0 0 3px transparent; } to { background-color: #2E2E31; box-shadow: inset 0 0 0 3px rgba(255, 255, 255, 0.18); } }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes lift-out { from { transform: translateY(0); } to { transform: translateY(-105%); } }
+@keyframes wipe-up { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-down-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 100% 0); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="social-follow" data-start="0" data-duration="6" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="follow" class="clip" data-start="0" data-duration="6" data-track-index="0">
+    <div class="place">
+      <div class="card">
+        <img class="avatar" data-var-src="avatar" src="assets/avatar.svg" alt="">
+        <div class="words">
+          <div class="mask"><div class="name" data-var-text="name">Riley Chen</div></div>
+          <div class="mask"><div class="handle" data-var-text="handle">@rileymakes</div></div>
+        </div>
+        <div class="btn"><span class="a" data-var-text="button">Follow</span><span class="b"><svg width="30" height="30" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg><b data-var-text="done">Following</b></span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

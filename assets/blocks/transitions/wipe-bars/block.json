@@ -1,0 +1,18 @@
+{
+  "id": "wipe-bars",
+  "name": "Diagonal bars",
+  "kind": "transitions",
+  "tags": [
+    "wipe",
+    "bars",
+    "diagonal",
+    "stagger",
+    "colourful"
+  ],
+  "duration_s": 1.5,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 0.78
+}

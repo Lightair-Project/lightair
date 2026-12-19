@@ -1,0 +1,18 @@
+{
+  "id": "chart-bar",
+  "name": "Bar chart",
+  "kind": "charts",
+  "tags": [
+    "chart",
+    "bar",
+    "data",
+    "stats",
+    "numbers"
+  ],
+  "duration_s": 8,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 4
+}

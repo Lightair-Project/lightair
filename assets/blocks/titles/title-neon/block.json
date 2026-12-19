@@ -1,0 +1,19 @@
+{
+  "id": "title-neon",
+  "name": "Neon sign",
+  "kind": "titles",
+  "tags": [
+    "title",
+    "neon",
+    "glow",
+    "night",
+    "gaming",
+    "retro"
+  ],
+  "duration_s": 5,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 2.2
+}

@@ -1,0 +1,19 @@
+{
+  "id": "title-elegant",
+  "name": "Elegant",
+  "kind": "titles",
+  "tags": [
+    "title",
+    "serif",
+    "elegant",
+    "wedding",
+    "documentary",
+    "gold"
+  ],
+  "duration_s": 5.5,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 2.2
+}

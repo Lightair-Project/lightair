@@ -430,7 +430,7 @@ impl EditSession {
                         let k = w as f64 / shown.0.max(1) as f64;
                         ((c.sequence.size.0 as f64 * k).round() as u32, (c.sequence.size.1 as f64 * k).round() as u32)
                     });
-                    (format!("{typed} · {}", c.name), Owned { media: p.media.clone(), seq: c.sequence.clone(), compounds: p.compounds.clone(), multicams: p.multicams.clone() }, st, c.sequence.export_range())
+                    (format!("{typed} · {}", c.name), Owned { media: p.media.clone(), seq: c.sequence.clone(), compounds: p.compounds.clone(), multicams: p.multicams.clone(), variables: p.variables.clone(), values: p.values.clone() }, st, c.sequence.export_range())
                 })
                 .collect()
         } else {
@@ -466,14 +466,27 @@ impl EditSession {
             let mut last = Err("nothing to export".to_string());
             for (i, (out, title, owned, settings, range)) in jobs.into_iter().enumerate() {
                 let result = (|| {
-                    let mut r = SequenceRenderer::new(owned.view()).map_err(|e| e.to_string())?;
                     let progress = tx.clone();
-                    let written = r
-                        .export_with(&out, &settings, range, |f| {
-                            let _ = progress.send(Done::Progress((i as f32 + f) / n));
-                            !stop.load(Ordering::Relaxed)
-                        })
-                        .map_err(|e| e.to_string())?;
+                    let step = |f: f32| {
+                        let _ = progress.send(Done::Progress((i as f32 + f) / n));
+                        !stop.load(Ordering::Relaxed)
+                    };
+                    // compositions: drawn frame-exact in a render process (render_process.rs)
+                    let written = if super::render_process::needed(&owned.media) {
+                        let job = super::render_process::Job {
+                            name: &title,
+                            media: &owned.media,
+                            seq: &owned.seq,
+                            compounds: &owned.compounds,
+                            multicams: &owned.multicams,
+                            variables: &owned.variables,
+                            values: &owned.values,
+                        };
+                        super::render_process::export(job, &out, &settings, range, step)?
+                    } else {
+                        let mut r = SequenceRenderer::new(owned.view()).map_err(|e| e.to_string())?;
+                        r.export_with(&out, &settings, range, step).map_err(|e| e.to_string())?
+                    };
                     let mut item = Item::new(Kind::Export, title, vec![ItemFile::new(written.clone())], chrono::Utc::now().timestamp_millis());
                     item.duration_ms = Some(range.1.saturating_sub(range.0));
                     let _ = Index::add_to(&ws, item);
@@ -558,6 +571,10 @@ impl EditSession {
     /// The export panel, when open, over the Editor: the name and where it goes, then the four
     /// choices that matter (format, size, rate, quality), the rest folded under Advanced.
     pub(super) fn export_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // its Batch tab (editor/batch), and while a batch runs
+        if self.export_panel.is_some() && (self.comp.batch.tab || self.comp.batch.running.is_some()) {
+            return self.batch_sheet(cx);
+        }
         let panel = self.export_panel.as_ref()?;
         let seq = self.seq()?;
         let s = panel.settings;
@@ -962,6 +979,8 @@ impl EditSession {
                                 .h(px(48.))
                                 .px_5()
                                 .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("Export"))
+                                // One video | Batch (editor/batch)
+                                .child(self.export_switch(cx))
                                 .child(div().flex_1())
                                 .when(!busy, |d| d.child(ui::icon_button("exp-x", "x", tok::text_tertiary()).on_click(cx.listener(|this, _, _, cx| this.close_export(cx))))),
                         )

@@ -1,0 +1,18 @@
+{
+  "id": "end-card-watch-next",
+  "name": "Watch next",
+  "kind": "end-cards",
+  "tags": [
+    "end screen",
+    "outro",
+    "subscribe",
+    "next video",
+    "youtube"
+  ],
+  "duration_s": 10,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 3
+}

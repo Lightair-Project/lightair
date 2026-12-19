@@ -21,6 +21,7 @@ lightair-moc3 = { path = "crates/lightair-moc3" }
 lightair-inochi2d = { path = "crates/lightair-inochi2d" }
 lightair-preview = { path = "crates/lightair-preview" }
 lightair-web = { path = "crates/lightair-web" }
+lightair-compose = { path = "crates/lightair-compose" }
 lightair-phone-camera = { path = "crates/lightair-phone-camera" }
 
 # external
@@ -51,6 +52,8 @@ lightair-script = { git = "https://github.com/Lightair-Project/lightair-core", r
 lightair-fonts = { git = "https://github.com/Lightair-Project/lightair-core", rev = "f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a" }
 # Lightair's own engine: the compositor's native pictures and the keyers
 lightair-engine = { git = "https://github.com/Lightair-Project/lightair-core", rev = "f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a" }
+# web compositions read (HyperFrames' format): size, rate, timed elements, sound, variables, lint
+lightair-composition = { git = "https://github.com/Lightair-Project/lightair-core", rev = "f943fe3e7b4c300fad4e427a88a7dcc51cef0e7a" }
 
 anyhow = "1"
 thiserror = "2"

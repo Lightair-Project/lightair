@@ -111,6 +111,8 @@ impl Model {
             seq: v.seq.clone(),
             compounds: v.compounds.to_vec(),
             multicams: v.multicams.to_vec(),
+            variables: v.variables.to_vec(),
+            values: v.values.clone(),
         })
     }
 
@@ -128,7 +130,10 @@ impl Model {
             canvases: p.canvases.clone(),
             compounds: p.compounds.clone(),
             multicams: p.multicams.clone(),
+            variables: p.variables.clone(),
+            values: p.values.clone(),
             canvas: self.canvas,
+            files: Vec::new(),
         })
     }
 
@@ -140,6 +145,8 @@ impl Model {
         p.canvases = v.canvases;
         p.compounds = v.compounds;
         p.multicams = v.multicams;
+        p.variables = v.variables;
+        p.values = v.values;
         self.canvas =
             if p.canvas(v.canvas).is_some() || p.compound(v.canvas).is_some() { v.canvas } else { p.canvases[0].id };
     }
@@ -184,6 +191,15 @@ impl Model {
         self.step(before)
     }
 
+    /// A change to a file outside the project (a composition's page) made as one undo step,
+    /// with the project's change it brings (its medium read again): `before` is the project
+    /// before either.
+    pub(super) fn step_with_file(&mut self, mut before: Version, file: super::FileEdit) {
+        before.files = vec![file];
+        self.undo.push(before);
+        self.redo.clear();
+    }
+
     /// The undo step for a change from `before`, if something changed.
     fn step(&mut self, before: Version) -> bool {
         if self.version().as_ref() == Some(&before) {
@@ -202,9 +218,21 @@ impl Model {
         let now = self.version()?;
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         let v = from.pop()?;
-        let name = if back { super::docked::change_name(&v, &now) } else { super::docked::change_name(&now, &v) };
-        // (now, as it was, but on the canvas the step is about: that's where redo goes back to)
-        to.push(Version { canvas: v.canvas, ..now });
+        let name = match v.files.first() {
+            // a file the step changed (a composition's page): its own name
+            Some(f) => f.name.clone(),
+            None if back => super::docked::change_name(&v, &now),
+            None => super::docked::change_name(&now, &v),
+        };
+        // the files it changed, as they were before it (undo) or after it (redo)
+        for f in &v.files {
+            if let Err(e) = std::fs::write(&f.path, if back { &f.before } else { &f.after }) {
+                tracing::warn!(%e, file = %f.path.display(), "a file an undo step changed couldn't be written");
+            }
+        }
+        // (now, as it was, but on the canvas the step is about: that's where redo goes back to;
+        // with the files, which it changes again)
+        to.push(Version { canvas: v.canvas, files: v.files.clone(), ..now });
         self.restore(v);
         Some(name)
     }

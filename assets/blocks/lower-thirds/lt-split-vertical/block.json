@@ -1,0 +1,21 @@
+{
+  "id": "lt-split-vertical",
+  "name": "Split (vertical)",
+  "kind": "lower-thirds",
+  "tags": [
+    "name",
+    "role",
+    "bold",
+    "boxes",
+    "yellow",
+    "vertical",
+    "shorts",
+    "reels"
+  ],
+  "duration_s": 6,
+  "size": [
+    1080,
+    1920
+  ],
+  "poster_s": 2.5
+}

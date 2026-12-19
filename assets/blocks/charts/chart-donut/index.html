@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "title",
+      "type": "string",
+      "label": "Title",
+      "default": "Watched to the end"
+    },
+    {
+      "id": "subtitle",
+      "type": "string",
+      "label": "Subtitle",
+      "default": "Share of viewers, last 30 days"
+    },
+    {
+      "id": "value",
+      "type": "number",
+      "label": "Percent",
+      "default": 72
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Ring",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "track",
+      "type": "color",
+      "label": "Track",
+      "default": "#2B2B2E"
+    },
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Panel",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Donut</title>
+<style>
+:root {
+  --value: 72;
+  --accent: #FF3B4A;
+  --track: #2B2B2E;
+  --panel: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.panel { position: absolute; border-radius: 24px; background: var(--panel); border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35); overflow: hidden; }
+.head { position: absolute; left: 56px; top: 44px; right: 56px; }
+.mask { overflow: hidden; }
+.title { font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 46px; line-height: 1.15; letter-spacing: -0.01em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.subtitle { margin-top: 6px; font-weight: 500; font-size: 24px; line-height: 1.35; color: rgba(255, 255, 255, 0.6);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@property --p { syntax: '<number>'; inherits: true; initial-value: 0; }
+.panel { left: 560px; top: 150px; width: 800px; height: 780px;
+  animation: wipe-up 700ms cubic-bezier(0.22, 1, 0.36, 1) 0.1s both, wipe-down-out 500ms cubic-bezier(0.55, 0, 0.75, 0.15) 6.4s forwards; }
+.head { text-align: center; }
+.title { animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.35s both; }
+.subtitle { animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.45s both; }
+.dial { position: absolute; left: 50%; top: 220px; width: 460px; height: 460px; margin-left: -230px;
+  animation: fill 1800ms cubic-bezier(0.22, 1, 0.36, 1) 0.7s both; }
+.ring { position: absolute; inset: 0; border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(clamp(0, var(--p), 100) * 1%), var(--track) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 46px), #000000 calc(100% - 45px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 46px), #000000 calc(100% - 45px));
+  animation: pop 700ms cubic-bezier(0.22, 1, 0.36, 1) 0.5s both; }
+.num { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 132px; letter-spacing: -0.03em; font-variant-numeric: tabular-nums;
+  counter-reset: p round(clamp(0, var(--p), 100)); }
+.num::before { content: counter(p); }
+.num span { font-size: 64px; margin: 34px 0 0 6px; color: rgba(255, 255, 255, 0.6); }
+@keyframes fill { from { --p: 0; } to { --p: var(--value); } }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes wipe-up { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-down-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 100% 0); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="chart-donut" data-start="0" data-duration="7" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="chart" class="clip" data-start="0" data-duration="7" data-track-index="0">
+    <div class="panel">
+      <div class="head">
+        <div class="mask"><div class="title" data-var-text="title">Watched to the end</div></div>
+        <div class="mask"><div class="subtitle" data-var-text="subtitle">Share of viewers, last 30 days</div></div>
+      </div>
+      <div class="dial">
+        <div class="ring"></div>
+        <div class="num"><span>%</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

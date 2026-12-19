@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "title",
+      "type": "string",
+      "label": "Title",
+      "default": "Subscriber goal"
+    },
+    {
+      "id": "note",
+      "type": "string",
+      "label": "Note",
+      "default": "Next unlock: Q&A stream"
+    },
+    {
+      "id": "value",
+      "type": "number",
+      "label": "Percent",
+      "default": 72
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Bar",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "track",
+      "type": "color",
+      "label": "Track",
+      "default": "#2B2B2E"
+    },
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Panel",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Progress bar</title>
+<style>
+:root {
+  --value: 72;
+  --accent: #FF3B4A;
+  --track: #2B2B2E;
+  --panel: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+@property --p { syntax: '<number>'; inherits: true; initial-value: 0; }
+.card { position: absolute; left: 460px; width: 1000px; bottom: 140px; padding: 34px 44px 40px; border-radius: 24px; background: var(--panel);
+  border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  animation: wipe-up 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.1s both, wipe-down-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.4s forwards, fill 1800ms cubic-bezier(0.22, 1, 0.36, 1) 0.6s both; }
+.top { display: flex; align-items: baseline; gap: 24px; }
+.mask { overflow: hidden; min-width: 0; }
+.title { font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 44px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.3s both; }
+.pct { margin-left: auto; flex: none; font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 44px; font-variant-numeric: tabular-nums; color: var(--accent);
+  counter-reset: p round(clamp(0, var(--p), 100)); }
+.pct::before { content: counter(p) "%"; }
+.track { position: relative; height: 22px; margin: 22px 0 18px; border-radius: 11px; background: var(--track); overflow: hidden; }
+.bar { position: absolute; left: 0; top: 0; bottom: 0; width: calc(clamp(0, var(--p), 100) * 1%); border-radius: 11px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 70%, #000000), var(--accent)); }
+.note { font-weight: 500; font-size: 26px; line-height: 1.35; color: rgba(255, 255, 255, 0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.45s both; }
+@keyframes fill { from { --p: 0; } to { --p: var(--value); } }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes wipe-up { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-down-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 100% 0); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="chart-progress" data-start="0" data-duration="6" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="progress" class="clip" data-start="0" data-duration="6" data-track-index="0">
+    <div class="card">
+      <div class="top">
+        <div class="mask"><div class="title" data-var-text="title">Subscriber goal</div></div>
+        <div class="pct"></div>
+      </div>
+      <div class="track"><div class="bar"></div></div>
+      <div class="mask"><div class="note" data-var-text="note">Next unlock: Q&amp;A stream</div></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

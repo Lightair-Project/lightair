@@ -257,7 +257,7 @@ pub(super) fn media_menu(menu: PopupMenu, ed: &Ed, source: MediaSource, cx: &mut
         }
         MediaSource::Media(id) => path_of(*id),
         MediaSource::Part(p) => p.media.as_ref().map(|m| m.path.clone()),
-        MediaSource::Content(..) => None,
+        MediaSource::Content(..) | MediaSource::Block(_) => None,
     };
     if let Some(path) = path {
         menu = menu.separator().item(entry(ed, if cfg!(windows) { "Show in Explorer" } else { "Show in Finder" }, "folder", "", false, move |_, _, _| {

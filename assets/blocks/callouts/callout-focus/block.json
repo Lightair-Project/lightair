@@ -1,0 +1,19 @@
+{
+  "id": "callout-focus",
+  "name": "Focus box",
+  "kind": "callouts",
+  "tags": [
+    "highlight",
+    "focus",
+    "box",
+    "spotlight",
+    "tutorial",
+    "screen"
+  ],
+  "duration_s": 6,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 2.5
+}

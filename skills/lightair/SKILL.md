@@ -1,12 +1,12 @@
 ---
 name: lightair
-description: Run Lightair, the live-production and streaming studio, through its MCP server (tools such as get_state, screenshot, add_object, switch_scene, streaming, editor_clip). Use whenever the person asks to set up or change scenes, overlays, text, cameras, screen captures, widgets or transitions; adjust audio or the mixer; go live, record, or check that a stream is ready; read, answer or moderate stream chat; build automations or chat commands; or cut, caption and export video in Lightair's Editor. Also use when they mention Lightair, their stream, their show or their scenes, even without naming a tool.
+description: Run Lightair, the live-production and streaming studio, through its MCP server (tools such as get_state, screenshot, add_object, switch_scene, streaming, editor_clip). Use whenever the person asks to set up or change scenes, overlays, text, cameras, screen captures, widgets or transitions; adjust audio or the mixer; go live, record, or check that a stream is ready; read, answer or moderate stream chat; build automations or chat commands; or cut, caption and export video in Lightair's Editor, including writing HTML motion-graphics compositions (HyperFrames-compatible), templates with variables and batch renders. Also use when they mention Lightair, their stream, their show or their scenes, even without naming a tool.
 ---
 
 # Lightair
 
 Lightair is a desktop studio for streaming and recording (think OBS, with a video editor built
-in). Its MCP server, named `lightair` by most setups, exposes the whole app: about 80 tools, 7
+in). Its MCP server, named `lightair` by most setups, exposes the whole app: about 85 tools, 8
 resources and 5 prompts. Every change goes through Lightair's undo history under the name "MCP",
 so changes can be undone safely. On-air actions ask the person first.
 
@@ -114,6 +114,7 @@ are in [references/tools.md](references/tools.md).
 | Undo | `undo`, `redo` (workspace); `editor_undo` (Editor) |
 | Anything else | `list_commands`, then `run_commands` |
 | Editor | `editor_*`: see [references/editor.md](references/editor.md) |
+| Compositions, variables, templates | `editor_snapshot`, `editor_compositions`, `editor_blocks`, `editor_variables`, `editor_templates`: see [references/compositions.md](references/compositions.md) |
 
 ## Adding things to a scene
 
@@ -152,9 +153,9 @@ Recipes for common layouts (camera over screen, lower thirds, Starting Soon, BRB
 
 Resources you can read, and subscribe to for change notifications: `lightair://state`,
 `lightair://outputs`, `lightair://chat`, `lightair://issues`, `lightair://stats`,
-`lightair://editor/timeline` and `lightair://editor/export`. They hold the same data as
-`get_state`, `outputs` list, `read_chat`, `issues` list, `get_stats`, `editor_timeline` and
-`editor_export` status.
+`lightair://editor/timeline`, `lightair://editor/export` and `lightair://editor/compositions`.
+They hold the same data as `get_state`, `outputs` list, `read_chat`, `issues` list, `get_stats`,
+`editor_timeline`, `editor_export` status and `editor_compositions` list.
 
 Prompts with ready-made step lists: `preflight` (check before going live; changes nothing),
 `starting_soon` (`minutes`, `title`), `wrap_up` (`message`), `cut_a_highlight` (`moment`,

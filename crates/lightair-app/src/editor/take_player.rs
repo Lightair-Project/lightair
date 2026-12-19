@@ -272,5 +272,7 @@ fn compose(item: &Item, looks: Option<&Path>) -> Option<Owned> {
         seq: v.seq.clone(),
         compounds: v.compounds.to_vec(),
         multicams: v.multicams.to_vec(),
+        variables: Vec::new(),
+        values: Default::default(),
     })
 }

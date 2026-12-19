@@ -1,0 +1,18 @@
+{
+  "id": "social-follow",
+  "name": "Follow card",
+  "kind": "social",
+  "tags": [
+    "follow",
+    "handle",
+    "profile",
+    "card",
+    "call to action"
+  ],
+  "duration_s": 6,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 3
+}

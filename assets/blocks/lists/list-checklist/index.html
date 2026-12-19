@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "title",
+      "type": "string",
+      "label": "Title",
+      "default": "Before you go live"
+    },
+    {
+      "id": "item1",
+      "type": "string",
+      "label": "Item 1",
+      "default": "Plan the shot list"
+    },
+    {
+      "id": "item2",
+      "type": "string",
+      "label": "Item 2",
+      "default": "Check the audio levels"
+    },
+    {
+      "id": "item3",
+      "type": "string",
+      "label": "Item 3",
+      "default": "Light the scene"
+    },
+    {
+      "id": "item4",
+      "type": "string",
+      "label": "Item 4",
+      "default": "Hit record"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Accent",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Panel",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Checklist</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --panel: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.wrap { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 160px; }
+.panel { position: relative; padding: 56px 64px 60px; border-radius: 26px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent); box-shadow: 0 30px 70px rgba(0, 0, 0, 0.3);
+  animation: wipe-up 700ms cubic-bezier(0.22, 1, 0.36, 1) 0.1s both, wipe-down-out 500ms cubic-bezier(0.55, 0, 0.75, 0.15) 7.3s forwards; }
+.mask { overflow: hidden; }
+.title { font-weight: 800; font-size: 54px; line-height: 1.15; letter-spacing: -0.02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.35s both; }
+.bar { width: 64px; height: 5px; margin: 18px 0 36px; border-radius: 3px; background: var(--accent); transform-origin: 0 50%;
+  animation: grow-x 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.55s both; }
+
+.panel { width: 900px; }
+.items { display: flex; flex-direction: column; gap: 26px; }
+.item { display: flex; align-items: center; gap: 26px; }
+.box { position: relative; width: 50px; height: 50px; flex: none; border-radius: 13px; border: 3px solid rgba(255, 255, 255, 0.25); }
+.fill { position: absolute; inset: -3px; border-radius: 13px; background: var(--accent); }
+.box svg { position: absolute; inset: -3px; width: 50px; height: 50px; }
+.box path { fill: none; stroke: #FFFFFF; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; }
+.item .mask { min-width: 0; }
+.text { font-weight: 500; font-size: 40px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.item:nth-child(1) .box { animation: pop 450ms cubic-bezier(0.22, 1, 0.36, 1) 0.80s both; }
+.item:nth-child(1) .text { animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.85s both; }
+.item:nth-child(1) .fill { animation: pop 400ms cubic-bezier(0.22, 1, 0.36, 1) 1.10s both; }
+.item:nth-child(1) path { animation: draw 350ms cubic-bezier(0.22, 1, 0.36, 1) 1.25s both; }
+.item:nth-child(2) .box { animation: pop 450ms cubic-bezier(0.22, 1, 0.36, 1) 1.25s both; }
+.item:nth-child(2) .text { animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 1.30s both; }
+.item:nth-child(2) .fill { animation: pop 400ms cubic-bezier(0.22, 1, 0.36, 1) 1.55s both; }
+.item:nth-child(2) path { animation: draw 350ms cubic-bezier(0.22, 1, 0.36, 1) 1.70s both; }
+.item:nth-child(3) .box { animation: pop 450ms cubic-bezier(0.22, 1, 0.36, 1) 1.70s both; }
+.item:nth-child(3) .text { animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 1.75s both; }
+.item:nth-child(3) .fill { animation: pop 400ms cubic-bezier(0.22, 1, 0.36, 1) 2.00s both; }
+.item:nth-child(3) path { animation: draw 350ms cubic-bezier(0.22, 1, 0.36, 1) 2.15s both; }
+.item:nth-child(4) .box { animation: pop 450ms cubic-bezier(0.22, 1, 0.36, 1) 2.15s both; }
+.item:nth-child(4) .text { animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 2.20s both; }
+.item:nth-child(4) .fill { animation: pop 400ms cubic-bezier(0.22, 1, 0.36, 1) 2.45s both; }
+.item:nth-child(4) path { animation: draw 350ms cubic-bezier(0.22, 1, 0.36, 1) 2.60s both; }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes wipe-up { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-down-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 100% 0); } }
+@keyframes grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="list-checklist" data-start="0" data-duration="8" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="checklist" class="clip" data-start="0" data-duration="8" data-track-index="0">
+    <div class="wrap">
+      <div class="panel">
+        <div class="mask"><div class="title" data-var-text="title">Before you go live</div></div>
+        <div class="bar"></div>
+        <div class="items">
+          <div class="item">
+            <div class="box"><div class="fill"></div><svg viewBox="0 0 50 50"><path pathLength="1" d="M14 26 L22 34 L37 17"/></svg></div>
+            <div class="mask"><div class="text" data-var-text="item1">Plan the shot list</div></div>
+          </div>
+          <div class="item">
+            <div class="box"><div class="fill"></div><svg viewBox="0 0 50 50"><path pathLength="1" d="M14 26 L22 34 L37 17"/></svg></div>
+            <div class="mask"><div class="text" data-var-text="item2">Check the audio levels</div></div>
+          </div>
+          <div class="item">
+            <div class="box"><div class="fill"></div><svg viewBox="0 0 50 50"><path pathLength="1" d="M14 26 L22 34 L37 17"/></svg></div>
+            <div class="mask"><div class="text" data-var-text="item3">Light the scene</div></div>
+          </div>
+          <div class="item">
+            <div class="box"><div class="fill"></div><svg viewBox="0 0 50 50"><path pathLength="1" d="M14 26 L22 34 L37 17"/></svg></div>
+            <div class="mask"><div class="text" data-var-text="item4">Hit record</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

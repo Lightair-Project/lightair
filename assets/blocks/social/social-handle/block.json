@@ -1,0 +1,18 @@
+{
+  "id": "social-handle",
+  "name": "Handle",
+  "kind": "social",
+  "tags": [
+    "handle",
+    "username",
+    "find me",
+    "socials",
+    "pill"
+  ],
+  "duration_s": 5,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 2.2
+}

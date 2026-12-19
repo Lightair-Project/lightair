@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Panel",
+      "default": "#141414"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Ring",
+      "default": "#FF3B4A"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Iris</title>
+<style>
+:root {
+  --panel: #141414;
+  --accent: #FF3B4A;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+@property --hole { syntax: '<length>'; inherits: false; initial-value: 0px; }
+.layer { position: absolute; inset: 0;
+  mask-image: radial-gradient(circle at 50% 50%, transparent var(--hole), #000000 calc(var(--hole) + 1px)); }
+.a { background: var(--accent);
+  animation: iris-in 550ms cubic-bezier(0.22, 1, 0.36, 1) 0s both, iris-out 550ms cubic-bezier(0.55, 0, 0.75, 0.15) 0.85s forwards; }
+.b { background: var(--panel);
+  animation: iris-in 550ms cubic-bezier(0.22, 1, 0.36, 1) 0.1s both, iris-out 550ms cubic-bezier(0.55, 0, 0.75, 0.15) 0.75s forwards; }
+@keyframes iris-in { from { clip-path: circle(0% at 50% 50%); } to { clip-path: circle(75% at 50% 50%); } }
+@keyframes iris-out { from { --hole: 0px; } to { --hole: 1200px; } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="wipe-circle" data-start="0" data-duration="1.4" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="wipe" class="clip" data-start="0" data-duration="1.4" data-track-index="0">
+    <div class="layer a"></div>
+    <div class="layer b"></div>
+  </div>
+</div>
+</body>
+</html>

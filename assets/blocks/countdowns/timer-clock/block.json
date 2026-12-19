@@ -1,0 +1,19 @@
+{
+  "id": "timer-clock",
+  "name": "Starting soon timer",
+  "kind": "countdowns",
+  "tags": [
+    "timer",
+    "starting soon",
+    "countdown",
+    "clock",
+    "stream",
+    "full frame"
+  ],
+  "duration_s": 62,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 20
+}

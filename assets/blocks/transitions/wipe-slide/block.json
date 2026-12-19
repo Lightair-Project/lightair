@@ -1,0 +1,18 @@
+{
+  "id": "wipe-slide",
+  "name": "Slide",
+  "kind": "transitions",
+  "tags": [
+    "wipe",
+    "slide",
+    "panel",
+    "cut",
+    "two-tone"
+  ],
+  "duration_s": 1.4,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 0.7
+}

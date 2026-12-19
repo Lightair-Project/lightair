@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "like",
+      "type": "string",
+      "label": "Like",
+      "default": "Like"
+    },
+    {
+      "id": "comment",
+      "type": "string",
+      "label": "Comment",
+      "default": "Comment"
+    },
+    {
+      "id": "share",
+      "type": "string",
+      "label": "Share",
+      "default": "Share"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Tapped",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Circles",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Like, comment, share</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --panel: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.row { position: absolute; left: 50%; bottom: 120px; translate: -50% 0; display: flex; gap: 64px; }
+.item { display: flex; flex-direction: column; align-items: center; width: 200px; }
+.circle { position: relative; display: flex; align-items: center; justify-content: center; width: 140px; height: 140px; border-radius: 50%;
+  background: var(--panel); box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4); }
+.circle svg { position: relative; z-index: 1; }
+.mask { overflow: hidden; margin-top: 18px; max-width: 100%; }
+.label { font-weight: 700; font-size: 32px; line-height: 1.25; text-shadow: 0 2px 14px rgba(0, 0, 0, 0.5); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.burst { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+.burst i { position: absolute; left: -7px; top: -7px; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); opacity: 0; }
+.burst i:nth-child(1) { rotate: 0deg; } .burst i:nth-child(2) { rotate: 45deg; } .burst i:nth-child(3) { rotate: 90deg; } .burst i:nth-child(4) { rotate: 135deg; }
+.burst i:nth-child(5) { rotate: 180deg; } .burst i:nth-child(6) { rotate: 225deg; } .burst i:nth-child(7) { rotate: 270deg; } .burst i:nth-child(8) { rotate: 315deg; }
+.i1 .circle { animation: pop 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.15s both, tap 250ms ease-out 1.6s none, fill 200ms ease-out 1.65s both, unpop 400ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.0s forwards; }
+.i2 .circle { animation: pop 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.3s both, tap 250ms ease-out 2.5s none, fill 200ms ease-out 2.55s both, unpop 400ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.1s forwards; }
+.i3 .circle { animation: pop 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.45s both, tap 250ms ease-out 3.4s none, fill 200ms ease-out 3.45s both, unpop 400ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.2s forwards; }
+.i1 .burst i { animation: burst 650ms cubic-bezier(0.22, 1, 0.36, 1) 1.65s none; }
+.i2 .burst i { animation: burst 650ms cubic-bezier(0.22, 1, 0.36, 1) 2.55s none; }
+.i3 .burst i { animation: burst 650ms cubic-bezier(0.22, 1, 0.36, 1) 3.45s none; }
+.i1 .label { animation: rise 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.4s both, sink 300ms cubic-bezier(0.55, 0, 0.75, 0.15) 4.9s forwards; }
+.i2 .label { animation: rise 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.55s both, sink 300ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.0s forwards; }
+.i3 .label { animation: rise 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.7s both, sink 300ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.1s forwards; }
+@keyframes tap { 0% { scale: 1; } 40% { scale: 0.86; } 100% { scale: 1; } }
+@keyframes fill { from { background-color: var(--panel); } to { background-color: var(--accent); } }
+@keyframes burst { 0% { transform: translateY(-60px) scale(1); opacity: 1; } 100% { transform: translateY(-118px) scale(0); opacity: 1; } }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes sink { from { transform: translateY(0); } to { transform: translateY(105%); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+@keyframes unpop { 0% { transform: scale(1); } 30% { transform: scale(1.06); } 100% { transform: scale(0); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="social-like" data-start="0" data-duration="6" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="engage" class="clip" data-start="0" data-duration="6" data-track-index="0">
+    <div class="row">
+      <div class="item i1"><div class="circle"><svg width="58" height="58" viewBox="0 0 24 24"><path d="M2.5 10.5h3.8v10H2.5z M8 20.5h9.2a2 2 0 0 0 2-1.6l1.3-6.6a2 2 0 0 0-2-2.4h-5l.8-3.6a1.9 1.9 0 0 0-3.4-1.5L8 10.2z" fill="#FFFFFF"/></svg><div class="burst"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div><div class="mask"><div class="label" data-var-text="like">Like</div></div></div>
+      <div class="item i2"><div class="circle"><svg width="58" height="58" viewBox="0 0 24 24"><path d="M4.5 3.5h15a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10l-5 4v-4h-.5a2 2 0 0 1-2-2v-10a2 2 0 0 1 2-2z" fill="#FFFFFF"/></svg><div class="burst"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div><div class="mask"><div class="label" data-var-text="comment">Comment</div></div></div>
+      <div class="item i3"><div class="circle"><svg width="58" height="58" viewBox="0 0 24 24"><path d="M14 3.5l7.5 7.2-7.5 7.2v-4.2c-5.2 0-8.6 1.5-11.2 5 1-5.4 4-10.4 11.2-11.3z" fill="#FFFFFF"/></svg><div class="burst"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div><div class="mask"><div class="label" data-var-text="share">Share</div></div></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

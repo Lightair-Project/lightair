@@ -253,6 +253,8 @@ fn bundle(release: bool) -> anyhow::Result<()> {
     stream_deck_plugin(&app.join("Resources/Lightair.streamDeckPlugin"))?;
     // the agent skill for the MCP server (skills/lightair), matching this build's tools
     copy_dir(&root.join("skills"), &app.join("Resources/skills"))?;
+    // the Editor's blocks (web compositions a person adds and edits)
+    copy_dir(&root.join("assets/blocks"), &app.join("Resources/blocks"))?;
     // the bundled fonts text clips and styles draw with
     copy_dir(&fonts::ensure()?, &app.join("Resources/fonts"))?;
     speech_helper(&app.join("MacOS/lightair-speech"))?;
@@ -434,6 +436,7 @@ fn dist_windows() -> anyhow::Result<()> {
     copy_dir(&modules.join("tracker-models"), &out.join("tracker-models"))?;
     // the agent skill for the MCP server (skills/lightair), matching this build's tools
     copy_dir(&root.join("skills"), &out.join("skills"))?;
+    copy_dir(&root.join("assets/blocks"), &out.join("blocks"))?;
     // the bundled fonts text clips and styles draw with
     copy_dir(&fonts::ensure()?, &out.join("fonts"))?;
     // the tool transcription runs (found beside the app first)

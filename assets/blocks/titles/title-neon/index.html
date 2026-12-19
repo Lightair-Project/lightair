@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "text",
+      "type": "string",
+      "label": "Text",
+      "default": "Late Night"
+    },
+    {
+      "id": "sub",
+      "type": "string",
+      "label": "Small line",
+      "default": "STREAM IS ON"
+    },
+    {
+      "id": "glow",
+      "type": "color",
+      "label": "Glow",
+      "default": "#FF4FD8"
+    },
+    {
+      "id": "frame",
+      "type": "color",
+      "label": "Frame glow",
+      "default": "#67E8F9"
+    },
+    {
+      "id": "tube",
+      "type": "color",
+      "label": "Tube",
+      "default": "#FFF4FC"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Neon sign</title>
+<style>
+:root {
+  --glow: #FF4FD8;
+  --frame: #67E8F9;
+  --tube: #FFF4FC;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Righteous", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.sign { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: 1536px;
+  padding: 46px 84px 54px; border: 5px solid var(--tube); border-radius: 36px; text-align: center;
+  box-shadow: 0 0 8px var(--frame), 0 0 22px var(--frame), 0 0 60px var(--frame), inset 0 0 8px var(--frame), inset 0 0 30px var(--frame);
+  animation: flicker-on 900ms linear 0.7s both, flicker-off 600ms linear 4.25s forwards; }
+.text { margin: -60px -90px; padding: 60px 90px; font-size: 170px; line-height: 1.05; color: var(--tube); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  text-shadow: 0 0 6px var(--glow), 0 0 18px var(--glow), 0 0 42px var(--glow), 0 0 90px var(--glow);
+  animation: flicker-on 1000ms linear 0.15s both, flicker-off 600ms linear 4.3s forwards; }
+.sub { margin: -26px -60px -40px; padding: 40px 60px; font-size: 44px; line-height: 1.2; letter-spacing: 0.28em; color: var(--tube); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  text-shadow: 0 0 6px var(--frame), 0 0 18px var(--frame), 0 0 40px var(--frame);
+  animation: flicker-on 800ms linear 1.1s both, flicker-off 600ms linear 4.2s forwards; }
+@keyframes flicker-on { 0% { opacity: 0; } 9% { opacity: 1; } 13% { opacity: 0.15; } 22% { opacity: 1; } 27% { opacity: 0.35; } 34% { opacity: 1; } 100% { opacity: 1; } }
+@keyframes flicker-off { 0% { opacity: 1; } 40% { opacity: 1; } 46% { opacity: 0.2; } 54% { opacity: 0.9; } 62% { opacity: 0.1; } 70% { opacity: 0.6; } 78% { opacity: 0; } 100% { opacity: 0; } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="title-neon" data-start="0" data-duration="5" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="sign" class="clip" data-start="0" data-duration="5" data-track-index="0">
+    <div class="sign">
+      <div class="text" data-var-text="text">Late Night</div>
+      <div class="sub" data-var-text="sub">STREAM IS ON</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

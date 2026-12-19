@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "name",
+      "type": "string",
+      "label": "Name",
+      "default": "Sam Rivera"
+    },
+    {
+      "id": "role",
+      "type": "string",
+      "label": "Role",
+      "default": "Designer at Northwind"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Accent",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "card",
+      "type": "color",
+      "label": "Card",
+      "default": "#FFFFFF"
+    },
+    {
+      "id": "text",
+      "type": "color",
+      "label": "Text",
+      "default": "#111111"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Light card</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --card: #FFFFFF;
+  --text: #111111;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.card { position: absolute; left: 160px; bottom: 140px; max-width: 1300px; display: flex; align-items: center; gap: 24px;
+  padding: 22px 40px 22px 26px; border-radius: 18px; background: var(--card); box-shadow: 0 18px 40px rgba(0, 0, 0, 0.28); overflow: hidden;
+  animation: wipe-up 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.15s both, wipe-down-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.2s forwards; }
+.dot { width: 22px; height: 22px; flex: none; border-radius: 50%; background: var(--accent);
+  animation: pop 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.45s both; }
+.words { min-width: 0; }
+.mask { overflow: hidden; }
+.name { font-weight: 700; font-size: 48px; line-height: 1.15; letter-spacing: -0.015em; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.4s both; }
+.role { font-weight: 500; font-size: 28px; line-height: 1.35; color: var(--text); opacity: 0.6;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.52s both; }
+.line { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; background: var(--accent); transform-origin: 0 50%;
+  animation: grow-x 900ms cubic-bezier(0.22, 1, 0.36, 1) 0.6s both; }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes wipe-up { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-down-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 100% 0); } }
+@keyframes grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="lt-light" data-start="0" data-duration="6" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="lower-third" class="clip" data-start="0" data-duration="6" data-track-index="0">
+    <div class="card">
+      <div class="dot"></div>
+      <div class="words">
+        <div class="mask"><div class="name" data-var-text="name">Sam Rivera</div></div>
+        <div class="mask"><div class="role" data-var-text="role">Designer at Northwind</div></div>
+      </div>
+      <div class="line"></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

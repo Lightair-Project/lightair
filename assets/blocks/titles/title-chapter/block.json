@@ -1,0 +1,18 @@
+{
+  "id": "title-chapter",
+  "name": "Chapter card",
+  "kind": "titles",
+  "tags": [
+    "chapter",
+    "section",
+    "card",
+    "full frame",
+    "number"
+  ],
+  "duration_s": 5,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 2
+}

@@ -495,6 +495,18 @@ impl EditorSync {
                 }
             };
             let named = |f: &Path| format!("media/{n}-{}", f.file_name().unwrap_or_default().to_string_lossy());
+            // a web composition: its bakes and its own sounds (the phone has no browser: it plays
+            // the bake), each under the folder's name with its path inside the folder
+            if let Some(info) = &m.composition {
+                let base = named(&m.path);
+                let inside = info.bakes.iter().map(|b| b.path.clone()).chain(info.audio.iter().map(|a| a.path.clone()));
+                for rel in inside {
+                    let file = if rel.is_absolute() { rel.clone() } else { m.path.join(&rel) };
+                    let name = rel.strip_prefix(&m.path).unwrap_or(&rel).to_string_lossy().replace('\\', "/");
+                    add(format!("{base}/{name}"), &file, json!({}));
+                }
+                continue;
+            }
             let mut videos: Vec<PathBuf> = vec![];
             match &m.studio_take {
                 Some(folder) => {
@@ -913,7 +925,7 @@ mod round_trip {
     }
 
     fn medium(path: &Path) -> Media {
-        Media { extra: Default::default(),
+        Media { extra: Default::default(), composition: None,
             id: Id::new(),
             name: "clip".into(),
             kind: MediaKind::Video,

@@ -81,9 +81,11 @@ pub(super) const EDITOR_PANELS: &[&[(&str, &str, DockPlacement)]] = &[
     &[
         ("editor-media", "Media", DockPlacement::Center),
         ("editor-text", "Text", DockPlacement::Center),
+        ("editor-blocks", "Blocks", DockPlacement::Center),
         ("editor-looks", "Effects", DockPlacement::Center),
         ("editor-canvas", "Canvas", DockPlacement::Center),
         ("editor-inspector", "Inspector", DockPlacement::Center),
+        ("editor-variables", "Variables", DockPlacement::Center),
         ("editor-timeline", "Timeline", DockPlacement::Center),
     ],
     &[
@@ -102,9 +104,9 @@ pub(super) const EDITOR_PANELS: &[&[(&str, &str, DockPlacement)]] = &[
 /// The panels a panel is tabbed with when it comes back to the dock, nearest first.
 fn siblings(pane: Pane) -> &'static [Pane] {
     match pane {
-        Pane::Media | Pane::Text | Pane::Looks => &[Pane::Media, Pane::Text, Pane::Looks],
+        Pane::Media | Pane::Text | Pane::Blocks | Pane::Looks => &[Pane::Media, Pane::Text, Pane::Blocks, Pane::Looks],
         Pane::Canvas => &[Pane::Canvas],
-        Pane::Inspector | Pane::History => &[Pane::Inspector, Pane::History, Pane::Mixer],
+        Pane::Inspector | Pane::Variables | Pane::History => &[Pane::Inspector, Pane::Variables, Pane::History, Pane::Mixer],
         Pane::Mixer => &[Pane::Mixer, Pane::Timeline, Pane::Inspector],
         // a multicam's angles: beside the inspector, by the player
         Pane::Angles => &[Pane::Inspector, Pane::History],
@@ -150,9 +152,9 @@ fn populate(
         EditorLayout::Edit => DockLayout::v_split()
             .child(
                 DockLayout::h_split()
-                    .child(tabs(&[Pane::Media, Pane::Text, Pane::Looks], cx), Some(px(300.)))
+                    .child(tabs(&[Pane::Media, Pane::Text, Pane::Blocks, Pane::Looks], cx), Some(px(300.)))
                     .child(tabs(&[Pane::Canvas], cx), None)
-                    .child(tabs(&[Pane::Inspector, Pane::History], cx), Some(px(330.))),
+                    .child(tabs(&[Pane::Inspector, Pane::Variables, Pane::History], cx), Some(px(330.))),
                 None,
             )
             .child(tabs(&[Pane::Timeline, Pane::Mixer, Pane::Words, Pane::Markers], cx), Some(px(400.))),
@@ -243,10 +245,15 @@ impl StudioWindow {
         self.editor_dock = Some(dock);
         // its panel's header button: the canvas in a window of its own
         let me = cx.entity().downgrade();
+        let shows = me.clone();
         session.update(cx, |s, _| {
             s.canvas_out = Some(std::rc::Rc::new(move |_, cx| {
                 let _ = me.update(cx, |this, cx| this.editor_canvas_out(None, cx));
-            }))
+            }));
+            // the Editor brings one of its panels forward (the Blocks panel for Add Block…)
+            s.set_show_pane(std::rc::Rc::new(move |name, cx| {
+                let _ = shows.update(cx, |this, cx| this.show_panel(name, cx));
+            }));
         });
         if super::editor_layouts_kept() {
             let restored = self.last_arrangement(cx).is_some_and(|last| self.apply_arrangement(last, window, cx));

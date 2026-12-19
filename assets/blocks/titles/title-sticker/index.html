@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "headline",
+      "type": "string",
+      "label": "Headline",
+      "default": "BIG ANNOUNCEMENT"
+    },
+    {
+      "id": "sub",
+      "type": "string",
+      "label": "Under it",
+      "default": "Stay until the end"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Sticker",
+      "default": "#FACC15"
+    },
+    {
+      "id": "ink",
+      "type": "color",
+      "label": "Headline text",
+      "default": "#111111"
+    },
+    {
+      "id": "tag",
+      "type": "color",
+      "label": "Tag",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Sticker headline</title>
+<style>
+:root {
+  --accent: #FACC15;
+  --ink: #111111;
+  --tag: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Anton", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.group { position: absolute; left: 50%; top: 46%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; }
+.slab { max-width: 1480px; padding: 18px 52px 14px; background: var(--accent); rotate: -3deg;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35);
+  animation: pop 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.15s both, spin-in 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.15s both, unpop 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 4.4s forwards; }
+.headline { font-size: 150px; line-height: 1.1; letter-spacing: 0.01em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tagbox { align-self: flex-end; margin: -6px 48px 0 0; max-width: 1100px; padding: 14px 30px 16px; background: var(--tag); rotate: 2deg; overflow: hidden;
+  animation: wipe-in 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.6s both, wipe-out 300ms cubic-bezier(0.55, 0, 0.75, 0.15) 4.25s forwards; }
+.sub { font-family: "Inter", sans-serif; font-weight: 700; font-size: 44px; line-height: 1.2; color: #FFFFFF; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes spin-in { from { rotate: -14deg; } to { rotate: -3deg; } }
+@keyframes wipe-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 100% 0 0); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+@keyframes unpop { 0% { transform: scale(1); } 30% { transform: scale(1.06); } 100% { transform: scale(0); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="title-sticker" data-start="0" data-duration="5" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="title" class="clip" data-start="0" data-duration="5" data-track-index="0">
+    <div class="group">
+      <div class="slab"><div class="headline" data-var-text="headline">BIG ANNOUNCEMENT</div></div>
+      <div class="tagbox"><div class="sub" data-var-text="sub">Stay until the end</div></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "place",
+      "type": "string",
+      "label": "Place",
+      "default": "Lisbon, Portugal"
+    },
+    {
+      "id": "detail",
+      "type": "string",
+      "label": "Detail",
+      "default": "Studio · Rua Augusta 24"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Pin",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "land",
+      "type": "color",
+      "label": "Land",
+      "default": "#1E1F22"
+    },
+    {
+      "id": "water",
+      "type": "color",
+      "label": "Water",
+      "default": "#16222E"
+    },
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Label",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Location pin</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --land: #1E1F22;
+  --water: #16222E;
+  --panel: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.frame { position: absolute; right: 160px; top: 140px; width: 760px; height: 520px; border-radius: 28px; overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08); box-shadow: 0 30px 70px rgba(0, 0, 0, 0.45);
+  animation: wipe-up 700ms cubic-bezier(0.22, 1, 0.36, 1) 0.1s both, wipe-down-out 500ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.4s forwards; }
+.map { display: block; transform-origin: 50% 50%; animation: settle 2600ms cubic-bezier(0.22, 1, 0.36, 1) 0.1s both; }
+.land { fill: var(--land); }
+.park { fill: color-mix(in srgb, var(--land) 80%, #3FA36B); }
+.water { fill: var(--water); }
+.roads path { fill: none; stroke-linecap: round; }
+.minor path { stroke: rgba(255, 255, 255, 0.07); stroke-width: 6; }
+.major path { stroke: rgba(255, 255, 255, 0.16); stroke-width: 14; }
+.pin { position: absolute; left: 380px; top: 260px; width: 0; height: 0; }
+.ripple { position: absolute; left: -90px; top: -90px; width: 180px; height: 180px; border-radius: 50%; border: 4px solid var(--accent);
+  animation: ripple 1400ms cubic-bezier(0.22, 1, 0.36, 1) 1.0s 2 both; }
+.ripple.r2 { animation-delay: 1.45s; }
+.shadow { position: absolute; left: -22px; top: -8px; width: 44px; height: 16px; border-radius: 50%; background: rgba(0, 0, 0, 0.45);
+  animation: pop 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.75s both; }
+.drop { position: absolute; left: -32px; top: -78px; width: 64px; height: 78px; animation: pin-drop 750ms cubic-bezier(0.22, 1, 0.36, 1) 0.5s both; }
+.head { position: absolute; left: 0; top: 0; width: 64px; height: 64px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
+  background: var(--accent); box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35); }
+.head::after { content: ""; position: absolute; left: 21px; top: 21px; width: 22px; height: 22px; border-radius: 50%; background: #FFFFFF; }
+.label { position: absolute; right: 160px; top: 690px; width: 760px; padding: 26px 34px 28px; border-radius: 22px; background: var(--panel);
+  border: 1px solid rgba(255, 255, 255, 0.07); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  animation: wipe-up 600ms cubic-bezier(0.22, 1, 0.36, 1) 1.0s both, wipe-down-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.15s forwards; }
+.mask { overflow: hidden; }
+.place { font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 50px; line-height: 1.15; letter-spacing: -0.01em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 1.2s both; }
+.detail { margin-top: 6px; font-weight: 500; font-size: 26px; line-height: 1.35; color: rgba(255, 255, 255, 0.6);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 1.32s both; }
+.detail::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 12px; border-radius: 50%; background: var(--accent); vertical-align: 3px; }
+@keyframes settle { from { transform: scale(1.25); } to { transform: scale(1); } }
+@keyframes pin-drop { 0% { transform: translateY(-420px); } 70% { transform: translateY(0); } 85% { transform: translateY(-14px); } 100% { transform: translateY(0); } }
+@keyframes ripple { from { transform: scale(0.2); opacity: 0.9; } to { transform: scale(1.6); opacity: 0; } }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes wipe-up { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-down-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 100% 0); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="map-pin" data-start="0" data-duration="6" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="map" class="clip" data-start="0" data-duration="6" data-track-index="0">
+    <div class="frame">
+      <svg class="map" viewBox="0 0 760 520" width="760" height="520" aria-hidden="true">
+          <rect class="land" x="0" y="0" width="760" height="520"/>
+          <path class="park" d="M60 60 H230 V170 H60 Z M520 330 H700 V470 H520 Z M300 380 H420 V470 H300 Z"/>
+          <path class="water" d="M-20 420 C120 380 200 470 330 430 C460 390 520 300 640 320 C700 330 740 300 790 280 V560 H-20 Z"/>
+          <g class="roads minor">
+            <path d="M0 110 H760 M0 230 H760 M0 330 H520 M130 0 V420 M280 0 V430 M430 0 V400 M600 0 V320 M690 0 V300"/>
+          </g>
+          <g class="roads major">
+            <path d="M0 290 C180 270 300 250 380 260 C470 270 560 230 760 180"/>
+            <path d="M360 0 C370 120 390 200 380 260 C372 320 340 380 330 430"/>
+          </g>
+        </svg>
+      <div class="pin">
+        <div class="ripple"></div><div class="ripple r2"></div>
+        <div class="shadow"></div>
+        <div class="drop"><div class="head"></div></div>
+      </div>
+    </div>
+    <div class="label">
+      <div class="mask"><div class="place" data-var-text="place">Lisbon, Portugal</div></div>
+      <div class="mask"><div class="detail" data-var-text="detail">Studio · Rua Augusta 24</div></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

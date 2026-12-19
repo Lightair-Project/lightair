@@ -27,6 +27,9 @@ canvas than the one shown.
 3. `editor_status` catalog before using a filter, effect, transition, animation, blend mode,
    background or export preset by name. Use the names it gives.
 
+After a change, look at it: `editor_snapshot` at the time you changed (and around it for
+motion) shows the canvas as export would draw it.
+
 ## Tools
 
 | Tool | Actions and arguments |
@@ -52,7 +55,12 @@ canvas than the one shown.
 | `editor_text` | `text`, `at_ms?`, `duration_ms?` (3000), `style?` (any of the Text panel's 68 styles by name: Title, Subtitle, Headline, Impact, Label, Breaking, Lower third, Lower third light, Meme, Comic, Neon, Neon pink, Classic, Marker, Pixel, Subscribe, Quote…; Title when none), `track?` |
 | `editor_captions` | make (from the speech) · add `lines` ([[start_ms, end_ms, "words"], …]) |
 | `editor_markers` | list · add `at_ms?` · remove `at_ms?` |
-| `editor_export` | start `preset?`, `all?`, `loudness?` (off, streaming = -14 LUFS, podcast = -16, or a number), `subtitles?` (none, embed, srt, vtt, embed+srt), `folder?` · status · cancel |
+| `editor_export` | start `preset?`, `all?`, `loudness?` (off, streaming = -14 LUFS, podcast = -16, or a number), `subtitles?` (none, embed, srt, vtt, embed+srt), `folder?`, `batch?` ({rows or file, name pattern}: one file per row) · status · cancel · still `at_ms`, `format?` (png, jpeg), `path?` |
+| `editor_snapshot` | `at_ms?` (the playhead), `clip?` (that clip alone), `width?` (960). A PNG of the canvas: **your eyes** after any edit |
+| `editor_compositions` | list · new `block?`, `name?`, `at_ms?`, `track?`, `path?` (an existing folder) · lint `media` or `path` · check `media`, `frames?` (12) · reload `media` · set `clip`, `values` |
+| `editor_blocks` | `kind?`, `query?`: Lightair's ready-made compositions |
+| `editor_variables` | list · declare `name`, `kind`, `label?`, `default?`, `choices?` · set `values` · bind `clip`, `property`, `variable` (null unbinds) · delete `name` |
+| `editor_templates` | list · save `name` · new `template`, `name?` |
 | `editor_command` | list · run `command` (an Editor command id, such as split, marker, next-cut) |
 | `editor_undo` | undo · redo |
 
@@ -96,6 +104,10 @@ canvas than the one shown.
 3. `editor_timeline` on the new canvas; fix titles or pictures that don't fit with
    `editor_clip` set (`x`, `y`, `scale`).
 4. `editor_export` start with `all` and the vertical preset from `editor_status` catalog.
+
+**Make a motion graphic** (a lower third, a title card, a chart): follow the loop in
+[compositions.md](compositions.md): `editor_compositions` new (from a block when one fits),
+write the files, lint, `editor_snapshot` at several times, fix, check.
 
 **Duck music under a voice:** set `duck: true` on the music clip (`editor_clip` set), then tune
 with `editor_sound` ducking (`amount_db` around 12–18).

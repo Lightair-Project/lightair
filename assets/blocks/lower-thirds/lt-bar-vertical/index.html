@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "name",
+      "type": "string",
+      "label": "Name",
+      "default": "Alex Morgan"
+    },
+    {
+      "id": "role",
+      "type": "string",
+      "label": "Role",
+      "default": "Host · Lightair Live"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Accent",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Panel",
+      "default": "#141414"
+    },
+    {
+      "id": "text",
+      "type": "color",
+      "label": "Text",
+      "default": "#FFFFFF"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1080, height=1920">
+<title>Bar (vertical)</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --panel: #141414;
+  --text: #FFFFFF;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1080px; height: 1920px; overflow: hidden; }
+#root { position: relative; width: 1080px; height: 1920px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.lt { position: absolute; left: 72px; bottom: 560px; display: flex; max-width: 936px; }
+.accent { width: 12px; flex: none; background: var(--accent); transform-origin: 50% 100%;
+  animation: grow-y 450ms cubic-bezier(0.22, 1, 0.36, 1) 0.15s both, shrink-y 350ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.45s forwards; }
+.panel { min-width: 0; padding: 20px 44px 24px 28px; background: var(--panel);
+  animation: wipe-in 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.35s both, wipe-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.05s forwards; }
+.mask { overflow: hidden; }
+.name { font-weight: 700; font-size: 64px; line-height: 1.18; letter-spacing: -0.01em; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.55s both, sink 350ms cubic-bezier(0.55, 0, 0.75, 0.15) 4.8s forwards; }
+.role { margin-top: 2px; font-weight: 500; font-size: 34px; line-height: 1.35; color: var(--text); opacity: 0.72;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.68s both, sink 350ms cubic-bezier(0.55, 0, 0.75, 0.15) 4.85s forwards; }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes sink { from { transform: translateY(0); } to { transform: translateY(105%); } }
+@keyframes wipe-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 100% 0 0); } }
+@keyframes grow-y { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes shrink-y { from { transform: scaleY(1); } to { transform: scaleY(0); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="lt-bar-vertical" data-start="0" data-duration="6" data-width="1080" data-height="1920" data-no-timeline>
+  <div id="lower-third" class="clip" data-start="0" data-duration="6" data-track-index="0">
+    <div class="lt">
+      <div class="accent"></div>
+      <div class="panel">
+        <div class="mask"><div class="name" data-var-text="name">Alex Morgan</div></div>
+        <div class="mask"><div class="role" data-var-text="role">Host · Lightair Live</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

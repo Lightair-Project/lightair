@@ -114,6 +114,10 @@ pub fn run() {
     }
     // Chromium's library before any other thread exists (lightair_web::preload)
     lightair_web::preload();
+    // `lightair render …`: a project or a composition rendered with no window (lightair-compose)
+    if std::env::args().nth(1).as_deref() == Some("render") {
+        std::process::exit(lightair_compose::render_main(std::env::args().skip(2).collect()));
+    }
     // A copy started by a test or screenshot hook stays in the background: it must never take
     // the keyboard from the app someone is typing in.
     // LIGHTAIR_BACKGROUND=1 (the benchmark) also stays behind the app in front

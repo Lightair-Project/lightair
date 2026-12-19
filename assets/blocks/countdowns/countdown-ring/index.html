@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "label",
+      "type": "string",
+      "label": "Label",
+      "default": "Starting in"
+    },
+    {
+      "id": "go",
+      "type": "string",
+      "label": "Final word",
+      "default": "GO!"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Ring",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "track",
+      "type": "color",
+      "label": "Track",
+      "default": "#2B2B2E"
+    },
+    {
+      "id": "disc",
+      "type": "color",
+      "label": "Disc",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Countdown 5</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --track: #2B2B2E;
+  --disc: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+@property --t { syntax: '<number>'; inherits: true; initial-value: 5; }
+.dial { position: absolute; left: 50%; top: 50%; width: 440px; height: 440px; margin: -220px 0 0 -220px;
+  animation: tick-down 5000ms linear 0s both, pop 600ms cubic-bezier(0.22, 1, 0.36, 1) 0s both, unpop 300ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.0s forwards; }
+.disc { position: absolute; inset: 0; border-radius: 50%; background: var(--disc); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.4); }
+.ring { position: absolute; inset: 0; border-radius: 50%;
+  background: conic-gradient(var(--accent) calc((var(--t) - max(1, round(up, var(--t), 1)) + 1) * 360deg), var(--track) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 22px), #000000 calc(100% - 21px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 22px), #000000 calc(100% - 21px)); }
+.num { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding-top: 30px;
+  font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 230px; line-height: 1; font-variant-numeric: tabular-nums;
+  counter-reset: s max(1, round(up, var(--t), 1));
+  animation: beat 1000ms cubic-bezier(0.22, 1, 0.36, 1) 0s 5 both; }
+.num::before { content: counter(s); }
+.label { position: absolute; left: 0; right: 0; top: 92px; text-align: center; font-weight: 600; font-size: 28px; letter-spacing: 0.18em;
+  text-transform: uppercase; color: rgba(255, 255, 255, 0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 70px; }
+.go { position: absolute; left: 160px; right: 160px; top: 50%; margin-top: -120px; text-align: center;
+  font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 220px; line-height: 240px; letter-spacing: -0.02em; color: var(--accent);
+  text-shadow: 0 8px 40px rgba(0, 0, 0, 0.45); white-space: nowrap;
+  animation: pop 500ms cubic-bezier(0.22, 1, 0.36, 1) 5.3s both, unpop 300ms cubic-bezier(0.55, 0, 0.75, 0.15) 6.15s forwards; }
+@keyframes tick-down { from { --t: 5; } to { --t: 0; } }
+@keyframes beat { from { transform: scale(1.18); } to { transform: scale(1); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+@keyframes unpop { 0% { transform: scale(1); } 30% { transform: scale(1.06); } 100% { transform: scale(0); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="countdown-ring" data-start="0" data-duration="6.5" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="countdown" class="clip" data-start="0" data-duration="5.3" data-track-index="0">
+    <div class="dial">
+      <div class="disc"></div>
+      <div class="ring"></div>
+      <div class="label" data-var-text="label">Starting in</div>
+      <div class="num"></div>
+    </div>
+  </div>
+  <div id="go" class="clip" data-start="5.3" data-duration="1.2" data-track-index="1">
+    <div class="go" data-var-text="go">GO!</div>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "color1",
+      "type": "color",
+      "label": "First colour",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "color2",
+      "type": "color",
+      "label": "Second colour",
+      "default": "#FFFFFF"
+    },
+    {
+      "id": "color3",
+      "type": "color",
+      "label": "Last colour",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Diagonal bars</title>
+<style>
+:root {
+  --color1: #FF3B4A;
+  --color2: #FFFFFF;
+  --color3: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.row { position: absolute; top: 0; left: -300px; width: 2520px; height: 1080px; display: flex; transform: skewX(-15deg); }
+.slot { position: relative; flex: 0 0 420px; height: 100%; }
+.grp, .bar { position: absolute; inset: 0; }
+.c1 { background: var(--color1); }
+.c2 { background: var(--color2); }
+.c3 { left: -4px; right: -4px; z-index: 2; background: var(--color3); }
+@keyframes hide { from { visibility: visible; } to { visibility: hidden; } }
+.slot:nth-child(1) .c1 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.00s both, hide 10ms steps(1, end) 0.56s forwards; }
+.slot:nth-child(1) .c2 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.08s both, hide 10ms steps(1, end) 0.56s forwards; }
+.slot:nth-child(1) .c3 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.16s both; }
+.slot:nth-child(1) .grp { animation: lift-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 0.80s forwards; }
+.slot:nth-child(2) .c1 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.04s both, hide 10ms steps(1, end) 0.60s forwards; }
+.slot:nth-child(2) .c2 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.12s both, hide 10ms steps(1, end) 0.60s forwards; }
+.slot:nth-child(2) .c3 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.20s both; }
+.slot:nth-child(2) .grp { animation: lift-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 0.84s forwards; }
+.slot:nth-child(3) .c1 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.08s both, hide 10ms steps(1, end) 0.64s forwards; }
+.slot:nth-child(3) .c2 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.16s both, hide 10ms steps(1, end) 0.64s forwards; }
+.slot:nth-child(3) .c3 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.24s both; }
+.slot:nth-child(3) .grp { animation: lift-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 0.88s forwards; }
+.slot:nth-child(4) .c1 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.12s both, hide 10ms steps(1, end) 0.68s forwards; }
+.slot:nth-child(4) .c2 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.20s both, hide 10ms steps(1, end) 0.68s forwards; }
+.slot:nth-child(4) .c3 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.28s both; }
+.slot:nth-child(4) .grp { animation: lift-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 0.92s forwards; }
+.slot:nth-child(5) .c1 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.16s both, hide 10ms steps(1, end) 0.72s forwards; }
+.slot:nth-child(5) .c2 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.24s both, hide 10ms steps(1, end) 0.72s forwards; }
+.slot:nth-child(5) .c3 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.32s both; }
+.slot:nth-child(5) .grp { animation: lift-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 0.96s forwards; }
+.slot:nth-child(6) .c1 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.20s both, hide 10ms steps(1, end) 0.76s forwards; }
+.slot:nth-child(6) .c2 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.28s both, hide 10ms steps(1, end) 0.76s forwards; }
+.slot:nth-child(6) .c3 { animation: rise 400ms cubic-bezier(0.22, 1, 0.36, 1) 0.36s both; }
+.slot:nth-child(6) .grp { animation: lift-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 1.00s forwards; }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes lift-out { from { transform: translateY(0); } to { transform: translateY(-105%); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="wipe-bars" data-start="0" data-duration="1.5" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="wipe" class="clip" data-start="0" data-duration="1.5" data-track-index="0">
+    <div class="row">
+      <div class="slot"><div class="grp"><div class="bar c1"></div><div class="bar c2"></div><div class="bar c3"></div></div></div>
+      <div class="slot"><div class="grp"><div class="bar c1"></div><div class="bar c2"></div><div class="bar c3"></div></div></div>
+      <div class="slot"><div class="grp"><div class="bar c1"></div><div class="bar c2"></div><div class="bar c3"></div></div></div>
+      <div class="slot"><div class="grp"><div class="bar c1"></div><div class="bar c2"></div><div class="bar c3"></div></div></div>
+      <div class="slot"><div class="grp"><div class="bar c1"></div><div class="bar c2"></div><div class="bar c3"></div></div></div>
+      <div class="slot"><div class="grp"><div class="bar c1"></div><div class="bar c2"></div><div class="bar c3"></div></div></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

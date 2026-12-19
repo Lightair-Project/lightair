@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "eyebrow",
+      "type": "string",
+      "label": "Eyebrow",
+      "default": "Episode 12"
+    },
+    {
+      "id": "line1",
+      "type": "string",
+      "label": "Line 1",
+      "default": "Building the"
+    },
+    {
+      "id": "line2",
+      "type": "string",
+      "label": "Line 2",
+      "default": "perfect desk setup"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Accent",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "text",
+      "type": "color",
+      "label": "Text",
+      "default": "#FFFFFF"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Reveal</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --text: #FFFFFF;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.wrap { position: absolute; left: 192px; right: 192px; top: 50%; transform: translateY(-50%); text-align: center;
+  text-shadow: 0 4px 32px rgba(0, 0, 0, 0.35); }
+.mask { overflow: hidden; }
+.eyebrow { margin-bottom: 18px; font-weight: 600; font-size: 30px; line-height: 1.3; letter-spacing: 0.3em; text-transform: uppercase; color: var(--accent);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.15s both, lift-out 350ms cubic-bezier(0.55, 0, 0.75, 0.15) 4.35s forwards; }
+.line { padding: 0 8px; font-weight: 800; font-size: 128px; line-height: 1.08; letter-spacing: -0.035em; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.l1 { animation: rise 750ms cubic-bezier(0.22, 1, 0.36, 1) 0.3s both, lift-out 400ms cubic-bezier(0.55, 0, 0.75, 0.15) 4.2s forwards; }
+.l2 { animation: rise 750ms cubic-bezier(0.22, 1, 0.36, 1) 0.42s both, lift-out 400ms cubic-bezier(0.55, 0, 0.75, 0.15) 4.28s forwards; }
+.bar { width: 160px; height: 8px; margin: 40px auto 0; background: var(--accent);
+  animation: grow-x 700ms cubic-bezier(0.22, 1, 0.36, 1) 0.75s both, shrink-x 350ms cubic-bezier(0.55, 0, 0.75, 0.15) 4.5s forwards; }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes lift-out { from { transform: translateY(0); } to { transform: translateY(-105%); } }
+@keyframes grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes shrink-x { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="title-reveal" data-start="0" data-duration="5" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="title" class="clip" data-start="0" data-duration="5" data-track-index="0">
+    <div class="wrap">
+      <div class="mask"><div class="eyebrow" data-var-text="eyebrow">Episode 12</div></div>
+      <div class="mask"><div class="line l1" data-var-text="line1">Building the</div></div>
+      <div class="mask"><div class="line l2" data-var-text="line2">perfect desk setup</div></div>
+      <div class="bar"></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

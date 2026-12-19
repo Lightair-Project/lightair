@@ -36,6 +36,11 @@ impl EditSession {
         let placed = match &drag.source {
             MediaSource::Media(id) => s.place(*id, t, track)?,
             MediaSource::Content(content, _) => s.place_content_on(content.clone(), t, 3_000, track),
+            // a block: its length and size from its block.json (nothing copied until it's dropped)
+            MediaSource::Block(key) => {
+                let id = s.add_media(super::blocks_panel::ghost_media(key)?);
+                s.place(id, t, track)?
+            }
             MediaSource::Part(part) => {
                 let len = part.media.as_ref().map_or(3_000, |m| m.duration_ms.max(1));
                 s.place_part((**part).clone(), t, len, track)?
@@ -49,7 +54,7 @@ impl EditSession {
                 } else {
                     MediaKind::Video
                 };
-                let mut m = Media { extra: Default::default(),
+                let mut m = Media { extra: Default::default(), composition: None,
                     id: Id::new(),
                     name: item.title.clone(),
                     kind,

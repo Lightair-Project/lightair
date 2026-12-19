@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "title",
+      "type": "string",
+      "label": "Title",
+      "default": "Starting soon"
+    },
+    {
+      "id": "subtitle",
+      "type": "string",
+      "label": "Subtitle",
+      "default": "Grab a drink, we’ll be right with you"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Accent",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "bg",
+      "type": "color",
+      "label": "Background",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Starting soon timer</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --bg: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+@property --t { syntax: '<number>'; inherits: true; initial-value: 60; }
+@counter-style pad2 { system: extends decimal; pad: 2 "0"; }
+.bg { position: absolute; inset: 0; background: var(--bg); }
+.glow { position: absolute; left: 50%; top: 50%; width: 1600px; height: 1600px; margin: -800px 0 0 -800px; border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--accent) 22%, transparent), transparent);
+  animation: breathe 60000ms ease-in-out 0s both; }
+.center { position: absolute; left: 160px; right: 160px; top: 250px; text-align: center; animation: tick-down 60000ms linear 1s both; }
+.mask { overflow: hidden; }
+.title { font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 96px; line-height: 1.15; letter-spacing: -0.02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: rise 800ms cubic-bezier(0.22, 1, 0.36, 1) 0.2s both; }
+.clock { margin-top: 10px; font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 240px; line-height: 1.1; letter-spacing: -0.02em;
+  color: var(--accent); font-variant-numeric: tabular-nums;
+  --s: round(up, var(--t), 1); --m: round(down, var(--s) / 60, 1);
+  counter-reset: m var(--m) s calc(var(--s) - var(--m) * 60);
+  animation: rise 800ms cubic-bezier(0.22, 1, 0.36, 1) 0.35s both; }
+.clock::before { content: counter(m, pad2) ":" counter(s, pad2); }
+.subtitle { margin-top: 12px; font-weight: 500; font-size: 36px; line-height: 1.35; color: rgba(255, 255, 255, 0.65);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: rise 800ms cubic-bezier(0.22, 1, 0.36, 1) 0.5s both; }
+.bar { position: absolute; left: 0; right: 0; bottom: 0; height: 8px; background: var(--accent); transform-origin: 0 50%;
+  animation: shrink-x 60000ms linear 1s both; }
+@keyframes tick-down { from { --t: 60; } to { --t: 0; } }
+@keyframes breathe { 0% { transform: scale(0.8); } 50% { transform: scale(1.1); } 100% { transform: scale(0.8); } }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes shrink-x { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="timer-clock" data-start="0" data-duration="62" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="card" class="clip" data-start="0" data-duration="62" data-track-index="0">
+    <div class="bg"></div>
+    <div class="glow"></div>
+    <div class="center">
+      <div class="mask"><div class="title" data-var-text="title">Starting soon</div></div>
+      <div class="mask"><div class="clock"></div></div>
+      <div class="mask"><div class="subtitle" data-var-text="subtitle">Grab a drink, we’ll be right with you</div></div>
+    </div>
+    <div class="bar"></div>
+  </div>
+</div>
+</body>
+</html>

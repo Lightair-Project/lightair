@@ -1,0 +1,19 @@
+{
+  "id": "callout-badge",
+  "name": "Burst badge",
+  "kind": "callouts",
+  "tags": [
+    "badge",
+    "sticker",
+    "new",
+    "sale",
+    "burst",
+    "label"
+  ],
+  "duration_s": 5,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 2
+}

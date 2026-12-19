@@ -1,0 +1,21 @@
+{
+  "id": "social-follow-vertical",
+  "name": "Follow card (vertical)",
+  "kind": "social",
+  "tags": [
+    "follow",
+    "handle",
+    "profile",
+    "card",
+    "call to action",
+    "vertical",
+    "shorts",
+    "reels"
+  ],
+  "duration_s": 6,
+  "size": [
+    1080,
+    1920
+  ],
+  "poster_s": 3
+}

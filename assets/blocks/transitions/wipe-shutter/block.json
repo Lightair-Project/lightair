@@ -1,0 +1,18 @@
+{
+  "id": "wipe-shutter",
+  "name": "Shutter",
+  "kind": "transitions",
+  "tags": [
+    "wipe",
+    "blinds",
+    "slats",
+    "stripes",
+    "two-tone"
+  ],
+  "duration_s": 1.6,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 0.78
+}

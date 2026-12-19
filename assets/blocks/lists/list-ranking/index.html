@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "title",
+      "type": "string",
+      "label": "Title",
+      "default": "Top 3 hikes"
+    },
+    {
+      "id": "item1",
+      "type": "string",
+      "label": "Number 1",
+      "default": "Mountain Loop"
+    },
+    {
+      "id": "note1",
+      "type": "string",
+      "label": "Number 1 detail",
+      "default": "12 km · 4 hours"
+    },
+    {
+      "id": "item2",
+      "type": "string",
+      "label": "Number 2",
+      "default": "Lakeside Trail"
+    },
+    {
+      "id": "note2",
+      "type": "string",
+      "label": "Number 2 detail",
+      "default": "8 km · 2.5 hours"
+    },
+    {
+      "id": "item3",
+      "type": "string",
+      "label": "Number 3",
+      "default": "Pine Ridge"
+    },
+    {
+      "id": "note3",
+      "type": "string",
+      "label": "Number 3 detail",
+      "default": "5 km · 90 minutes"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Accent",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Panel",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Top three</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --panel: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.wrap { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 160px; }
+.panel { position: relative; padding: 56px 64px 60px; border-radius: 26px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent); box-shadow: 0 30px 70px rgba(0, 0, 0, 0.3);
+  animation: wipe-up 700ms cubic-bezier(0.22, 1, 0.36, 1) 0.1s both, wipe-down-out 500ms cubic-bezier(0.55, 0, 0.75, 0.15) 7.3s forwards; }
+.mask { overflow: hidden; }
+.title { font-weight: 800; font-size: 54px; line-height: 1.15; letter-spacing: -0.02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.35s both; }
+.bar { width: 64px; height: 5px; margin: 18px 0 36px; border-radius: 3px; background: var(--accent); transform-origin: 0 50%;
+  animation: grow-x 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.55s both; }
+
+.panel { width: 980px; }
+.rows { display: flex; flex-direction: column; }
+.row { display: flex; align-items: center; gap: 34px; padding: 20px 0; border-top: 2px solid rgba(255, 255, 255, 0.1); }
+.rank { width: 96px; flex: none; text-align: center; font-family: "Anton", sans-serif; font-size: 112px; line-height: 1.05; color: var(--accent); }
+.row > .mask { flex: none; }
+.words { min-width: 0; }
+.item { font-weight: 700; font-size: 46px; line-height: 1.2; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.note { margin-top: 4px; font-weight: 500; font-size: 28px; line-height: 1.35; opacity: 0.62; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row:nth-child(1) .rank { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 2.00s both; }
+.row:nth-child(1) .item { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 2.10s both; }
+.row:nth-child(1) .note { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 2.20s both; }
+.row:nth-child(2) .rank { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 1.40s both; }
+.row:nth-child(2) .item { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 1.50s both; }
+.row:nth-child(2) .note { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 1.60s both; }
+.row:nth-child(3) .rank { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.80s both; }
+.row:nth-child(3) .item { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.90s both; }
+.row:nth-child(3) .note { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 1.00s both; }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes wipe-up { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-down-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 100% 0); } }
+@keyframes grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="list-ranking" data-start="0" data-duration="8" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="ranking" class="clip" data-start="0" data-duration="8" data-track-index="0">
+    <div class="wrap">
+      <div class="panel">
+        <div class="mask"><div class="title" data-var-text="title">Top 3 hikes</div></div>
+        <div class="bar"></div>
+        <div class="rows">
+          <div class="row">
+            <div class="mask"><div class="rank">1</div></div>
+            <div class="words">
+              <div class="mask"><div class="item" data-var-text="item1">Mountain Loop</div></div>
+              <div class="mask"><div class="note" data-var-text="note1">12 km · 4 hours</div></div>
+            </div>
+          </div>
+          <div class="row">
+            <div class="mask"><div class="rank">2</div></div>
+            <div class="words">
+              <div class="mask"><div class="item" data-var-text="item2">Lakeside Trail</div></div>
+              <div class="mask"><div class="note" data-var-text="note2">8 km · 2.5 hours</div></div>
+            </div>
+          </div>
+          <div class="row">
+            <div class="mask"><div class="rank">3</div></div>
+            <div class="words">
+              <div class="mask"><div class="item" data-var-text="item3">Pine Ridge</div></div>
+              <div class="mask"><div class="note" data-var-text="note3">5 km · 90 minutes</div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

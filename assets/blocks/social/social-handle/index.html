@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "handle",
+      "type": "string",
+      "label": "Handle",
+      "default": "lightair.app"
+    },
+    {
+      "id": "note",
+      "type": "string",
+      "label": "Note",
+      "default": "Find me everywhere"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Accent",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Pill",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Handle</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --panel: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.pill { position: absolute; right: 160px; bottom: 140px; max-width: 1100px; display: flex; align-items: center; gap: 22px;
+  padding: 14px 40px 14px 14px; border-radius: 999px; background: var(--panel); box-shadow: 0 16px 44px rgba(0, 0, 0, 0.4);
+  animation: wipe-in-left 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.3s both, wipe-out-right 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 4.35s forwards; }
+.at { display: flex; align-items: center; justify-content: center; width: 88px; height: 88px; flex: none; border-radius: 50%; background: var(--accent);
+  font-weight: 800; font-size: 50px; line-height: 1; padding-bottom: 6px; color: #FFFFFF;
+  animation: pop 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.15s both; }
+.words { min-width: 0; }
+.mask { overflow: hidden; }
+.note { font-weight: 600; font-size: 22px; line-height: 1.3; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.6;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 500ms cubic-bezier(0.22, 1, 0.36, 1) 0.65s both; }
+.handle { font-weight: 700; font-size: 44px; line-height: 1.2; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 550ms cubic-bezier(0.22, 1, 0.36, 1) 0.55s both; }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes wipe-in-left { from { clip-path: inset(0 0 0 100%); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-out-right { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 0 100%); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="social-handle" data-start="0" data-duration="5" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="handle" class="clip" data-start="0" data-duration="5" data-track-index="0">
+    <div class="pill">
+      <div class="at">@</div>
+      <div class="words">
+        <div class="mask"><div class="note" data-var-text="note">Find me everywhere</div></div>
+        <div class="mask"><div class="handle" data-var-text="handle">lightair.app</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

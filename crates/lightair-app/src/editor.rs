@@ -29,6 +29,17 @@ use crate::ui::{self, tok};
 
 pub mod api;
 mod audio;
+pub(crate) mod compositions;
+mod templates;
+mod bake;
+mod render_process;
+// the compositions' screens (docs/plans/editor-compositions-design.md)
+mod batch;
+mod blocks_panel;
+mod comp_ui;
+mod lanes;
+mod new_sheet;
+mod variables_panel;
 mod backgrounds;
 mod frames;
 mod canvases;
@@ -126,6 +137,18 @@ enum Done {
     Tracked(Result<Vec<lightair_render::tracking::TrackPoint>, String>),
     /// The ducking curve, worked out for a revision.
     Ducked(u64, Option<lightair_render::duck::DuckCurve>),
+    /// A composition's folder changed on disk (saved by a person or an agent).
+    CompositionChanged(PathBuf),
+    /// A composition baked (its medium, the bake's file and key), or why not.
+    Baked(Id, Result<(PathBuf, String), String>),
+    /// The compositions' screens' background work (editor/comp_ui).
+    Comp(comp_ui::CompDone),
+    /// Every few seconds: compositions whose bakes are out of date are baked once the project
+    /// has stopped changing.
+    BakeTick,
+    /// The player started waiting for a frame of this composition (a medium) that isn't in the
+    /// frame cache (`Some`), or has it (`None`).
+    Rendering(Option<Id>),
 }
 
 /// Where media being added go.
@@ -219,6 +242,8 @@ enum MediaSource {
     Content(Content, Transform),
     /// One part of a take (where it was in the studio_take's scene).
     Part(Box<Part>),
+    /// A block Lightair ships (its id): copied into the project when it's added.
+    Block(String),
 }
 
 /// A drag on the timeline.
@@ -262,6 +287,8 @@ enum InspectorTab {
     Animation,
     /// The frame around its picture (editor/frames).
     Frame,
+    /// A composition clip's variables, problems, folder and bake (editor/comp_ui).
+    Composition,
 }
 
 /// What the media panel shows: everything, or one kind.
@@ -530,6 +557,8 @@ pub struct EditSession {
     /// Where a dragged medium's ghost was last worked out for (revision, canvas, time, track,
     /// what's dragged).
     ghost_key: Option<GhostFor>,
+    /// The compositions' screens' state (editor/comp_ui).
+    comp: comp_ui::CompUi,
     tx: mpsc::Sender<Done>,
     rx: mpsc::Receiver<Done>,
     _subscriptions: Vec<Subscription>,
@@ -544,11 +573,17 @@ struct Owned {
     compounds: Vec<Canvas>,
     /// The project's multicams (what its multicam cuts play).
     multicams: Vec<Multicam>,
+    /// The project's variables and their values now (bindings and `{{ }}` are filled with them).
+    variables: Vec<lightair_render::sequence::Variable>,
+    values: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Owned {
     fn view(&self) -> SeqRef<'_> {
-        SeqRef::new(&self.media, &self.seq).with_compounds(&self.compounds).with_multicams(&self.multicams)
+        SeqRef::new(&self.media, &self.seq)
+            .with_compounds(&self.compounds)
+            .with_multicams(&self.multicams)
+            .with_values(&self.variables, &self.values)
     }
 }
 
@@ -562,7 +597,23 @@ struct Version {
     /// Compound clips' sequences (not shown as tabs).
     compounds: Vec<Canvas>,
     multicams: Vec<Multicam>,
+    /// The project's variables and their values (the Variables panel's changes are undone too).
+    variables: Vec<lightair_render::sequence::Variable>,
+    values: std::collections::BTreeMap<String, serde_json::Value>,
     canvas: Id,
+    /// Files outside the project the step changed (a composition's page, by its inner lanes):
+    /// put back as they were on undo, as they were made on redo.
+    files: Vec<FileEdit>,
+}
+
+/// A file a step changed: its text before and after.
+#[derive(Clone, PartialEq)]
+struct FileEdit {
+    path: PathBuf,
+    before: String,
+    after: String,
+    /// What the History panel calls the step ("Moved #title").
+    name: String,
 }
 
 /// What the renderer is to studio_take before its next frame.
@@ -750,6 +801,7 @@ impl std::ops::DerefMut for EditSession {
 impl EditSession {
     pub fn new(studio: Entity<Studio>) -> Self {
         let (tx, rx) = mpsc::channel();
+        compositions::start_watcher(tx.clone());
         // cleaned voices are kept with the app's data
         lightair_render::sound::set_cache(lightair_platform::paths::data_dir().join("cache").join("sound"));
         // the fonts text draws with (the system's, Lightair's own and those downloaded), loaded
@@ -873,6 +925,7 @@ impl EditSession {
             wants_for: None,
             combined_peaks: Default::default(),
             ghost_key: None,
+            comp: Default::default(),
             tx,
             rx,
             _subscriptions: Vec::new(),
@@ -947,6 +1000,10 @@ impl EditSession {
                     while let Ok(done) = this.rx.try_recv() {
                         if matches!(done, Done::Frame(..) | Done::Levels(..)) {
                             ticked = true;
+                        } else if let Done::Rendering(m) = done {
+                            // (a change only when the canvas's line comes or goes)
+                            changed |= this.comp_rendering(m);
+                            continue;
                         } else {
                             changed = true;
                         }
@@ -990,6 +1047,11 @@ impl EditSession {
                                 this.studio.update(cx, |s, _| s.library_version += 1);
                             }
                             Done::Media(media, put, track) => this.take_media(media, put, track, cx),
+                            Done::CompositionChanged(folder) => this.composition_changed(&folder, cx),
+                            Done::Baked(media, r) => this.baked(media, r, cx),
+                            Done::Comp(d) => this.take_comp(d, cx),
+                            Done::BakeTick => this.bake_when_still(cx),
+                            Done::Rendering(_) => {}
                             Done::Captions(r) => this.take_captions(r, cx),
                             Done::Peaks(f, p) => {
                                 this.peaks.insert(f, p);
@@ -1041,6 +1103,9 @@ impl EditSession {
                         }
                     }
                     this.pump();
+                    // the frames-ready bars on composition clips, after a change (at most ten
+                    // times a second while frames arrive; nothing at rest)
+                    this.want_ready();
                     if changed {
                         cx.notify();
                     } else if ticked {
@@ -1083,6 +1148,10 @@ impl EditSession {
             s.absorb_take_zooms();
         }
         self.pending.lock().unwrap().proxies = p.proxies;
+        // its compositions' folders watched: a file saved there is drawn at once
+        for m in p.media.iter().filter(|m| m.kind == MediaKind::Composition) {
+            compositions::watch(&m.path);
+        }
         self.project = Some(p);
         self.start_renderer(0);
         self.make_proxies(cx);
@@ -1110,6 +1179,9 @@ impl EditSession {
             let mut guard = r.lock().unwrap();
             let preview = pending.lock().unwrap().preview;
             *guard = SequenceRenderer::new_with(seq.view(), preview).ok();
+            if let Some(r) = guard.as_mut() {
+                r.set_frame_source(compositions::player_source(tx.clone()));
+            }
             let frame = guard.as_mut().map(|r| {
                 // macOS: the player shows what the GPU drew, with no read back
                 r.set_zero_copy(true);
@@ -1257,7 +1329,7 @@ impl EditSession {
         let Some(proxies) = self.project.as_ref().map(|p| p.proxies) else { return };
         {
             let mut pending = self.pending.lock().unwrap();
-            pending.seq = self.owned();
+            pending.seq = self.owned_shown();
             pending.proxies = proxies;
         }
         self.seq_stale = false;
@@ -1269,7 +1341,14 @@ impl EditSession {
     }
 
     pub fn undo(&mut self, back: bool, cx: &mut Context<Self>) {
+        // files the step changes (a composition's page): their compositions drawn anew
+        let files: Vec<PathBuf> = if back { self.undo.last() } else { self.redo.last() }
+            .map(|v| v.files.iter().map(|f| f.path.clone()).collect())
+            .unwrap_or_default();
         let Some(name) = self.model.step_back(back) else { return };
+        if !files.is_empty() {
+            self.files_restored(&files, cx);
+        }
         // named, as Live's undo is ("Undo: Split “Intro”")
         self.studio.update(cx, |s, _| s.issue = Some(format!("{}: {name}", if back { "Undo" } else { "Redo" }).into()));
         self.settle(cx);
@@ -1328,6 +1407,7 @@ impl EditSession {
                 cx,
             ),
             MediaSource::Part(part) => self.take_media(vec![*part], Put::at(at), track, cx),
+            MediaSource::Block(key) => self.add_block(&key, at, track, cx),
             MediaSource::Content(content, place) => {
                 let at = at.unwrap_or(self.playhead);
                 let mut made = None;
@@ -1455,7 +1535,7 @@ impl EditSession {
         let Some(t) = self.wanted.take() else { return };
         // a drag's changes: the sequence as it is now, for the renderer
         if std::mem::take(&mut self.seq_stale) {
-            self.pending.lock().unwrap().seq = self.owned();
+            self.pending.lock().unwrap().seq = self.owned_shown();
         }
         let (r, tx, pending) = (self.renderer.clone(), self.tx.clone(), self.pending.clone());
         self.busy = true;
@@ -1491,7 +1571,7 @@ impl EditSession {
             self.playhead = 0;
         }
         if std::mem::take(&mut self.seq_stale) {
-            self.pending.lock().unwrap().seq = self.owned();
+            self.pending.lock().unwrap().seq = self.owned_shown();
         }
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (r, tx, from, flag, pending) = (self.renderer.clone(), self.tx.clone(), self.playhead, stop.clone(), self.pending.clone());
@@ -1629,8 +1709,14 @@ impl EditSession {
         (ms as f32 - self.scroll_ms) / 1000.0 * self.pps()
     }
 
-    /// A track's height as drawn: its own, times the track-height slider.
+    /// A track's height as drawn: its own, times the track-height slider, and its opened
+    /// composition clips' inner lanes (editor/lanes).
     fn row_h(&self, t: &lightair_render::sequence::Track) -> f32 {
+        self.base_row_h(t) + self.lanes_extra(t)
+    }
+
+    /// A track's own height as drawn (its clips' height), without inner lanes.
+    fn base_row_h(&self, t: &lightair_render::sequence::Track) -> f32 {
         (track_h(t) * self.rows_zoom).max(ROW_MIN).round()
     }
 
@@ -1971,6 +2057,7 @@ impl EditSession {
             .child(ui::icon("chevron-right").size(px(12.)).text_color(tok::text_tertiary()))
             .child(div().p_0p5().rounded(px(8.)).bg(tok::bg_panel()).border_1().border_color(tok::border()).child(picker))
             .when_some(self.naming.as_ref(), |d, (_, input)| d.child(div().w(px(200.)).child(TextInput::new(input).small())))
+            .children(self.template_naming_field())
             .into_any_element()
     }
 
@@ -2004,11 +2091,16 @@ impl EditSession {
                     }
                 }));
             }
-            let (a, b, c) = (me.clone(), me.clone(), me.clone());
+            let (a, b, c, t) = (me.clone(), me.clone(), me.clone(), me.clone());
             menu.separator()
-                .item(PopupMenuItem::new("New Project…").icon(ui::icon("plus")).on_click(move |_, w, cx| {
+                .item(PopupMenuItem::new("New Project…").icon(ui::icon("plus")).on_click(move |_, _, cx| {
                     if let Some(me) = a.upgrade() {
-                        me.update(cx, |this, cx| this.start_naming(None, w, cx));
+                        me.update(cx, |this, cx| this.open_new_sheet(cx));
+                    }
+                }))
+                .item(PopupMenuItem::new("Save as Template…").icon(ui::icon("layout-template")).disabled(current.is_none()).on_click(move |_, w, cx| {
+                    if let Some(me) = t.upgrade() {
+                        me.update(cx, |this, cx| this.start_template_naming(w, cx));
                     }
                 }))
                 .item(PopupMenuItem::new("Rename…").icon(ui::icon("pencil")).disabled(current.is_none()).on_click(move |_, w, cx| {
@@ -2186,6 +2278,7 @@ impl EditSession {
                     MediaKind::Video => "film",
                     MediaKind::Audio => "music",
                     MediaKind::Image => "image",
+                    MediaKind::Composition => "film",
                 };
                 let thumb = (m.kind == MediaKind::Image).then(|| m.path.clone());
                 // its tags under its length
@@ -2230,7 +2323,21 @@ impl EditSession {
                     .child(if self.library.is_empty() { line("Recordings, takes and clips appear here.") } else { grid })
                     .when(!imported.is_empty(), |d| d.child(heading("IMPORTED")).child(own)),
         };
-        div().flex().flex_col().size_full().child(div().id("ed-media").flex_1().min_h_0().scroll_y("ed-media").px_3().pb_3().pt_1().child(body)).child(self.cant_read_note(cx))
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            // files and folders from Finder (a composition's folder too): kept in the project
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(tok::bg_raised()))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if this.project.is_none() {
+                    this.new_project("Untitled", cx);
+                }
+                let (paths, tx) = (paths.paths().to_vec(), this.tx.clone());
+                std::thread::spawn(move || Self::read_files(paths, Put::Keep, tx));
+            }))
+            .child(div().id("ed-media").flex_1().min_h_0().scroll_y("ed-media").px_3().pb_3().pt_1().child(body))
+            .child(self.cant_read_note(cx))
     }
 
     /// The Effects panel: what changes a clip, one kind at a time (Video: the colour looks and
@@ -2424,6 +2531,8 @@ impl EditSession {
                     .when_some(self.preview.clone(), |d, p| d.child(p.element()))
                     .children(self.cant_read_frame())
                     .children(self.stage_overlay())
+                    // (over the picked clip's frame)
+                    .children(self.comp_rendering_line())
                     .children(self.canvas_text_field(cx))
                     .when(self.hiding, |d| d.cursor_crosshair())
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.stage_down(ev.position, ev.click_count, window, cx)))
@@ -2447,7 +2556,7 @@ impl EditSession {
                                 .items_center()
                                 .gap_2()
                                 .child(div().text_color(tok::text_secondary()).child("No project open"))
-                                .child(Button::new("ed-first").label("New project").small().primary().on_click(cx.listener(|this, _, w, cx| this.start_naming(None, w, cx)))),
+                                .child(Button::new("ed-first").label("New project").small().primary().on_click(cx.listener(|this, _, _, cx| this.open_new_sheet(cx)))),
                         )
                     }),
             )
@@ -2556,6 +2665,13 @@ impl EditSession {
                     _ => self.content_section(&c, body, cx),
                 };
             }
+            // a composition clip: its variables, problems, folder and bake first (editor/comp_ui)
+            (Some(c), Some(m)) if m.kind == MediaKind::Composition => {
+                let (h, t, b) = self.composition_inspector(&c, &m, body, cx);
+                head = Some(h);
+                tab_row = Some(t);
+                body = b;
+            }
             (Some(c), Some(m)) => {
                 let studio_take = m.studio_take.is_some();
                 let audio = m.kind == MediaKind::Audio;
@@ -2614,7 +2730,7 @@ impl EditSession {
                             body = div();
                         }
                     }
-                    InspectorTab::Text | InspectorTab::Video => body = self.crop_section(&c, self.hidden_section(&c, self.transform_section(&c, self.angle_section(&c, body, cx), cx), cx), cx),
+                    InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.hidden_section(&c, self.transform_section(&c, self.angle_section(&c, body, cx), cx), cx), cx),
                     InspectorTab::Filter => body = self.grade_section(&c, self.filter_section(&c, body, cx), cx),
                     InspectorTab::Compose => body = self.compose_section(&c, body, cx),
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
@@ -2784,6 +2900,8 @@ impl EditSession {
         let mut rows = div().flex().flex_col();
         for (ti, track) in seq.tracks.iter().enumerate() {
             let h = self.row_h(track);
+            // its clips' height (under them: their inner lanes, when a composition's are open)
+            let base_h = self.base_row_h(track);
             // its name (or what it is: "Video 2", "Sound 1"; captions say so)
             let name = if track.captions { "Captions".to_string() } else { docked::track_name(seq, ti) };
             let toggle = |icon: &'static str, on: bool, id: usize, f: fn(&mut lightair_render::sequence::Track), cx: &mut Context<Self>| {
@@ -2815,12 +2933,10 @@ impl EditSession {
                 .gap_0p5()
                 .w(px(HEADER_W))
                 .flex_none()
-                .h_full()
+                .h(px(base_h))
                 .overflow_hidden()
                 .pl_2()
                 .pr_1()
-                .border_r_1()
-                .border_color(tok::border())
                 .child(
                     div()
                         .flex()
@@ -2858,6 +2974,9 @@ impl EditSession {
                 let selected = self.is_picked(c.id);
                 // a file that can't be read: hatched, in the error colour, with a ⚠
                 let broken = c.content.is_none() && m.is_some_and(|m| self.why_unreadable(m).is_some());
+                // a composition's marks in its name strip (editor/comp_ui)
+                let comp_start = m.filter(|_| Self::is_comp(m) && !broken).map(|m| self.comp_strip_start(c, m, cx));
+                let comp_end = m.filter(|_| Self::is_comp(m) && !broken).and_then(|m| self.comp_strip_end(c, m));
                 let colour = match (track.kind, &c.content, m.and_then(|m| m.studio_take.as_ref())) {
                     (TrackKind::Audio, _, _) => rgb(0x1E4E8C),
                     _ if c.adjustment => rgb(0x52525B),
@@ -2865,6 +2984,8 @@ impl EditSession {
                     (_, Some(Content::Text(_)), _) => rgb(0xB45309),
                     (_, Some(Content::Shape(_)), _) => rgb(0xBE185D),
                     (_, _, Some(_)) => rgb(0x6D28D9),
+                    // a web composition: olive (editor/lanes)
+                    _ if Self::is_comp(m) => rgb(lanes::OLIVE),
                     _ => rgb(0x0E7C86),
                 };
                 // linked: a link before its name (underlined), and how far out of step it is with
@@ -2923,6 +3044,10 @@ impl EditSession {
                 let is_audio = track.kind == TrackKind::Audio;
                 let volume_y = (1.0 - c.volume_at(self.playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1))).min(2.0) / 2.0) * inner;
                 let mut extras: Vec<AnyElement> = Vec::new();
+                // a composition clip's frames ready in the preview cache: a bar along its foot
+                if Self::is_comp(m) && !broken {
+                    extras.extend(self.comp_ready_bar(c.id));
+                }
                 if fin > 0.5 {
                     extras.push(div().absolute().top_0().bottom_0().left_0().w(px(fin)).bg(linear_gradient(90., linear_color_stop(rgba(0x000000b0), 0.), linear_color_stop(rgba(0x00000000), 1.))).into_any_element());
                 }
@@ -2984,7 +3109,7 @@ impl EditSession {
                         .id(SharedString::from(format!("ed-clip-{}", c.id)))
                         .absolute()
                         .top(px(3.))
-                        .bottom(px(3.))
+                        .h(px(base_h - 6.0))
                         .left(px(left))
                         .w(px(width))
                         .rounded(px(5.))
@@ -3018,6 +3143,9 @@ impl EditSession {
                                 .when(has_strip, |d| d.self_start().px_1().rounded(px(3.)).bg(rgba(0x000000a0)))
                                 .when(broken, |d| d.items_center().child(ui::icon("triangle-alert").flex_none().size(px(12.)).text_color(tok::error())))
                                 .when(linked, |d| d.child(ui::icon("link").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFD0))))
+                                // a composition: its lint pill, the chevron opening its lanes, `code`
+                                .when(comp_start.is_some(), |d| d.items_center().gap_1())
+                                .children(comp_start.into_iter().flatten())
                                 .child(div().min_w_0().truncate().when(linked, |d| d.underline()).child(title))
                                 .child(div().flex_none().opacity(0.7).child(short(c.len_ms())))
                                 .when_some(slip, |d, ms| {
@@ -3032,7 +3160,9 @@ impl EditSession {
                                 })
                                 .when((c.speed - 1.0).abs() > 0.01, |d| d.child(div().opacity(0.8).child(format!("{}×", c.speed))))
                                 // (a video whose sound is apart is muted as a matter of course)
-                                .when(c.muted && !(linked && track.kind == TrackKind::Video), |d| d.child(ui::icon("volume-x").size(px(11.)))),
+                                .when(c.muted && !(linked && track.kind == TrackKind::Video), |d| d.child(ui::icon("volume-x").size(px(11.))))
+                                // a composition's bake pending, at the strip's right
+                                .children(comp_end),
                         )
                         .children(diamonds.into_iter().map(|x| {
                             div().absolute().bottom(px(2.)).left(px(x - 5.0)).child(ui::icon("diamond").size(px(10.)).text_color(rgb(0xFDE68A)))
@@ -3052,6 +3182,12 @@ impl EditSession {
                                 if let Some(t) = this.time_at(ev.position.x)
                                     && this.tool_click(Some(cid), t, cx)
                                 {
+                                    return;
+                                }
+                                // ⌥-click a composition clip: its inner lanes open or close
+                                if ev.modifiers.alt && this.seq().and_then(|s| s.clip(cid)).and_then(|c| this.medium(c.media)).is_some_and(|m| m.kind == MediaKind::Composition) {
+                                    this.pick_only(Some(cid));
+                                    this.toggle_inner(cid, cx);
                                     return;
                                 }
                                 // ⌘: add or studio_take away; ⇧: the range from the last picked
@@ -3129,7 +3265,8 @@ impl EditSession {
                         }),
                 );
             }
-            let lane = lane.children(badges);
+            let lane = lane.children(badges).children(self.inner_lanes(ti, track, base_h, h, cx));
+            let lane_labels = self.lane_labels(track, base_h, h);
             rows = rows.child(
                 div()
                     .relative()
@@ -3138,7 +3275,7 @@ impl EditSession {
                     .border_b_1()
                     .border_color(tok::border())
                     .when(track.kind == TrackKind::Audio, |d| d.bg(tok::bg_panel()))
-                    .child(header)
+                    .child(div().relative().flex_none().w(px(HEADER_W)).h_full().border_r_1().border_color(tok::border()).child(header).children(lane_labels))
                     .child(lane)
                     // its bottom edge, under the header: dragged to make it taller or shorter
                     .child(
@@ -3235,7 +3372,10 @@ impl EditSession {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if this.drag.is_some() {
+                // an inner clip of a composition being dragged (editor/lanes)
+                if this.comp.inner.is_some() {
+                    this.inner_drag_to(ev.position, cx);
+                } else if this.drag.is_some() {
                     this.drag_to(ev.position, cx);
                 } else if this.marquee.is_none() {
                     let inside = this.timeline_bounds.borrow().is_some_and(|b| b.contains(&ev.position) && f32::from(ev.position.x - b.origin.x) > HEADER_W);
@@ -3243,13 +3383,21 @@ impl EditSession {
                 }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.inner_drag_end(cx) {
+                    return;
+                }
                 this.end_marquee(cx);
                 this.drag_end(cx)
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.inner_drag_end(cx) {
+                    return;
+                }
                 this.end_marquee(cx);
                 this.drag_end(cx)
             }))
+            // the tracks' heights easing while inner lanes open or close
+            .child(ui::motion::ticking(self.lanes_moving()))
             .children(self.marquee_overlay())
             // its scrollbars: through the tracks at the right edge, along time at the bottom
             .child(ui::scrollbar::scroll_bar_for("ed-timeline", TimelineScroll(ed.clone()), false))
@@ -3306,6 +3454,18 @@ impl EditSession {
                 let t = this.time_at(pos.x).map(|t| this.snap(t as i64, None));
                 let track = this.track_at(pos.y);
                 this.add(m.source.clone(), t, track, cx);
+            }))
+            // files and folders from Finder: a composition's folder, an .html file, media (read
+            // off the window's thread) at the time they're dropped
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(tok::bg_raised()))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, w, cx| {
+                let pos = w.mouse_position();
+                let t = this.time_at(pos.x).map(|t| this.snap(t as i64, None)).unwrap_or(this.playhead);
+                if this.project.is_none() {
+                    this.new_project("Untitled", cx);
+                }
+                let (paths, tx) = (paths.paths().to_vec(), this.tx.clone());
+                std::thread::spawn(move || Self::read_files(paths, Put::At(t), tx));
             }))
             .context_menu(move |m, _, cx| menus::blank_menu(m, &ed, cx))
             .into_any_element()

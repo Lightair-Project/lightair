@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "avatar",
+      "type": "image",
+      "label": "Avatar",
+      "default": "assets/avatar.svg"
+    },
+    {
+      "id": "name",
+      "type": "string",
+      "label": "Name",
+      "default": "nightowl_92"
+    },
+    {
+      "id": "message",
+      "type": "string",
+      "label": "Message",
+      "default": "This is the best episode yet, the ending got me!"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Accent",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "card",
+      "type": "color",
+      "label": "Card",
+      "default": "#141414"
+    },
+    {
+      "id": "text",
+      "type": "color",
+      "label": "Text",
+      "default": "#FFFFFF"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Comment highlight</title>
+<style>
+:root {
+  --accent: #FF3B4A;
+  --card: #141414;
+  --text: #FFFFFF;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.card { position: absolute; left: 160px; bottom: 170px; max-width: 1000px; display: flex; gap: 28px; align-items: flex-start;
+  padding: 30px 44px 34px 36px; border-radius: 22px; overflow: hidden;
+  background: color-mix(in srgb, var(--card) 94%, transparent); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  animation: wipe-in 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.15s both, wipe-out 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 6.3s forwards; }
+.card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 8px; background: var(--accent); }
+.avatar { width: 84px; height: 84px; flex: none; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 3px var(--accent);
+  animation: pop 550ms cubic-bezier(0.22, 1, 0.36, 1) 0.4s both; }
+.words { min-width: 0; padding-top: 2px; }
+.mask { overflow: hidden; }
+.name { font-weight: 700; font-size: 30px; line-height: 1.3; color: var(--accent);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 550ms cubic-bezier(0.22, 1, 0.36, 1) 0.45s both; }
+.message { margin-top: 6px; font-weight: 500; font-size: 40px; line-height: 1.32; color: var(--text); text-wrap: pretty;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.6s both; }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes wipe-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 100% 0 0); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="quote-comment" data-start="0" data-duration="7" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="comment" class="clip" data-start="0" data-duration="7" data-track-index="0">
+    <div class="card">
+      <img class="avatar" data-var-src="avatar" src="assets/avatar.svg" alt="">
+      <div class="words">
+        <div class="mask"><div class="name" data-var-text="name">nightowl_92</div></div>
+        <div class="mask"><div class="message" data-var-text="message">This is the best episode yet, the ending got me!</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

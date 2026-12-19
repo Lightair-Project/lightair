@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "name",
+      "type": "string",
+      "label": "Name",
+      "default": "Eleanor Vance"
+    },
+    {
+      "id": "role",
+      "type": "string",
+      "label": "Role",
+      "default": "Author of The Quiet Coast"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Rule",
+      "default": "#F5D08A"
+    },
+    {
+      "id": "text",
+      "type": "color",
+      "label": "Text",
+      "default": "#FFFFFF"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Editorial</title>
+<style>
+:root {
+  --accent: #F5D08A;
+  --text: #FFFFFF;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Playfair Display", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.shade { position: absolute; left: 0; right: 0; bottom: 0; height: 420px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.62), rgba(0, 0, 0, 0));
+  animation: fade-in 800ms ease-out 0s both, fade-out 600ms ease-in 5.3s forwards; }
+.lt { position: absolute; left: 160px; bottom: 140px; max-width: 1300px; display: flex; gap: 28px; }
+.rule { width: 3px; flex: none; background: var(--accent); transform-origin: 50% 0;
+  animation: grow-y 700ms cubic-bezier(0.22, 1, 0.36, 1) 0.25s both, shrink-y 400ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.25s forwards; }
+.words { min-width: 0; padding: 4px 0; }
+.mask { overflow: hidden; }
+.name { font-weight: 600; font-size: 66px; line-height: 1.12; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 800ms cubic-bezier(0.22, 1, 0.36, 1) 0.4s both, sink 400ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.0s forwards; }
+.role { margin-top: 10px; font-family: "Inter", sans-serif; font-weight: 500; font-size: 22px; line-height: 1.4; letter-spacing: 0.2em;
+  text-transform: uppercase; color: var(--accent);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 800ms cubic-bezier(0.22, 1, 0.36, 1) 0.6s both, sink 400ms cubic-bezier(0.55, 0, 0.75, 0.15) 4.9s forwards; }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes sink { from { transform: translateY(0); } to { transform: translateY(105%); } }
+@keyframes grow-y { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+@keyframes shrink-y { from { transform: scaleY(1); } to { transform: scaleY(0); } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="lt-serif" data-start="0" data-duration="6" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="lower-third" class="clip" data-start="0" data-duration="6" data-track-index="0">
+    <div class="shade"></div>
+    <div class="lt">
+      <div class="rule"></div>
+      <div class="words">
+        <div class="mask"><div class="name" data-var-text="name">Eleanor Vance</div></div>
+        <div class="mask"><div class="role" data-var-text="role">Author of The Quiet Coast</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

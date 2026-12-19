@@ -1,0 +1,18 @@
+{
+  "id": "wipe-circle",
+  "name": "Iris",
+  "kind": "transitions",
+  "tags": [
+    "wipe",
+    "circle",
+    "iris",
+    "round",
+    "two-tone"
+  ],
+  "duration_s": 1.4,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 0.7
+}

@@ -31,10 +31,14 @@ pub enum Pane {
     Captions,
     Exports,
     Angles,
+    /// The project's variables (editor/variables_panel).
+    Variables,
+    /// The compositions Lightair ships (editor/blocks_panel).
+    Blocks,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 13] = [
+    pub const ALL: [Pane; 15] = [
         Pane::Media,
         Pane::Text,
         Pane::Looks,
@@ -48,6 +52,8 @@ impl Pane {
         Pane::Captions,
         Pane::Exports,
         Pane::Angles,
+        Pane::Variables,
+        Pane::Blocks,
     ];
 
     /// Its name in saved layouts (`BasePanel::panel_name`): apart from Live's panels.
@@ -66,6 +72,8 @@ impl Pane {
             Pane::Captions => "editor-captions",
             Pane::Exports => "editor-exports",
             Pane::Angles => "editor-angles",
+            Pane::Variables => "editor-variables",
+            Pane::Blocks => "editor-blocks",
         }
     }
 
@@ -84,6 +92,8 @@ impl Pane {
             Pane::Captions => "Captions",
             Pane::Exports => "Exports",
             Pane::Angles => "Angles",
+            Pane::Variables => "Variables",
+            Pane::Blocks => "Blocks",
         }
     }
 
@@ -102,6 +112,8 @@ impl Pane {
             Pane::Captions => "captions",
             Pane::Exports => "upload",
             Pane::Angles => "layout-grid",
+            Pane::Variables => "braces",
+            Pane::Blocks => "blocks",
         }
     }
 
@@ -211,6 +223,8 @@ impl Render for EditorPane {
             Pane::Captions => s.captions_pane(cx),
             Pane::Exports => s.exports_pane(cx),
             Pane::Angles => s.angles_pane(cx),
+            Pane::Variables => s.variables_pane(window, cx),
+            Pane::Blocks => s.blocks_pane(window, cx),
         })
     }
 }

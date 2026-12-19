@@ -16,7 +16,10 @@ fn version(p: &Project, canvas: Id) -> Version {
         canvases: p.canvases.clone(),
         compounds: p.compounds.clone(),
         multicams: p.multicams.clone(),
+        variables: p.variables.clone(),
+        values: p.values.clone(),
         canvas,
+        files: Vec::new(),
     }
 }
 

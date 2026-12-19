@@ -1,0 +1,18 @@
+{
+  "id": "chart-line",
+  "name": "Line chart",
+  "kind": "charts",
+  "tags": [
+    "chart",
+    "line",
+    "trend",
+    "growth",
+    "data"
+  ],
+  "duration_s": 8,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 4.5
+}

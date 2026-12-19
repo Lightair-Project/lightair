@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "logo",
+      "type": "image",
+      "label": "Logo",
+      "default": "assets/logo.svg"
+    },
+    {
+      "id": "role1",
+      "type": "string",
+      "label": "First role",
+      "default": "Hosted by"
+    },
+    {
+      "id": "name1",
+      "type": "string",
+      "label": "First name",
+      "default": "Alex Morgan"
+    },
+    {
+      "id": "role2",
+      "type": "string",
+      "label": "Second role",
+      "default": "Produced by"
+    },
+    {
+      "id": "name2",
+      "type": "string",
+      "label": "Second name",
+      "default": "Jordan Lee"
+    },
+    {
+      "id": "role3",
+      "type": "string",
+      "label": "Third role",
+      "default": "Music by"
+    },
+    {
+      "id": "name3",
+      "type": "string",
+      "label": "Third name",
+      "default": "Sam Rivera"
+    },
+    {
+      "id": "note",
+      "type": "string",
+      "label": "Small print",
+      "default": "Made with Lightair"
+    },
+    {
+      "id": "bg",
+      "type": "color",
+      "label": "Background",
+      "default": "#141414"
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Accent",
+      "default": "#FF3B4A"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Credits</title>
+<style>
+:root {
+  --bg: #141414;
+  --accent: #FF3B4A;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.bg { position: absolute; inset: 0;
+  background: radial-gradient(1000px 640px at 50% 0%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 70%), var(--bg); }
+.logo { position: absolute; left: 860px; top: 150px; width: 200px; height: 200px; object-fit: contain;
+  animation: pop 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.2s both; }
+.line { position: absolute; left: 920px; top: 392px; width: 80px; height: 4px; border-radius: 2px; background: var(--accent);
+  animation: grow-x 700ms cubic-bezier(0.22, 1, 0.36, 1) 0.5s both; }
+.rows { position: absolute; left: 160px; right: 160px; top: 460px; display: grid; grid-template-columns: 1fr 1fr; column-gap: 40px; row-gap: 22px; }
+.mask { overflow: hidden; }
+.role, .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.5; }
+.role { text-align: right; font-weight: 500; font-size: 24px; letter-spacing: 0.2em; text-transform: uppercase; color: rgba(255, 255, 255, 0.55); padding-top: 12px; }
+.name { font-weight: 700; font-size: 44px; line-height: 1.25; letter-spacing: -0.01em; }
+.r1 > div { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.7s both; }
+.r2 > div { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 0.85s both; }
+.r3 > div { animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 1.0s both; }
+.note { position: absolute; left: 160px; right: 160px; top: 880px; text-align: center; overflow: hidden; }
+.note div { font-weight: 500; font-size: 24px; line-height: 1.4; color: rgba(255, 255, 255, 0.45);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  animation: rise 650ms cubic-bezier(0.22, 1, 0.36, 1) 1.3s both; }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="end-card-credits" data-start="0" data-duration="8" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="credits" class="clip" data-start="0" data-duration="8" data-track-index="0">
+    <div class="bg"></div>
+    <img class="logo" data-var-src="logo" src="assets/logo.svg" alt="">
+    <div class="line"></div>
+    <div class="rows">
+      <div class="mask r1"><div class="role" data-var-text="role1">Hosted by</div></div>
+      <div class="mask r1"><div class="name" data-var-text="name1">Alex Morgan</div></div>
+      <div class="mask r2"><div class="role" data-var-text="role2">Produced by</div></div>
+      <div class="mask r2"><div class="name" data-var-text="name2">Jordan Lee</div></div>
+      <div class="mask r3"><div class="role" data-var-text="role3">Music by</div></div>
+      <div class="mask r3"><div class="name" data-var-text="name3">Sam Rivera</div></div>
+    </div>
+    <div class="note"><div data-var-text="note">Made with Lightair</div></div>
+  </div>
+</div>
+</body>
+</html>

@@ -269,7 +269,7 @@ impl Page {
         let options = PageOptions { url: url.into(), width: 1024, height: 768, fps: 1, zoom: 1.0, css: String::new(), allow: None };
         let none: FrameSink = Arc::new(|_, _, _| {});
         let silent: AudioSink = Arc::new(|_, _| {});
-        imp::request(imp::Request::Open { id, options, sink: none, texture: None, audio: silent, agent: Some((early, script, messages)), window: None });
+        imp::request(imp::Request::Open { id, options, sink: none, texture: None, audio: silent, agent: Some((early, script, messages)), window: None, stepped: false });
         // never throttled as a hidden page would be
         imp::request(imp::Request::Visible { id, visible: true });
         Page { id }
@@ -282,7 +282,7 @@ impl Page {
         let options = PageOptions { url: url.into(), width: size.0, height: size.1, fps: 60, zoom: 1.0, css: String::new(), allow: None };
         let none: FrameSink = Arc::new(|_, _, _| {});
         let silent: AudioSink = Arc::new(|_, _| {});
-        imp::request(imp::Request::Open { id, options, sink: none, texture: None, audio: silent, agent: None, window: Some((title.into(), on_closed)) });
+        imp::request(imp::Request::Open { id, options, sink: none, texture: None, audio: silent, agent: None, window: Some((title.into(), on_closed)), stepped: false });
         Page { id }
     }
 
@@ -301,7 +301,7 @@ impl Page {
     pub fn open(options: PageOptions, sink: FrameSink, audio: AudioSink) -> Page {
         let options = resolved(options);
         let id = imp::next_id();
-        imp::request(imp::Request::Open { id, options, sink, texture: None, audio, agent: None, window: None });
+        imp::request(imp::Request::Open { id, options, sink, texture: None, audio, agent: None, window: None, stepped: false });
         Page { id }
     }
 
@@ -312,8 +312,34 @@ impl Page {
         let options = resolved(options);
         let id = imp::next_id();
         let texture = (cfg!(target_os = "macos") || cfg!(windows)).then_some(texture);
-        imp::request(imp::Request::Open { id, options, sink, texture, audio, agent: None, window: None });
+        imp::request(imp::Request::Open { id, options, sink, texture, audio, agent: None, window: None, stepped: false });
         Page { id }
+    }
+
+    /// A page that paints only when asked ([`Page::begin_frame`]), for rendering frame by frame
+    /// (an Editor composition): Chromium runs no clock of its own for it, so each frame is drawn
+    /// from whatever state the page is in when it's asked for. Never hidden. What its scripts log
+    /// with [`MESSAGE_PREFIX`] goes to `messages`.
+    pub fn open_stepped(options: PageOptions, sink: FrameSink, audio: AudioSink, messages: MessageSink) -> Page {
+        let options = resolved(options);
+        let id = imp::next_id();
+        imp::request(imp::Request::Open {
+            id,
+            options,
+            sink,
+            texture: None,
+            audio,
+            agent: Some((String::new(), String::new(), messages)),
+            window: None,
+            stepped: true,
+        });
+        imp::request(imp::Request::Visible { id, visible: true });
+        Page { id }
+    }
+
+    /// A stepped page ([`Page::open_stepped`]): paints its whole view once, now, as it is.
+    pub fn begin_frame(&self) {
+        imp::request(imp::Request::BeginFrame { id: self.id });
     }
 
     /// New settings: another address, size or rate.
@@ -349,6 +375,21 @@ impl Drop for Page {
     fn drop(&mut self) {
         imp::request(imp::Request::Close { id: self.id });
     }
+}
+
+/// Chromium set up for frame-exact rendering (a render process only, before its first page):
+/// every stage of a frame runs before it's drawn, no animation runs on its own thread, pages are
+/// rasterised on the CPU, text is drawn without LCD smoothing and colours in sRGB, so the same
+/// page state always gives the same pixels. These switches are global to the process: Live's pages never run with them.
+pub fn set_deterministic() {
+    DETERMINISTIC.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+static DETERMINISTIC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether [`set_deterministic`] was called.
+pub fn deterministic() -> bool {
+    DETERMINISTIC.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Whether Chromium is bundled here (pages can paint).
@@ -415,7 +456,10 @@ mod imp {
             agent: Option<(String, String, MessageSink)>,
             /// A page in a window of its own: its title, and who to tell when it closes.
             window: Option<(String, OnClosed)>,
+            /// Painted only when asked (`BeginFrame`).
+            stepped: bool,
         },
+        BeginFrame { id: u64 },
         Cookies { url: String, done: CookiesDone },
         SetCookies { list: Vec<CookieSpec>, done: Box<dyn FnOnce(usize) + Send> },
         Update { id: u64, options: PageOptions },
@@ -646,6 +690,30 @@ mod imp {
                 // a developer's own, ";"-separated (host-resolver-rules, logging; test copies
                 // only: the `test-hooks` feature)
                 .chain(super::GPU_ADAPTER.get().map(|luid| format!("use-adapter-luid={luid}")))
+                .chain(
+                    super::DETERMINISTIC
+                        .load(Ordering::Relaxed)
+                        .then_some([
+                            "run-all-compositor-stages-before-draw",
+                            // rasterised on the CPU: the GPU rasteriser's caches (paths, glyphs at
+                            // nearby scales) made edges depend on the frames drawn before
+                            "disable-gpu-rasterization",
+                            "disable-threaded-animation",
+                            "disable-threaded-scrolling",
+                            "disable-checker-imaging",
+                            "disable-image-animation-resync",
+                            "disable-lcd-text",
+                            "font-render-hinting=none",
+                            "force-color-profile=srgb",
+                            "disable-background-timer-throttling",
+                            "disable-renderer-backgrounding",
+                            "disable-backgrounding-occluded-windows",
+                            "disable-features=CalculateNativeWinOcclusion",
+                        ])
+                        .into_iter()
+                        .flatten()
+                        .map(String::from),
+                )
                 .chain(std::env::var("LIGHTAIR_WEB_SWITCHES").ok().filter(|_| cfg!(feature = "test-hooks")).unwrap_or_default().split(';').filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string()))
                 {
                     match switch.split_once('=') {
@@ -1219,7 +1287,7 @@ mod imp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn open(id: u64, options: PageOptions, sink: FrameSink, texture: Option<TextureSink>, audio: AudioSink, agent: Option<(String, String, MessageSink)>, window_of: Option<(String, OnClosed)>) {
+    fn open(id: u64, options: PageOptions, sink: FrameSink, texture: Option<TextureSink>, audio: AudioSink, agent: Option<(String, String, MessageSink)>, window_of: Option<(String, OnClosed)>, stepped: bool) {
         let (early, script, messages) = agent.map_or((String::new(), String::new(), None), |(e, s, m)| (e, s, Some(m)));
         let view = Arc::new(Mutex::new(view_of(&options)));
         let format = Arc::new(Mutex::new((48_000, 2)));
@@ -1245,7 +1313,12 @@ mod imp {
                     ..Default::default()
                 }
             }
-            None => WindowInfo { windowless_rendering_enabled: 1, shared_texture_enabled: texture.is_some() as i32, ..Default::default() },
+            None => WindowInfo {
+                windowless_rendering_enabled: 1,
+                shared_texture_enabled: texture.is_some() as i32,
+                external_begin_frame_enabled: stepped as i32,
+                ..Default::default()
+            },
         };
         let browser_settings = BrowserSettings {
             windowless_frame_rate: options.fps.clamp(1, 60) as i32,
@@ -1345,7 +1418,12 @@ mod imp {
         let requests = std::mem::take(&mut *REQUESTS.lock());
         for r in requests {
             match r {
-                Request::Open { id, options, sink, texture, audio, agent, window } => open(id, options, sink, texture, audio, agent, window),
+                Request::Open { id, options, sink, texture, audio, agent, window, stepped } => open(id, options, sink, texture, audio, agent, window, stepped),
+                Request::BeginFrame { id } => PAGES.with(|pages| {
+                    if let Some(host) = pages.borrow().get(&id).and_then(|l| l.browser.as_ref()).and_then(|b| b.host()) {
+                        host.send_external_begin_frame();
+                    }
+                }),
                 Request::Cookies { url, done } => cookies(url, done),
                 Request::SetCookies { list, done } => set_cookies(list, done),
                 Request::Eval { id, code } => PAGES.with(|pages| {
@@ -1511,7 +1589,8 @@ mod imp {
 
     #[allow(dead_code)] // (asked for, never made here)
     pub enum Request {
-        Open { id: u64, options: PageOptions, sink: FrameSink, texture: Option<TextureSink>, audio: AudioSink, agent: Option<(String, String, MessageSink)>, window: Option<(String, OnClosed)> },
+        Open { id: u64, options: PageOptions, sink: FrameSink, texture: Option<TextureSink>, audio: AudioSink, agent: Option<(String, String, MessageSink)>, window: Option<(String, OnClosed)>, stepped: bool },
+        BeginFrame { id: u64 },
         Cookies { url: String, done: CookiesDone },
         SetCookies { list: Vec<CookieSpec>, done: Box<dyn FnOnce(usize) + Send> },
         Update { id: u64, options: PageOptions },

@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "title",
+      "type": "string",
+      "label": "Title",
+      "default": "Followers, first half"
+    },
+    {
+      "id": "subtitle",
+      "type": "string",
+      "label": "Subtitle",
+      "default": "Thousands, by month"
+    },
+    {
+      "id": "l1",
+      "type": "string",
+      "label": "Label 1",
+      "default": "Jan"
+    },
+    {
+      "id": "l2",
+      "type": "string",
+      "label": "Label 2",
+      "default": "Feb"
+    },
+    {
+      "id": "l3",
+      "type": "string",
+      "label": "Label 3",
+      "default": "Mar"
+    },
+    {
+      "id": "l4",
+      "type": "string",
+      "label": "Label 4",
+      "default": "Apr"
+    },
+    {
+      "id": "l5",
+      "type": "string",
+      "label": "Label 5",
+      "default": "May"
+    },
+    {
+      "id": "l6",
+      "type": "string",
+      "label": "Label 6",
+      "default": "Jun"
+    },
+    {
+      "id": "v1",
+      "type": "number",
+      "label": "Value 1",
+      "default": 18
+    },
+    {
+      "id": "v2",
+      "type": "number",
+      "label": "Value 2",
+      "default": 26
+    },
+    {
+      "id": "v3",
+      "type": "number",
+      "label": "Value 3",
+      "default": 22
+    },
+    {
+      "id": "v4",
+      "type": "number",
+      "label": "Value 4",
+      "default": 38
+    },
+    {
+      "id": "v5",
+      "type": "number",
+      "label": "Value 5",
+      "default": 47
+    },
+    {
+      "id": "v6",
+      "type": "number",
+      "label": "Value 6",
+      "default": 62
+    },
+    {
+      "id": "max",
+      "type": "number",
+      "label": "Scale maximum",
+      "default": 70
+    },
+    {
+      "id": "accent",
+      "type": "color",
+      "label": "Line",
+      "default": "#FF3B4A"
+    },
+    {
+      "id": "panel",
+      "type": "color",
+      "label": "Panel",
+      "default": "#141414"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Line chart</title>
+<style>
+:root {
+  --v1: 18;
+  --v2: 26;
+  --v3: 22;
+  --v4: 38;
+  --v5: 47;
+  --v6: 62;
+  --max: 70;
+  --accent: #FF3B4A;
+  --panel: #141414;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.panel { position: absolute; border-radius: 24px; background: var(--panel); border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35); overflow: hidden; }
+.head { position: absolute; left: 56px; top: 44px; right: 56px; }
+.mask { overflow: hidden; }
+.title { font-family: "Space Grotesk", sans-serif; font-weight: 700; font-size: 46px; line-height: 1.15; letter-spacing: -0.01em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.subtitle { margin-top: 6px; font-weight: 500; font-size: 24px; line-height: 1.35; color: rgba(255, 255, 255, 0.6);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.panel { left: 340px; top: 190px; width: 1240px; height: 700px;
+  animation: wipe-up 700ms cubic-bezier(0.22, 1, 0.36, 1) 0.1s both, wipe-down-out 500ms cubic-bezier(0.55, 0, 0.75, 0.15) 7.4s forwards; }
+.title { animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.35s both; }
+.subtitle { animation: rise 600ms cubic-bezier(0.22, 1, 0.36, 1) 0.45s both; }
+.plot { position: absolute; left: 100px; top: 250px; width: 1040px; height: 330px; }
+.grid { position: absolute; left: -20px; right: -20px; height: 1px; background: rgba(255, 255, 255, 0.07); }
+.g0 { top: 100%; height: 2px; background: rgba(255, 255, 255, 0.14); } .g1 { top: 75%; } .g2 { top: 50%; } .g3 { top: 25%; } .g4 { top: 0; }
+.area { position: absolute; inset: 0; animation: wipe-in 1400ms linear 0.9s both; }
+.area i { position: absolute; inset: 0; clip-path: polygon(0px calc(330px - clamp(0, var(--v1) / var(--max), 1) * 330px), 208px calc(330px - clamp(0, var(--v2) / var(--max), 1) * 330px), 416px calc(330px - clamp(0, var(--v3) / var(--max), 1) * 330px), 624px calc(330px - clamp(0, var(--v4) / var(--max), 1) * 330px), 832px calc(330px - clamp(0, var(--v5) / var(--max), 1) * 330px), 1040px calc(330px - clamp(0, var(--v6) / var(--max), 1) * 330px), 1040px 330px, 0px 330px);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--accent) 40%, transparent), color-mix(in srgb, var(--accent) 0%, transparent)); }
+.seg { position: absolute; height: 6px; margin-top: -3px; border-radius: 3px; background: var(--accent); transform-origin: 0 50%;
+  animation: draw 280ms linear both; }
+.s1 { left: 0px; top: calc(330px - clamp(0, var(--v1) / var(--max), 1) * 330px); width: hypot(208px, calc((clamp(0, var(--v1) / var(--max), 1) - clamp(0, var(--v2) / var(--max), 1)) * 330px)); rotate: atan2(calc((clamp(0, var(--v1) / var(--max), 1) - clamp(0, var(--v2) / var(--max), 1)) * 330px), 208px); animation-delay: 0.90s; }
+.s2 { left: 208px; top: calc(330px - clamp(0, var(--v2) / var(--max), 1) * 330px); width: hypot(208px, calc((clamp(0, var(--v2) / var(--max), 1) - clamp(0, var(--v3) / var(--max), 1)) * 330px)); rotate: atan2(calc((clamp(0, var(--v2) / var(--max), 1) - clamp(0, var(--v3) / var(--max), 1)) * 330px), 208px); animation-delay: 1.18s; }
+.s3 { left: 416px; top: calc(330px - clamp(0, var(--v3) / var(--max), 1) * 330px); width: hypot(208px, calc((clamp(0, var(--v3) / var(--max), 1) - clamp(0, var(--v4) / var(--max), 1)) * 330px)); rotate: atan2(calc((clamp(0, var(--v3) / var(--max), 1) - clamp(0, var(--v4) / var(--max), 1)) * 330px), 208px); animation-delay: 1.46s; }
+.s4 { left: 624px; top: calc(330px - clamp(0, var(--v4) / var(--max), 1) * 330px); width: hypot(208px, calc((clamp(0, var(--v4) / var(--max), 1) - clamp(0, var(--v5) / var(--max), 1)) * 330px)); rotate: atan2(calc((clamp(0, var(--v4) / var(--max), 1) - clamp(0, var(--v5) / var(--max), 1)) * 330px), 208px); animation-delay: 1.74s; }
+.s5 { left: 832px; top: calc(330px - clamp(0, var(--v5) / var(--max), 1) * 330px); width: hypot(208px, calc((clamp(0, var(--v5) / var(--max), 1) - clamp(0, var(--v6) / var(--max), 1)) * 330px)); rotate: atan2(calc((clamp(0, var(--v5) / var(--max), 1) - clamp(0, var(--v6) / var(--max), 1)) * 330px), 208px); animation-delay: 2.02s; }
+.dot { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; background: var(--panel); border: 5px solid var(--accent);
+  animation: pop 400ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.dot .v { position: absolute; left: 50%; bottom: 100%; margin-bottom: 10px; transform: translateX(-50%); font-weight: 700; font-size: 26px;
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dot .v::before { content: counter(v); }
+.d1 { left: 0px; top: calc(330px - clamp(0, var(--v1) / var(--max), 1) * 330px); animation-delay: 0.85s; } .d1 .v { counter-reset: v round(var(--v1)); }
+.d2 { left: 208px; top: calc(330px - clamp(0, var(--v2) / var(--max), 1) * 330px); animation-delay: 1.13s; } .d2 .v { counter-reset: v round(var(--v2)); }
+.d3 { left: 416px; top: calc(330px - clamp(0, var(--v3) / var(--max), 1) * 330px); animation-delay: 1.41s; } .d3 .v { counter-reset: v round(var(--v3)); }
+.d4 { left: 624px; top: calc(330px - clamp(0, var(--v4) / var(--max), 1) * 330px); animation-delay: 1.69s; } .d4 .v { counter-reset: v round(var(--v4)); }
+.d5 { left: 832px; top: calc(330px - clamp(0, var(--v5) / var(--max), 1) * 330px); animation-delay: 1.97s; } .d5 .v { counter-reset: v round(var(--v5)); }
+.d6 { left: 1040px; top: calc(330px - clamp(0, var(--v6) / var(--max), 1) * 330px); animation-delay: 2.25s; } .d6 .v { counter-reset: v round(var(--v6)); }
+.lab { position: absolute; top: 352px; width: 160px; margin-left: -80px; text-align: center; font-weight: 500; font-size: 24px;
+  color: rgba(255, 255, 255, 0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.x1 { left: 0px; }
+.x2 { left: 208px; }
+.x3 { left: 416px; }
+.x4 { left: 624px; }
+.x5 { left: 832px; }
+.x6 { left: 1040px; }
+@keyframes draw { from { scale: 0 1; } to { scale: 1 1; } }
+@keyframes rise { from { transform: translateY(105%); } to { transform: translateY(0); } }
+@keyframes wipe-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-up { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-down-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 0 100% 0); } }
+@keyframes pop { 0% { transform: scale(0); } 65% { transform: scale(1.08); } 100% { transform: scale(1); } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="chart-line" data-start="0" data-duration="8" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="chart" class="clip" data-start="0" data-duration="8" data-track-index="0">
+    <div class="panel">
+      <div class="head">
+        <div class="mask"><div class="title" data-var-text="title">Followers, first half</div></div>
+        <div class="mask"><div class="subtitle" data-var-text="subtitle">Thousands, by month</div></div>
+      </div>
+      <div class="plot">
+        <div class="grid g0"></div><div class="grid g1"></div><div class="grid g2"></div><div class="grid g3"></div><div class="grid g4"></div>
+        <div class="area"><i></i></div>
+        <div class="seg s1"></div>
+        <div class="seg s2"></div>
+        <div class="seg s3"></div>
+        <div class="seg s4"></div>
+        <div class="seg s5"></div>
+        <div class="dot d1"><span class="v"></span></div>
+        <div class="dot d2"><span class="v"></span></div>
+        <div class="dot d3"><span class="v"></span></div>
+        <div class="dot d4"><span class="v"></span></div>
+        <div class="dot d5"><span class="v"></span></div>
+        <div class="dot d6"><span class="v"></span></div>
+        <div class="lab x1" data-var-text="l1">Jan</div>
+        <div class="lab x2" data-var-text="l2">Feb</div>
+        <div class="lab x3" data-var-text="l3">Mar</div>
+        <div class="lab x4" data-var-text="l4">Apr</div>
+        <div class="lab x5" data-var-text="l5">May</div>
+        <div class="lab x6" data-var-text="l6">Jun</div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

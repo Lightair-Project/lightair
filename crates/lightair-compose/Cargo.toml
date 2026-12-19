@@ -1,0 +1,39 @@
+[package]
+name = "lightair-compose"
+description = "Web compositions rendered frame-exact for the Editor: Lightair's page runtime, a local server for a composition's files, and pages stepped frame by frame in Lightair's own Chromium"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lightair-web.workspace = true
+tracing.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crossbeam-channel.workspace = true
+# the bundled fonts' list (bundled.json), served to pages with @font-face
+lightair-fonts.workspace = true
+# where the frame cache lives (the data folder)
+lightair-platform.workspace = true
+# reading a composition (HyperFrames' format): re-exported as `composition`
+lightair-composition.workspace = true
+# video frames inside compositions, decoded by Lightair's own reader
+lightair-render = { workspace = true, features = ["export"] }
+# projects' ids (a composition rendered alone is a one-clip project)
+lightair-model.workspace = true
+# stills (`lightair render --still`)
+png = "0.18"
+# a font file's weights and style, for @font-face
+ttf-parser = { version = "0.25", default-features = false, features = ["std", "variable-fonts"] }
+# cache keys
+sha2 = "0.10"
+# the frame cache's files, compressed fast
+fdeflate = "0.3"
+
+[dev-dependencies]
+# Chromium switches added from LIGHTAIR_WEB_SWITCHES while trying things
+lightair-web = { workspace = true, features = ["test-hooks"] }
+png = "0.18"
+tracing-subscriber.workspace = true

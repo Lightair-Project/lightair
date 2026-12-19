@@ -1,0 +1,18 @@
+{
+  "id": "chart-number",
+  "name": "Big number",
+  "kind": "charts",
+  "tags": [
+    "number",
+    "count up",
+    "stat",
+    "counter",
+    "milestone"
+  ],
+  "duration_s": 6,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 3
+}

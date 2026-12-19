@@ -102,6 +102,17 @@ impl EditSession {
         let mut parts = Vec::new();
         let mut rejected = Vec::new();
         for p in &paths {
+            // a web composition (a folder with an index.html, or an .html file)
+            if super::compositions::is_composition(p) {
+                match super::compositions::media_of(p) {
+                    Ok(m) => {
+                        super::compositions::watch(&m.path);
+                        parts.push(super::Part::of(m));
+                    }
+                    Err(e) => tracing::warn!(path = %p.display(), error = %e, "a composition couldn't be read"),
+                }
+                continue;
+            }
             let read = lightair_render::unreadable::check(p)
                 .and_then(|()| Media::from_file(p).map_err(|_| lightair_render::unreadable::cause_of(p)));
             match read {
@@ -123,6 +134,8 @@ impl EditSession {
             .media
             .iter()
             .filter(|m| !m.path.as_os_str().is_empty() && !self.cant_read.asked.contains(&m.path))
+            // a composition is a folder, not a media file: its page's problems are its lint's
+            .filter(|m| m.kind != lightair_render::sequence::MediaKind::Composition)
             .map(|m| m.path.clone())
             .collect();
         let mut seen = HashSet::new();

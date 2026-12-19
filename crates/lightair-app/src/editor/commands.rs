@@ -71,6 +71,11 @@ pub enum Cmd {
     MakeMulticam,
     TrackMotion,
     DuplicateCanvas,
+    AddComposition,
+    AddBlock,
+    SaveTemplate,
+    BakeCompositions,
+    ShowInnerClips,
     Angle1,
     Angle2,
     Angle3,
@@ -126,6 +131,11 @@ pub const COMMANDS: &[(Cmd, &str, &str, Menu, &str)] = &[
     (Cmd::MakeMulticam, "make-multicam", "Make Multicam Clip", Menu::Clip, ""),
     (Cmd::TrackMotion, "track-motion", "Track Motion…", Menu::Clip, ""),
     (Cmd::DuplicateCanvas, "duplicate-canvas", "Duplicate Canvas", Menu::Timeline, ""),
+    (Cmd::AddComposition, "add-composition", "Add Composition…", Menu::Clip, ""),
+    (Cmd::AddBlock, "add-block", "Add Block…", Menu::Clip, ""),
+    (Cmd::BakeCompositions, "bake-compositions", "Bake Compositions", Menu::Clip, ""),
+    (Cmd::SaveTemplate, "save-template", "Save as Template", Menu::Clip, ""),
+    (Cmd::ShowInnerClips, "show-inner-clips", "Show Inner Clips", Menu::Timeline, ""),
     (Cmd::Angle1, "angle-1", "Cut to Angle 1", Menu::Playback, "1"),
     (Cmd::Angle2, "angle-2", "Cut to Angle 2", Menu::Playback, "2"),
     (Cmd::Angle3, "angle-3", "Cut to Angle 3", Menu::Playback, "3"),
@@ -381,6 +391,11 @@ menu_actions!(
     MakeMulticam => EditorMakeMulticam,
     TrackMotion => EditorTrackMotion,
     DuplicateCanvas => EditorDuplicateCanvas,
+    AddComposition => EditorAddComposition,
+    AddBlock => EditorAddBlock,
+    SaveTemplate => EditorSaveTemplate,
+    BakeCompositions => EditorBakeCompositions,
+    ShowInnerClips => EditorShowInnerClips,
     Angle1 => EditorAngle1,
     Angle2 => EditorAngle2,
     Angle3 => EditorAngle3,
@@ -419,6 +434,7 @@ pub fn menu_items(menu: Menu) -> Vec<MenuItem> {
             Cmd::Export | Cmd::VoiceOver => "end",
             Cmd::MakeCompound | Cmd::CloseCompound | Cmd::MakeMulticam => "compound",
             Cmd::AdjustmentLayer | Cmd::TrackMotion => "layers",
+            Cmd::AddComposition | Cmd::AddBlock | Cmd::BakeCompositions | Cmd::SaveTemplate => "compositions",
             Cmd::Angle1
             | Cmd::Angle2
             | Cmd::Angle3
@@ -503,6 +519,16 @@ impl EditSession {
             Cmd::MakeMulticam => self.make_multicam(cx),
             Cmd::TrackMotion => self.start_tracking(cx),
             Cmd::DuplicateCanvas => self.duplicate_canvas(self.canvas, cx),
+            Cmd::AddComposition => self.add_composition(cx),
+            Cmd::AddBlock => self.show_pane("editor-blocks", cx),
+            Cmd::SaveTemplate => {
+                let name = self.project.as_ref().map(|p| p.name.clone());
+                if let Some(name) = name {
+                    self.save_as_template(&name, cx);
+                }
+            }
+            Cmd::BakeCompositions => self.bake_compositions(cx),
+            Cmd::ShowInnerClips => self.toggle_inner_picked(cx),
             Cmd::Angle1 => self.cut_to_angle(0, cx),
             Cmd::Angle2 => self.cut_to_angle(1, cx),
             Cmd::Angle3 => self.cut_to_angle(2, cx),

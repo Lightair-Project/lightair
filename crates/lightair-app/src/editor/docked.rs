@@ -44,6 +44,10 @@ pub(super) fn clip_name(s: &SeqRef, c: &Clip) -> String {
 /// What changed from `before` to `after`, in a few words ("Split “Intro”", "Moved 3 clips",
 /// "New canvas").
 pub(super) fn change_name(before: &Version, after: &Version) -> String {
+    // a file the step changed (a composition's page): its own name
+    if let Some(f) = before.files.first() {
+        return f.name.clone();
+    }
     let (b, a) = (&before.canvases, &after.canvases);
     if a.len() > b.len() {
         // a copy goes just after the canvas it came from, with that canvas's tracks
@@ -274,6 +278,9 @@ impl EditSession {
     /// The inspector, its text fields kept in step with what's picked.
     pub(super) fn inspector_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.sync_text_input(window, cx);
+        // a composition clip's facts and text fields (editor/comp_ui)
+        self.want_comp_facts();
+        self.sync_comp_inputs(window, cx);
         self.sync_fonts();
         self.sync_fields(window, cx);
         // another clip picked: its sections from the top
@@ -297,6 +304,7 @@ impl EditSession {
             self.want_peaks();
             self.want_strips();
             self.want_checks();
+            self.want_comp_facts();
         }
         self.duck_for_canvas();
         div()
@@ -324,7 +332,10 @@ impl EditSession {
         if self.export_panel.is_some() {
             self.want_measure(cx);
         }
-        self.export_overlay(cx)
+        // the Batch tab's and New project's fields (editor/batch, editor/new_sheet)
+        self.sync_batch(window, cx);
+        self.sync_new_sheet(window, cx);
+        self.export_overlay(cx).or_else(|| self.new_project_sheet(cx))
     }
 
     /// Captions made from the project's sound.

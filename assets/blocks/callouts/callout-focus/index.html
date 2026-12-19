@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+    {
+      "id": "label",
+      "type": "string",
+      "label": "Label",
+      "default": "Click here"
+    },
+    {
+      "id": "x",
+      "type": "number",
+      "label": "Left (% of width)",
+      "default": 30
+    },
+    {
+      "id": "y",
+      "type": "number",
+      "label": "Top (% of height)",
+      "default": 30
+    },
+    {
+      "id": "w",
+      "type": "number",
+      "label": "Width (% of width)",
+      "default": 40
+    },
+    {
+      "id": "h",
+      "type": "number",
+      "label": "Height (% of height)",
+      "default": 40
+    },
+    {
+      "id": "color",
+      "type": "color",
+      "label": "Outline",
+      "default": "#FACC15"
+    },
+    {
+      "id": "ink",
+      "type": "color",
+      "label": "Label text",
+      "default": "#111111"
+    }
+  ]'>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920, height=1080">
+<title>Focus box</title>
+<style>
+:root {
+  --x: 30;
+  --y: 30;
+  --w: 40;
+  --h: 40;
+  --color: #FACC15;
+  --ink: #111111;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: transparent; }
+body { width: 1920px; height: 1080px; overflow: hidden; }
+#root { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: transparent; font-family: "Inter", sans-serif; color: #FFFFFF; -webkit-font-smoothing: antialiased; }
+.clip { position: absolute; inset: 0; }
+.focus { position: absolute; left: calc(var(--x) * 1%); top: calc(var(--y) * 1%); width: calc(var(--w) * 1%); height: calc(var(--h) * 1%); }
+.shade { position: absolute; inset: -6px; border-radius: 24px; box-shadow: 0 0 0 4000px rgba(0, 0, 0, 0.5);
+  animation: fade-in 500ms ease-out 0.1s both, fade-out 450ms ease-in 5.4s forwards; }
+.outline { position: absolute; inset: -6px; width: calc(100% + 12px); height: calc(100% + 12px); overflow: visible; }
+.outline rect { x: 3px; y: 3px; width: calc(100% - 6px); height: calc(100% - 6px); rx: 22px; fill: none; stroke: var(--color); stroke-width: 6; stroke-dasharray: 1;
+  filter: drop-shadow(0 0 10px rgba(0, 0, 0, 0.35));
+  animation: draw 900ms cubic-bezier(0.45, 0, 0.25, 1) 0.3s both, undraw 450ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.3s forwards; }
+.tag { position: absolute; left: -6px; bottom: calc(100% + 18px); max-width: 100%; padding: 10px 22px 12px; border-radius: 10px; background: var(--color);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+  animation: wipe-in 450ms cubic-bezier(0.22, 1, 0.36, 1) 1.05s both, wipe-out 350ms cubic-bezier(0.55, 0, 0.75, 0.15) 5.0s forwards; }
+.label { font-weight: 800; font-size: 34px; line-height: 1.2; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes undraw { from { stroke-dashoffset: 0; } to { stroke-dashoffset: -1; } }
+@keyframes wipe-in { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes wipe-out { from { clip-path: inset(0 0 0 0); } to { clip-path: inset(0 100% 0 0); } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fade-out { from { opacity: 1; } to { opacity: 0; } }
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="callout-focus" data-start="0" data-duration="6" data-width="1920" data-height="1080" data-no-timeline>
+  <div id="focus" class="clip" data-start="0" data-duration="6" data-track-index="0">
+    <div class="focus">
+      <div class="shade"></div>
+      <svg class="outline"><rect pathLength="1"/></svg>
+      <div class="tag"><div class="label" data-var-text="label">Click here</div></div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

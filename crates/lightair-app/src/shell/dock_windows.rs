@@ -433,6 +433,8 @@ actions!(
         WindowEditorExports,
         WindowEditorAngles,
         WindowEditorText,
+        WindowEditorBlocks,
+        WindowEditorVariables,
         EditorCanvasDisplay
     ]
 );
@@ -468,6 +470,8 @@ fn panel_item(name: &str, title: &str, checked: bool) -> MenuItem {
         "editor-history" => MenuItem::action(title.to_string(), WindowEditorHistory),
         "editor-exports" => MenuItem::action(title.to_string(), WindowEditorExports),
         "editor-angles" => MenuItem::action(title.to_string(), WindowEditorAngles),
+        "editor-blocks" => MenuItem::action(title.to_string(), WindowEditorBlocks),
+        "editor-variables" => MenuItem::action(title.to_string(), WindowEditorVariables),
         _ => MenuItem::action(title.to_string(), WindowPackages),
     };
     item.checked(checked)
@@ -524,6 +528,8 @@ pub(super) fn bind(cx: &mut App) {
     show!(WindowEditorHistory, "editor-history");
     show!(WindowEditorExports, "editor-exports");
     show!(WindowEditorAngles, "editor-angles");
+    show!(WindowEditorBlocks, "editor-blocks");
+    show!(WindowEditorVariables, "editor-variables");
     cx.on_action(|_: &EditorCanvasDisplay, cx| with_shell(cx, |s, _, cx| s.editor_canvas_elsewhere(cx)));
     cx.on_action(|_: &ResetLayout, cx| {
         let Some((main, me)) = SHELL.with(|s| s.borrow().clone()) else { return };

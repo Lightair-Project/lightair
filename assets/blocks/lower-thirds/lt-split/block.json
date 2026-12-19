@@ -1,0 +1,18 @@
+{
+  "id": "lt-split",
+  "name": "Split",
+  "kind": "lower-thirds",
+  "tags": [
+    "name",
+    "role",
+    "bold",
+    "boxes",
+    "yellow"
+  ],
+  "duration_s": 6,
+  "size": [
+    1920,
+    1080
+  ],
+  "poster_s": 2.5
+}

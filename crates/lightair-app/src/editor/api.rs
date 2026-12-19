@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::model::Model;
 
+mod comp;
 mod more;
 use super::{EditSession, MediaSource, Put, commands::Cmd, short};
 use gpui_kit::*;
@@ -98,6 +99,10 @@ impl EditSession {
             if self.playhead != playhead {
                 self.seek(self.playhead, cx);
             }
+            cx.notify();
+            return answer;
+        }
+        if let Some(answer) = self.answer_comp_session(method, p, cx) {
             cx.notify();
             return answer;
         }
@@ -395,7 +400,12 @@ impl EditSession {
                 Ok(json!({"started": true}))
             }
             "editor.export.start" => self.api_export(p, cx),
-            "editor.export.status" => Ok(self.api_export_status()),
+            "editor.export.status" => {
+                // a batch's rows: each one's file, or why not (editor/batch)
+                let mut status = self.api_export_status();
+                status["files"] = self.batch_files_json();
+                Ok(status)
+            }
             "editor.export.cancel" => match self.export_panel.as_ref().and_then(|p| p.stop.clone()) {
                 Some(stop) => {
                     stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -566,6 +576,15 @@ impl EditSession {
         if let Some(folder) = text(p, "folder") {
             panel.folder = std::path::PathBuf::from(folder);
         }
+        // a batch: one export per row, with the panel's settings (editor/batch)
+        if let Some(batch) = p.get("batch") {
+            let rows = self.api_batch(batch, cx).map_err(Refusal::Invalid)?;
+            self.comp.batch.tab = true;
+            let mut status = self.api_export_status();
+            status["batch"] = json!(rows);
+            status["files"] = self.batch_files_json();
+            return Ok(status);
+        }
         self.run_export(cx);
         Ok(self.api_export_status())
     }
@@ -599,13 +618,14 @@ impl Model {
         Self::handles(method).then(|| match self.refuses(method) {
             Some(no) => Err(no),
             None if MODEL_METHODS.contains(&method) => self.answer_here(method, p),
+            None if comp::METHODS.contains(&method) => self.answer_comp(method, p),
             None => self.answer_more(method, p),
         })
     }
 
     /// Whether `method` is one the model answers itself.
     pub fn handles(method: &str) -> bool {
-        MODEL_METHODS.contains(&method) || more::METHODS.contains(&method)
+        MODEL_METHODS.contains(&method) || more::METHODS.contains(&method) || comp::METHODS.contains(&method)
     }
 
     /// A method refused because the open project is read-only (a newer Lightair made it), when
@@ -632,6 +652,8 @@ impl Model {
         ];
         let reads = READING.contains(&method)
             || more::READS.contains(&method)
+            || comp::READS.contains(&method)
+            || ["editor.snapshot", "editor.compositions.check", "editor.export.still", "editor.templates.new"].contains(&method)
             || ["editor.commands", "editor.projects.rename", "editor.words.status"].contains(&method);
         (self.read_only() && !reads).then(|| {
             let name = self.project.as_ref().map_or(String::new(), |p| p.name.clone());
@@ -1199,7 +1221,7 @@ impl Model {
         Ok(json!({"media": p.media.iter().map(|m| json!({
             "id": m.id,
             "name": m.name,
-            "kind": match m.kind { MediaKind::Video => "video", MediaKind::Audio => "audio", MediaKind::Image => "image" },
+            "kind": match m.kind { MediaKind::Video => "video", MediaKind::Audio => "audio", MediaKind::Image => "image", MediaKind::Composition => "composition" },
             "duration_ms": m.duration_ms,
             "path": m.path,
             "used": p.media_used(m.id),
