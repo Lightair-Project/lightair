@@ -74,6 +74,7 @@ mod starter;
 mod storage;
 mod stream_panel;
 mod studio;
+mod rec_watch;
 #[cfg(target_os = "macos")]
 mod system_effects;
 #[cfg(windows)]

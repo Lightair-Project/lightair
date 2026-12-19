@@ -1703,6 +1703,27 @@ impl StudioWindow {
         // Windows: which interface drives the graphics card's encoder
         let mf = self.prefs.media_foundation_encoders;
         let mut interfaces = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
+        let size_splits: Vec<(String, bool, bool, Command)> = [None, Some(2.), Some(4.), Some(8.), Some(16.)]
+            .into_iter()
+            .map(|g: Option<f32>| {
+                let settings = RecordingSettings { split_gb: g, ..rec.clone() };
+                (
+                    g.map_or("Never".to_string(), |g| format!("{g} GB")),
+                    rec.split_gb == g,
+                    true,
+                    Command::SetRecordingSettings { settings },
+                )
+            })
+            .collect();
+        let while_live = RecordingSettings { record_while_live: !rec.record_while_live, ..rec.clone() };
+        let warn_times: Vec<(String, bool, bool, Command)> = [5, 15, 30]
+            .into_iter()
+            .map(|m| {
+                let settings = RecordingSettings { disk_warn_minutes: m, ..rec.clone() };
+                (format!("{m} min"), rec.disk_warn_minutes == m, true, Command::SetRecordingSettings { settings })
+            })
+            .collect();
+        let stop_when_full = RecordingSettings { stop_when_full: !rec.stop_when_full, ..rec.clone() };
         for (i, (on, label)) in [(false, "Graphics card's own"), (true, "Media Foundation")].into_iter().enumerate() {
             interfaces = interfaces.child(
                 pref_chip(("rec-gpu-interface", i), label.into(), mf == on)
@@ -1742,6 +1763,33 @@ impl StudioWindow {
                 group("Video")
                     .child(row(
                         "Encoder",
+                    ))
+                    .child(row(
+                        "New file at",
+                        Some("Starts a new file when it reaches this size, or when the time above runs out, whichever comes first. 4 GB suits FAT32 drives and some uploaders."),
+                        chips("rec-split-size", size_splits, cx),
+                    ))
+                    .child(row(
+                        "Record while live",
+                        Some("Starts a recording with your first stream and stops it with the last one. A recording you started by hand keeps going."),
+                        switch("rec-while-live", rec.record_while_live).on_click(cx.listener(move |this, _, _, cx| {
+                            this.exec(Command::SetRecordingSettings { settings: while_live.clone() }, cx);
+                        })),
+                    )),
+            )
+            .child(
+                group("Disk")
+                    .child(row(
+                        "Warn when time left is under",
+                        Some("Shows a warning when the drive has less than this left at the recording's current bit rate."),
+                        chips("rec-disk-warn", warn_times, cx),
+                    ))
+                    .child(row(
+                        "Stop cleanly before the disk is full",
+                        Some("Ends the recording and closes the file while about 1 GB is still free, so it plays. Off: the recording runs until the drive is full and the last file may be damaged."),
+                        switch("rec-stop-when-full", rec.stop_when_full).on_click(cx.listener(move |this, _, _, cx| {
+                            this.exec(Command::SetRecordingSettings { settings: stop_when_full.clone() }, cx);
+                        })),
                         Some(match rec.encoder {
                             VideoEncoder::H264 if cfg!(windows) => "Plays everywhere. Uses the graphics card's encoder.",
                             VideoEncoder::H264 => "Plays everywhere. Uses the Mac's media engine.",

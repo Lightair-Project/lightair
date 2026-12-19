@@ -1169,6 +1169,12 @@ impl StudioWindow {
         v["path"] = status.path.as_ref().map(|p| p.to_string_lossy().into_owned()).into();
         v["bytes"] = status.bytes.into();
         v["folder"] = studio.recording_folder().to_string_lossy().into_owned().into();
+        v["files"] = status.files.into();
+        if let Some(d) = studio.disk_status() {
+            v["disk_free_bytes"] = d.free_bytes.into();
+            v["disk_left_seconds"] = d.left.map(|t| t.as_secs()).into();
+            v["write_behind"] = d.write_behind.into();
+        }
         v
     }
 

@@ -118,6 +118,7 @@ impl StudioTake {
                     path: file.clone(),
                     label: None,
                     split_minutes: None,
+                    split_gb: None,
                     container: Container::HybridMp4,
                     encoders: enc,
                     extra_mixes: Vec::new(),

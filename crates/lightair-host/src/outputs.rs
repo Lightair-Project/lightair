@@ -91,6 +91,8 @@ pub struct OutputStatus {
     pub markers: u32,
     /// Recording: files written so far (1 + splits); `path` is the current one.
     pub files: u32,
+    /// Recording: the disk is writing slower than the encoder produces (packets are queueing).
+    pub write_behind: bool,
 }
 
 impl OutputStatus {
@@ -122,6 +124,7 @@ impl Default for OutputStatus {
             paused_since: None,
             markers: 0,
             files: 0,
+            write_behind: false,
         }
     }
 }
@@ -374,6 +377,8 @@ pub struct RecordingConfig {
     pub label: Option<String>,
     /// Start a new file every this many minutes.
     pub split_minutes: Option<u32>,
+    /// Start a new file once the current one is this many gigabytes.
+    pub split_gb: Option<f32>,
     pub container: Container,
     pub encoders: EncoderConfig,
     /// Mixes recorded as extra audio tracks after the program (the audio engine's mixes,

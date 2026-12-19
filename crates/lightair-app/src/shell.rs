@@ -5938,7 +5938,36 @@ impl StudioWindow {
             .children(self.console_chip(cx))
             .children(self.plugin_activity_chip(cx))
             // one line: what doesn't fit is on hover
-            .children(issue.map(|i| div().id("status-issue").min_w_0().truncate().tooltip(ui::tip(i.clone())).child(i)))
+            .children(issue.map(|i| {
+                // a warning or an error: a glyph so colour isn't the only signal, and for a
+                // recording stopped on a full disk, a link to its file
+                let colour = match &notice {
+                    Some(n) if n.error => tok::error(),
+                    Some(_) => tok::warn(),
+                    None => tok::text_secondary(),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .min_w_0()
+                    .text_color(colour)
+                    .children(notice.as_ref().map(|n| {
+                        ui::icon(if n.error { "circle-x" } else { "triangle-alert" }).flex_none().size(px(12.))
+                    }))
+                    .child(div().id("status-issue").min_w_0().truncate().tooltip(ui::tip(i.clone())).child(i))
+                    .children(notice.and_then(|n| n.file).map(|file| {
+                        div()
+                            .id("status-show-file")
+                            .flex_none()
+                            .cursor_pointer()
+                            .underline()
+                            .child("Show file")
+                            .on_click(move |_, _, _| {
+                                let _ = lightair_platform::files::reveal(&file);
+                            })
+                    }))
+            }))
             .child(div().flex_1())
             // free space for recordings, then the frame rate and frame time (their details open upward)
             .child(div().flex_none().child(self.storage.clone()))
@@ -5968,6 +5997,7 @@ impl Render for PerformanceView {
         let recent = studio.recent_lagged;
         let dot = if stats.active_fps > 0.0 && recent == 0 { tok::ok() } else { tok::warn() };
         let compact = false;
+        let notice = studio.notice_shown().cloned();
         let window = self.window.upgrade();
         let preview =
             window.as_ref().map_or(0, |w| w.read(cx).previews.values().map(|p| p.frames()).max().unwrap_or(0));

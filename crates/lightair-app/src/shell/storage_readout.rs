@@ -22,7 +22,7 @@ pub(super) struct StorageReadout {
     studio: Entity<Studio>,
     disk: crate::storage::DiskWatch,
     /// What it shows: (text, how low it runs, folder); redrawn only when this changes.
-    shown: Option<(String, Low, std::path::PathBuf)>,
+    shown: Option<(String, Low, String)>,
 }
 
 impl StorageReadout {
@@ -42,7 +42,7 @@ impl StorageReadout {
     }
 
     /// Looks at the drive when it's time, and says what to show.
-    fn look(&mut self, cx: &App) -> Option<(String, Low, std::path::PathBuf)> {
+    fn look(&mut self, cx: &App) -> Option<(String, Low, String)> {
         let studio = self.studio.read(cx);
         let folder = studio.recording_folder();
         let workspace = studio.workspace();
@@ -50,11 +50,15 @@ impl StorageReadout {
             || workspace.canvases.iter().any(|f| runtime().get(OutputKey::Recording(f.id)).state.is_running());
         self.disk.poll(&folder, recording, Instant::now(), lightair_platform::files::space);
         let (free, total) = self.disk.space?;
-        // plain text; only running low while recording colours it
-        let low = |bytes: u64| recording && free < bytes;
-        let colour = if low(2_000_000_000) {
+        // plain text; only running low while recording colours it: the time left under the
+        // warning time (Settings › Recording › Disk) is amber, a recording stopped for the disk red
+        let disk = studio.disk_status().filter(|_| recording);
+        let warn = std::time::Duration::from_secs(workspace.outputs.recording.disk_warn_minutes as u64 * 60);
+        let left = disk.and_then(|d| d.left);
+        let stopped = studio.notice_shown().is_some_and(|n| n.error);
+        let colour = if stopped {
             Low::Very
-        } else if low(10_000_000_000) {
+        } else if left.is_some_and(|l| l < warn) || disk.is_some_and(|d| d.write_behind) {
             Low::Some
         } else {
             Low::No
@@ -65,13 +69,25 @@ impl StorageReadout {
             (Some((f, fu)), Some((t, tu))) if fu == tu => format!("{f}/{t} {tu}"),
             _ => format!("{free_text}/{total_text}"),
         };
-        Some((text, colour, folder))
+        let mut tip = format!("Free space for recordings, in {}", folder.display());
+        let mut text = text;
+        if let Some(d) = disk {
+            if let Some(l) = left {
+                tip.push_str(&format!("\nTime left at this bit rate: {}", crate::rec_watch::format_left(l)));
+                if colour == Low::Some && left.is_some_and(|l| l < warn) {
+                    text.push_str(&format!(" · {}", crate::rec_watch::format_left(l)));
+                }
+            }
+            tip.push_str(&format!("\nWriting: {}/s", crate::storage::bytes(d.bytes_per_second, false)));
+            tip.push_str(&format!("\nFree: {}", text.split(" · ").next().unwrap_or_default()));
+        }
+        Some((text, colour, tip))
     }
 }
 
 impl Render for StorageReadout {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let Some((text, low, folder)) = self.shown.clone() else {
+        let Some((text, low, tip)) = self.shown.clone() else {
             return div().into_any_element();
         };
         let colour = match low {
@@ -88,7 +104,7 @@ impl Render for StorageReadout {
             .text_color(colour)
             .child(ui::icon("hard-drive").size(px(12.)).text_color(tok::text_tertiary()))
             .child(div().font_family(crate::ui::MONO).child(text))
-            .tooltip(ui::tip(format!("Free space for recordings, in {}", folder.display())))
+            .tooltip(ui::tip(tip))
             .into_any_element()
     }
 }

@@ -203,6 +203,18 @@ impl StudioWindow {
                 let set = self.studio.update(cx, |s, cx| s.execute(Command::SetRecordingSettings { settings }, cx).is_ok());
                 tracing::info!(set, "CHECK soak-record-folder");
             }
+            // `recording-settings {"split_gb":0.05,"record_while_live":true}`: Settings › Recording
+            // fields changed from JSON
+            "recording-settings" => {
+                let mut value = serde_json::to_value(&workspace.outputs.recording).unwrap_or_default();
+                for (k, v) in serde_json::from_str::<serde_json::Value>(rest).ok().iter().flat_map(|p| p.as_object()).flatten() {
+                    value[k] = v.clone();
+                }
+                if let Ok(settings) = serde_json::from_value(value) {
+                    let set = self.studio.update(cx, |s, cx| s.execute(Command::SetRecordingSettings { settings }, cx).is_ok());
+                    tracing::info!(set, "CHECK recording-settings");
+                }
+            }
             "soak-sample" => {
                 use std::io::Write as _;
                 use std::sync::atomic::Ordering::Relaxed;

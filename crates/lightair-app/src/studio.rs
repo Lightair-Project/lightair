@@ -35,6 +35,15 @@ struct Pending {
 struct StudioTakeRun {
     workspace: Option<PathBuf>,
     folder: PathBuf,
+/// A status-line notice that's a warning or an error (a glyph, and for a stopped recording a
+/// "Show file" link). Shown while `issue` still says `text`.
+#[derive(Clone)]
+pub struct Notice {
+    pub text: SharedString,
+    pub error: bool,
+    pub file: Option<std::path::PathBuf>,
+}
+
     item: Item,
     started: std::time::Instant,
     recorder: Option<lightair_platform::input::Recorder>,
@@ -356,6 +365,11 @@ pub struct Studio {
     /// What the window shows of the outputs and the studio at the last tick (`ui_changed`).
     ui_seen: u64,
     /// Destinations to start again once they've stopped (a restart from the Outputs panel).
+    /// The recording's disk, auto-record and write-speed watch.
+    rec_watch: crate::rec_watch::RecWatch,
+    /// What the status line's notice (`issue`) is, when it's a warning or an error: its text,
+    /// how bad, and a file to show.
+    pub notice: Option<Notice>,
     restart: Vec<Id>,
     /// Going live one destination at a time, while it runs.
     pub sequence: Option<StartSequence>,
@@ -446,6 +460,8 @@ impl Studio {
             ui_seen: 0,
             restart: Vec::new(),
             sequence: None,
+            rec_watch: Default::default(),
+            notice: None,
             refit: None,
             timers_asked: false,
             replays_asked: false,
@@ -1269,6 +1285,7 @@ impl Studio {
                 encoders: crate::encoding::for_recording(&self.engine.capabilities.encoders, &settings, shape),
                 // the mixer hands its first five mixes over as 1-5, in mixer order
                 extra_mixes: settings
+                split_gb: settings.split_gb,
                     .file_mixes
                     .iter()
                     .filter_map(|m| crate::encoding::output_mix(&workspace, *m))
@@ -1555,6 +1572,97 @@ impl Studio {
             if let Some(path) = runtime().get(OutputKey::Recording(*canvas)).path
                 && !p.item.files.iter().any(|f| f.path == path)
             {
+    /// The disk and auto-record watch, once a second (`rec_watch`).
+    fn watch_recording(&mut self, cx: &mut Context<Self>) {
+        use crate::rec_watch::{Action, Inputs};
+        let workspace = self.workspace();
+        let recording = runtime().any_recording_running() && self.studio_take.is_none();
+        let (mut bytes, mut behind) = (0, false);
+        for c in &workspace.canvases {
+            let s = runtime().get(OutputKey::Recording(c.id));
+            bytes += s.bytes;
+            behind |= s.write_behind;
+        }
+        // a test copy can pretend the drive holds so many bytes, filling `LIGHTAIR_TEST_FILL`
+        // times faster than it is written
+        let test_free = std::env::var("LIGHTAIR_TEST_FREE_BYTES").ok().and_then(|v| v.trim().parse::<u64>().ok());
+        if test_free.is_some() {
+            bytes = bytes.saturating_mul(
+                std::env::var("LIGHTAIR_TEST_FILL").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(1),
+            );
+        }
+        let free = recording
+            .then(|| match test_free {
+                Some(f) => Some(f.saturating_sub(bytes)),
+                None => lightair_platform::files::space(&self.recording_folder()).map(|(free, _)| free),
+            })
+            .flatten();
+        let streams = runtime().streams();
+        let rec = &workspace.outputs.recording;
+        let inputs = Inputs {
+            now: std::time::Instant::now(),
+            recording,
+            paused: runtime().recording().paused,
+            bytes,
+            free,
+            write_behind: behind,
+            live: streams.iter().any(|(_, s)| matches!(s.state, OutputState::Active { .. })),
+            streaming: streams.iter().any(|(_, s)| s.state.is_running()),
+            record_while_live: rec.record_while_live,
+            warn_minutes: rec.disk_warn_minutes,
+            stop_when_full: rec.stop_when_full,
+        };
+        let file = runtime().recording().path;
+        for action in self.rec_watch.tick(&inputs) {
+            match action {
+                Action::Notice(text) => {
+                    tracing::warn!(%text, "recording watch");
+                    self.set_notice(text, false, None);
+                    cx.notify();
+                }
+                Action::ClearNotice(text) => {
+                    if self.issue.as_deref() == Some(text.as_str()) {
+                        self.issue = None;
+                        self.notice = None;
+                        cx.notify();
+                    }
+                }
+                Action::Stop(text) => {
+                    tracing::warn!(%text, "recording watch: stopping");
+                    self.toggle_recording(cx);
+                    self.set_notice(text, true, file.clone());
+                    cx.notify();
+                }
+                Action::StartForLive | Action::StopForLive => {
+                    let start = action == Action::StartForLive;
+                    tracing::info!(start, "recording follows the stream");
+                    if start != self.is_recording() {
+                        self.toggle_recording(cx);
+                    }
+                    self.issue =
+                        Some(if start { "Recording while live" } else { "Recording stopped with the stream" }.into());
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn set_notice(&mut self, text: String, error: bool, file: Option<std::path::PathBuf>) {
+        let text: SharedString = text.into();
+        self.issue = Some(text.clone());
+        self.notice = Some(Notice { text, error, file });
+    }
+
+    /// The warning or error the status line shows now, if `issue` is one.
+    pub fn notice_shown(&self) -> Option<&Notice> {
+        self.notice.as_ref().filter(|n| self.issue.as_ref() == Some(&n.text))
+    }
+
+    /// The recording's disk as the last tick saw it (time left, bitrate, write speed), while one runs.
+    pub fn disk_status(&self) -> Option<crate::rec_watch::DiskStatus> {
+        self.rec_watch.status
+    }
+
                 p.item.files.push(ItemFile { canvas: label.clone(), ..ItemFile::new(path) });
             }
         }
@@ -1969,6 +2077,7 @@ impl Studio {
         let seen = h.finish();
         std::mem::replace(&mut self.ui_seen, seen) != seen
     }
+        self.watch_recording(cx);
 
     /// What the outputs show now, in one number (it changes when they do): each output's state,
     /// pause, clips, markers and files, the workspace, the Studio take, a recording on its way

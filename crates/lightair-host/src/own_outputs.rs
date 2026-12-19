@@ -1520,6 +1520,10 @@ struct Writer {
     path: PathBuf,
     audio: Vec<(AudioFormat, String)>,
     split_ns: Option<i64>,
+    /// Start a new file once this one holds this many bytes.
+    split_bytes: Option<u64>,
+    /// Packet bytes written to the current file.
+    file_bytes: u64,
     video: Weak<VideoPipe>,
     bytes: Arc<AtomicU64>,
     /// Pictures written, over every file.
@@ -1563,6 +1567,7 @@ impl Writer {
                 }
                 self.recorder = Some(r);
                 self.last_dts = vec![i64::MIN; self.audio.len() + 1];
+                self.file_bytes = 0;
                 let path = self.path.clone();
                 runtime().update(self.key, |s| {
                     if !matches!(s.state, OutputState::Active { .. }) {
@@ -1602,6 +1607,7 @@ impl Writer {
         match r.write(track, packet) {
             Ok(()) => {
                 self.bytes.fetch_add(p.data.len() as u64, Ordering::Relaxed);
+                self.file_bytes += p.data.len() as u64;
                 if track == 0 {
                     self.frames.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1651,6 +1657,11 @@ impl Writer {
             && let (Some(limit), Some(r)) = (self.split_ns, self.recorder.as_ref())
             && r.duration_ns() >= limit
         {
+            self.split = true;
+            self.request_keyframe();
+        }
+        // by size: the next keyframe ends the file (the sizes are as the packets add up)
+        if !self.split && self.split_bytes.is_some_and(|limit| self.file_bytes >= limit) {
             self.split = true;
             self.request_keyframe();
         }
@@ -2912,6 +2923,8 @@ pub fn start_recording(cfg: &RecordingConfig, canvas: Id) -> Result<(), String> 
             path: cfg.path.clone(),
             audio: audio.iter().map(|a| (a.format_now(), track_name(a.key.mix))).collect(),
             split_ns: cfg.split_minutes.filter(|m| *m > 0).map(|m| m as i64 * 60_000_000_000),
+            split_bytes: cfg.split_gb.filter(|g| *g > 0.0).map(|g| (g as f64 * 1e9) as u64),
+            file_bytes: 0,
             video: Arc::downgrade(&video),
             bytes: bytes.clone(),
             frames: frames.clone(),
@@ -4025,7 +4038,14 @@ pub fn sample() {
                 }
                 s.total_frames = frames.min(i32::MAX as u64) as i32;
                 s.encoder_skipped = skipped;
+            // packets waiting for the disk: a few seconds' worth means it can't keep up
+            let queued = r.tx.len();
             });
+                if queued > 600 {
+                    s.write_behind = true;
+                } else if queued < 100 {
+                    s.write_behind = false;
+                }
         }
         for (id, s) in &st.streams {
             let skipped = (dropped_of(*s.video.canvas.lock()) + s.video.skipped.load(Ordering::Relaxed))
