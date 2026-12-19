@@ -2,7 +2,7 @@
 
 Keys for Lightair, lit with what's on: **Switch scene** (red while on air), **Go live** (red
 while live), **Start all destinations** and **Stop all destinations**, **Destination** (one destination
-of your list, red while it is live, its title saying when it is reconnecting), **Record**, **Save clip**, **Run automation** and **Mute** (amber while muted). It
+of your list, red while it is live, its title saying when it is reconnecting), **Record**, **Save clip**, **Run automation** and **Mute** (amber while muted); for Studio mode, **Studio mode** (red while on), **Take** (red while a scene is staged), **Swap** and **Quick transition** (one of the four, its title showing what it is); and **Privacy cut** (red while on). It
 talks to Lightair's remote API (JSON-RPC at `ws://127.0.0.1:4455/rpc`, see
 [docs/remote-api.md](../docs/remote-api.md)), so a key follows changes made anywhere.
 

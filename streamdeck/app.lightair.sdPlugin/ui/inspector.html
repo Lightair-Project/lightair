@@ -20,6 +20,7 @@
   <div class="row" data-for="automation"><label for="automation">Automation</label><input id="automation" list="automations" placeholder="Name of the automation"></div>
   <div class="row" data-for="mute"><label for="track">Track</label><input id="track" list="tracks" placeholder="Microphone, Desktop audio…"></div>
   <div class="row" data-for="destination"><label for="destination">Destination</label><input id="destination" list="destinations" placeholder="Name of the destination"></div>
+  <div class="row" data-for="quick"><label for="quick">Quick transition</label><select id="quick"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></div>
   <datalist id="destinations"></datalist><datalist id="scenes"></datalist><datalist id="automations"></datalist><datalist id="tracks"></datalist>
   <div class="note" id="status">Looking for Lightair…</div>
 
@@ -47,7 +48,7 @@
     action = a.action;
     settings = a.payload.settings || {};
     for (const row of document.querySelectorAll("[data-for]")) row.hidden = row.dataset.for !== short();
-    for (const id of ["scene", "automation", "track", "destination"]) {
+    for (const id of ["scene", "automation", "track", "destination", "quick"]) {
       const el = document.getElementById(id);
       el.value = settings[id] || "";
       el.addEventListener("change", () => {

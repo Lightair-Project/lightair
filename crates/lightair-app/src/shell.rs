@@ -23,6 +23,7 @@ mod add_object;
 mod agent_guard;
 mod api_mixer;
 mod api_more;
+mod api_studio;
 mod api_packages;
 mod avatar_props;
 mod avatar_sheets;
@@ -62,6 +63,7 @@ pub(crate) fn install_screen_text(p: &crate::packages::Prepared) -> (String, Str
 mod panel_window;
 mod vcam_panel;
 mod privacy;
+mod studio_mode;
 mod live_api;
 mod package_export;
 pub(crate) mod packages;
@@ -102,6 +104,12 @@ actions!(
         RenameSelection,
         OpenPalette,
         Take,
+        SwapScenes,
+        PreviewTransition,
+        QuickTransition1,
+        QuickTransition2,
+        QuickTransition3,
+        QuickTransition4,
         AddMarker,
         SelectAll,
         OpenSettings,
@@ -203,6 +211,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", RenameSelection, Some("Studio")),
         KeyBinding::new(crate::ui::key("cmd-k"), OpenPalette, Some("Studio")),
         KeyBinding::new(crate::ui::key("cmd-enter"), Take, Some("Studio")),
+        KeyBinding::new(crate::ui::key("cmd-shift-enter"), SwapScenes, Some("Studio")),
+        KeyBinding::new(crate::ui::key("alt-cmd-enter"), PreviewTransition, Some("Studio")),
+        KeyBinding::new("alt-1", QuickTransition1, Some("Studio")),
+        KeyBinding::new("alt-2", QuickTransition2, Some("Studio")),
+        KeyBinding::new("alt-3", QuickTransition3, Some("Studio")),
+        KeyBinding::new("alt-4", QuickTransition4, Some("Studio")),
         KeyBinding::new(crate::ui::key("cmd-m"), AddMarker, Some("Studio")),
         KeyBinding::new(crate::ui::key("cmd-a"), SelectAll, Some("Studio")),
         KeyBinding::new(crate::ui::key("cmd-,"), OpenSettings, Some("Studio")),
@@ -640,6 +654,8 @@ pub struct StudioWindow {
     vcam: vcam_panel::VcamUi,
     /// The privacy cut's popover (the cut itself is `lightair_host::program::privacy`).
     privacy_ui: privacy::PrivacyUi,
+    /// Studio mode's Program column: the T-bar, the take under way, the quick transitions' popover.
+    studio_ui: studio_mode::StudioUi,
     /// This window (the canvas tells it from its own).
     main_window: Option<AnyWindowHandle>,
     native_rects: std::rc::Rc<RefCell<HashMap<Id, Bounds<Pixels>>>>,
@@ -1199,6 +1215,7 @@ impl StudioWindow {
             canvas_full: None,
             vcam: Default::default(),
             privacy_ui: Default::default(),
+            studio_ui: Default::default(),
             main_window: None,
             native_rects: Default::default(),
         }
@@ -1508,6 +1525,11 @@ impl StudioWindow {
 
     fn set_cue_scenes(&mut self, on: bool, cx: &mut Context<Self>) {
         self.cue_scenes = on;
+        if !on {
+            // a transition looked at, or a T-bar mix, doesn't outlast Studio mode
+            lightair_host::show::set_mix(None);
+            self.studio_ui = Default::default();
+        }
         self.program_monitor = on.then(Preview::attach);
         if let Some(m) = &self.program_monitor {
             let f = self.studio.read(cx).workspace().primary_canvas().clone();
@@ -1561,7 +1583,6 @@ impl StudioWindow {
         .detach();
     }
 
-    /// Studio mode's Take: the selected scene goes on air with the current transition.
     /// A global shortcut was pressed (in any app).
     fn global_action(&mut self, action: crate::shortcuts::GlobalAction, window: &mut Window, cx: &mut Context<Self>) {
         use crate::shortcuts::GlobalAction as A;
@@ -1712,15 +1733,6 @@ impl StudioWindow {
                 self.midi_sent.insert(i, v);
             }
         }
-    }
-
-    fn take(&mut self, cx: &mut Context<Self>) {
-        let studio = self.studio.read(cx);
-        let Some(scene) = studio.selected_scene else { return };
-        if studio.workspace().program == Some(scene) {
-            return;
-        }
-        self.exec(Command::SetProgram { scene: Some(scene) }, cx);
     }
 
     /// Creates previews for new canvases and drops those of removed ones.
@@ -3003,6 +3015,36 @@ impl Render for StudioWindow {
                 // ⌘↩ in a single-line field reaches here: never a take by accident
                 if this.cue_scenes && !typing(window) {
                     this.take(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SwapScenes, window, cx| {
+                if this.cue_scenes && !typing(window) {
+                    this.swap(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PreviewTransition, window, cx| {
+                if this.cue_scenes && !typing(window) {
+                    this.preview_transition(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &QuickTransition1, window, cx| {
+                if this.cue_scenes && !typing(window) {
+                    this.take_with(Some(0), cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &QuickTransition2, window, cx| {
+                if this.cue_scenes && !typing(window) {
+                    this.take_with(Some(1), cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &QuickTransition3, window, cx| {
+                if this.cue_scenes && !typing(window) {
+                    this.take_with(Some(2), cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &QuickTransition4, window, cx| {
+                if this.cue_scenes && !typing(window) {
+                    this.take_with(Some(3), cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &LayoutEdit, window, cx| this.switch_mode("Edit", window, cx)))
@@ -4474,6 +4516,8 @@ impl StudioWindow {
             .map(|(n, e)| (n, if let Entry::Scene(i) = e { Some(*i) } else { None }))
             .collect();
         let added = &sm.added;
+        // Studio mode: a green ring marks the cued scene, as the red dot marks the one on air
+        let ringing = self.cue_scenes;
         let row_of = |i: usize, scene: &std::sync::Arc<Scene>, cx: &mut Context<Self>| {
             let id = scene.id;
             let indented = !scene.folder.is_empty();
@@ -4499,6 +4543,7 @@ impl StudioWindow {
                 .rounded(px(6.))
                 .cursor_pointer()
                 .when(selected == Some(id), |d| d.bg(tok::bg_selected()))
+                .when(ringing && selected == Some(id) && !on_air, |d| d.border_1().border_color(tok::ok()))
                 .hover(|d| d.bg(tok::bg_raised()))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     if ev.click_count() == 2 {
@@ -5517,6 +5562,7 @@ impl StudioWindow {
                     .children(stages)
                     .children(self.canvas_text_overlay(cx))
                     .children(self.privacy_overlay(cx))
+                    .children(self.preview_chip())
                     // last: the stages have said where their pictures are this frame
                     .when(native, |d| {
                         let (n, rects) = (layer.clone(), self.native_rects.clone());
@@ -5623,59 +5669,6 @@ impl StudioWindow {
             col = col.child(row);
         }
         col.into_any_element()
-    }
-
-    /// Studio mode's Program monitor and Take button.
-    fn program_column(&self, workspace: &Workspace, cx: &mut Context<Self>) -> impl IntoElement {
-        let studio = self.studio.read(cx);
-        let frame = self.program_monitor.as_ref().and_then(|p| p.latest_frame());
-        let program_name = workspace.program.and_then(|id| workspace.scene(id)).map(|s| s.name.clone());
-        let preview_name = studio.selected_scene.and_then(|id| workspace.scene(id)).map(|s| s.name.clone());
-        let can_take = studio.selected_scene.is_some() && studio.selected_scene != workspace.program;
-        let f = workspace.primary_canvas();
-        let label = |text: &str, name: Option<String>, color: Hsla| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_size(px(11.))
-                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(color).child(text.to_string()))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(tok::text_secondary()).child(name.unwrap_or_else(|| "—".into())))
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .w(px(280.))
-            .p_3()
-            .border_l_1()
-            .border_color(tok::border())
-            .bg(tok::bg_panel())
-            .child(label("CUED", preview_name, tok::text()))
-            .child(label("ON AIR", program_name, tok::live()))
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(256. * f.height as f32 / f.width.max(1) as f32))
-                    .rounded(px(4.))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(tok::live())
-                    .bg(tok::bg_canvas_well())
-                    .when_some(frame, |d, frame| {
-                        d.child(crate::frame_view::frame(frame).absolute().size_full().object_fit(ObjectFit::Contain))
-                    }),
-            )
-            .child(
-                Button::new("take")
-                    .label("Take")
-                    .primary()
-                    .w_full()
-                    .disabled(!can_take)
-                    .tooltip("Put the scene you're editing on air")
-                    .on_click(cx.listener(|this, _, _, cx| this.take(cx))),
-            )
     }
 
     /// Several objects selected: align them, or delete them.

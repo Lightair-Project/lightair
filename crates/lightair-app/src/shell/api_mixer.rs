@@ -163,13 +163,13 @@ fn kind_name(k: TransitionKind) -> &'static str {
     }
 }
 
-fn transition_kind(s: &str) -> Result<TransitionKind, ApiError> {
+pub(super) fn transition_kind(s: &str) -> Result<TransitionKind, ApiError> {
     TransitionKind::ALL.into_iter().find(|k| kind_name(*k).eq_ignore_ascii_case(s)).ok_or_else(|| {
         ApiError::invalid(format!("no transition {s} (cut, fade, move, slide, wipe, dip, stinger, scene)"))
     })
 }
 
-fn direction(s: &str) -> Result<Direction, ApiError> {
+pub(super) fn direction(s: &str) -> Result<Direction, ApiError> {
     [Direction::Left, Direction::Right, Direction::Up, Direction::Down]
         .into_iter()
         .find(|d| d.as_str().eq_ignore_ascii_case(s))

@@ -126,8 +126,40 @@ let muted: Glyph = { c, fg in
     c.strokePath()
 }
 
+// Take: an arrow going into a frame (the staged scene going on air)
+let take: Glyph = { c, fg in
+    c.setStrokeColor(fg)
+    c.setLineWidth(0.08)
+    c.addPath(CGPath(roundedRect: CGRect(x: 0.34, y: 0.14, width: 0.58, height: 0.72), cornerWidth: 0.07, cornerHeight: 0.07, transform: nil))
+    c.strokePath()
+    c.move(to: CGPoint(x: 0.04, y: 0.5))
+    c.addLine(to: CGPoint(x: 0.6, y: 0.5))
+    c.strokePath()
+    c.setFillColor(fg)
+    c.move(to: CGPoint(x: 0.68, y: 0.5))
+    c.addLine(to: CGPoint(x: 0.5, y: 0.34))
+    c.addLine(to: CGPoint(x: 0.5, y: 0.66))
+    c.closePath()
+    c.fillPath()
+}
+
+// Privacy cut: a shield
+let privacy: Glyph = { c, fg in
+    c.setStrokeColor(fg)
+    c.setFillColor(fg)
+    c.setLineWidth(0.08)
+    c.move(to: CGPoint(x: 0.5, y: 0.06))
+    c.addLine(to: CGPoint(x: 0.88, y: 0.2))
+    c.addLine(to: CGPoint(x: 0.88, y: 0.48))
+    c.addQuadCurve(to: CGPoint(x: 0.5, y: 0.94), control: CGPoint(x: 0.88, y: 0.76))
+    c.addQuadCurve(to: CGPoint(x: 0.12, y: 0.48), control: CGPoint(x: 0.12, y: 0.76))
+    c.addLine(to: CGPoint(x: 0.12, y: 0.2))
+    c.closePath()
+    c.strokePath()
+}
+
 let white = rgb(0xFFFFFF)
-let glyphs: [(String, Glyph)] = [("scene", scene), ("stream", stream), ("record", record), ("clip", clip), ("automation", automation), ("mute", mute)]
+let glyphs: [(String, Glyph)] = [("scene", scene), ("stream", stream), ("record", record), ("clip", clip), ("automation", automation), ("mute", mute), ("take", take), ("privacy", privacy)]
 for (name, glyph) in glyphs {
     save("actions/\(name).png", size: 20, bg: nil, fg: white, inset: 0.06, glyph: glyph)
     save("actions/\(name)@2x.png", size: 40, bg: nil, fg: white, inset: 0.06, glyph: glyph)
@@ -135,7 +167,7 @@ for (name, glyph) in glyphs {
     save("keys/\(name).png", size: 72, bg: panel, fg: fg, inset: 0.28, glyph: glyph)
     save("keys/\(name)@2x.png", size: 144, bg: panel, fg: fg, inset: 0.28, glyph: glyph)
 }
-let on: [(String, CGColor, CGColor, Glyph)] = [("scene-on", live, white, scene), ("stream-on", live, white, stream), ("record-on", recording, white, record), ("mute-on", warn, ink, muted)]
+let on: [(String, CGColor, CGColor, Glyph)] = [("scene-on", live, white, scene), ("stream-on", live, white, stream), ("record-on", recording, white, record), ("mute-on", warn, ink, muted), ("take-on", live, white, take), ("privacy-on", live, white, privacy)]
 for (name, bg, fg, glyph) in on {
     save("keys/\(name).png", size: 72, bg: bg, fg: fg, inset: 0.28, glyph: glyph)
     save("keys/\(name)@2x.png", size: 144, bg: bg, fg: fg, inset: 0.28, glyph: glyph)

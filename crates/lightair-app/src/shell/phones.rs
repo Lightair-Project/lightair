@@ -1130,14 +1130,20 @@ pub(crate) fn find_event(hub: &lightair_live::Hub, id: Option<&Value>) -> Option
 }
 
 impl StudioWindow {
-    fn staging_json(&self, cx: &App) -> Value {
+    pub(super) fn staging_json(&self, cx: &App) -> Value {
         let studio = self.studio.read(cx);
         let w = studio.workspace();
         let staged = studio.selected_scene.filter(|s| self.cue_scenes && Some(*s) != w.program);
         // the transition a take would use: the staged scene's own, else the workspace's
         let t = staged.and_then(|s| w.scene(s)).and_then(|s| s.transition).unwrap_or(w.transition);
+        let quick: Vec<Value> = w
+            .quick_transitions
+            .iter()
+            .map(|q| json!({"kind": transition_name(q.kind), "duration_ms": q.duration_ms, "direction": q.direction.as_str()}))
+            .collect();
         json!({"enabled": self.cue_scenes, "staged": staged, "program": w.program,
-            "transition": {"kind": transition_name(t.kind), "duration_ms": t.duration_ms}})
+            "transition": {"kind": transition_name(t.kind), "duration_ms": t.duration_ms},
+            "quick": quick, "tbar": (self.tbar_position() * 100.0).round() / 100.0})
     }
 
     /// New chat, activity and staging, to phones (lightair-live's docs/05 §4.2).

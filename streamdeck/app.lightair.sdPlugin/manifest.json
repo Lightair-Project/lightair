@@ -4,7 +4,7 @@
   "Name": "Lightair",
   "Version": "1.0.0.0",
   "Author": "Lightair",
-  "Description": "Switch scenes, go live, record, save clips, run automations and mute tracks in Lightair. Keys light up with what's on.",
+  "Description": "Switch scenes, take, go live, record, save clips, run automations, mute tracks and cut to privacy in Lightair. Keys light up with what's on.",
   "Icon": "imgs/plugin",
   "Category": "Lightair",
   "CategoryIcon": "imgs/category",
@@ -178,6 +178,88 @@
         },
         {
           "Image": "imgs/keys/mute-on"
+        }
+      ],
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "app.lightair.studio",
+      "Name": "Studio mode",
+      "Tooltip": "Turns Studio mode on or off. Lights up while it is on.",
+      "Icon": "imgs/actions/scene",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/keys/scene"
+        },
+        {
+          "Image": "imgs/keys/scene-on"
+        }
+      ],
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "app.lightair.take",
+      "Name": "Take",
+      "Tooltip": "Puts the staged scene on air with the Take transition. Lights up while a scene is staged.",
+      "Icon": "imgs/actions/take",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/keys/take"
+        },
+        {
+          "Image": "imgs/keys/take-on"
+        }
+      ],
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "app.lightair.swap",
+      "Name": "Swap",
+      "Tooltip": "The staged scene goes on air and the scene on air is staged.",
+      "Icon": "imgs/actions/scene",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/keys/scene"
+        }
+      ]
+    },
+    {
+      "UUID": "app.lightair.quick",
+      "Name": "Quick transition",
+      "Tooltip": "Puts the staged scene on air at once with one of Studio mode's four quick transitions.",
+      "Icon": "imgs/actions/scene",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/keys/scene"
+        }
+      ]
+    },
+    {
+      "UUID": "app.lightair.privacy",
+      "Name": "Privacy cut",
+      "Tooltip": "Cuts everything sent out to black or a slate, and back. Lights up while it is on.",
+      "Icon": "imgs/actions/privacy",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "imgs/keys/privacy"
+        },
+        {
+          "Image": "imgs/keys/privacy-on"
         }
       ],
       "DisableAutomaticStates": true

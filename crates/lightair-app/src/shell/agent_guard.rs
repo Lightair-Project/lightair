@@ -117,6 +117,13 @@ pub(super) fn question(method: &str, p: &Value) -> Option<String> {
         "output.toggle" => format!("An AI agent wants to start or stop streaming to {}.", output()),
         "scene.switch" if live => format!("An AI agent wants to put {} on air while you're live.", named("scene")),
         "staging.take" if live => "An AI agent wants to take the staged scene to air while you're live.".into(),
+        "staging.swap" | "staging.quick" if live => "An AI agent wants to put the staged scene on air while you're live.".into(),
+        "staging.tbar" if live && p.get("release").and_then(Value::as_bool).unwrap_or(true) => {
+            "An AI agent wants to mix the staged scene into what's on air while you're live.".into()
+        }
+        "privacy.set" if live && p.get("on").and_then(Value::as_bool) == Some(false) => {
+            "An AI agent wants to end the privacy cut: viewers would see the program again.".into()
+        }
         "scene.remove" => format!("An AI agent wants to remove the scene {}.", named("scene")),
         // the Editor: a project deleted can't be undone; a canvas takes its timeline with it
         "editor.projects.delete" => format!("An AI agent wants to delete the Editor project {}.", named("project")),

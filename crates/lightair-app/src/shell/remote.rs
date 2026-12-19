@@ -96,6 +96,10 @@ struct Told {
     canvases: Vec<(Id, String, u32, u32)>,
     /// The Editor: its open project and revision, and its export.
     editor: (Value, Value),
+    /// The privacy cut is on.
+    privacy: bool,
+    /// Studio mode: on, and the scene cued.
+    studio: (bool, Option<Id>),
 }
 
 /// A still as a small JPEG (`width` px wide at most): `{mime, data}` (base64).
@@ -465,6 +469,8 @@ impl StudioWindow {
         let clips_saved = runtime().clips().saved_clips;
         let outputs = output_states(&w);
         let editor = self.editor.read(cx).told();
+        let privacy = self.privacy_on();
+        let studio_state = (self.cue_scenes, self.cued_scene(cx));
         let workspace = studio.workspace_changes();
         let now = match &self.remote.told {
             // the same workspace: what comes from it is as it was
@@ -475,10 +481,12 @@ impl StudioWindow {
                     && before.clips_saved == clips_saved
                     && before.outputs == outputs
                     && before.editor == editor
+                    && before.privacy == privacy
+                    && before.studio == studio_state
                 {
                     return;
                 }
-                Told { recording, streaming, vcam, clips_saved, outputs, editor, ..before.clone() }
+                Told { recording, streaming, vcam, clips_saved, outputs, editor, privacy, studio: studio_state, ..before.clone() }
             }
             _ => Told {
                 program: w.program,
@@ -497,11 +505,19 @@ impl StudioWindow {
                 outputs,
                 canvases: w.canvases.iter().map(|c| (c.id, c.name.clone(), c.width, c.height)).collect(),
                 editor,
+                privacy,
+                studio: studio_state,
             },
         };
         let Some(before) = self.remote.told.replace(now.clone()) else { return };
         if before == now {
             return;
+        }
+        if before.privacy != now.privacy {
+            server.emit("privacy.state", self.privacy_json(cx));
+        }
+        if before.studio != now.studio {
+            server.emit("staging.state", self.staging_json(cx));
         }
         if before.editor.0 != now.editor.0 {
             server.emit("editor.changed", now.editor.0.clone());
@@ -707,6 +723,10 @@ impl StudioWindow {
         // effects, transitions and the mixer (api_mixer.rs); packages and plugins (api_packages.rs);
         // avatars, the co-host, the screen zoom and the command list (api_more.rs)
         if let Some(reply) = self.mixer_api(call, cx) {
+            return reply;
+        }
+        // Studio mode's swap, quick transitions and T-bar, and the privacy cut (api_studio.rs)
+        if let Some(reply) = self.studio_api(call, cx) {
             return reply;
         }
         // the Editor (api_editor.rs)

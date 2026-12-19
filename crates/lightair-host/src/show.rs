@@ -51,6 +51,45 @@ impl Switch {
     }
 }
 
+/// A transition played by hand or for a look, between two scenes without changing what is on air
+/// (Studio mode's T-bar and transition preview). The compositor draws `to` mixed over `from` at the
+/// transition's progress: held (`hold`) where the T-bar is, else from `started` over its duration.
+#[derive(Debug, Clone, Copy)]
+pub struct Mix {
+    /// The scene on air.
+    pub from: Id,
+    /// The scene mixed in.
+    pub to: Id,
+    pub settings: TransitionSettings,
+    pub started: Instant,
+    /// Held at this progress (0..1) instead of running with time.
+    pub hold: Option<f32>,
+    /// Only for the previews of `to` (the stage), not the program and the outputs.
+    pub preview: bool,
+}
+
+impl Mix {
+    /// How far through it is at `now` (0..1).
+    pub fn progress(&self, now: Instant) -> f32 {
+        self.hold.unwrap_or_else(|| {
+            let ms = now.saturating_duration_since(self.started).as_secs_f32() * 1000.0;
+            (ms / self.settings.duration_ms.max(1) as f32).clamp(0.0, 1.0)
+        })
+    }
+}
+
+static MIX: Mutex<Option<Mix>> = Mutex::new(None);
+
+/// The mix under way, if any. Any thread.
+pub fn mix() -> Option<Mix> {
+    *MIX.lock()
+}
+
+/// Starts, moves or ends the manual mix (`None`). Any thread.
+pub fn set_mix(mix: Option<Mix>) {
+    *MIX.lock() = mix;
+}
+
 /// The document as the engine last applied it.
 pub struct Snapshot {
     pub workspace: Arc<Workspace>,

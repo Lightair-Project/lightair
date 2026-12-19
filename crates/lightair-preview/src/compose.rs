@@ -589,6 +589,12 @@ impl State {
         // the switch to what's on air, while it runs
         let switch =
             snapshot.switch.filter(|s| program && base.program == Some(s.to)).and_then(|s| self.plan(&base, s, now));
+        // (a transition played by hand, the T-bar: the cued scene mixed over what's on air)
+        let switch = switch.or_else(|| {
+            let m = lightair_host::show::mix().filter(|m| program && !m.preview && base.program == Some(m.from))?;
+            base.scene(m.to)?;
+            Some(manual_mix(&m, now))
+        });
         self.played(switch.as_ref().and_then(|p| p.stinger.as_ref().map(|(st, _)| (p.started, st.path.as_str()))));
         if switch.as_ref().is_some_and(|p| p.stand_in) {
             // a stinger video the compositor can't read: nothing is drawn for this switch, nor the
@@ -607,7 +613,10 @@ impl State {
         scenes.extend(overlays);
         // the views' scenes, in a steady order (the sources shown are worked out again when it
         // changes)
-        let viewed: BTreeSet<Id> = self.views.values().map(|v| v.scene).collect();
+        let mut viewed: BTreeSet<Id> = self.views.values().map(|v| v.scene).collect();
+        // (a transition looked at on a preview of the cued scene also draws the scene on air)
+        let mixing = lightair_host::show::mix().filter(|m| m.preview && base.scene(m.from).is_some());
+        viewed.extend(mixing.filter(|m| viewed.contains(&m.to)).map(|m| m.from));
         for scene in viewed {
             if !scenes.contains(&scene) {
                 scenes.push(scene);
@@ -815,7 +824,15 @@ impl State {
             }
             let Some(drawer) = view.drawer.as_mut() else { continue };
             let mut pictures = Ready { shots: &shots, stinger: None };
-            let _ = drawer.renderer.frame(&ws, view.scene, canvas.id, &mut pictures, time);
+            match mixing.filter(|m| m.to == view.scene && matches!(view.to, ViewTo::Preview(_))) {
+                Some(m) => {
+                    let p = manual_mix(&m, now);
+                    let _ = drawer.renderer.transition(&ws, p.from, p.to, canvas.id, &p.settings, p.progress, &mut pictures, time);
+                }
+                None => {
+                    let _ = drawer.renderer.frame(&ws, view.scene, canvas.id, &mut pictures, time);
+                }
+            }
             let Some(i) = drawer.ring.free(&self.gpu.device) else { continue };
             if !drawer.blit.copy(&self.gpu, drawer.renderer.target(), None, &drawer.ring.slots[i].texture) {
                 continue;
@@ -1208,6 +1225,25 @@ struct Planned {
     started: Instant,
     /// Not drawn: a stinger video the compositor can't read.
     stand_in: bool,
+}
+
+/// A manual mix as the renderer draws it: kinds that can't be held at a point (a cut, a stinger,
+/// a scene played over the switch) mix as a fade.
+fn manual_mix(m: &lightair_host::show::Mix, now: Instant) -> Planned {
+    let mut settings = m.settings;
+    if matches!(settings.kind, TransitionKind::Cut | TransitionKind::Stinger | TransitionKind::Scene) {
+        settings.kind = TransitionKind::Fade;
+    }
+    Planned {
+        from: m.from,
+        to: m.to,
+        settings,
+        progress: m.progress(now),
+        over: None,
+        stinger: None,
+        started: m.started,
+        stand_in: false,
+    }
 }
 
 /// The stinger a switch to `to` plays: the scene's own when it has its own transition, else the

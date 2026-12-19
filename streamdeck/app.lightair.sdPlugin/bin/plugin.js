@@ -1,4 +1,5 @@
-// Lightair for Stream Deck: keys that switch scenes, go live, record, save clips, run
+// Lightair for Stream Deck: keys that switch scenes, take the staged scene, swap, play a quick
+// transition, turn Studio mode and the privacy cut on and off, go live, record, save clips, run
 // automations and mute tracks, through Lightair's remote API (JSON-RPC at ws://…/rpc,
 // docs/remote-api.md). Keys light up from Lightair's own events, so they stay right whatever
 // changed it.
@@ -18,7 +19,11 @@ const keys = new Map();
 let global = {};
 
 // What Lightair has on (from state.get, kept current by its events).
-const state = { connected: false, error: "", program: null, streaming: false, recording: false, tracks: [], scenes: [], automations: [], destinations: [] };
+const state = {
+  connected: false, error: "", program: null, streaming: false, recording: false, tracks: [], scenes: [], automations: [], destinations: [],
+  // Studio mode: on, the scene staged (id), the four quick transitions; the privacy cut
+  studio: false, staged: null, quick: [], privacy: false,
+};
 
 // ---- Stream Deck ----
 
@@ -100,7 +105,7 @@ function connect() {
     state.connected = true;
     state.error = "";
     try {
-      await call("events.subscribe", { events: ["scene.program", "scene.list", "record.state", "stream.state", "output.changed", "audio.mute", "workspace.changed"] });
+      await call("events.subscribe", { events: ["scene.program", "scene.list", "record.state", "stream.state", "output.changed", "audio.mute", "workspace.changed", "staging.state", "privacy.state"] });
       await refresh();
     } catch (e) {
       state.error = e.message;
@@ -161,11 +166,34 @@ async function refresh() {
   } catch {
     state.automations = [];
   }
+  // Studio mode and the privacy cut (a Lightair without them answers with an error: keys stay off)
+  try {
+    studioState(await call("staging.get"));
+  } catch {
+    studioState({});
+  }
+  try {
+    state.privacy = !!(await call("privacy.get")).on;
+  } catch {
+    state.privacy = false;
+  }
   showAll();
+}
+
+function studioState(s) {
+  state.studio = !!s.enabled;
+  state.staged = s.staged || null;
+  state.quick = s.quick || [];
 }
 
 function heard(name, data) {
   switch (name) {
+    case "staging.state":
+      studioState(data);
+      break;
+    case "privacy.state":
+      state.privacy = !!data.on;
+      break;
     case "scene.program":
       state.program = data;
       break;
@@ -238,6 +266,24 @@ function show(context) {
     case "record":
       on = state.recording;
       break;
+    // Studio mode: Take is lit while a scene waits to be taken; Studio while it's on
+    case "take":
+      on = state.studio && !!state.staged;
+      break;
+    case "swap":
+      on = false;
+      break;
+    case "quick": {
+      const q = state.quick[(Number(s.quick) || 1) - 1];
+      if (q) toDeck("setTitle", context, { title: q.kind === "cut" ? "Cut" : `${q.kind[0].toUpperCase()}${q.kind.slice(1)}\n${(q.duration_ms / 1000).toFixed(1)} s`, target: 0 });
+      break;
+    }
+    case "studio":
+      on = state.studio;
+      break;
+    case "privacy":
+      on = state.privacy;
+      break;
     case "mute": {
       const t = track(s);
       on = !!(t && t.muted);
@@ -292,6 +338,21 @@ async function press(context) {
         if (!s.automation) throw new Error("choose an automation");
         await call("automation.run", { automation: s.automation });
         toDeck("showOk", context);
+        break;
+      case "take":
+        await call("staging.take");
+        break;
+      case "swap":
+        await call("staging.swap");
+        break;
+      case "quick":
+        await call("staging.quick", { index: Number(s.quick) || 1 });
+        break;
+      case "studio":
+        await call("staging.enable", { enabled: !state.studio });
+        break;
+      case "privacy":
+        await call("privacy.set", { on: !state.privacy });
         break;
       case "mute": {
         const t = track(s);
