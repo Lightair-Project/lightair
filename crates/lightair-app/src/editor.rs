@@ -28,6 +28,7 @@ use crate::studio::Studio;
 use crate::ui::{self, tok};
 
 pub mod api;
+mod take_look;
 mod audio;
 pub(crate) mod compositions;
 mod templates;
@@ -551,6 +552,8 @@ pub struct EditSession {
     tracking: Option<tracking::Tracking>,
     /// How far the inspector's sections are scrolled.
     inspector_scroll: ScrollHandle,
+    /// The take look's folded sections that are open (`take_look.rs`).
+    look_open: std::collections::HashSet<&'static str>,
     /// What the inspector last showed (another thing picked: it starts at the top).
     inspector_for: Option<Id>,
     /// The canvas's ducking curve (worked out on a thread after a change).
@@ -938,6 +941,7 @@ impl EditSession {
             lut_ui: luts::LutUi::default(),
             tracking: None,
             inspector_scroll: ScrollHandle::new(),
+            look_open: Default::default(),
             inspector_for: None,
             duck: ducking::DuckState::default(),
             media_naming: None,
@@ -2852,76 +2856,7 @@ impl EditSession {
                         // a ramp: speed keyed over the clip (◇ at two moments, then shape the curve)
                         body = body.child(label("RAMP")).child(self.keyed(&c, "speed", "Speed", std::rc::Rc::new(|v| format!("{v:.2}×")), 0.1, (0.1, 16.0), cx));
                     }
-                    InspectorTab::Screen => {
-                        let look = self.look_of(&m);
-                        let mid = m.id;
-                        let none = look.look.backdrop < 0;
-                        // none first (the default): nothing behind the screen
-                        let mut sw = div().flex().flex_wrap().gap_1p5().child(
-                            div()
-                                .id("ed-bd-none")
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(26.))
-                                .rounded(px(6.))
-                                .border_2()
-                                .border_color(if none { tok::accent_primary() } else { tok::border() })
-                                .bg(tok::bg_app())
-                                .cursor_pointer()
-                                .child(ui::icon("ban").size(px(13.)).text_color(tok::text_tertiary()))
-                                .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("No backdrop").build(w, cx))
-                                .on_click(cx.listener(move |this, _, _, cx| this.change_look(mid, |e| e.look.backdrop = -1, cx))),
-                        );
-                        for (n, (colours, _)) in lightair_render::compose::BACKDROPS.iter().enumerate() {
-                            let on = look.look.backdrop == n as i64;
-                            sw = sw.child(
-                                div()
-                                    .id(("ed-bd", n))
-                                    .size(px(26.))
-                                    .rounded(px(6.))
-                                    .border_2()
-                                    .border_color(if on { tok::accent_primary() } else { tok::bg_panel() })
-                                    .bg(rgb(colours[1]))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| this.change_look(mid, |e| e.look.backdrop = n as i64, cx))),
-                            );
-                        }
-                        body = body
-                            .child(label("BACKDROP"))
-                            .child(sw)
-                            .child(label("PADDING"))
-                            .child(self.chips("ed-pad", &[("None", 0), ("Small", 1), ("Medium", 2), ("Large", 3)], ((look.look.padding / 0.035).round() as i32).clamp(0, 3), move |this, v, cx| this.change_look(mid, |e| e.look.padding = v as f32 * 0.035, cx), cx))
-                            .child(label("POINTER"))
-                            .child(self.chips("ed-ps", &[("Pointer", 0i64), ("Dot", 1), ("Ring", 2), ("Hidden", -1)], if look.pointer.hidden { -1 } else { look.pointer.style }, move |this, v, cx| {
-                                this.change_look(mid, |e| {
-                                    e.pointer.hidden = v < 0;
-                                    if v >= 0 {
-                                        e.pointer.style = v;
-                                    }
-                                }, cx)
-                            }, cx))
-                            .child(self.chips("ed-psize", &[("Small", 10), ("Medium", 15), ("Large", 25)], (look.pointer.size * 10.0).round() as i32, move |this, v, cx| this.change_look(mid, |e| e.pointer.size = v as f32 / 10.0, cx), cx))
-                            .child(label("CLICKS"))
-                            .child(self.chips("ed-clicks", &[("None", 0i64), ("Circle", 1), ("Ripple", 2)], look.pointer.clicks, move |this, v, cx| this.change_look(mid, |e| e.pointer.clicks = v, cx), cx))
-                            .child(label("ZOOMS"))
-                            .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(format!("{} zooms over it, on the zoom track", self.zooms_over(mid))))
-                            .child(Button::new("ed-autozoom").label("Automatic zooms").icon(ui::icon("sparkles")).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| {
-                                let Some(m) = this.medium(mid).cloned() else { return };
-                                let Some(log) = m.studio_take.as_ref().and_then(|t| lightair_store::input_log::Log::read(&t.join("input.bin")).ok()) else { return };
-                                let auto = zoom::auto(&log, m.duration_ms);
-                                let spans = this.spans_of(mid);
-                                this.zoom_sel = None;
-                                // the automatic ones over it replaced; they go onto the track
-                                this.change(|s| {
-                                    s.zooms.retain(|z| !(z.auto && spans.iter().any(|(a, b)| z.start_ms < *b && *a < z.end_ms)));
-                                    if let Some(m) = s.media.iter_mut().find(|x| x.id == mid) {
-                                        m.zooms = Some(auto);
-                                    }
-                                    s.absorb_take_zooms();
-                                }, cx)
-                            })));
-                    }
+                    InspectorTab::Screen => body = self.take_look_section(&m, body, cx),
                 }
             }
             _ => {

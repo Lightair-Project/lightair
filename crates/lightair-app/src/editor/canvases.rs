@@ -212,6 +212,14 @@ impl EditSession {
             self.tab = super::InspectorTab::Compose;
             self.drawing = Some(super::compose::Drawing { clip: id, points: Vec::new() });
         }
+        // ("screen", "screen-open": a take's Screen tab, its folded sections shut or open)
+        if tab.starts_with("screen") {
+            self.tab = super::InspectorTab::Screen;
+            self.look_open.clear();
+            if tab == "screen-open" {
+                self.look_open.extend(["pointer", "zoom"]);
+            }
+        }
         // ("compose": its Compose tab, with an ellipse mask and a green key, for a look)
         if tab == "compose"
             && let Some(id) = id
