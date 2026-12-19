@@ -515,6 +515,40 @@ impl EditSession {
         )
     }
 
+    /// Clip › Export Still Frame…: the frame under the playhead, at the sequence's size, saved
+    /// as a PNG (or JPEG, when the name ends .jpg) where the person picks.
+    pub(in crate::editor) fn export_still_dialog(&mut self, cx: &mut Context<Self>) {
+        if self.seq().is_none() {
+            self.note = Some("Put something on the timeline first.".into());
+            cx.notify();
+            return;
+        }
+        let at = self.playhead;
+        let name = self.project.as_ref().map_or("Still".to_string(), |pr| pr.name.clone());
+        let dir = crate::prefs::load_from(&crate::prefs::path()).editor.export_folder.unwrap_or_else(dirs_exports);
+        let file = format!("{name} {:02}m{:02}s{:03}.png", at / 60_000, at / 1000 % 60, at % 1000);
+        let picked = cx.prompt_for_new_path(&dir, Some(&file));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(mut path))) = picked.await else { return };
+            let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+            let jpeg = ext == "jpg" || ext == "jpeg";
+            if !jpeg && ext != "png" {
+                path.set_extension("png");
+            }
+            let _ = this.update(cx, |this, cx| {
+                let body = json!({"path": path.to_string_lossy(), "format": if jpeg { "jpeg" } else { "png" }});
+                this.note = Some(match this.api_still(&body, cx) {
+                    Ok(_) => format!("Still saved to {}", path.display()).into(),
+                    Err(Refusal::Invalid(m) | Refusal::NotFound(m) | Refusal::State(m)) => {
+                        format!("The still couldn't be saved: {m}").into()
+                    }
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// A still of the canvas at full size, written as a file.
     fn api_still(&mut self, p: &Value, cx: &mut Context<Self>) -> Answer {
         self.with_canvas(p, cx)?;

@@ -78,6 +78,7 @@ pub enum Cmd {
     End,
     VoiceOver,
     Export,
+    ExportStill,
     ImportCaptions,
     MakeCompound,
     CloseCompound,
@@ -152,6 +153,7 @@ pub const COMMANDS: &[(Cmd, &str, &str, Menu, &str)] = &[
     (Cmd::End, "end", "Go to the End", Menu::Playback, "end"),
     (Cmd::VoiceOver, "voice-over", "Record a Voice-over", Menu::Playback, ""),
     (Cmd::Export, "export", "Export…", Menu::Clip, ""),
+    (Cmd::ExportStill, "export-still", "Export Still Frame…", Menu::Clip, "cmd-alt-s"),
     (Cmd::ImportCaptions, "import-captions", "Import Captions…", Menu::Clip, ""),
     (Cmd::MakeCompound, "make-compound", "Make Compound Clip", Menu::Clip, "alt-g"),
     (Cmd::CloseCompound, "close-compound", "Back Out of the Compound Clip", Menu::Clip, ""),
@@ -426,6 +428,7 @@ menu_actions!(
     End => EditorEnd,
     VoiceOver => EditorVoiceOver,
     Export => EditorExport,
+    ExportStill => EditorExportStill,
     ImportCaptions => EditorImportCaptions,
     MakeCompound => EditorMakeCompound,
     CloseCompound => EditorCloseCompound,
@@ -474,7 +477,7 @@ pub fn menu_items(menu: Menu) -> Vec<MenuItem> {
             | Cmd::NextCut
             | Cmd::Start
             | Cmd::End => "moves",
-            Cmd::Export | Cmd::ImportCaptions | Cmd::VoiceOver => "end",
+            Cmd::Export | Cmd::ExportStill | Cmd::ImportCaptions | Cmd::VoiceOver => "end",
             Cmd::MakeCompound | Cmd::CloseCompound | Cmd::MakeMulticam => "compound",
             Cmd::AdjustmentLayer | Cmd::TrackMotion => "layers",
             Cmd::AddComposition | Cmd::AddBlock | Cmd::BakeCompositions | Cmd::SaveTemplate => "compositions",
@@ -580,6 +583,7 @@ impl EditSession {
             }
             Cmd::VoiceOver => self.voice_over(cx),
             Cmd::Export => self.open_export(cx),
+            Cmd::ExportStill => self.export_still_dialog(cx),
             Cmd::ImportCaptions => self.import_captions_dialog(cx),
             Cmd::MakeCompound => self.make_compound(cx),
             Cmd::CloseCompound => self.close_compound(cx),
