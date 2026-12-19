@@ -121,11 +121,52 @@ pub struct EditorDefaults {
     pub recent_luts: Vec<PathBuf>,
     /// The folder the LUT picker lists `.cube` files from.
     pub lut_folder: Option<PathBuf>,
+    /// The Scopes panel's last choices.
+    pub scopes: ScopesPrefs,
+}
+
+/// The Scopes panel's choices, kept for next time (editor/scopes).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScopesPrefs {
+    /// "waveform", "parade", "vectorscope" or "histogram".
+    pub kind: String,
+    pub all: bool,
+    /// Waveform channels overlaid (not luma); histogram of R, G and B (not luma), in bands of
+    /// their own (not overlaid).
+    pub wave_rgb: bool,
+    pub hist_rgb: bool,
+    pub separate: bool,
+    pub brightness: f32,
+    /// The scale in percent (0 to 100), not codes (0 to 255).
+    pub percent: bool,
+    /// The vectorscope's targets at 100 % (not 75 %), and its skin line.
+    pub targets_full: bool,
+    pub skin_line: bool,
+    /// The waveform's Rec.709 legal limits marked.
+    pub legal: bool,
+}
+
+impl Default for ScopesPrefs {
+    fn default() -> Self {
+        ScopesPrefs {
+            kind: "waveform".into(),
+            all: false,
+            wave_rgb: false,
+            hist_rgb: true,
+            separate: false,
+            brightness: 1.0,
+            percent: true,
+            targets_full: false,
+            skin_line: true,
+            legal: true,
+        }
+    }
 }
 
 impl Default for EditorDefaults {
     fn default() -> Self {
-        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, recent_luts: Vec::new(), lut_folder: None }
+        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, recent_luts: Vec::new(), lut_folder: None, scopes: ScopesPrefs::default() }
     }
 }
 

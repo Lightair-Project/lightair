@@ -35,10 +35,12 @@ pub enum Pane {
     Variables,
     /// The compositions Lightair ships (editor/blocks_panel).
     Blocks,
+    /// The viewer's picture measured: waveform, parade, vectorscope, histogram (editor/scopes).
+    Scopes,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 15] = [
+    pub const ALL: [Pane; 16] = [
         Pane::Media,
         Pane::Text,
         Pane::Looks,
@@ -54,6 +56,7 @@ impl Pane {
         Pane::Angles,
         Pane::Variables,
         Pane::Blocks,
+        Pane::Scopes,
     ];
 
     /// Its name in saved layouts (`BasePanel::panel_name`): apart from Live's panels.
@@ -74,6 +77,7 @@ impl Pane {
             Pane::Angles => "editor-angles",
             Pane::Variables => "editor-variables",
             Pane::Blocks => "editor-blocks",
+            Pane::Scopes => "editor-scopes",
         }
     }
 
@@ -94,6 +98,7 @@ impl Pane {
             Pane::Angles => "Angles",
             Pane::Variables => "Variables",
             Pane::Blocks => "Blocks",
+            Pane::Scopes => "Scopes",
         }
     }
 
@@ -114,6 +119,7 @@ impl Pane {
             Pane::Angles => "layout-grid",
             Pane::Variables => "braces",
             Pane::Blocks => "blocks",
+            Pane::Scopes => "activity",
         }
     }
 
@@ -135,6 +141,7 @@ impl Pane {
                     | Pane::Words
                     | Pane::Markers
                     | Pane::Angles
+                    | Pane::Scopes
             ),
             Tick::Hover => self == Pane::Timeline,
             // the looks' grids, and the inspector's Animation
@@ -225,6 +232,7 @@ impl Render for EditorPane {
             Pane::Angles => s.angles_pane(cx),
             Pane::Variables => s.variables_pane(window, cx),
             Pane::Blocks => s.blocks_pane(window, cx),
+            Pane::Scopes => s.scopes_pane(cx),
         })
     }
 }
@@ -232,6 +240,19 @@ impl Render for EditorPane {
 impl BasePanel for EditorPane {
     fn panel_name(&self) -> &'static str {
         self.pane.name()
+    }
+
+    /// The Scopes panel measures only while it's the tab shown.
+    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pane == Pane::Scopes {
+            self.session.update(cx, |s, cx| s.scopes_active(active, cx));
+        }
+    }
+
+    fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pane == Pane::Scopes {
+            self.session.update(cx, |s, cx| s.scopes_active(false, cx));
+        }
     }
 }
 

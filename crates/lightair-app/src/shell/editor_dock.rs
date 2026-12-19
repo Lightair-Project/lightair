@@ -86,6 +86,7 @@ pub(super) const EDITOR_PANELS: &[&[(&str, &str, DockPlacement)]] = &[
         ("editor-canvas", "Canvas", DockPlacement::Center),
         ("editor-inspector", "Inspector", DockPlacement::Center),
         ("editor-variables", "Variables", DockPlacement::Center),
+        ("editor-scopes", "Scopes", DockPlacement::Center),
         ("editor-timeline", "Timeline", DockPlacement::Center),
     ],
     &[
@@ -106,7 +107,9 @@ fn siblings(pane: Pane) -> &'static [Pane] {
     match pane {
         Pane::Media | Pane::Text | Pane::Blocks | Pane::Looks => &[Pane::Media, Pane::Text, Pane::Blocks, Pane::Looks],
         Pane::Canvas => &[Pane::Canvas],
-        Pane::Inspector | Pane::Variables | Pane::History => &[Pane::Inspector, Pane::Variables, Pane::History, Pane::Mixer],
+        Pane::Inspector | Pane::Variables | Pane::History | Pane::Scopes => {
+            &[Pane::Inspector, Pane::Variables, Pane::History, Pane::Scopes, Pane::Mixer]
+        }
         Pane::Mixer => &[Pane::Mixer, Pane::Timeline, Pane::Inspector],
         // a multicam's angles: beside the inspector, by the player
         Pane::Angles => &[Pane::Inspector, Pane::History],
@@ -154,7 +157,7 @@ fn populate(
                 DockLayout::h_split()
                     .child(tabs(&[Pane::Media, Pane::Text, Pane::Blocks, Pane::Looks], cx), Some(px(300.)))
                     .child(tabs(&[Pane::Canvas], cx), None)
-                    .child(tabs(&[Pane::Inspector, Pane::Variables, Pane::History], cx), Some(px(330.))),
+                    .child(tabs(&[Pane::Inspector, Pane::Variables, Pane::Scopes, Pane::History], cx), Some(px(330.))),
                 None,
             )
             .child(tabs(&[Pane::Timeline, Pane::Mixer, Pane::Words, Pane::Markers], cx), Some(px(400.))),

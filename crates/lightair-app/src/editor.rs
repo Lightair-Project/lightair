@@ -36,6 +36,7 @@ mod render_process;
 // the compositions' screens (docs/plans/editor-compositions-design.md)
 mod batch;
 mod blocks_panel;
+mod scopes;
 mod comp_ui;
 mod lanes;
 mod new_sheet;
@@ -407,6 +408,8 @@ pub struct EditSession {
     /// The player's place in the window; the pictures in the frame shown; a drag on it; the
     /// centre lines pulling (x, y); drawing a box to hide.
     player_bounds: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    /// The Scopes panel's state and its link to the player's renderer (editor/scopes).
+    scopes: scopes::ScopesState,
     placed: Vec<lightair_render::seqrender::Placed>,
     stage_drag: Option<stage::StageDrag>,
     guides: (bool, bool),
@@ -841,6 +844,7 @@ impl EditSession {
             player_px: Default::default(),
             preview_box: Some(PREVIEW_BOXES[2]),
             player_bounds: Default::default(),
+            scopes: scopes::ScopesState::new(),
             placed: Vec::new(),
             stage_drag: None,
             guides: (false, false),
@@ -1031,6 +1035,7 @@ impl EditSession {
                         match done {
                             Done::Frame(t, image, placed) => {
                                 this.busy = false;
+                                this.scopes.link.set_playing(this.playing.is_some());
                                 if this.playing.is_none() {
                                     this.placed = placed;
                                 }
@@ -1200,6 +1205,7 @@ impl EditSession {
         self.busy = true;
         #[cfg(windows)]
         let visual = self.native.borrow_mut().as_mut().map_or(0usize, |n| n.player_visual() as usize);
+        let scopes = self.scopes.link.clone();
         std::thread::spawn(move || {
             let mut guard = r.lock().unwrap();
             let preview = pending.lock().unwrap().preview;
@@ -1210,6 +1216,7 @@ impl EditSession {
             let frame = guard.as_mut().map(|r| {
                 // macOS: the player shows what the GPU drew, with no read back
                 r.set_zero_copy(true);
+                r.set_scope_link(Some(scopes));
                 // Windows: presented into the player's visual under the UI
                 #[cfg(windows)]
                 if visual != 0 {

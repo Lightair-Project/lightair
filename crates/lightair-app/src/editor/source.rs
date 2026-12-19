@@ -689,6 +689,26 @@ impl EditSession {
                     })),
             )
             .child(ui::info("ed-side-by-side-hint", "Shows the source beside the program. Double-click a clip in Media to open it there. ⌥S swaps their places."))
+            .child(
+                div()
+                    .id("ed-false-colour")
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(tok::text_secondary())
+                    .child("False colour")
+                    .child(ui::switch_small("ed-false-colour-switch", self.scopes.link.false_colour()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let on = !this.scopes.link.false_colour();
+                        this.set_false_colour(on, cx);
+                    })),
+            )
+            .child(ui::info(
+                "ed-false-colour-hint",
+                "Paints the program's brightness in bands: purple crushed, blue near black, green at middle grey, yellow near white, orange and red clipped. Only the viewer changes; exports don't.",
+            ))
             .child(div().flex_1())
             .child(self.rate_chip(cx))
     }
