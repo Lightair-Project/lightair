@@ -565,7 +565,7 @@ impl StudioWindow {
                     header("split", m.name.clone(), "MIX").child(ui::info(
                         "mix-info",
                         format!(
-                            "{fed} strip{} send{} to it. Use it for headphones, a Twitch VOD track, a guest's mix-minus or a music-free stream.",
+                            "{fed} strip{} send{} to it. Use it for headphones, a Twitch VOD track, a mix-minus for a guest on a call app or a music-free stream (Lightair's own guests get theirs automatically).",
                             if fed == 1 { "" } else { "s" },
                             if fed == 1 { "s" } else { "" }
                         ),

@@ -455,7 +455,7 @@ impl MixerPanel {
                     });
                 },
             )))
-            .child(entry("add-mix", "split", "Mix", "Headphones, VOD, a mix-minus").on_click(cx.listener(
+            .child(entry("add-mix", "split", "Mix", "Headphones, VOD, a call's mix-minus").on_click(cx.listener(
                 |this, _, _, cx| {
                     this.add_track_menu = false;
                     let mix = crate::shell::mixer_props::new_mix(this.studio.read(cx).workspace());
