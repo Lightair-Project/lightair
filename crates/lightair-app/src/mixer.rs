@@ -1418,7 +1418,7 @@ impl MixerPanel {
         let trim_knob = view.trim.map(|t| self.rotary(i * 4 + 1, Knob::Trim(id), t, "TRIM", format!("{t:+.1}"), CELL, cx));
         let cue_button = cue.map(|cue| {
             let tip = if cue { "Stop listening in headphones" } else { "Listen in headphones" };
-            button("cue", "headphones", tip, cue, tok::text(), CELL).on_click(cx.listener(move |this, _, _, cx| {
+            button("cue", "headphones", tip, cue, tok::warn(), CELL).on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 let p = this.studio.read(cx).workspace().clone();
                 if let Some(cmd) = cue_cmd(&p, kind, !cue) {
@@ -1434,29 +1434,15 @@ impl MixerPanel {
                 }
             }),
         );
-        // S: a monitor solo, amber (never on air, so not the red of Mute); ⌥-click clears every solo
-        let solo_button = view.solo.map(|solo| {
-            let tip = "Hear only this track (and other soloed ones) in your monitor. Program, recordings and the stream are not changed. ⌥-click clears every solo.";
-            button("solo", "S", tip, solo, tok::warn(), CELL).on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                let p = this.studio.read(cx).workspace().clone();
-                let cmd = if ev.modifiers().alt { clear_solos_cmd(&p) } else { solo_cmd(&p, kind, !solo) };
-                if let Some(cmd) = cmd {
-                    this.exec(cmd, cx);
-                }
-            }))
-        });
         // (right, bottom) of each: in the column (t = 1) and two by two (t = 0)
         let lerp = |a: (f32, f32), b: (f32, f32)| (b.0 + (a.0 - b.0) * t, b.1 + (a.1 - b.1) * t);
-        // top to bottom in the column: Cue, M, S; two by two: Cue above M and S
+        // top to bottom in the column: Cue, M; two by two: Cue beside M, the knobs above them
         let rows = |n: f32| n * (BUTTON_H + GAP);
-        let column_n = 1.0 + cue_button.is_some() as u8 as f32 + solo_button.is_some() as u8 as f32;
-        let grid_n = if cue_button.is_some() { 2.0 } else { 1.0 };
+        let column_n = 1.0 + cue_button.is_some() as u8 as f32;
+        let grid_n = 1.0;
         let buttons_h = rows(column_n);
-        let solo_at = (0.0, 0.0);
-        let mute_at = if solo_button.is_some() { lerp((0.0, rows(1.0)), (CELL + 4.0, 0.0)) } else { (0.0, 0.0) };
-        let below = solo_button.is_some() as u8 as f32;
-        let cue_at = lerp((0.0, rows(1.0 + below)), (CELL + 4.0, rows(1.0)));
+        let mute_at = (0.0, 0.0);
+        let cue_at = lerp((0.0, rows(1.0)), (CELL + 4.0, 0.0));
         let (trim_col, trim_grid) = ((0.0, buttons_h), (if pan_knob.is_some() { 0.0 } else { CELL + 4.0 }, rows(grid_n)));
         let trim_at = lerp(trim_col, trim_grid);
         let pan_col = (0.0, buttons_h + if trim_knob.is_some() { knob_h + GAP } else { 0.0 });
@@ -1496,7 +1482,6 @@ impl MixerPanel {
             .children(pan_el)
             .children(trim_el)
             .children(cue_button.map(|b| place(b.into_any_element(), cue_at)))
-            .children(solo_button.map(|b| place(b.into_any_element(), solo_at)))
             .child(place(mute_button.into_any_element(), mute_at));
 
         let levels = div()
@@ -1539,7 +1524,8 @@ impl MixerPanel {
             .border_1()
             .border_color(if selected {
                 tok::accent_primary()
-            } else if view.solo == Some(true) {
+            } else if view.cue == Some(true) {
+                // in headphones: outlined amber, as its Cue button is
                 tok::warn()
             } else {
                 tok::border()
@@ -1684,61 +1670,6 @@ fn redraw(me: WeakEntity<MixerPanel>, cx: &mut App) {
 
 /// Stream loudness (EBU R128): short-term and integrated, against the common −14 LUFS target.
 /// Click to start integrated loudness over.
-/// While any track is soloed: "Solo 2", what it means (ⓘ) and Clear. It grows in from nothing and
-/// shrinks away when the last solo clears.
-fn solo_chip(body: &Entity<MixerPanel>, cx: &mut Context<MixerDock>) -> Option<impl IntoElement> {
-    const NATURAL: f32 = 132.0;
-    let count = body.read(cx).studio.read(cx).workspace().tracks.iter().filter(|t| t.solo).count();
-    let now = Instant::now();
-    let eased = ui::motion::remembered(&"solo-chip".into(), if count > 0 { 1.0 } else { 0.0 }, now);
-    let (k, moving) = (eased.value(now), eased.moving(now));
-    if k <= 0.001 && count == 0 {
-        return None;
-    }
-    // (the count it last showed, while it shrinks away)
-    static LAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-    if count > 0 {
-        LAST.store(count, std::sync::atomic::Ordering::Relaxed);
-    }
-    let shown = LAST.load(std::sync::atomic::Ordering::Relaxed);
-    let studio = body.read(cx).studio.clone();
-    Some(
-        div().flex().flex_none().overflow_hidden().w(px(NATURAL * k)).child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_1p5()
-                .w(px(NATURAL))
-                .px_2()
-                .child(div().font_family(crate::ui::MONO).text_size(px(11.)).text_color(tok::warn()).child(format!("Solo {shown}")))
-                .child(ui::info("solo-info", "Solo changes only what you hear. Program, recordings and the stream are not affected."))
-                .child(
-                    div()
-                        .id("solo-clear")
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(tok::warn())
-                        .text_size(px(11.))
-                        .text_color(tok::warn())
-                        .cursor_pointer()
-                        .hover(|d| d.bg(tok::bg_raised()))
-                        .child("Clear")
-                        .on_click(move |_, _, cx| {
-                            studio.update(cx, |s, cx| {
-                                if let Some(cmd) = clear_solos_cmd(s.workspace()) {
-                                    let _ = s.execute(cmd, cx);
-                                }
-                            });
-                        }),
-                )
-                .child(div().absolute().child(ui::motion::ticking(moving))),
-        ),
-    )
-}
-
 fn loudness_readout<T: 'static>(cx: &mut Context<T>) -> Option<impl IntoElement> {
     let r = stream_loudness()?;
     let show = |v: f64| if v.is_finite() { format!("{v:.1}") } else { "—".into() };
@@ -2169,8 +2100,7 @@ impl gpui_kit::component::dock::Panel for MixerDock {
     }
 
     fn title_suffix(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let solo = solo_chip(&self.body, cx);
-        Some(div().flex().items_center().gap_1().children(solo).children(loudness_readout(cx)))
+        Some(div().flex().items_center().gap_1().children(loudness_readout(cx)))
     }
 
     fn zoom_control(&self, _: &App) -> Option<gpui_kit::component::dock::PanelControl> {
@@ -2429,8 +2359,6 @@ struct StripView {
     muted: bool,
     /// Tracks have a cue button.
     cue: Option<bool>,
-    /// Tracks have a solo button (a monitor solo): whether it's on.
-    solo: Option<bool>,
     /// Its effects: id, name, on.
     effects: Vec<(Id, String, bool)>,
     badge: Option<&'static str>,
@@ -2788,7 +2716,6 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
             volume_db: t.volume_db,
             muted: t.muted,
             cue: Some(t.cue),
-            solo: Some(t.solo),
             effects: on(&t.effects),
             badge: None,
             source: source(t),
@@ -2811,7 +2738,6 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
         name: b.name.clone(),
         volume_db: b.volume_db,
         muted: b.muted,
-        solo: None,
         cue: Some(b.cue),
         effects: on(&b.effects),
         badge: Some("BUS"),
@@ -2834,7 +2760,6 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
         name: x.name.clone(),
         volume_db: x.volume_db,
         muted: x.muted,
-        solo: None,
         cue: Some(x.cue),
         effects: on(&x.effects),
         badge: Some("MIX"),
@@ -2853,7 +2778,6 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
         name: "Master".into(),
         volume_db: m.volume_db,
         muted: m.muted,
-        solo: None,
         cue: Some(m.cue),
         effects: on(&m.effects),
         badge: None, // "Master" says it
@@ -2913,25 +2837,6 @@ fn cue_cmd(p: &Workspace, kind: MixerStrip, cue: bool) -> Option<Command> {
         MixerStrip::Mix(id) => Command::UpdateMix { mix: AudioMix { cue, ..p.audio.mix(id)?.clone() } },
         MixerStrip::Master => Command::UpdateMaster { master: Master { cue, ..p.audio.master.clone() } },
     })
-}
-
-/// The command that solos or unsolos a track (a monitor solo: only tracks have one).
-fn solo_cmd(p: &Workspace, kind: MixerStrip, solo: bool) -> Option<Command> {
-    match kind {
-        MixerStrip::Track(id) => Some(Command::UpdateTrack { track: Track { solo, ..(**p.tracks.iter().find(|t| t.id == id)?).clone() } }),
-        _ => None,
-    }
-}
-
-/// One step that clears every solo (None when none is on).
-fn clear_solos_cmd(p: &Workspace) -> Option<Command> {
-    let commands: Vec<Command> = p
-        .tracks
-        .iter()
-        .filter(|t| t.solo)
-        .map(|t| Command::UpdateTrack { track: Track { solo: false, ..(**t).clone() } })
-        .collect();
-    (!commands.is_empty()).then(|| Command::Batch { label: "Clear solo".into(), commands })
 }
 
 /// The command that mutes or unmutes a strip.

@@ -222,7 +222,6 @@ pub fn spec(workspace: &Workspace) -> la::GraphSpec {
                         push_to_talk: mode == TalkMode::PushToTalk,
                     }),
                 },
-                solo: t.solo,
                 dest: dest(t.route),
                 sends: {
                     let mut s = sends(&t.sends);
@@ -271,7 +270,7 @@ pub fn spec(workspace: &Workspace) -> la::GraphSpec {
         })
         .collect();
     let a = &workspace.audio;
-    let cued = workspace.tracks.iter().any(|t| t.cue || t.solo)
+    let cued = workspace.tracks.iter().any(|t| t.cue)
         || a.buses.iter().any(|b| b.cue)
         || a.mixes.iter().any(|m| m.cue)
         || master.cue;
