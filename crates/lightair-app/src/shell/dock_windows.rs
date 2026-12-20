@@ -632,7 +632,9 @@ impl StudioWindow {
 
     /// The dock holding a panel, and its window.
     fn holder(&self, id: PanelId, cx: &App) -> Option<(AnyWindowHandle, Entity<DockArea>)> {
-        self.docks().into_iter().find(|(_, a)| a.read(cx).panel(id).is_some())
+        // (in its layout, not only known to it: a layout switched away from leaves its panels
+        // known to the area)
+        self.docks().into_iter().find(|(_, a)| a.read(cx).panel_views().iter().any(|p| p.panel_id(cx) == id))
     }
 
     /// Whether a panel is showing somewhere (in the main window's dock or a floating window).
@@ -759,6 +761,8 @@ impl StudioWindow {
         let size = match name {
             "mixer" => size(px(760.), px(340.)),
             "rundown" | "automations" | "assets" | "packages" => size(px(520.), px(560.)),
+            // a viewer: the shape of a picture
+            "editor-source" => size(px(640.), px(460.)),
             _ => size(px(380.), main.size.height.min(px(640.)).max(px(360.))),
         };
         let origin = match at {
@@ -906,6 +910,11 @@ impl StudioWindow {
     /// After panels moved between windows: empty floating windows close, the mixer knows
     /// whether it's in a window of its own, and the layout is saved.
     pub(super) fn after_move(&mut self, cx: &mut Context<Self>) {
+        // the Source panel gone from every layout (a layout switched to that hasn't it): the
+        // track headers' patching hides with it
+        if self.editor_dock.is_some() && !self.panel_shown("editor-source", cx) {
+            self.editor.update(cx, |e, cx| e.source_shown(false, cx));
+        }
         let empty: Vec<AnyWindowHandle> =
             self.dock_windows.iter().filter(|(_, a)| a.read(cx).panel_views().is_empty()).map(|(h, _)| *h).collect();
         if !empty.is_empty() {

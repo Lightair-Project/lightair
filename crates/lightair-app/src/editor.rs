@@ -2831,11 +2831,6 @@ impl EditSession {
         let presented = presented_size.is_some();
         let duration = self.seq().map_or(0, |s| s.duration_ms());
         let size = self.seq().map_or((1920, 1080), |s| s.size);
-        // the source viewer (editor/source): beside the program, or in its place when it's
-        // focused and alone
-        let side = self.src.side_by_side;
-        let source_alone = !side && self.source_focused();
-        let program_focused = side && !self.source_focused();
         div()
             .flex()
             .flex_col()
@@ -2846,8 +2841,6 @@ impl EditSession {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(side && !self.src.swapped, |d| d.child(self.source_viewer(true, cx)))
-                    .when(source_alone, |d| d.child(self.source_viewer(false, cx)))
                     .child(
                 div()
                     .flex()
@@ -2855,24 +2848,14 @@ impl EditSession {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .when(source_alone, |d| d.hidden())
-                    // side by side: framed, its name above it, its border lit when it's focused
-                    .when(side, |d| {
-                        d.m_2()
-                            .rounded(px(6.))
-                            .overflow_hidden()
-                            .border_1()
-                            .border_color(if program_focused { tok::info() } else { tok::border() })
-                            .bg(tok::bg_panel())
-                            .child(self.program_strip())
-                    })
                     .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .when(!side, |d| d.m_2().rounded(px(6.)))
+                    .m_2()
+                    .rounded(px(6.))
                     .overflow_hidden()
                     // Windows: the frames are under the UI (with their own black behind them)
                     .when(!presented, |d| d.bg(rgb(0x000000)))
@@ -2927,17 +2910,17 @@ impl EditSession {
                         )
                     }),
                     ),
-                    )
-                    .when(side && self.src.swapped, |d| d.child(self.source_viewer(true, cx))),
+                    ),
             )
             // the transport bar: one 44 px row, the timecode left, the transport centred on the
             // bar, viewing right (docs/plans/transport-bar.md)
             .child({
                 let width = self.player_bounds.borrow().map_or(1200.0, |b| f32::from(b.size.width));
                 let narrow = width < 700.0;
-                // tight: the marked length takes the whole length's place
-                let marked = self.marked_length();
-                let whole = (marked.is_none() || width >= 1000.0).then_some(duration);
+                // tight: the marked length takes the whole length's place; too tight for it (a
+                // canvas beside the Source panel), the ruler's marks say it
+                let marked = self.marked_length().filter(|_| width >= 600.0);
+                let whole = (width >= 600.0 && (marked.is_none() || width >= 1000.0)).then_some(duration);
                 div()
                     .flex()
                     .flex_none()
@@ -3271,7 +3254,7 @@ impl EditSession {
                 .pl_1p5()
                 .pr_1()
                 // the source's patch and the target (editor/source)
-                .when(!track.captions, |d| d.child(self.patch_boxes(ti, track, cx)).child(div().w(px(4.)).flex_none()))
+                .when(!track.captions, |d| d.child(self.patch_boxes(ti, track, cx)))
                 .child(
                     div()
                         .flex()

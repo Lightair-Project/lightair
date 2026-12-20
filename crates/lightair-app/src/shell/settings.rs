@@ -1626,6 +1626,15 @@ impl StudioWindow {
                         switch("editor-proxies", d.proxies).on_click(cx.listener(move |this, _, _, cx| this.set_pref(|p| p.editor.proxies = !d.proxies, cx))),
                     )),
             )
+            .child(group("Timeline").child(row(
+                "Always show patching and targeting",
+                Some("The V, A and target boxes on the track headers, not only while the Source panel is open"),
+                switch("editor-always-patching", d.always_patching).on_click(cx.listener(move |this, _, _, cx| {
+                    let on = !d.always_patching;
+                    this.set_pref(|p| p.editor.always_patching = on, cx);
+                    this.editor.update(cx, |e, cx| e.set_always_patching(on, cx));
+                })),
+            )))
             .child(group("Export").child(row("Preset", None, preset)).child(row("Folder", None, folder_control)))
     }
 

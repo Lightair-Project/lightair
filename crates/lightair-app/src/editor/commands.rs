@@ -60,7 +60,6 @@ pub enum Cmd {
     Extract,
     RippleDelete,
     MatchFrame,
-    SwapViewers,
     Snapping,
     Magnet,
     ZoomIn,
@@ -143,7 +142,6 @@ pub const COMMANDS: &[(Cmd, &str, &str, Menu, &str)] = &[
     (Cmd::Extract, "extract", "Extract (Close the Gap)", Menu::Clip, "'"),
     (Cmd::RippleDelete, "ripple-delete", "Ripple Delete", Menu::Clip, "shift-backspace"),
     (Cmd::MatchFrame, "match-frame", "Match Frame", Menu::Clip, "f"),
-    (Cmd::SwapViewers, "swap-viewers", "Swap Source and Program", Menu::Playback, "alt-s"),
     (Cmd::Snapping, "snapping", "Snapping", Menu::Timeline, "s"),
     (Cmd::Magnet, "magnet", "Magnet", Menu::Timeline, ""),
     (Cmd::ZoomIn, "zoom-in", "Zoom In", Menu::Timeline, "cmd-="),
@@ -426,7 +424,6 @@ menu_actions!(
     Extract => EditorExtract,
     RippleDelete => EditorRippleDelete,
     MatchFrame => EditorMatchFrame,
-    SwapViewers => EditorSwapViewers,
     Snapping => EditorSnapping,
     Magnet => EditorMagnet,
     ZoomIn => EditorZoomIn,
@@ -516,7 +513,7 @@ pub fn menu_items(menu: Menu) -> Vec<MenuItem> {
             | Cmd::Angle7
             | Cmd::Angle8
             | Cmd::Angle9 => "angles",
-            Cmd::MarkIn | Cmd::MarkOut | Cmd::GoToIn | Cmd::GoToOut | Cmd::ClearMarks | Cmd::SwapViewers => "marks",
+            Cmd::MarkIn | Cmd::MarkOut | Cmd::GoToIn | Cmd::GoToOut | Cmd::ClearMarks => "marks",
             Cmd::Insert | Cmd::Overwrite | Cmd::Lift | Cmd::Extract | Cmd::RippleDelete | Cmd::MatchFrame => "edits",
             Cmd::Freeze | Cmd::Reverse | Cmd::Mirror | Cmd::Rotate => "change",
             _ => "first",
@@ -570,7 +567,6 @@ impl EditSession {
             Cmd::Extract => self.lift_or_extract(true, cx),
             Cmd::RippleDelete => self.ripple_delete(cx),
             Cmd::MatchFrame => self.match_frame(cx),
-            Cmd::SwapViewers => self.swap_viewers(cx),
             Cmd::ClearMarks => self.change(|s| s.range = None, cx),
             Cmd::Snapping => {
                 self.snapping = !self.snapping;

@@ -1,8 +1,10 @@
-//! The edit model (docs/plans/editor-edit-model.md, E1-01): a source viewer (a medium opened
-//! from Media, or a timeline clip's by match frame, with its own in and out), the edit strip
-//! (insert, overwrite, lift, extract, ripple delete, match frame), and the track headers'
-//! source patching and targeting. The edits themselves are `lightair_render::splice`'s; each is
-//! one undo step.
+//! The edit model (docs/plans/editor-edit-model.md, E1-01; docs/plans/source-panel.md): the
+//! Source panel (a medium opened from Media, or a timeline clip's by match frame, with its own in
+//! and out), the edit strip (insert, overwrite, lift, extract, ripple delete, match frame), and
+//! the track headers' source patching and targeting, shown while the Source panel is (or always,
+//! Settings › Editor). With them hidden, the edits follow what's picked: the picked clip's tracks,
+//! else the main picture track and the first sound track. The edits themselves are
+//! `lightair_render::splice`'s; each is one undo step.
 
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +19,7 @@ use super::commands::Cmd;
 use super::{Done, EditSession, MediaSource, Picture, speaker};
 use crate::ui::{self, tok};
 
-/// The source viewer's picture: at most this (it's a small viewer).
+/// The source's picture until its panel has been measured.
 const SOURCE_PREVIEW: (u32, u32) = (960, 540);
 
 /// What the source viewer holds and the edit model's choices (the session's, not the project's).
@@ -28,11 +30,11 @@ pub(super) struct SourceUi {
     pub playhead: u64,
     /// Each medium's in and out marks (its own time), kept while the Editor is open.
     marks: std::collections::HashMap<Id, (Option<u64>, Option<u64>)>,
-    /// The source shown beside the program; the source focused (keys act on it); their places
-    /// swapped (⌥S).
-    pub side_by_side: bool,
+    /// The source focused (keys act on it); the Source panel the tab shown somewhere; Settings ›
+    /// Editor's "Always show patching and targeting".
     pub focused: bool,
-    pub swapped: bool,
+    pub shown: bool,
+    pub always_patching: AlwaysPatching,
     /// Its renderer (made for the medium opened), the medium's one-clip sequence to make it
     /// from, the picture shown, and the frame asked for while one is being made.
     renderer: Arc<Mutex<Option<SequenceRenderer>>>,
@@ -53,6 +55,22 @@ pub(super) struct SourceUi {
     /// The edit button under the pointer (insert: true; overwrite: false): its result is drawn
     /// on the timeline as a dashed clip.
     pub hover_edit: Option<bool>,
+    /// Where the Source panel's picture area is (measured as it's drawn): the picture is fitted
+    /// in it at the medium's shape, whatever shape the panel is.
+    picture_area: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// The window's scale as the picture area was last drawn, and the frame size the source is
+    /// made at (the smallest preview box that covers its area, as the canvas's is).
+    area_scale: std::rc::Rc<std::cell::Cell<f32>>,
+    preview_box: Option<(u32, u32)>,
+}
+
+/// Settings › Editor's "Always show patching and targeting", read when the Editor opens.
+pub(super) struct AlwaysPatching(pub bool);
+
+impl Default for AlwaysPatching {
+    fn default() -> Self {
+        AlwaysPatching(crate::prefs::load_from(&crate::prefs::path()).editor.always_patching)
+    }
 }
 
 /// A medium's length as a source (a picture lasts five seconds).
@@ -69,22 +87,6 @@ fn source_doc(m: &Media, canvas: &Sequence) -> (Vec<Media>, Sequence) {
     (vec![m.clone()], seq)
 }
 
-/// A keycap ("I", "⇧⌫").
-pub(super) fn keycap(keys: impl Into<SharedString>) -> Div {
-    div()
-        .flex_none()
-        .px(px(5.))
-        .py(px(1.))
-        .rounded(px(3.))
-        .border_1()
-        .border_color(tok::border_strong())
-        .bg(tok::bg_app())
-        .text_size(px(10.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(tok::text_secondary())
-        .child(keys.into())
-}
-
 impl EditSession {
     // ------------------------------------------------------------ the source
 
@@ -93,9 +95,37 @@ impl EditSession {
         self.medium(self.src.open?)
     }
 
-    /// Whether keys act on the source (it's open and focused).
+    /// Whether keys act on the source (it's open, focused, and its panel shows).
     pub(super) fn source_focused(&self) -> bool {
-        self.src.focused && self.src.open.is_some()
+        self.src.focused && self.src.open.is_some() && self.src.shown
+    }
+
+    /// The medium open in the source, by name (the Source panel's title).
+    pub(super) fn source_name(&self) -> Option<String> {
+        self.source_media().map(|m| m.name.clone())
+    }
+
+    /// The Source panel shown (its tab the one shown, in the dock or a window of its own) or
+    /// not: the track headers show patching and targeting while it is.
+    pub(crate) fn source_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.src.shown != shown {
+            self.src.shown = shown;
+            if !shown {
+                self.src.focused = false;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Settings › Editor's "Always show patching and targeting" changed.
+    pub fn set_always_patching(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.src.always_patching.0 = on;
+        cx.notify();
+    }
+
+    /// Whether the track headers show patching and targeting (and the edits follow them).
+    pub(super) fn patching_shown(&self) -> bool {
+        self.src.shown || self.src.always_patching.0
     }
 
     /// The source's in and out marks.
@@ -139,6 +169,8 @@ impl EditSession {
         self.src.playhead = self.rate().floor(at.min(source_len(&m)));
         self.src.focused = true;
         self.source_request(self.src.playhead);
+        // the Source panel forward: where it is, opened in its place, or in a window of its own
+        self.show_pane(super::panels::Pane::Source.name(), cx);
         cx.notify();
     }
 
@@ -154,11 +186,14 @@ impl EditSession {
         }
         let Some(t) = self.src.wanted.take() else { return };
         let (r, tx, fresh) = (self.src.renderer.clone(), self.tx.clone(), self.src.fresh.take());
+        let preview = self.src.preview_box.unwrap_or(SOURCE_PREVIEW);
         self.src.busy = true;
         std::thread::spawn(move || {
             let mut guard = r.lock().unwrap();
             if let Some((media, seq)) = fresh {
-                *guard = SequenceRenderer::new_with(SeqRef::new(&media, &seq), Some(SOURCE_PREVIEW)).ok();
+                *guard = SequenceRenderer::new_with(SeqRef::new(&media, &seq), Some(preview)).ok();
+            } else if let Some(r) = guard.as_mut() {
+                r.set_preview(Some(preview));
             }
             let picture = guard.as_mut().and_then(|r| {
                 let size = r.out_size();
@@ -296,21 +331,14 @@ impl EditSession {
         }
     }
 
-    /// ⌥S: side by side, the viewers change places; alone, the other one shows.
-    pub(super) fn swap_viewers(&mut self, cx: &mut Context<Self>) {
-        if self.src.side_by_side {
-            self.src.swapped = !self.src.swapped;
-        } else {
-            self.src.focused = !self.src.focused && self.src.open.is_some();
-        }
-        cx.notify();
-    }
-
     // ------------------------------------------------------------ patching and targets
 
     /// The track the source's picture goes on (index), if any.
     pub(super) fn patched_video(&self) -> Option<usize> {
         let seq = self.seq()?;
+        if !self.patching_shown() {
+            return self.picked_track(TrackKind::Video).or_else(|| seq.main_track());
+        }
         match self.src.patch_v {
             None => seq.main_track(),
             Some(id) => seq.tracks.iter().position(|t| Some(t.id) == id && t.kind == TrackKind::Video),
@@ -320,15 +348,45 @@ impl EditSession {
     /// The track the source's sound goes on (index), if any.
     pub(super) fn patched_audio(&self) -> Option<usize> {
         let seq = self.seq()?;
+        if !self.patching_shown() {
+            return self.picked_track(TrackKind::Audio).or_else(|| {
+                seq.tracks.iter().position(|t| t.kind == TrackKind::Audio && !t.locked && !t.captions)
+            });
+        }
         match self.src.patch_a {
             None => seq.tracks.iter().position(|t| t.kind == TrackKind::Audio),
             Some(id) => seq.tracks.iter().position(|t| Some(t.id) == id && t.kind == TrackKind::Audio),
         }
     }
 
-    /// The targeted tracks (indices): what lift and extract act on.
+    /// With patching hidden: the track of `kind` a picked clip (or a clip linked to it) is on.
+    fn picked_track(&self, kind: TrackKind) -> Option<usize> {
+        let seq = self.seq()?;
+        let picked = self.picked_with_links();
+        seq.tracks.iter().position(|t| {
+            t.kind == kind && !t.locked && !t.captions && t.clips.iter().any(|c| picked.contains(&c.id))
+        })
+    }
+
+    /// The targeted tracks (indices): what lift and extract act on. With targeting hidden: every
+    /// unlocked track, or only the picked clips' tracks.
     pub(super) fn targeted(&self) -> Vec<usize> {
         let Some(seq) = self.seq() else { return Vec::new() };
+        if !self.patching_shown() {
+            let picked = self.picked_with_links();
+            let usable = |t: &lightair_render::sequence::Track| !t.locked && !t.captions;
+            let on_picked: Vec<usize> = seq
+                .tracks
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| usable(t) && t.clips.iter().any(|c| picked.contains(&c.id)))
+                .map(|(i, _)| i)
+                .collect();
+            if !on_picked.is_empty() {
+                return on_picked;
+            }
+            return seq.tracks.iter().enumerate().filter(|(_, t)| usable(t)).map(|(i, _)| i).collect();
+        }
         match &self.src.targets {
             None => [self.patched_video(), self.patched_audio()].into_iter().flatten().collect(),
             Some(ids) => seq.tracks.iter().enumerate().filter(|(_, t)| ids.contains(&t.id)).map(|(i, _)| i).collect(),
@@ -362,7 +420,8 @@ impl EditSession {
     }
 
     /// A track header's source patch box (V on a video track, A on a sound track; blue when the
-    /// source goes there) and its target box (filled when the track takes lift and extract).
+    /// source goes there) and its target box (filled when the track takes lift and extract), with
+    /// the gap after them; shown while the Source panel is, or always (Settings › Editor).
     pub(super) fn patch_boxes(
         &self,
         ti: usize,
@@ -389,7 +448,15 @@ impl EditSession {
                 .font_weight(FontWeight::SEMIBOLD)
         };
         let usable = !track.locked && !track.captions;
-        div()
+        // shown while the Source panel is (or always): they grow in and shrink away with it
+        let now = std::time::Instant::now();
+        let eased = ui::motion::remembered(&"ed-patch-boxes".into(), if self.patching_shown() { 1.0 } else { 0.0 }, now);
+        let (k, moving) = (eased.value(now), eased.moving(now));
+        const NATURAL: f32 = 18.0 * 2.0 + 2.0 + 4.0;
+        if k <= 0.001 && !moving {
+            return div();
+        }
+        let boxes = div()
             .flex()
             .flex_none()
             .gap_0p5()
@@ -420,7 +487,14 @@ impl EditSession {
                     }))
                     .tooltip(ui::tip("Targeted: lift and extract act on it"))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_target(ti, cx))),
-            )
+            );
+        div()
+            .flex()
+            .flex_none()
+            .overflow_hidden()
+            .w(px(NATURAL * k))
+            .child(div().flex().flex_none().w(px(NATURAL)).pr(px(4.)).child(boxes))
+            .child(div().absolute().child(ui::motion::ticking(moving)))
     }
 
     // ------------------------------------------------------------ the edits
@@ -444,7 +518,7 @@ impl EditSession {
     /// goes to the end of what was put; the timeline's marks are used up.
     pub(super) fn source_edit(&mut self, insert: bool, cx: &mut Context<Self>) {
         let Some((src, at, _)) = self.three_point_edit() else {
-            self.note = Some("Open a clip in the source viewer first (double-click it in Media)".into());
+            self.note = Some("Open a clip in Source first (double-click it in Media)".into());
             cx.notify();
             return;
         };
@@ -617,12 +691,7 @@ impl EditSession {
                 .map(|c| (c.media, c.source_held(t)))
         });
         match clip {
-            Some((media, at)) if self.medium(media).is_some() => {
-                if !self.src.side_by_side {
-                    self.src.side_by_side = true;
-                }
-                self.open_source(media, at, cx);
-            }
+            Some((media, at)) if self.medium(media).is_some() => self.open_source(media, at, cx),
             _ => {
                 self.note = Some("No clip under the playhead".into());
                 cx.notify();
@@ -632,26 +701,9 @@ impl EditSession {
 
     // ------------------------------------------------------------ what it looks like
 
-    /// The viewers' controls (beside the canvas tabs): Source / Program, Source viewer (side by
-    /// side), the frame rate.
+    /// The canvas's controls (beside its tabs): the viewer's menu (false colour, the frame
+    /// rate).
     pub(super) fn viewer_bar(&self, cx: &mut Context<Self>) -> Div {
-        let open = self.src.open.is_some();
-        let segment = |id: &'static str, label: &'static str, on: bool, source: bool, cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .h(px(22.))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded(px(4.))
-                .text_size(px(12.))
-                .cursor_pointer()
-                .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()).font_weight(FontWeight::SEMIBOLD))
-                .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.focus_source(source, cx)))
-        };
-        let focused = self.source_focused();
         div()
             .flex()
             .flex_none()
@@ -661,33 +713,31 @@ impl EditSession {
             .px_2()
             .border_b_1()
             .border_color(tok::border())
-            .when(open, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .gap_0p5()
-                        .p_0p5()
-                        .rounded(px(6.))
-                        .bg(tok::bg_panel())
-                        .border_1()
-                        .border_color(tok::border())
-                        .child(segment("ed-view-source", "Source", focused, true, cx))
-                        .child(segment("ed-view-program", "Program", !focused, false, cx)),
-                )
-                .child(div().w(px(1.)).h(px(16.)).bg(tok::border()))
-            })
             .child(div().flex_1())
             .child(self.view_menu(cx))
     }
 
-    /// The source viewer: its name and length, the picture, the mark bar (its in to out in
-    /// blue, the playhead), and its transport with its timecode.
-    pub(super) fn source_viewer(&self, framed: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// The Source panel (docs/plans/source-panel.md): the picture, the mark bar (its in to out
+    /// in blue, the playhead), and its transport as the canvas's is: its timecode, in, back a
+    /// frame, play, forward a frame, out, and the marked length in blue. A click in it puts the
+    /// keys on the source.
+    pub(super) fn source_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (area, scale) = (self.src.picture_area.clone(), self.src.area_scale.clone());
+        // made at a size that covers its area (a bigger panel or window: made bigger)
+        if let Some(bd) = area.get() {
+            let k = scale.get().max(1.0);
+            let (w, h) = (f32::from(bd.size.width) * k, f32::from(bd.size.height) * k);
+            let fits = super::PREVIEW_BOXES.iter().copied().find(|b| b.0 as f32 >= w && b.1 as f32 >= h).or(Some((3840, 2160)));
+            if fits != self.src.preview_box {
+                self.src.preview_box = fits;
+                if self.src.open.is_some() && self.src.playing.is_none() {
+                    self.source_request(self.src.playhead);
+                }
+            }
+        }
         let m = self.source_media();
         let len = m.map_or(0, source_len);
-        let name = m.map_or(String::new(), |m| m.name.clone());
         let (a, b) = self.source_marks();
-        let focused = self.source_focused();
         let bar = std::rc::Rc::new(std::cell::RefCell::new(None::<Bounds<Pixels>>));
         let frac = |t: u64| if len == 0 { 0.0 } else { (t as f32 / len as f32).clamp(0.0, 1.0) };
         let (fa, fb, fp) = (frac(a.unwrap_or(0)), frac(b.unwrap_or(len)), frac(self.src.playhead));
@@ -704,8 +754,10 @@ impl EditSession {
                 .id("ed-source-bar")
                 .relative()
                 .flex_none()
-                .h(px(14.))
-                .bg(tok::bg_header())
+                .h(px(10.))
+                .mx_3()
+                .rounded(px(3.))
+                .bg(tok::bg_app())
                 .cursor_pointer()
                 .child(canvas(move |bd, _, _| *b1.borrow_mut() = Some(bd), |_, _, _, _| {}).absolute().size_full())
                 .when(a.is_some() || b.is_some(), |d| {
@@ -721,7 +773,9 @@ impl EditSession {
                             .when(b.is_some(), |d| d.border_r_2().border_color(tok::info())),
                     )
                 })
-                .child(div().absolute().top_0().bottom_0().left(relative(fp)).w(px(2.)).bg(tok::playhead()))
+                .when(m.is_some(), |d| {
+                    d.child(div().absolute().top(px(-2.)).bottom(px(-2.)).left(relative(fp)).w(px(2.)).bg(tok::playhead()))
+                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -736,40 +790,97 @@ impl EditSession {
                     }
                 }))
         };
-        let button = |id: &'static str,
-                      icon: &'static str,
-                      tip: &'static str,
-                      f: fn(&mut Self, &mut Context<Self>),
-                      cx: &mut Context<Self>| {
-            ui::icon_button(id, icon, tok::text_secondary()).tooltip(ui::tip(tip)).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.focus_source(true, cx);
-                    f(this, cx)
-                },
-            ))
-        };
-        let mark = |id: &'static str, label: &'static str, on: bool, cmd: Cmd, cx: &mut Context<Self>| {
+        // the canvas's transport, for the source: the same buttons and spacing
+        let button = |id: &'static str, icon: &'static str, on: bool, tip: &'static str, f: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>| {
             div()
                 .id(id)
+                .size(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
                 .cursor_pointer()
-                .child(
-                    keycap(label)
-                        .when(on, |d| d.bg(tok::info()).text_color(tok::text_inverse()).border_color(tok::info())),
-                )
-                .tooltip(ui::tip(Self::tip_for(cmd)))
+                .when(on, |d| d.bg(tok::bg_selected()))
+                .hover(|d| d.bg(tok::bg_raised()))
+                .child(ui::icon(icon).size(px(16.)).text_color(if on { tok::text() } else { tok::text_secondary() }))
+                .tooltip(ui::tip(tip))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.focus_source(true, cx);
-                    this.set_source_mark(cmd == Cmd::MarkIn, cx)
+                    f(this, cx)
                 }))
         };
         let playing = self.src.playing.is_some();
+        let play = div()
+            .id("ed-src-play")
+            .mx_1()
+            .w(px(40.))
+            .h(px(30.))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .bg(tok::text())
+            .hover(|d| d.opacity(0.9))
+            .child(ui::icon(if playing { "pause" } else { "play" }).size(px(16.)).text_color(tok::bg_app()))
+            .tooltip(ui::tip("Play or pause the source (Space, with the source focused)"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.focus_source(true, cx);
+                this.source_play(cx)
+            }));
+        let marked = a.zip(b).map(|(a, b)| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1p5()
+                .px_2()
+                .py_0p5()
+                .rounded(px(5.))
+                .bg(tok::info().opacity(0.14))
+                .text_color(tok::info())
+                .font_family(crate::ui::MONO)
+                .text_size(px(11.5))
+                .child(ui::icon("lightair-mark-in").size(px(12.)).text_color(tok::info()))
+                .child(self.tc(b.saturating_sub(a)))
+                .child(ui::icon("lightair-mark-out").size(px(12.)).text_color(tok::info()))
+        });
+        // the picture fitted in its area at the medium's shape (measured as it's drawn; a new size
+        // draws again)
+        let fitted = area.get().zip(m.filter(|m| m.width > 0 && m.height > 0)).map(|(bd, m)| {
+            let (w, h) = (f32::from(bd.size.width), f32::from(bd.size.height));
+            let aspect = m.width as f32 / m.height as f32;
+            let (fw, fh) = if w / h.max(1.0) > aspect { (h * aspect, h) } else { (w, w / aspect) };
+            ((w - fw) / 2.0, (h - fh) / 2.0, fw, fh)
+        });
         let picture = div()
             .relative()
             .flex_1()
             .min_h_0()
+            .m_2()
+            .rounded(px(6.))
             .bg(rgb(0x000000))
             .overflow_hidden()
-            .when_some(self.src.picture.clone(), |d, p| d.child(p.element()))
+            .child(
+                canvas(
+                    move |bd, window, _| {
+                        scale.set(window.scale_factor());
+                        if area.get() != Some(bd) {
+                            area.set(Some(bd));
+                            window.refresh();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .when_some(self.src.picture.clone(), |d, p| match fitted {
+                Some((x, y, w, h)) => {
+                    d.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).child(p.element()))
+                }
+                None => d.child(p.element()),
+            })
             .when(m.is_none(), |d| {
                 d.flex().items_center().justify_center().child(
                     div().text_size(px(12.)).text_color(tok::text_tertiary()).child("Double-click a clip in Media"),
@@ -781,124 +892,48 @@ impl EditSession {
                     .justify_center()
                     .child(ui::icon("audio-lines").size(px(28.)).text_color(tok::text_tertiary()))
             });
+        let timecode = div()
+            .whitespace_nowrap()
+            .truncate()
+            .font_family(crate::ui::MONO)
+            .text_size(px(12.))
+            .text_color(if m.is_some() { tok::text() } else { tok::text_tertiary() })
+            .child(self.tc(self.src.playhead));
         div()
             .id("ed-source")
+            .size_full()
             .flex()
             .flex_col()
-            .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(framed, |d| {
-                d.m_2()
-                    .rounded(px(6.))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(if focused { tok::info() } else { tok::border() })
-                    .bg(tok::bg_panel())
-            })
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.focus_source(true, cx)))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .h(px(28.))
-                    .px_2()
-                    .border_b_1()
-                    .border_color(tok::border())
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(tok::text_tertiary())
-                            .child("SOURCE"),
-                    )
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(name))
-                    .when(m.is_some(), |d| {
-                        d.child(
-                            div()
-                                .font_family(crate::ui::MONO)
-                                .text_size(px(11.))
-                                .text_color(tok::text_secondary())
-                                .child(self.tc(len)),
-                        )
-                    }),
-            )
             .child(picture)
             .child(mark_bar)
+            // the timecode left, the transport centred on the row, the marked length right
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_0p5()
-                    .h(px(32.))
-                    .px_1p5()
-                    .child(mark("ed-src-in", "I", a.is_some(), Cmd::MarkIn, cx))
-                    .child(button(
-                        "ed-src-back",
-                        "chevron-left",
-                        "Back a frame",
-                        |this, cx| this.source_step(-1, cx),
-                        cx,
-                    ))
-                    .child(button(
-                        "ed-src-play",
-                        if playing { "pause" } else { "play" },
-                        "Play or pause the source",
-                        |this, cx| this.source_play(cx),
-                        cx,
-                    ))
-                    .child(button(
-                        "ed-src-fwd",
-                        "chevron-right",
-                        "Forward a frame",
-                        |this, cx| this.source_step(1, cx),
-                        cx,
-                    ))
-                    .child(mark("ed-src-out", "O", b.is_some(), Cmd::MarkOut, cx))
-                    .child(div().flex_1())
+                    .h(px(44.))
+                    .px_3()
+                    .child(div().flex_1().min_w_0().child(timecode))
                     .child(
                         div()
-                            .font_family(crate::ui::MONO)
-                            .text_size(px(12.))
-                            .text_color(tok::text())
-                            .child(self.tc(self.src.playhead)),
-                    ),
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_0p5()
+                            .child(button("ed-src-in", "lightair-mark-in", a.is_some(), "Source in (I)", |this, cx| this.set_source_mark(true, cx), cx))
+                            .child(button("ed-src-back", "chevron-left", false, "Back a frame", |this, cx| this.source_step(-1, cx), cx))
+                            .child(play)
+                            .child(button("ed-src-fwd", "chevron-right", false, "Forward a frame", |this, cx| this.source_step(1, cx), cx))
+                            .child(button("ed-src-out", "lightair-mark-out", b.is_some(), "Source out (O)", |this, cx| this.set_source_mark(false, cx), cx)),
+                    )
+                    .child(div().flex().flex_1().min_w_0().justify_end().children(marked)),
             )
             .into_any_element()
-    }
-
-    /// The program viewer's title strip (side by side): its name and length.
-    pub(super) fn program_strip(&self) -> Div {
-        let len = self.seq().map_or(0, |s| s.duration_ms());
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .h(px(28.))
-            .px_2()
-            .border_b_1()
-            .border_color(tok::border())
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tok::text_tertiary())
-                    .child("PROGRAM"),
-            )
-            .child(
-                div().flex_1().min_w_0().truncate().text_size(px(12.)).child(self.canvas_label().unwrap_or_default()),
-            )
-            .child(
-                div()
-                    .font_family(crate::ui::MONO)
-                    .text_size(px(11.))
-                    .text_color(tok::text_secondary())
-                    .child(self.tc(len)),
-            )
     }
 
     /// The timeline bar's edit buttons (editor/tools.rs): insert, overwrite, lift, extract and

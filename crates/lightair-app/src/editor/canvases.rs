@@ -221,6 +221,13 @@ impl EditSession {
             }
             return;
         }
+        // ("source": the nth medium opened in Source, as a double-click in Media does)
+        if tab == "source" {
+            if let Some(id) = self.project.as_ref().and_then(|p| p.media.get(n)).map(|m| m.id) {
+                self.open_source(id, 0, cx);
+            }
+            return;
+        }
         // ("zoom": the nth zoom on the zoom track picked, its inspector shown)
         if tab == "zoom" {
             self.pick_only(None);

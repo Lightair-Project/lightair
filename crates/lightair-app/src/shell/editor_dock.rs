@@ -2,8 +2,8 @@
 //! place. The Editor's panels (editor/panels) sit in a dock area of their own, built on Live's
 //! machinery: tabbed, split, closed, floated in windows of their own (shell/dock_windows),
 //! listed in the Window menu while the Editor shows, and arranged as they were last time on
-//! these displays (shell/modes). Its layouts: **Edit** (media and looks, the canvas, the
-//! inspector and history over a full-width timeline), **Audio** (the timeline beside a small
+//! these displays (shell/modes). Its layouts: **Edit** (media and looks, the source and the
+//! canvas, the inspector and history over a full-width timeline), **Audio** (the timeline beside a small
 //! canvas, the mixer below) and **Canvas and timeline**.
 //!
 //! Everything sits in the area's centre, not its side docks: the timeline needs the window's
@@ -85,6 +85,7 @@ pub(super) const EDITOR_PANELS: &[&[(&str, &str, DockPlacement)]] = &[
         ("editor-highlights", "Highlights", DockPlacement::Center),
         ("editor-transcript", "Transcript", DockPlacement::Center),
         ("editor-looks", "Effects", DockPlacement::Center),
+        ("editor-source", "Source", DockPlacement::Center),
         ("editor-canvas", "Canvas", DockPlacement::Center),
         ("editor-inspector", "Inspector", DockPlacement::Center),
         ("editor-variables", "Variables", DockPlacement::Center),
@@ -110,6 +111,8 @@ fn siblings(pane: Pane) -> &'static [Pane] {
             &[Pane::Media, Pane::Text, Pane::Blocks, Pane::Looks, Pane::Highlights, Pane::Transcript]
         }
         Pane::Canvas => &[Pane::Canvas],
+        // its own group, else with the media it opens (never a tab over the canvas)
+        Pane::Source => &[Pane::Source, Pane::Media, Pane::Text, Pane::Blocks, Pane::Looks],
         Pane::Inspector | Pane::Variables | Pane::History | Pane::Scopes => {
             &[Pane::Inspector, Pane::Variables, Pane::History, Pane::Scopes, Pane::Mixer]
         }
@@ -159,6 +162,7 @@ fn populate(
             .child(
                 DockLayout::h_split()
                     .child(tabs(&[Pane::Media, Pane::Text, Pane::Blocks, Pane::Looks, Pane::Highlights, Pane::Transcript], cx), Some(px(300.)))
+                    .child(tabs(&[Pane::Source], cx), Some(px(420.)))
                     .child(tabs(&[Pane::Canvas], cx), None)
                     .child(tabs(&[Pane::Inspector, Pane::Variables, Pane::Scopes, Pane::History], cx), Some(px(330.))),
                 None,

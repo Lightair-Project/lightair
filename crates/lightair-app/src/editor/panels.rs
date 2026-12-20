@@ -22,6 +22,9 @@ pub enum Pane {
     /// transitions). Its saved name stays "editor-looks".
     Looks,
     Canvas,
+    /// The source viewer: a medium opened from Media (or by match frame), its marks, its
+    /// transport (editor/source).
+    Source,
     Inspector,
     History,
     Timeline,
@@ -43,11 +46,12 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 17] = [
+    pub const ALL: [Pane; 18] = [
         Pane::Media,
         Pane::Text,
         Pane::Looks,
         Pane::Canvas,
+        Pane::Source,
         Pane::Inspector,
         Pane::History,
         Pane::Timeline,
@@ -70,6 +74,7 @@ impl Pane {
             Pane::Text => "editor-text",
             Pane::Looks => "editor-looks",
             Pane::Canvas => "editor-canvas",
+            Pane::Source => "editor-source",
             Pane::Inspector => "editor-inspector",
             Pane::History => "editor-history",
             Pane::Timeline => "editor-timeline",
@@ -92,6 +97,7 @@ impl Pane {
             Pane::Text => "Text",
             Pane::Looks => "Effects",
             Pane::Canvas => "Canvas",
+            Pane::Source => "Source",
             Pane::Inspector => "Inspector",
             Pane::History => "History",
             Pane::Timeline => "Timeline",
@@ -114,6 +120,7 @@ impl Pane {
             Pane::Text => "type",
             Pane::Looks => "sparkles",
             Pane::Canvas => "monitor",
+            Pane::Source => "clapperboard",
             Pane::Inspector => "sliders-horizontal",
             Pane::History => "rotate-ccw",
             Pane::Timeline => "chart-gantt",
@@ -142,6 +149,7 @@ impl Pane {
             Tick::Play => matches!(
                 self,
                 Pane::Canvas
+                    | Pane::Source
                     | Pane::Timeline
                     | Pane::Mixer
                     | Pane::Inspector
@@ -231,6 +239,7 @@ impl Render for EditorPane {
             Pane::Text => s.text_pane(window, cx),
             Pane::Looks => s.looks_pane(window, cx),
             Pane::Canvas => s.canvas_pane(cx),
+            Pane::Source => s.source_pane(cx),
             Pane::Inspector => s.inspector_pane(window, cx),
             Pane::History => s.history_pane(cx),
             Pane::Timeline => s.timeline_pane(cx),
@@ -253,16 +262,21 @@ impl BasePanel for EditorPane {
         self.pane.name()
     }
 
-    /// The Scopes panel measures only while it's the tab shown.
+    /// The Scopes panel measures only while it's the tab shown; the Source panel's being shown
+    /// shows the track headers' patching and targeting.
     fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
-        if self.pane == Pane::Scopes {
-            self.session.update(cx, |s, cx| s.scopes_active(active, cx));
+        match self.pane {
+            Pane::Scopes => self.session.update(cx, |s, cx| s.scopes_active(active, cx)),
+            Pane::Source => self.session.update(cx, |s, cx| s.source_shown(active, cx)),
+            _ => {}
         }
     }
 
     fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.pane == Pane::Scopes {
-            self.session.update(cx, |s, cx| s.scopes_active(false, cx));
+        match self.pane {
+            Pane::Scopes => self.session.update(cx, |s, cx| s.scopes_active(false, cx)),
+            Pane::Source => self.session.update(cx, |s, cx| s.source_shown(false, cx)),
+            _ => {}
         }
     }
 }
@@ -275,8 +289,13 @@ impl Panel for EditorPane {
 
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = ui::panel_title(self.pane.icon(), self.pane.title());
-        // the timeline names the canvas it shows ("Timeline · Landscape")
-        let canvas = (self.pane == Pane::Timeline).then(|| self.session.read(cx).canvas_name()).flatten();
+        // the timeline names the canvas it shows ("Timeline · Landscape"), the source the medium
+        // open in it ("Source · interview.mov")
+        let canvas = match self.pane {
+            Pane::Timeline => self.session.read(cx).canvas_name(),
+            Pane::Source => self.session.read(cx).source_name(),
+            _ => None,
+        };
         div().flex().items_center().gap_1().min_w_0().child(div().flex_none().child(title)).children(canvas.map(|c| {
             div()
                 .min_w_0()
