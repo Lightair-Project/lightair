@@ -253,12 +253,13 @@ impl EditSession {
             }
             // line 2: start timecode · reel · length
             let mut two: Vec<String> = Vec::new();
-            if v.show_timecode && m.kind != MediaKind::Image {
-                if let Some(f) = &facts {
-                    two.push(f.timecode_label().unwrap_or_else(|| "No timecode".into()));
-                    if let Some(r) = &f.reel {
-                        two.push(format!("Reel {r}"));
-                    }
+            if v.show_timecode
+                && m.kind != MediaKind::Image
+                && let Some(f) = &facts
+            {
+                two.push(f.timecode_label().unwrap_or_else(|| "No timecode".into()));
+                if let Some(r) = &f.reel {
+                    two.push(format!("Reel {r}"));
                 }
             }
             if v.show_duration && m.kind != MediaKind::Image {
