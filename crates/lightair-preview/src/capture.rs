@@ -129,6 +129,9 @@ pub(crate) enum Plan {
         /// The system's pointer drawn into the picture.
         cursor: bool,
         buffering: bool,
+        /// Captured in HDR, 16-bit float (macOS, while a canvas is HDR): an HDR canvas keeps the
+        /// display's HDR, an SDR one shows it clipped at SDR white as before.
+        hdr: bool,
     },
     Camera {
         device: String,
@@ -213,6 +216,7 @@ impl Plan {
                     fps: fps.ceil() as u32,
                     cursor: s["cursor"].as_bool().unwrap_or(true) && !pointer_hidden(ws, source),
                     buffering,
+                    hdr: cfg!(target_os = "macos") && ws.canvases.iter().any(|c| ws.canvas_colour(c.id).is_hdr()),
                 })
             }
             kinds::CAMERA => {
@@ -373,7 +377,7 @@ fn pointer_hidden(ws: &Workspace, source: &Source) -> bool {
 
 /// The screen capture's settings for `plan` at `size` (`None`: the target's own).
 fn screen_config(plan: &Plan, size: Option<(u32, u32)>) -> Option<screen::Config> {
-    let Plan::Screen { exclude_own, fps, cursor, buffering, .. } = plan else { return None };
+    let Plan::Screen { exclude_own, fps, cursor, buffering, hdr, .. } = plan else { return None };
     // pictures held by Buffering are more in flight
     #[cfg(target_os = "macos")]
     let queue_depth = SCREEN_QUEUE_DEPTH + if *buffering { BUFFERED_EXTRA } else { 0 };
@@ -385,7 +389,7 @@ fn screen_config(plan: &Plan, size: Option<(u32, u32)>) -> Option<screen::Config
     Some(screen::Config {
         size,
         fps: *fps,
-        format: PixelFormat::Bgra,
+        format: if *hdr { PixelFormat::RgbaF16 } else { PixelFormat::Bgra },
         cursor: *cursor,
         exclude_own: *exclude_own,
         queue_depth,
@@ -860,7 +864,8 @@ impl Sink {
         let buffer = unsafe { CFRetained::from_raw(raw) };
         self.deint.said = lightair_host::deinterlace::fields_of(&buffer);
         match format {
-            PixelFormat::Bgra => Some(buffer),
+            // (an HDR screen: tagged linear by the capture, converted where it's drawn)
+            PixelFormat::Bgra | PixelFormat::RgbaF16 | PixelFormat::HdrYcc444 => Some(buffer),
             PixelFormat::Nv12Video | PixelFormat::Nv12Full => {
                 if !self.latest.frame.lock().0 {
                     return None;
