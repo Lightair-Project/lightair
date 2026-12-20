@@ -233,6 +233,19 @@ pub(super) struct ShellPanel {
 impl ShellPanel {
     fn new(shell: Entity<StudioWindow>, region: Region, cx: &mut Context<Self>) -> Self {
         cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+        // the workspace changed without the window being asked to redraw (an API call, a
+        // remote, an agent): the Inspector follows at once, in a window of its own too
+        if region == Region::Inspector {
+            let studio = shell.read(cx).studio.clone();
+            let mut seen = studio.read(cx).workspace_changes();
+            cx.observe(&studio, move |_, studio, cx| {
+                let now = studio.read(cx).workspace_changes();
+                if std::mem::replace(&mut seen, now) != now {
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
         // a live picture is redrawn when it has a new frame (the canvas's rate), not at every
         // display refresh, and only its own panel
         if matches!(region, Region::Canvas | Region::Inspector) {
