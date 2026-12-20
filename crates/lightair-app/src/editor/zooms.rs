@@ -267,22 +267,13 @@ impl EditSession {
         self.after_drag_change();
     }
 
-    /// The + menu and the lane's right-click: a zoom or a loupe at the playhead.
+    /// The lane's right-click: a zoom at the playhead (its mode, Zoom or Loupe, set after).
     fn zoom_add_menu(ed: gpui::WeakEntity<Self>, m: PopupMenu) -> PopupMenu {
-        let (zoom, loupe) = (ed.clone(), ed);
-        m.item(PopupMenuItem::new("Zoom").icon(ui::icon("zoom-in")).on_click(move |_, _, cx| {
-            if let Some(e) = zoom.upgrade() {
+        m.item(PopupMenuItem::new("Add zoom").icon(ui::icon("zoom-in")).on_click(move |_, _, cx| {
+            if let Some(e) = ed.upgrade() {
                 e.update(cx, |e, cx| {
                     let t = e.playhead;
                     e.add_zoom_kind_at(t, false, cx)
-                });
-            }
-        }))
-        .item(PopupMenuItem::new("Loupe").icon(ui::icon("search")).on_click(move |_, _, cx| {
-            if let Some(e) = loupe.upgrade() {
-                e.update(cx, |e, cx| {
-                    let t = e.playhead;
-                    e.add_zoom_kind_at(t, true, cx)
                 });
             }
         }))
@@ -314,7 +305,7 @@ impl EditSession {
             let is_loupe = zoom.loupe.is_some();
             let text = format!(
                 "{}{:.1}×{}",
-                if is_loupe { "Loupe " } else { "" },
+                if is_loupe { "Loupe · " } else { "" },
                 zoom.scale,
                 if zoom.auto { " · Auto" } else { "" }
             );
@@ -326,7 +317,8 @@ impl EditSession {
                 .left(px(left))
                 .w(px(width))
                 .rounded(px(5.))
-                .bg(if is_loupe { rgb(0x2563EB) } else { rgb(0x7C3AED) })
+                // one kind of clip whatever its mode (Zoom or Loupe): its icon tells them apart
+                .bg(rgb(0x7C3AED))
                 .border_2()
                 .border_color(if on { rgb(0xFFFFFF) } else { rgba(0x00000000) })
                 .overflow_hidden()
@@ -422,10 +414,12 @@ impl EditSession {
                     .on_click(cx.listener(|this, _, _, cx| this.change(|s| s.zooms_hidden = !s.zooms_hidden, cx))),
             )
             .child(
-                Button::new("ed-zoom-add").icon(ui::icon("plus")).ghost().xsmall().tooltip("Add a zoom or a loupe at the playhead").dropdown_menu({
-                    let ed = cx.entity().downgrade();
-                    move |m, _, _| Self::zoom_add_menu(ed.clone(), m)
-                }),
+                ui::icon_button("ed-zoom-add", "plus", tok::text_secondary())
+                    .tooltip(ui::tip("Add a zoom at the playhead (its Mode, Zoom or Loupe, is in the inspector)"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let t = this.playhead;
+                        this.add_zoom_kind_at(t, false, cx)
+                    })),
             );
         Some(
             div()
@@ -528,12 +522,12 @@ impl EditSession {
             .gap_2()
             .px_3()
             .pb_4()
-            .child(label_hint("ZOOM", "On the zoom track: drag a zoom to move it, its edges to lengthen it; click the track over a video, picture or take to add one. A zoom magnifies the whole frame."))
+            .child(label_hint("ZOOM", "On the zoom track: drag a zoom to move it, its edges to lengthen it; click the track over a video, picture or take to add one. Its Mode makes it a whole-frame zoom or a loupe."))
             .child(with_hint(
-                div().text_size(px(12.)).text_color(tok::text_secondary()).child("Type"),
-                "Whole frame zooms the entire picture. Loupe magnifies a small circle or rounded box and leaves the rest as it is.",
+                div().text_size(px(12.)).text_color(tok::text_secondary()).child("Mode"),
+                "One zoom, two ways: Zoom magnifies the whole frame; Loupe magnifies a circle or rounded box through glass and leaves the rest as it is.",
             ))
-            .child(self.chips("ed-zoom-type", &[("Whole frame", false), ("Loupe", true)], loupe.is_some(), |this, v, cx| {
+            .child(self.chips("ed-zoom-type", &[("Zoom", false), ("Loupe", true)], loupe.is_some(), |this, v, cx| {
                 this.change_zoom(
                     |z| {
                         z.loupe = v.then(|| z.loupe.unwrap_or_default());
