@@ -306,6 +306,22 @@ impl EditSession {
                 Ok(json!({"transcribing": self.transcribing, "words": words}))
             }
             "editor.multicams.list" => Ok(self.multicams_json()),
+            // scenes found in a video clip (read in the background): `clip`, `sensitivity` (0 to 100,
+            // default 55), `apply` ("markers" or "cuts": made when the reading ends)
+            "editor.scenes.detect" => {
+                self.with_canvas(p, cx)?;
+                let clip = self.clip_named(need(p, "clip")?)?;
+                let sens = ms(p, "sensitivity").unwrap_or(55).min(100) as u32;
+                let apply = match text(p, "apply") {
+                    None => None,
+                    Some("markers") => Some(false),
+                    Some("cuts") => Some(true),
+                    Some(o) => return Err(Refusal::Invalid(format!("apply is markers or cuts, not {o}"))),
+                };
+                self.scenes_api(clip, sens, apply, cx).map_err(Refusal::State)?;
+                Ok(json!({"started": true}))
+            }
+            "editor.scenes.status" => Ok(self.scenes_status()),
             "editor.multicam.make" => {
                 // the clips' media lined up by their sound, into one multicam clip (in the background)
                 self.with_canvas(p, cx)?;
@@ -686,7 +702,7 @@ impl Model {
     /// A method refused because the open project is read-only (a newer Lightair made it), when
     /// it would change the project.
     pub fn refuses(&self, method: &str) -> Option<Refusal> {
-        const READING: [&str; 17] = [
+        const READING: [&str; 18] = [
             "editor.levels",
             "editor.projects.list",
             "editor.projects.new",
@@ -699,6 +715,7 @@ impl Model {
             "editor.media.list",
             "editor.markers.list",
             "editor.multicams.list",
+            "editor.scenes.status",
             "editor.tracking.status",
             "editor.export.start",
             "editor.export.status",

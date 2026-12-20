@@ -30,6 +30,7 @@ use crate::ui::{self, tok};
 pub mod api;
 mod take_look;
 mod markers;
+mod scenes;
 mod keys_ui;
 mod speedup;
 mod highlights;
@@ -156,6 +157,9 @@ enum Done {
     Tracked(Result<Vec<lightair_render::tracking::TrackPoint>, String>),
     /// A clip being studied for stabilisation (how far it's got), then studied (the stretch), or
     /// why not (empty: stopped).
+    /// Scenes being read (the clip, how far), and read.
+    SceneProgress(Id, f32),
+    Scenes(Id, Result<lightair_render::scenes::Scores, String>),
     Stabilising(Id, f32),
     Stabilised(Id, Result<(u64, u64), String>),
     /// A clip being studied for auto-reframe (how far it's got), then studied (the stretch), or
@@ -592,6 +596,8 @@ pub struct EditSession {
     duck: ducking::DuckState,
     /// A marker's name being typed (its time); a new bin or a medium's tags being typed.
     markers_ui: markers::Ui,
+    /// Detect Scenes' popover (editor/scenes).
+    scenes: Option<scenes::Scenes>,
     media_naming: Option<(Id, bool, Entity<InputState>)>,
     /// The History panel's step names, and what they were worked out for (project, canvas,
     /// revision, undo and redo steps).
@@ -979,6 +985,7 @@ impl EditSession {
             media_search: None,
             media_kind: MediaFilter::All,
             markers_ui: Default::default(),
+            scenes: None,
             drawing: None,
             curve_of: None,
             grade_ui: grade::GradeUi::default(),
@@ -1136,6 +1143,8 @@ impl EditSession {
                             Done::Multicam(r, ids) => this.take_multicam(r, ids, cx),
                             Done::TrackPoint(p, f) => this.take_track_point(p, f, cx),
                             Done::Tracked(r) => this.take_tracked(r, cx),
+                            Done::SceneProgress(c, f) => this.take_scene_progress(c, f, cx),
+                            Done::Scenes(c, r) => this.take_scenes(c, r, cx),
                             Done::Stabilising(c, f) => this.take_stabilising(c, f, cx),
                             Done::Stabilised(c, r) => this.take_stabilised(c, r, cx),
                             Done::Reframing(c, f) => this.take_reframing(c, f, cx),
@@ -3148,6 +3157,7 @@ impl EditSession {
                 let volume_y = (1.0 - c.volume_at(self.playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1))).min(2.0) / 2.0) * inner;
                 let mut extras: Vec<AnyElement> = Vec::new();
                 extras.extend(self.clip_flags(c, cx));
+                extras.extend(self.scene_ticks(c));
                 // a composition clip's frames ready in the preview cache: a bar along its foot
                 if Self::is_comp(m) && !broken {
                     extras.extend(self.comp_ready_bar(c.id));

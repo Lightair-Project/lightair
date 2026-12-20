@@ -178,6 +178,9 @@ pub(super) fn clip_menu(menu: PopupMenu, ed: &Ed, cx: &mut Context<PopupMenu>) -
         menu = menu.item(entry(ed, "Reverse", "rewind", "", false, |e, _, cx| e.reverse(cx)));
     }
     if f.picture {
+        menu = menu.item(entry(ed, "Detect Scenes…", "scan-search", "", false, |e, _, cx| e.open_scenes(cx)));
+    }
+    if f.picture {
         menu = menu
             .item(entry(ed, "Mirror", "flip-horizontal-2", "", false, |e, _, cx| e.mirror(cx)))
             .item(entry(ed, "Rotate 90°", "rotate-cw", "", false, |e, _, cx| e.rotate(cx)));

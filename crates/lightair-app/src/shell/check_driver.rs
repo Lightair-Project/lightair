@@ -561,6 +561,11 @@ impl StudioWindow {
                 let what = rest.trim().to_string();
                 self.editor.update(cx, |e, cx| e.check_marker(&what, window, cx));
             }
+            // Detect Scenes' popover: `editor-scenes <open|sens n|detect|as-cuts|apply|close>`
+            "editor-scenes" => {
+                let what = rest.trim().to_string();
+                self.editor.update(cx, |e, cx| e.check_scenes(&what, cx));
+            }
             "editor-pick" => {
                 let (n, tab) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
                 self.editor.update(cx, |e, cx| e.check_pick(n.parse().unwrap_or(0), tab, cx));
