@@ -1978,7 +1978,8 @@ impl StudioWindow {
             }
         }
         // Topmost visible picture under the pointer (the deepest object: a child, not the empty
-        // holding it). A selected empty is grabbed anywhere in the box round its objects.
+        // holding it). A selected empty is grabbed anywhere in the box round its objects. A locked
+        // object isn't there for the pointer: the click goes to what's under it.
         let selected_empty = studio
             .selected_object
             .and_then(|id| scene.object(id))
@@ -1986,7 +1987,7 @@ impl StudioWindow {
             .filter(|l| self.frame_of(scene, l, canvas).is_some_and(|lo| geo::contains(&lo, (x, y))));
         let hit =
             selected_empty.or_else(|| {
-                scene.objects.iter().rev().filter(|l| !l.is_empty()).find(|l| {
+                scene.objects.iter().rev().filter(|l| !l.is_empty() && !scene.locked(l.id)).find(|l| {
                     self.frame_of(scene, l, canvas).is_some_and(|lo| lo.visible && geo::contains(&lo, (x, y)))
                 })
             });

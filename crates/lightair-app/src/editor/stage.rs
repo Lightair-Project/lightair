@@ -103,11 +103,15 @@ impl EditSession {
         self.placed.iter().rev().find(|p| p.clip == clip).copied()
     }
 
-    /// The topmost picture under a point (result pixels).
+    /// The topmost picture under a point (result pixels). A locked track's pictures aren't there
+    /// for the pointer: the click goes to what's under them.
     pub(super) fn picture_at(&self, p: (f32, f32)) -> Option<Placed> {
+        let seq = self.seq();
+        let locked = |q: &Placed| seq.is_some_and(|s| s.find(q.clip).is_some_and(|(t, _)| s.tracks[t].locked));
         self.placed
             .iter()
             .rev()
+            .filter(|q| !locked(q))
             .find(|q| (p.0 - q.center.0).abs() <= q.size.0 / 2.0 && (p.1 - q.center.1).abs() <= q.size.1 / 2.0)
             .copied()
     }
@@ -169,7 +173,11 @@ impl EditSession {
             cx.notify();
             return;
         }
-        let selected = self.selected.and_then(|c| self.placed_of(c));
+        // (a locked track's clip, picked on the timeline, has no handles on the player either)
+        let selected = self
+            .selected
+            .filter(|c| !seq.find(*c).is_some_and(|(t, _)| seq.tracks[t].locked))
+            .and_then(|c| self.placed_of(c));
         let playhead = self.playhead;
         let version = version.clone();
         let start = |clip: Id, kind: StageKind| -> Option<StageDrag> {
@@ -196,10 +204,8 @@ impl EditSession {
             }
             _ => match self.picture_at(p) {
                 Some(q) => {
-                    // a locked track's clips stay put
-                    let locked = seq.find(q.clip).is_some_and(|(t, _)| seq.tracks[t].locked);
                     self.pick_only(Some(q.clip));
-                    if locked { None } else { start(q.clip, StageKind::Move) }
+                    start(q.clip, StageKind::Move)
                 }
                 None => None,
             },
