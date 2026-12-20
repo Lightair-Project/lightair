@@ -87,7 +87,7 @@ const PAGES: &[(Page, &str, &str)] = &[
     (Page::Camera, "Camera", "camera"),
     (Page::Shortcuts, "Shortcuts", "keyboard"),
     (Page::Midi, "MIDI", "piano"),
-    (Page::Remote, "Remote API", "radio-tower"),
+    (Page::Remote, "Remote control", "radio-tower"),
     (Page::Connections, "Connections", "plug"),
     (Page::Permissions, "Permissions", "shield-check"),
     (Page::Voices, "Voices", "megaphone"),
@@ -294,6 +294,9 @@ impl StudioWindow {
             && let lightair_model::Dns::Custom(_) = &self.prefs.dns
         {
             self.set_dns(self.prefs.dns.clone(), window, cx);
+        }
+        if page == Page::Remote {
+            self.prepare_control(window, cx);
         }
         if page == Page::CoHost && self.streamer_site.is_none() {
             self.streamer_site = Some(cx.new(|cx| InputState::new(window, cx).placeholder("example.com")));
@@ -2889,6 +2892,7 @@ impl StudioWindow {
                 .child(row_line("OBS tools (obs-websocket 5)", Some(&obs), copy("remote-copy-obs", obs.clone())))
                 .child(row_line("Lightair JSON-RPC", Some(&rpc), copy("remote-copy-rpc", rpc.clone()))),
         )
+        .child(self.control_groups(cx))
     }
 
     fn about_page(&self, cx: &mut Context<Self>) -> Div {
