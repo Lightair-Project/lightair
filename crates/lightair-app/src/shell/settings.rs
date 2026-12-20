@@ -1891,18 +1891,21 @@ impl StudioWindow {
             .child(self.multitrack_group(&rec, cx))
     }
 
-    /// Multitrack audio: each track (or those marked Record) to its own file.
+    /// Track files: how the sound files of strips whose REC is lit are made (REC, in the
+    /// mixer, decides which), audio only, and mixes inside the video.
     fn multitrack_group(&self, rec: &RecordingSettings, cx: &mut Context<Self>) -> Div {
         use lightair_model::{MultitrackFormat, MultitrackPoint};
         let set = |r: RecordingSettings| Command::SetRecordingSettings { settings: r };
-        let (multi, only) = (rec.multitrack, rec.audio_only);
-        let (m, o) = (set(RecordingSettings { multitrack: !multi, ..rec.clone() }), set(RecordingSettings { audio_only: !only, ..rec.clone() }));
+        let only = rec.audio_only;
+        // (the file settings are always offered: REC in the mixer decides whether there are files)
+        let multi = true;
+        let o = set(RecordingSettings { audio_only: !only, ..rec.clone() });
         let formats: Vec<(String, bool, bool, Command)> = [(MultitrackFormat::Pcm24, "24-bit"), (MultitrackFormat::Float32, "32-bit float")]
             .into_iter()
             .map(|(f, l)| (l.to_string(), rec.multitrack_format == f, multi || only, set(RecordingSettings { multitrack_format: f, ..rec.clone() })))
             .collect();
         let points: Vec<(String, bool, bool, Command)> =
-            [(MultitrackPoint::Raw, "Before effects"), (MultitrackPoint::PreFader, "After effects"), (MultitrackPoint::PostFader, "As mixed")]
+            [(MultitrackPoint::Input, "Before effects"), (MultitrackPoint::PreFader, "After effects"), (MultitrackPoint::PostFader, "As mixed")]
                 .into_iter()
                 .map(|(p, l)| (l.to_string(), rec.multitrack_point == p, multi || only, set(RecordingSettings { multitrack_point: p, ..rec.clone() })))
                 .collect();
@@ -1923,7 +1926,7 @@ impl StudioWindow {
                 (m.name.clone(), on, true, set(RecordingSettings { file_mixes, ..rec.clone() }))
             })
             .collect();
-        group("Multitrack audio")
+        group("Track files")
             .child(ui::motion::reveal("rec-mixes", 6., !mixes.is_empty(), || {
                 row(
                     "Mixes in the video file",
@@ -1932,13 +1935,13 @@ impl StudioWindow {
                 )
             }))
             .child(row(
-                "Each track to its own file",
-                Some("WAV files beside the video, lined up to the sample. Tracks marked Record, or all of them."),
-                switch("rec-multi", multi).on_click(cx.listener(move |this, _, _, cx| this.exec(m.clone(), cx))),
+                "Which strips",
+                Some("Light REC on a strip in the mixer: its sound goes to a WAV file of its own beside the video, lined up to the sample. None lit: just the video."),
+                div(),
             ))
             .child(row(
                 "Audio only",
-                Some("Podcasts and music: the track files and the mix, no video."),
+                Some("Podcasts and music: the files of the strips whose REC is lit, and the master, no video."),
                 switch("rec-audio-only", only).on_click(cx.listener(move |this, _, _, cx| this.exec(o.clone(), cx))),
             ))
             .child(row(
@@ -1952,7 +1955,7 @@ impl StudioWindow {
             .child(row(
                 "Record",
                 Some(match rec.multitrack_point {
-                    MultitrackPoint::Raw => "The clean sources, to process later.",
+                    MultitrackPoint::Input => "The clean sources, to process later.",
                     MultitrackPoint::PreFader => "With each track's effects, at full level.",
                     MultitrackPoint::PostFader => "As the mix has them: faders and pan.",
                 }),

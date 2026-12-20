@@ -407,6 +407,9 @@ pub struct RecordingConfig {
     /// Mixes recorded as extra audio tracks after the program (the audio engine's mixes,
     /// 1-5).
     pub extra_mixes: Vec<usize>,
+    /// Sound in the file at all: a raw recording's screens and cameras are picture only (their
+    /// sound is in its own files beside them).
+    pub sound: bool,
 }
 
 #[derive(Debug, Clone)]

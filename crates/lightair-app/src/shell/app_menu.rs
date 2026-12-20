@@ -350,7 +350,7 @@ pub(super) fn place_menus(
             act("Add Marker", AddMarker),
             act("Continue in a New File", SplitRecord),
             MenuItem::separator(),
-            act("Studio Take", StudioTakeMenu),
+            act("Record Raw", StudioTakeMenu),
             MenuItem::separator(),
             act("Go Live…", GoLiveMenu),
             act("Save Clip", SaveClipMenu),

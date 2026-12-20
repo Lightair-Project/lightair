@@ -3441,7 +3441,7 @@ impl StudioWindow {
                         .rounded_full()
                         .bg(rgba(0x0000_00b0))
                         .child(div().text_size(px(64.)).font_weight(FontWeight::BOLD).text_color(rgb(0xFFFFFF)).child(left.to_string()))
-                        .child(div().text_size(px(11.)).text_color(rgb(0xDDDDDD)).child("Studio take")))
+                        .child(div().text_size(px(11.)).text_color(rgb(0xDDDDDD)).child("Record raw")))
                 .into_any_element(),
         )
     }
@@ -3469,8 +3469,8 @@ impl StudioWindow {
                     div()
                         .flex()
                         .flex_col()
-                        .child(div().font_weight(FontWeight::MEDIUM).child("Studio take saved"))
-                        .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("Screen, cameras, audio and pointer, in the Library")),
+                        .child(div().font_weight(FontWeight::MEDIUM).child("Raw recording saved"))
+                        .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("Screens, cameras, each track's sound and the pointer, in the Library")),
                 )
                 .child(Button::new("take-card-library").label("Show").small().outline().on_click(cx.listener(|this, _, _, cx| {
                     this.studio.update(cx, |s, _| s.last_studio_take = None);
@@ -3495,9 +3495,10 @@ impl StudioWindow {
         } else if busy {
             self.studio.update(cx, |s, cx| s.toggle_recording(cx));
         } else {
-            match self.prefs.record_mode {
-                crate::prefs::RecordMode::Program => self.studio.update(cx, |s, cx| s.toggle_recording(cx)),
-                crate::prefs::RecordMode::StudioTake => self.studio_take(cx),
+            // what Record records: the show, or raw (the workspace's recording settings)
+            match self.studio.read(cx).workspace().outputs.recording.raw {
+                false => self.studio.update(cx, |s, cx| s.toggle_recording(cx)),
+                true => self.studio_take(cx),
             }
         }
     }
@@ -3572,15 +3573,14 @@ impl StudioWindow {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use crate::prefs::RecordMode;
         use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
         let studio = self.studio.read(cx);
         let clock = |t: u64| format!("{:02}:{:02}:{:02}", t / 3600, (t / 60) % 60, t % 60);
-        let mode = self.prefs.record_mode;
+        let raw = studio.workspace().outputs.recording.raw;
         // (symbol, label, tooltip)
         let (stop, label, tip): (bool, String, &str) = if let Some(t) = studio.studio_take_elapsed() {
             let time = clock(t.as_secs());
-            (true, if studio.studio_take_paused() { format!("❚❚ {time}") } else { time }, "Stop the Studio take")
+            (true, if studio.studio_take_paused() { format!("❚❚ {time}") } else { time }, "Stop the raw recording")
         } else if let Some(started) = self.studio_take_countdown {
             (true, format!("{}", 3u64.saturating_sub(started.elapsed().as_secs()).max(1)), "Cancel")
         } else {
@@ -3591,9 +3591,9 @@ impl StudioWindow {
                 }
                 OutputState::Starting | OutputState::Stopping => (true, "…".into(), ""),
                 _ if studio.is_recording() => (true, "Audio".into(), "Stop recording"),
-                _ => match mode {
-                    RecordMode::Program => (false, "Record".into(), if cfg!(windows) { "Record the show as it's on air (Ctrl+R)" } else { "Record the show as it's on air (⌘R)" }),
-                    RecordMode::StudioTake => (false, "Studio take".into(), if cfg!(windows) { "Record each screen, camera and the pointer, for the Editor (Ctrl+R)" } else { "Record each screen, camera and the pointer, for the Editor (⌘R)" }),
+                _ => match raw {
+                    false => (false, "Record".into(), if cfg!(windows) { "Record the show as it's on air: one video with the master's sound, and a sound file for each strip whose REC is lit (Ctrl+R)" } else { "Record the show as it's on air: one video with the master's sound, and a sound file for each strip whose REC is lit (⌘R)" }),
+                    true => (false, "Record raw".into(), if cfg!(windows) { "Record for the Editor: each screen and camera on its own, picture only; each strip whose REC is lit and the master as sound files; the pointer, clicks and keys (Ctrl+R)" } else { "Record for the Editor: each screen and camera on its own, picture only; each strip whose REC is lit and the master as sound files; the pointer, clicks and keys (⌘R)" }),
                 },
             }
         };
@@ -3640,25 +3640,30 @@ impl StudioWindow {
             .disabled(active)
             .tooltip("What Record records")
             .dropdown_menu(move |menu, _, _| {
-                let pick = |m: RecordMode| {
+                // the mode is the workspace's (the mixer's REC buttons follow it)
+                let pick = |to_raw: bool| {
                     let me = me.clone();
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                         if let Some(me) = me.upgrade() {
                             me.update(cx, |this, cx| {
-                                this.prefs.record_mode = m;
-                                let _ = crate::prefs::save_to(&crate::prefs::path(), &this.prefs);
+                                this.studio.update(cx, |s, cx| {
+                                    let settings = lightair_model::RecordingSettings {
+                                        raw: to_raw,
+                                        ..s.workspace().outputs.recording.clone()
+                                    };
+                                    let _ = s.execute(Command::SetRecordingSettings { settings }, cx);
+                                });
                                 cx.notify();
                             });
                         }
                     }
                 };
-                menu.item(PopupMenuItem::new("Record").icon(ui::icon("circle")).checked(mode == RecordMode::Program).on_click(pick(RecordMode::Program)))
-                    .item(
-                        PopupMenuItem::new("Studio take")
-                            .icon(ui::icon("mouse-pointer-2"))
-                            .checked(mode == RecordMode::StudioTake)
-                            .on_click(pick(RecordMode::StudioTake)),
-                    )
+                menu.min_w(px(260.))
+                    .item(PopupMenuItem::new("Record").icon(ui::icon("circle")).checked(!raw).on_click(pick(false)))
+                    .label("The show as it's on air, its sound inside")
+                    .separator()
+                    .item(PopupMenuItem::new("Record raw").icon(ui::icon("mouse-pointer-2")).checked(raw).on_click(pick(true)))
+                    .label("Each screen and camera on its own, for the Editor")
             });
         div()
             .flex()

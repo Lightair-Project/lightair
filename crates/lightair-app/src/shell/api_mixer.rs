@@ -590,6 +590,13 @@ impl StudioWindow {
         if let Some(v) = p.get("sync_ms").and_then(Value::as_f64) {
             t.sync_ms = v.round().clamp(0.0, 1000.0) as i32;
         }
+        // REC: its own sound file in recordings, and in raw recordings
+        if let Some(v) = p.get("record").and_then(Value::as_bool) {
+            t.record = v;
+        }
+        if let Some(v) = p.get("record_raw").and_then(Value::as_bool) {
+            t.record_raw = v;
+        }
         let mut cmds = vec![];
         if t != **old {
             cmds.push(Command::UpdateTrack { track: t });

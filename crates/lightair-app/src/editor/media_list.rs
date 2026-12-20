@@ -130,7 +130,7 @@ impl EditSession {
         let me = cx.entity().downgrade();
         const KINDS: [(&str, MediaFilter); 5] = [
             ("All", MediaFilter::All),
-            ("Takes", MediaFilter::Takes),
+            ("Raw", MediaFilter::Takes),
             ("Video", MediaFilter::Video),
             ("Sound", MediaFilter::Sound),
             ("Pictures", MediaFilter::Pictures),

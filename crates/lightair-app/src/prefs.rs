@@ -55,8 +55,6 @@ pub struct Preferences {
     /// Shortcuts that work while Lightair isn't in front.
     #[serde(alias = "global_hotkeys")]
     pub global_shortcuts: Vec<GlobalShortcut>,
-    /// What the record button records.
-    pub record_mode: RecordMode,
     /// The privacy cut's options (the cut itself is never saved).
     pub privacy: PrivacyCut,
     /// The workspace open last: the one Lightair opens next.
@@ -270,18 +268,6 @@ impl CameraDefaults {
     }
 }
 
-/// What the record button records.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RecordMode {
-    /// The program, as it's on air.
-    #[default]
-    Program,
-    /// A Studio take: each source on its own, for the Editor.
-    #[serde(alias = "take")]
-    StudioTake,
-}
-
 /// How Lightair looks: as the system does, or always dark or light.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -315,7 +301,6 @@ impl Default for Preferences {
             camera: CameraDefaults::default(),
             global_shortcuts: Vec::new(),
             last_workspace: None,
-            record_mode: RecordMode::Program,
             privacy: PrivacyCut::default(),
             macos_background_before: None,
             remote: RemoteApi::default(),

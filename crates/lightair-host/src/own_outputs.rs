@@ -3055,7 +3055,10 @@ pub fn start_recording(cfg: &RecordingConfig, canvas: Id) -> Result<(), String> 
         if container == FileContainer::Mov {
             acodec = AudioCodec::Aac;
         }
-        let mixes: Vec<usize> = std::iter::once(enc.audio_mix).chain(cfg.extra_mixes.iter().copied().take(5)).collect();
+        let mixes: Vec<usize> = match cfg.sound {
+            true => std::iter::once(enc.audio_mix).chain(cfg.extra_mixes.iter().copied().take(5)).collect(),
+            false => Vec::new(),
+        };
         let mut audio = Vec::new();
         for &mix in &mixes {
             match st.audio_pipe(mix, acodec, enc.audio_bitrate_kbps) {

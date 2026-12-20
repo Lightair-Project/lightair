@@ -1,13 +1,14 @@
-//! A Studio take's video (docs/plans/screen-studio.md, 4.2): each screen and camera in the
-//! program recorded to a file of its own, at its own size, as fragmented MP4 (a take that stops
-//! abruptly keeps what was written). On macOS and Windows: each source's frames as the
+//! A raw recording's video (docs/plans/screen-studio.md, 4.2): each screen and camera in the
+//! program recorded to a file of its own, picture only, at its own size, as fragmented MP4 (a
+//! recording that stops abruptly keeps what was written). On macOS and Windows: each source's frames as the
 //! compositor captures them (`crate::bridge::publish_capture`) go to a recording of Lightair's
 //! own, keyed by a feed of the take's.
 //!
 //! Screens are recorded as captured (no effects); so are cameras (their effects aren't in the
 //! file): a camera's background blur or removal is kept beside the file instead
-//! ([`background_of`], in `take.json`), so the Editor can change or turn it off. Sound goes to
-//! the take's multitrack files (the mixer's), started beside this.
+//! ([`background_of`], in `take.json`), so the Editor can change or turn it off. Its sound is
+//! only in its own files (the mixer strips whose raw REC is lit, and the master), started beside
+//! this.
 
 use std::path::{Path, PathBuf};
 
@@ -142,6 +143,8 @@ impl StudioTake {
                     container: Container::HybridMp4,
                     encoders: enc,
                     extra_mixes: Vec::new(),
+                    // picture only: the take's sound is its own files (the mixer's strips)
+                    sound: false,
                 };
                 feeds::FEEDS.lock().get_or_insert_with(Default::default).insert(id, key);
                 if let Err(e) = outputs.start_recording(&cfg, Some(key)) {

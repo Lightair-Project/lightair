@@ -125,7 +125,7 @@ fn entries(workspace: &Workspace, cue_scenes: bool) -> Vec<Entry> {
         ("Add timer object", "", "timer", AddTimer),
         ("Add vertical canvas", "", "smartphone", AddVertical),
         ("Add screen recording scenes", "", "monitor", AddScreenLayouts),
-        ("Start or stop a Studio take", "", "mouse-pointer-2", StudioTake),
+        ("Start or stop a raw recording", "", "mouse-pointer-2", StudioTake),
         ("Import OBS scenes", "", "import", ImportObs),
         ("Undo", "⌘Z", "undo-2", Undo),
         ("Redo", "⇧⌘Z", "redo-2", Redo),

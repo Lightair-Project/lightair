@@ -3077,7 +3077,7 @@ impl EditSession {
                 }
                 let tab = if tabs.iter().any(|t| t.1 == self.tab) { self.tab } else { tabs[0].1 };
                 let (icon, what) = match (studio_take, m.kind) {
-                    (true, _) => ("mouse-pointer-2", "Studio take"),
+                    (true, _) => ("mouse-pointer-2", "Raw recording"),
                     (_, MediaKind::Audio) => ("audio-lines", "Sound"),
                     (_, MediaKind::Image) => ("image", "Picture"),
                     _ => ("video", "Video"),

@@ -3343,7 +3343,7 @@ impl Render for OutputsPanel {
                             .justify_center()
                             .child(div().size(px(10.)).rounded_full().bg(colour)),
                     )
-                    .child(name("Studio take".into()))
+                    .child(name("Raw recording".into()))
                     .child(status((state, colour)))
                     .tooltip(ui::tip(if bytes > 0 {
                         format!("{what} · {}", crate::storage::bytes(bytes, true))

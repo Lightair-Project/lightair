@@ -53,7 +53,9 @@ struct StudioTakeRun {
     log: Option<lightair_store::input_log::Writer>,
     tracks: Vec<lightair_host::studio_take::Track>,
     /// Its track files, and whose sound each is (the mixer track's name).
-    audio: Vec<(PathBuf, String)>,
+    /// Its sound files: each with whose sound it is and what that is ("track", "bus", "mix",
+    /// "master").
+    audio: Vec<(PathBuf, String, &'static str)>,
     stopping: bool,
     thumbnail_due: Option<std::time::Instant>,
     /// Its pauses, from `started`: (from, to), `to` open while paused. The files leave them
@@ -1241,13 +1243,18 @@ impl Studio {
         let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
         // Make the journal durable before outputs start (docs/14, "Saving, autosave & recovery").
         self.flush();
-        // Multitrack audio files (and, audio only, the program) beside the video.
+        // A sound file for each strip whose REC is lit (and, audio only, the master) beside the
+        // video, which has the master inside.
         let mut multitrack = false;
-        if settings.multitrack || settings.audio_only {
+        let lit = workspace.tracks.iter().any(|t| t.record)
+            || workspace.audio.buses.iter().any(|b| b.record)
+            || workspace.audio.mixes.iter().any(|m| m.record);
+        if lit || settings.audio_only {
             let (p, folder, base) = (workspace.clone(), self.recording_folder(), format!("Lightair {stamp}"));
-            let program = settings.audio_only;
-            match self.engine.call(move |s| s.reconciler.start_multitrack(&p, &folder, &base, program)) {
+            let master = settings.audio_only;
+            match self.engine.call(move |s| s.reconciler.start_multitrack(&p, &folder, &base, false, master)) {
                 Ok(files) => {
+                    let files = files.into_iter().map(|(f, name, _)| (f, name)).collect();
                     self.multitrack_files = Some((format!("Lightair {stamp}"), files));
                     multitrack = true;
                 }
@@ -1311,6 +1318,7 @@ impl Studio {
                     .iter()
                     .filter_map(|m| crate::encoding::output_mix(&workspace, *m))
                     .collect(),
+                sound: true,
             };
             self.engine.post(move |s| {
                 let video = s.reconciler.canvas_video(canvas);
@@ -1364,7 +1372,7 @@ impl Studio {
         }
         let workspace = self.workspace().clone();
         let stamp = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
-        let folder = self.recording_folder().join(format!("Studio take {stamp}.lightair-take"));
+        let folder = self.recording_folder().join(format!("Raw {stamp}.{}", lightair_store::recordings::RAW_EXT));
         let fps = (workspace.primary_canvas().fps_num, workspace.primary_canvas().fps_den);
         // the screens at the program scene's take rate (Live › Screen recording options), if set
         let screen_fps =
@@ -1382,7 +1390,7 @@ impl Studio {
         let tracks = match started {
             Ok(t) => t,
             Err(e) => {
-                self.issue = Some(format!("The take didn't start: {e}").into());
+                self.issue = Some(format!("The raw recording didn't start: {e}").into());
                 cx.notify();
                 return;
             }
@@ -1392,12 +1400,13 @@ impl Studio {
         if let Some(scene) = lightair_store::studio_take_scene::StudioTakeScene::of(&workspace, &folder) {
             let _ = scene.write(&folder);
         }
-        // the audio engine's track files, beside the video
+        // its sound: a file for each strip whose raw REC is lit, and the master's (the video files
+        // are picture only)
         let (p, f) = (workspace.clone(), folder.clone());
-        let audio = match self.engine.call(move |s| s.reconciler.start_multitrack(&p, &f, "Audio", false)) {
+        let audio = match self.engine.call(move |s| s.reconciler.start_multitrack(&p, &f, "Audio", true, true)) {
             Ok(files) => files,
             Err(e) => {
-                self.issue = Some(format!("The take's audio didn't start: {e}").into());
+                self.issue = Some(format!("The raw recording's sound didn't start: {e}").into());
                 Vec::new()
             }
         };
@@ -1429,7 +1438,7 @@ impl Studio {
         // how its screen zooms live, for the take's own zooms
         let zoom =
             tracks.iter().find(|t| t.screen).and_then(|t| lightair_host::pointer::look_for(&workspace, t.source));
-        let title = format!("Studio take · {}", chrono::Local::now().format("%-d %b, %H:%M"));
+        let title = format!("Raw · {}", chrono::Local::now().format("%-d %b, %H:%M"));
         let mut item = Item::new(Kind::StudioTake, title, Vec::new(), chrono::Utc::now().timestamp_millis());
         item.files =
             tracks.iter().map(|t| ItemFile { track: Some(t.name.clone()), ..ItemFile::new(t.file.clone()) }).collect();
@@ -1488,7 +1497,10 @@ impl Studio {
             t.audio = r
                 .files
                 .iter()
-                .map(|f| (f.clone(), named.iter().find(|(p, _)| p == f).map_or_else(String::new, |(_, n)| n.clone())))
+                .map(|f| match named.iter().find(|(p, _, _)| p == f) {
+                    Some((_, n, role)) => (f.clone(), n.clone(), *role),
+                    None => (f.clone(), String::new(), "track"),
+                })
                 .collect();
         }
         let sidecar = serde_json::json!({
@@ -1510,11 +1522,13 @@ impl Studio {
                     workspace.sources.get(&k.source).and_then(|s| lightair_host::studio_take::background_of(s))
                 },
             })).collect::<Vec<_>>(),
-            "audio": t.audio.iter().filter_map(|(f, _)| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>(),
-            // whose sound each track file is
-            "audio_tracks": t.audio.iter().map(|(f, name)| serde_json::json!({
+            // the tracks' files: what plays (buses, mixes and the master are kept beside, not played)
+            "audio": t.audio.iter().filter(|(_, _, role)| *role == "track").filter_map(|(f, _, _)| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>(),
+            // whose sound each file is, and what that is
+            "audio_tracks": t.audio.iter().map(|(f, name, role)| serde_json::json!({
                 "file": f.file_name().map(|n| n.to_string_lossy().into_owned()),
                 "name": name,
+                "role": role,
             })).collect::<Vec<_>>(),
             "audio_start_ns": report.as_ref().map(|r| r.start_ns),
             "sample_rate": report.as_ref().map(|r| r.sample_rate),
@@ -1540,7 +1554,7 @@ impl Studio {
         }
         let edit_json = t.folder.join("edit.json");
         let edit_saved = edit.save(&edit_json).is_ok();
-        t.item.files.extend(t.audio.iter().map(|(f, _)| ItemFile::new(f.clone())));
+        t.item.files.extend(t.audio.iter().map(|(f, _, _)| ItemFile::new(f.clone())));
         t.item.files.push(ItemFile::new(t.folder.join("input.bin")));
         t.item.files.push(ItemFile::new(studio_take_json));
         if edit_saved {
@@ -1587,7 +1601,7 @@ impl Studio {
         }
         self.issue = Some(
             format!(
-                "Studio take saved: {}",
+                "Raw recording saved: {}",
                 t.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
             )
             .into(),

@@ -842,7 +842,8 @@ fn rt_loop(
                     let src = if track_file.id == la::PROGRAM {
                         Some(graph.program())
                     } else {
-                        graph.tap(track_file.id, track_file.tap)
+                        // a strip at its tap, or a mix as it goes out
+                        graph.tap(track_file.id, track_file.tap).or_else(|| graph.mix(track_file.id))
                     };
                     let delay = behind(track_file.id, track_file.tap);
                     let src = Some(aligned(src, delay, &mut track_file.align, block, &mut al, &mut ar));
@@ -1013,7 +1014,7 @@ fn tap(mix: usize, minus: Option<la::NodeId>, mut f: impl FnMut(&[f32], u64) + S
 /// A multitrack file to record.
 #[derive(Debug, Clone)]
 pub struct TrackFileSpec {
-    /// The strip (track or bus), or [`la::PROGRAM`] for the program mix.
+    /// The strip (track or bus), a mix, or [`la::PROGRAM`] for the program mix.
     pub id: la::NodeId,
     pub path: std::path::PathBuf,
     /// 1 (a mono track) or 2.

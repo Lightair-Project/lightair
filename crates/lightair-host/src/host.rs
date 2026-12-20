@@ -823,29 +823,31 @@ impl Host {
         self.sync_audio(workspace);
     }
 
-    /// Starts recording multitrack files into `folder`, named "<base> - <strip>.wav": the
-    /// tracks and buses marked Record (every track when none is), and the program mix when
-    /// `program` (audio-only recordings). Returns the files and whose sound each is.
+    /// Starts recording sound files into `folder`, named "<base> - <strip>.wav": each track,
+    /// bus and mix whose REC is lit (`raw`: their raw recordings' REC), and the master when
+    /// `master` (raw and audio-only recordings). Returns the files, whose sound each is, and
+    /// what that is ("track", "bus", "mix" or "master").
     pub fn start_multitrack(
         &mut self,
         workspace: &Workspace,
         folder: &std::path::Path,
         base: &str,
-        program: bool,
-    ) -> Result<Vec<(std::path::PathBuf, String)>, String> {
+        raw: bool,
+        master: bool,
+    ) -> Result<Vec<(std::path::PathBuf, String, &'static str)>, String> {
         let settings = &workspace.outputs.recording;
         let host = self.audio.as_mut().ok_or("the audio engine isn't running")?;
         let tap = match settings.multitrack_point {
-            lightair_model::MultitrackPoint::Raw => lightair_audio::Tap::Input,
+            lightair_model::MultitrackPoint::Input => lightair_audio::Tap::Input,
             lightair_model::MultitrackPoint::PreFader => lightair_audio::Tap::PreFader,
             lightair_model::MultitrackPoint::PostFader => lightair_audio::Tap::PostFader,
         };
         let float = settings.multitrack_format == lightair_model::MultitrackFormat::Float32;
-        let marked = workspace.tracks.iter().any(|t| t.record) || workspace.audio.buses.iter().any(|b| b.record);
-        let mut strips: Vec<(lightair_audio::NodeId, String, u16)> = workspace
+        let lit = |record: bool, record_raw: bool| if raw { record_raw } else { record };
+        let mut strips: Vec<(lightair_audio::NodeId, String, u16, &'static str)> = workspace
             .tracks
             .iter()
-            .filter(|t| t.record || !marked)
+            .filter(|t| lit(t.record, t.record_raw))
             .map(|t| {
                 // a mono channel records as mono (before the pan it's the same on both sides)
                 let ch = if matches!(t.channels, lightair_model::TrackChannels::Mono(_))
@@ -855,17 +857,31 @@ impl Host {
                 } else {
                     2
                 };
-                (crate::audio::node(t.id), t.name.clone(), ch)
+                (crate::audio::node(t.id), t.name.clone(), ch, "track")
             })
             .collect();
         strips.extend(
-            workspace.audio.buses.iter().filter(|b| b.record).map(|b| (crate::audio::node(b.id), b.name.clone(), 2)),
+            workspace
+                .audio
+                .buses
+                .iter()
+                .filter(|b| lit(b.record, b.record_raw))
+                .map(|b| (crate::audio::node(b.id), b.name.clone(), 2, "bus")),
         );
-        if program {
-            strips.push((lightair_audio::PROGRAM, "Program".into(), 2));
+        // (a mix as it goes out: after its fader)
+        strips.extend(
+            workspace
+                .audio
+                .mixes
+                .iter()
+                .filter(|m| lit(m.record, m.record_raw))
+                .map(|m| (crate::audio::node(m.id), m.name.clone(), 2, "mix")),
+        );
+        if master {
+            strips.push((lightair_audio::PROGRAM, "Master".into(), 2, "master"));
         }
         if strips.is_empty() {
-            return Err("no tracks to record".into());
+            return Err("no strip has REC lit".into());
         }
         std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
         let clean = lightair_model::file_safe;
@@ -873,7 +889,7 @@ impl Host {
         let mut files = Vec::new();
         let specs = strips
             .into_iter()
-            .map(|(id, name, channels)| {
+            .map(|(id, name, channels, role)| {
                 let mut file = format!("{base} - {}.wav", clean(&name));
                 let mut n = 2;
                 while !used.insert(file.clone()) {
@@ -881,7 +897,7 @@ impl Host {
                     n += 1;
                 }
                 // the file, and whose sound it is (its name as it was, not read back from the file's)
-                files.push((folder.join(&file), name));
+                files.push((folder.join(&file), name, role));
                 crate::audio_host::TrackFileSpec { id, path: folder.join(file), channels, tap, float }
             })
             .collect::<Vec<_>>();

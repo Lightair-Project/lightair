@@ -95,7 +95,7 @@ impl GlobalAction {
             GlobalAction::StopAll => "Stop every destination".into(),
             GlobalAction::Destination(n) => format!("Start or stop destination {n}"),
             GlobalAction::Take => "Take (cued scene on air)".into(),
-            GlobalAction::StudioTake => "Start or stop a Studio take".into(),
+            GlobalAction::StudioTake => "Start or stop a raw recording".into(),
             GlobalAction::AddMarker => "Add marker".into(),
             GlobalAction::SaveClip => "Save clip".into(),
             GlobalAction::MuteMics => "Mute or unmute microphones".into(),

@@ -782,8 +782,48 @@ impl MixerPanel {
     }
 
     /// A mix's output: its own only, or into Program too (an effects return).
-    fn mix_output(&self, i: usize, id: Id, on: bool, cx: &mut Context<Self>) -> Div {
+    fn mix_output(&self, i: usize, id: Id, on: bool, workspace: &Workspace, cx: &mut Context<Self>) -> Div {
         let me = cx.entity().downgrade();
+        // REC: the mix to a sound file of its own (the flag of what Record records now)
+        let raw = workspace.outputs.recording.raw;
+        let rec = workspace.audio.mix(id).is_some_and(|m| if raw { m.record_raw } else { m.record });
+        let rec_chip = div()
+            .id(("mix-rec", i))
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .h(px(20.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(if rec { tok::error() } else { tok::border_strong() })
+            .bg(if rec { tok::error() } else { tok::bg_app() })
+            .text_size(px(9.5))
+            .font_weight(FontWeight::BOLD)
+            .text_color(if rec { tok::text_inverse() } else { tok::text_secondary() })
+            .cursor_pointer()
+            .child("REC")
+            .tooltip(move |w, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(if raw {
+                    "Record this mix to its own sound file in raw recordings"
+                } else {
+                    "Record this mix to its own sound file"
+                })
+                .build(w, cx)
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let p = this.doc.workspace(cx);
+                if let Some(m) = p.audio.mix(id) {
+                    let mut mix = m.clone();
+                    if p.outputs.recording.raw {
+                        mix.record_raw = !mix.record_raw;
+                    } else {
+                        mix.record = !mix.record;
+                    }
+                    this.exec(Command::UpdateMix { mix }, cx);
+                }
+            }));
         let button = gpui_kit::component::button::Button::new(("mix-out", i))
             .label(if on { "→ Program + own output" } else { "→ Own output" })
             .xsmall()
@@ -809,7 +849,17 @@ impl MixerPanel {
                 }
                 menu
             });
-        div().flex_none().px_2().py_1p5().border_b_1().border_color(tok::border()).child(button)
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_1()
+            .px_2()
+            .py_1p5()
+            .border_b_1()
+            .border_color(tok::border())
+            .child(button)
+            .when(self.doc.live(), |d| d.child(div().flex().child(rec_chip)))
     }
 
     /// A rotary knob: its name, the knob (an arc from its centre or left end to the value, and
@@ -1005,7 +1055,17 @@ impl MixerPanel {
         }
         if self.doc.live() {
             switches = switches.child(
-                chip("ch-rec", "REC", "Record to its own file (multitrack recordings)", ch.record, tok::error())
+                chip(
+                    "ch-rec",
+                    "REC",
+                    if workspace.outputs.recording.raw {
+                        "Its own sound file in raw recordings (every track's is, unless turned off)"
+                    } else {
+                        "Its own sound file beside the recording (the video has the master inside)"
+                    },
+                    ch.record,
+                    tok::error(),
+                )
                     .on_click(cx.listener(toggle(|f| *f.record = !*f.record))),
             );
         }
@@ -1699,7 +1759,7 @@ impl MixerPanel {
                 let me = cx.entity().downgrade();
                 let section = match (view.channel.as_ref(), view.mix_to_program) {
                     (Some(ch), _) => Some(self.measured(id, self.channel(i, view, ch, &workspace, cx), me)),
-                    (None, Some(on)) => Some(self.measured(id, self.mix_output(i, id, on, cx), me)),
+                    (None, Some(on)) => Some(self.measured(id, self.mix_output(i, id, on, &workspace, cx), me)),
                     (None, None) => None,
                 };
                 d.child(
@@ -2677,12 +2737,14 @@ struct StripFields<'a> {
 
 /// The command that changes a track or bus through `f`.
 fn strip_update(p: &Workspace, id: Id, f: impl FnOnce(StripFields)) -> Option<Command> {
+    // REC: the flag of what Record records now (the show, or raw)
+    let raw = p.outputs.recording.raw;
     if let Some(t) = p.track(id) {
         let mut t = (**t).clone();
         f(StripFields {
             route: &mut t.route,
             pan: &mut t.pan,
-            record: &mut t.record,
+            record: if raw { &mut t.record_raw } else { &mut t.record },
             sends: &mut t.sends,
             trim_db: Some(&mut t.trim_db),
             invert: Some(&mut t.invert),
@@ -2694,7 +2756,7 @@ fn strip_update(p: &Workspace, id: Id, f: impl FnOnce(StripFields)) -> Option<Co
     f(StripFields {
         route: &mut b.route,
         pan: &mut b.pan,
-        record: &mut b.record,
+        record: if raw { &mut b.record_raw } else { &mut b.record },
         sends: &mut b.sends,
         trim_db: Some(&mut b.trim_db),
         invert: None,
@@ -2847,6 +2909,8 @@ impl StripView {
 
 /// Tracks, then buses, the master, and the mixes.
 fn strip_views(p: &Workspace) -> Vec<StripView> {
+    // REC shows the flag of what Record records now (the show, or raw)
+    let raw = p.outputs.recording.raw;
     let on = |e: &[Effect]| e.iter().map(|e| (e.id, e.name.clone(), e.enabled)).collect::<Vec<_>>();
     let source = |t: &Track| {
         let i = p.sources.get(&t.source)?;
@@ -2878,7 +2942,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
                 route: t.route,
                 invert: Some(t.invert),
                 mono: Some(t.mono),
-                record: t.record,
+                record: if raw { t.record_raw } else { t.record },
                 sends: t.sends.clone(),
             }),
             mix_to_program: None,
@@ -2902,7 +2966,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
             route: b.route,
             invert: None,
             mono: None,
-            record: b.record,
+            record: if raw { b.record_raw } else { b.record },
             sends: b.sends.clone(),
         }),
         mix_to_program: None,
