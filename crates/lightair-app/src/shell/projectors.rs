@@ -984,9 +984,7 @@ impl StudioWindow {
         let grid = settings.grid();
         let program = ws.program;
         let cued = studio.selected_scene.filter(|_| self.cue_scenes);
-        let scene_sources = |id: Id| -> Vec<Id> {
-            ws.scene(id).map(|s| s.flatten().objects.iter().filter_map(|o| o.source).collect()).unwrap_or_default()
-        };
+        let scene_sources = |id: Id| -> Vec<Id> { ws.tally(id) };
         let tracks_of = |sources: &[Id]| -> Vec<Id> {
             ws.tracks.iter().filter(|t| sources.contains(&t.source)).map(|t| t.id).collect()
         };

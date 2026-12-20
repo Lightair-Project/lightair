@@ -27,7 +27,7 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use lightair_model::{Command, Id, Scene, Source};
+use lightair_model::{Command, Id, Source};
 use lightair_remote::pairing::Offer;
 use lightair_remote::{ApiError, Call, CameraChannel, CameraHost, Device, Reply};
 use parking_lot::Mutex;
@@ -340,10 +340,6 @@ impl Cameras {
 }
 
 /// Whether a (flattened) scene shows a source in any canvas.
-fn shows(scene: Option<&Scene>, source: Id) -> bool {
-    scene.is_some_and(|s| s.objects.iter().any(|o| o.source == Some(source) && o.layouts.values().any(|l| l.visible)))
-}
-
 impl StudioWindow {
     /// Keeps the camera host's layers, the SRT listener, phones' settings and tally in step
     /// with the workspace (on every change, and twice a second while a layer exists).
@@ -357,8 +353,8 @@ impl StudioWindow {
             return;
         }
         let staged_scene = studio.selected_scene.filter(|s| self.cue_scenes && Some(*s) != w.program);
-        let program_scene = w.program.and_then(|s| w.scene(s)).map(|s| s.flatten());
-        let staged_scene = staged_scene.and_then(|s| w.scene(s)).map(|s| s.flatten());
+        let on_program = w.program.map(|s| w.tally(s)).unwrap_or_default();
+        let on_staged = staged_scene.map(|s| w.tally(s)).unwrap_or_default();
         let on_air = lightair_host::outputs::runtime().any_stream_running()
             || lightair_host::outputs::runtime().recording().state.is_running();
         let devices = self.remote.phones.pairing.devices();
@@ -405,8 +401,8 @@ impl StudioWindow {
                     }
                 }
                 // tally
-                let program = shows(program_scene.as_ref(), *id);
-                let staged = shows(staged_scene.as_ref(), *id);
+                let program = on_program.contains(id);
+                let staged = on_staged.contains(id);
                 let tally = json!({"type": "tally", "program": program, "staged": staged, "live": program && on_air});
                 if cam.tally != tally {
                     if let Some(c) = &cam.channel {

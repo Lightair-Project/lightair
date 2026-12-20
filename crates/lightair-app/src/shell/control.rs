@@ -156,11 +156,7 @@ impl StudioWindow {
         let ws = studio.workspace();
         let program = ws.program;
         let cued = studio.selected_scene.filter(|_| self.cue_scenes);
-        let sources_of = |id: Option<Id>| -> Vec<Id> {
-            id.and_then(|id| ws.scene(id))
-                .map(|s| s.flatten().objects.iter().filter_map(|o| o.source).collect())
-                .unwrap_or_default()
-        };
+        let sources_of = |id: Option<Id>| -> Vec<Id> { id.map(|id| ws.tally(id)).unwrap_or_default() };
         let (on_program, on_cue) = (sources_of(program), sources_of(cued));
         let mut displays = vec![];
         let mut index = u32::from(from);
