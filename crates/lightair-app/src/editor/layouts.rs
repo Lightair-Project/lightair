@@ -176,8 +176,22 @@ impl EditSession {
         let style =
             layouts.iter().rev().find(|l| l.end_ms <= t).or(layouts.first()).map(|l| l.style).unwrap_or_default();
         let new = CamLayout { style, ..CamLayout::new(t, end, kind) };
+        let first = layouts.is_empty();
         self.change(
             |s| {
+                // the first layout: from now on the layouts place the take's cameras, and their
+                // own transform is what's moved on top (nothing, to start)
+                if first {
+                    for c in s.tracks.iter_mut().flat_map(|tr| tr.clips.iter_mut()) {
+                        if c.role == Some(TakeRole::Camera) {
+                            c.transform = lightair_render::sequence::Transform {
+                                opacity: c.transform.opacity,
+                                ..Default::default()
+                            };
+                            c.keyframes.clear();
+                        }
+                    }
+                }
                 s.layouts.push(new);
                 s.layouts.sort_by_key(|l| l.start_ms);
             },
@@ -718,69 +732,13 @@ impl EditSession {
                         )),
                 );
         }
-        // the camera's own: folded to a summary
-        let summary =
-            format!("{}{}", if s.circle { "Circle" } else { "Rounded" }, if s.mirror { " · Mirrored" } else { "" });
-        let camera_body = div()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_h(px(28.))
-                    .child(
-                        div()
-                            .w(px(84.))
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(tok::text_secondary())
-                            .child("Shape"),
-                    )
-                    .child(self.segmented(
-                        "ed-layout-shape".into(),
-                        &[("Circle", true), ("Rounded", false)],
-                        s.circle,
-                        |this, v, cx| this.change_layout(|l| l.style.circle = v, cx),
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_h(px(28.))
-                    .child(
-                        div()
-                            .w(px(84.))
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(tok::text_secondary())
-                            .child("Mirror"),
-                    )
-                    .child(div().flex_1())
-                    .child(ui::switch_small("ed-layout-mirror", s.mirror).on_click(
-                        cx.listener(move |this, _, _, cx| this.change_layout(|l| l.style.mirror = !s.mirror, cx)),
-                    )),
-            );
-        body = body
-            .child(self.fold("camera", "Camera", summary, cx))
-            .child(ui::motion::reveal("ed-layout-camera", 8., self.look_open.contains("camera"), move || camera_body))
-            .child(
-                div().flex().pt_2().child(
-                    Button::new("ed-layout-del")
-                        .label("Delete layout")
-                        .icon(ui::icon("trash"))
-                        .xsmall()
-                        .outline()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.delete_layout(cx);
-                        })),
-                ),
-            );
+        body = body.child(div().flex().pt_2().child(
+            Button::new("ed-layout-del").label("Delete layout").icon(ui::icon("trash")).xsmall().outline().on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.delete_layout(cx);
+                }),
+            ),
+        ));
         Some((head, body))
     }
 
