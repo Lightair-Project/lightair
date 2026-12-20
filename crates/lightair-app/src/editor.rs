@@ -29,6 +29,7 @@ use crate::ui::{self, tok};
 
 pub mod api;
 mod take_look;
+mod markers;
 mod keys_ui;
 mod speedup;
 mod highlights;
@@ -444,6 +445,9 @@ pub struct EditSession {
     /// preview axis) and the moment under the pointer; clips copied; the zoom slider.
     tool: tools::Tool,
     snapping: bool,
+    /// What a drag last snapped to (its time and what it is), and ⌘ held: no snapping for this drag.
+    snap_hit: std::cell::RefCell<Option<(u64, String)>>,
+    snap_off: bool,
     /// The clip being dragged was taken with ⌥: its linked clips stay put.
     drag_alone: bool,
     /// The zoom picked on the zoom track (`Id::nil()`, its place in the project's zooms).
@@ -587,7 +591,7 @@ pub struct EditSession {
     /// The canvas's ducking curve (worked out on a thread after a change).
     duck: ducking::DuckState,
     /// A marker's name being typed (its time); a new bin or a medium's tags being typed.
-    marker_naming: Option<(u64, Entity<InputState>)>,
+    markers_ui: markers::Ui,
     media_naming: Option<(Id, bool, Entity<InputState>)>,
     /// The History panel's step names, and what they were worked out for (project, canvas,
     /// revision, undo and redo steps).
@@ -744,6 +748,11 @@ fn image_of(bgra: Vec<u8>, size: (u32, u32)) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
+/// "0:12.4": minutes, seconds and tenths (a snap chip).
+fn tenths(ms: u64) -> String {
+    format!("{}:{:04.1}", ms / 60_000, (ms % 60_000) as f32 / 1000.0)
+}
+
 fn short(ms: u64) -> String {
     let s = ms / 1000;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
@@ -886,6 +895,8 @@ impl EditSession {
             marquee: None,
             tool: tools::Tool::Select,
             snapping: true,
+            snap_hit: std::cell::RefCell::new(None),
+            snap_off: false,
             drag_alone: false,
             zoom_sel: None,
             layout_sel: None,
@@ -967,7 +978,7 @@ impl EditSession {
             src: Default::default(),
             media_search: None,
             media_kind: MediaFilter::All,
-            marker_naming: None,
+            markers_ui: Default::default(),
             drawing: None,
             curve_of: None,
             grade_ui: grade::GradeUi::default(),
@@ -1849,20 +1860,35 @@ impl EditSession {
         None
     }
 
-    /// `t`, pulled to a snap point (clip edges, the playhead) within 8 pixels, else to the
-    /// nearest frame's start.
+    /// `t`, pulled to a snap point (what the Snap to menu allows: clip edges, markers, in and out,
+    /// the playhead) within 8 pixels, else to the nearest frame's start. What it snapped to is
+    /// kept for the guide line drawn while dragging.
     fn snap(&self, t: i64, except: Option<Id>) -> u64 {
         let frame = self.on_frame(t.max(0) as u64);
-        let Some(seq) = self.seq().filter(|_| self.snapping) else { return frame };
-        let mut points = seq.snap_points(except);
-        points.push(self.playhead);
+        let Some(seq) = self.seq().filter(|_| self.snapping && !self.snap_off) else { return frame };
+        let points = seq.snap_targets(except, seq.snap_to, self.playhead);
         let reach = 8.0 / self.pps() * 1000.0;
-        points
+        let hit = points
             .into_iter()
-            .map(|p| (p, (p as i64 - t).abs()))
-            .filter(|(_, d)| (*d as f32) < reach)
-            .min_by_key(|(_, d)| *d)
-            .map_or(frame, |(p, _)| p)
+            .map(|p| ((p.at as i64 - t).abs(), p))
+            .filter(|(d, _)| (*d as f32) < reach)
+            .min_by_key(|(d, _)| *d)
+            .map(|(_, p)| p);
+        match hit {
+            Some(p) => {
+                use lightair_render::sequence::SnapKind;
+                let what = match &p.kind {
+                    SnapKind::ClipEdge => "Clip edge".to_string(),
+                    SnapKind::In => "In".to_string(),
+                    SnapKind::Out => "Out".to_string(),
+                    SnapKind::Playhead => "Playhead".to_string(),
+                    SnapKind::Marker(n) => format!("{} · {}", if n.is_empty() { "Marker" } else { n }, tenths(p.at)),
+                };
+                *self.snap_hit.borrow_mut() = Some((p.at, what));
+                p.at
+            }
+            None => frame,
+        }
     }
 
     fn begin_drag(&mut self, d: Drag) {
@@ -1873,6 +1899,7 @@ impl EditSession {
 
     fn drag_to(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(drag) = self.drag else { return };
+        *self.snap_hit.borrow_mut() = None;
         let Some(t) = self.time_at(pos.x) else { return };
         match drag {
             Drag::Scrub => {
@@ -2037,6 +2064,8 @@ impl EditSession {
     /// A drag ended: what it changed is one undo step.
     fn drag_end(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else { return };
+        *self.snap_hit.borrow_mut() = None;
+        self.snap_off = false;
         if matches!(drag, Drag::Scrub) {
             self.scrub_at = None;
             return;
@@ -3118,6 +3147,7 @@ impl EditSession {
                 let is_audio = track.kind == TrackKind::Audio;
                 let volume_y = (1.0 - c.volume_at(self.playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1))).min(2.0) / 2.0) * inner;
                 let mut extras: Vec<AnyElement> = Vec::new();
+                extras.extend(self.clip_flags(c, cx));
                 // a composition clip's frames ready in the preview cache: a bar along its foot
                 if Self::is_comp(m) && !broken {
                     extras.extend(self.comp_ready_bar(c.id));
@@ -3378,11 +3408,13 @@ impl EditSession {
         let head = HEADER_W + self.x_of(self.playhead);
         // markers on the ruler; the moment under the pointer (preview axis)
         // (each in its colour, a stretch shaded to its end)
-        let marks: Vec<(f32, f32, u32)> = seq
+        let marks: Vec<AnyElement> = seq
             .markers
             .iter()
-            .map(|m| (HEADER_W + self.x_of(m.at_ms), m.len_ms as f32 / 1000.0 * self.pps(), m.colour.unwrap_or(0xFBBF24)))
-            .filter(|(x, ..)| *x >= HEADER_W)
+            .enumerate()
+            .map(|(n, m)| (n, m, HEADER_W + self.x_of(m.at_ms), m.len_ms as f32 / 1000.0 * self.pps()))
+            .filter(|(_, _, x, _)| *x >= HEADER_W)
+            .map(|(n, m, x, len)| self.ruler_flag(n, m, x, len, cx))
             .collect();
         let hover = self.hover.filter(|_| self.axis).map(|t| HEADER_W + self.x_of(t));
         let dragging_cursor = match self.drag {
@@ -3437,16 +3469,26 @@ impl EditSession {
             .child(div().relative().flex_1().min_h_0().overflow_hidden().child(rows.absolute().left_0().right_0().top(px(-scroll_y))))
             // in and out: the range between them shaded on the ruler, a bracket at each
             .children(self.marks_overlay())
-            .children(marks.into_iter().map(|(x, len, colour)| {
-                div()
-                    .absolute()
-                    .top(px(2.))
-                    .left(px(x - 5.0))
-                    .flex()
-                    .items_center()
-                    .child(ui::icon("flag").size(px(11.)).text_color(rgb(colour)))
-                    .when(len > 1.0, |d| d.child(div().h(px(4.)).w(px(len - 6.0)).rounded_full().bg(rgb(colour).opacity(0.6))))
-            }))
+            .children(marks)
+            // while dragging and snapped: a guide down the timeline at the snap point, and what it is
+            .when_some(self.snap_hit.borrow().clone().filter(|_| self.drag.is_some()), |d, (at, what)| {
+                let x = HEADER_W + self.x_of(at);
+                d.child(div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(tok::canvas_guide())).child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .left(px(x + 4.0))
+                        .px_1p5()
+                        .h(px(16.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .bg(tok::canvas_guide())
+                        .text_size(px(10.))
+                        .text_color(rgb(0x1A1A1A))
+                        .child(what),
+                )
+            })
             .when_some(hover.filter(|x| *x >= HEADER_W), |d, x| d.child(div().absolute().top_0().bottom_0().left(px(x)).w(px(1.)).bg(tok::playhead_hover())))
             .when(head >= HEADER_W, |d| d.child(div().absolute().top_0().bottom_0().left(px(head)).w(px(2.)).bg(tok::playhead())))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -3477,6 +3519,8 @@ impl EditSession {
                 if this.comp.inner.is_some() {
                     this.inner_drag_to(ev.position, cx);
                 } else if this.drag.is_some() {
+                    // ⌘ held: no snapping for this drag
+                    this.snap_off = ev.modifiers.platform;
                     this.drag_to(ev.position, cx);
                 } else if this.marquee.is_none() {
                     let inside = this.timeline_bounds.borrow().is_some_and(|b| b.contains(&ev.position) && f32::from(ev.position.x - b.origin.x) > HEADER_W);

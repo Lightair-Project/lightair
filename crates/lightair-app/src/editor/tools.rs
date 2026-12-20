@@ -139,10 +139,6 @@ impl EditSession {
         }
     }
 
-    pub(super) fn toggle_marker(&mut self, cx: &mut Context<Self>) {
-        let (t, near) = (self.playhead, (6.0 / self.pps() * 1000.0) as u64);
-        self.change(|s| s.toggle_marker(t, near), cx);
-    }
 
     /// Mirrors (or turns a quarter) the targets' pictures.
     pub(super) fn mirror(&mut self, cx: &mut Context<Self>) {
@@ -603,7 +599,7 @@ impl EditSession {
             .child(command("ed-t-dr", "arrow-right-to-line", Cmd::DeleteRight).on_click(cx.listener(|this, _, _, cx| this.delete_side(false, cx))))
             .child(button("ed-del", "trash", "Delete (⌫)").on_click(cx.listener(|this, _, _, cx| this.delete_selected(cx))))
             .child(sep())
-            .child(command("ed-t-mark", "flag", Cmd::Marker).on_click(cx.listener(|this, _, _, cx| this.toggle_marker(cx))))
+            .child(command("ed-t-mark", "flag", Cmd::Marker).on_click(cx.listener(|this, _, _, cx| this.add_marker_here(false, cx))))
             .child(button("ed-t-freeze", "snowflake", "Freeze frame: 3 s of the frame at the playhead").on_click(cx.listener(|this, _, _, cx| this.freeze(cx))))
             .child(button("ed-t-rev", "rewind", "Reverse").on_click(cx.listener(|this, _, _, cx| this.reverse(cx))))
             .child(button("ed-t-mirror", "flip-horizontal-2", "Mirror").on_click(cx.listener(|this, _, _, cx| this.mirror(cx))))
@@ -633,6 +629,7 @@ impl EditSession {
                 this.snapping = !this.snapping;
                 cx.notify();
             })))
+            .child(self.snap_menu_button(cx))
             .child(toggle("ed-t-magnet", "magnet", "Magnet: keeps the main track's clips end to end; what's cut or moved out closes up.", self.magnet).on_click(cx.listener(|this, _, _, cx| {
                 let on = !this.magnet;
                 this.set_magnet(on);
@@ -663,6 +660,40 @@ impl EditSession {
                 cx.notify();
             })))
             .child(command("ed-zfit", "maximize-2", Cmd::ZoomFit).on_click(cx.listener(|this, _, _, cx| this.zoom_to_fit(cx))))
+    }
+
+    /// The chevron beside Snapping: Snap to, four checkboxes (what a drag snaps to), kept with
+    /// the project.
+    fn snap_menu_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use lightair_render::sequence::SnapSet;
+        let set = self.seq().map_or(SnapSet::default(), |s| s.snap_to);
+        let me = cx.entity().downgrade();
+        Button::new("ed-t-snap-to").icon(ui::icon("chevron-down")).xsmall().ghost().tooltip("Snap to").dropdown_menu(move |menu, _, _| {
+            let row = |label: &'static str, hint: &'static str, on: bool, pick: fn(&mut SnapSet) -> &mut bool| {
+                let me = me.clone();
+                PopupMenuItem::element(move |_, _| {
+                    div().flex().items_center().justify_between().gap_4().min_w(px(190.)).child(label).child(ui::info(SharedString::from(format!("snap-{label}")), hint))
+                })
+                .checked(on)
+                .on_click(move |_, _, cx| {
+                    if let Some(me) = me.upgrade() {
+                        me.update(cx, |this, cx| {
+                            if let Some(s) = this.sequence_mut() {
+                                let f = pick(&mut s.snap_to);
+                                *f = !*f;
+                            }
+                            this.model.commit();
+                            cx.notify();
+                        });
+                    }
+                })
+            };
+            menu.item(PopupMenuItem::label("Snap to"))
+                .item(row("Clip edges", "The start and end of every clip on every track.", set.clip_edges, |s| &mut s.clip_edges))
+                .item(row("Markers", "Marker times, and a marker's end when it has a length.", set.markers, |s| &mut s.markers))
+                .item(row("In and out", "The in and out points of the work area.", set.in_out, |s| &mut s.in_out))
+                .item(row("Playhead", "The playhead's position.", set.playhead, |s| &mut s.playhead))
+        })
     }
 
     fn zoom_at(&mut self, bar: ZoomBar, x: Pixels, cx: &mut Context<Self>) {

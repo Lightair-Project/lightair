@@ -556,6 +556,11 @@ impl StudioWindow {
                 let what = rest.trim().to_string();
                 self.editor.update(cx, |e, cx| e.check_backgrounds(&what, window, cx));
             }
+            // markers made and their popover open: `editor-marker <add|open|close>`
+            "editor-marker" => {
+                let what = rest.trim().to_string();
+                self.editor.update(cx, |e, cx| e.check_marker(&what, window, cx));
+            }
             "editor-pick" => {
                 let (n, tab) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
                 self.editor.update(cx, |e, cx| e.check_pick(n.parse().unwrap_or(0), tab, cx));

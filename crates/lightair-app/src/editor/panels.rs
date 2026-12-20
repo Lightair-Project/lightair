@@ -235,7 +235,7 @@ impl Render for EditorPane {
             Pane::Timeline => s.timeline_pane(cx),
             Pane::Mixer => s.mixer_pane(cx),
             Pane::Words => s.words_pane(cx),
-            Pane::Markers => s.markers_pane(cx),
+            Pane::Markers => s.markers_pane(window, cx),
             Pane::Captions => s.captions_pane(cx),
             Pane::Exports => s.exports_pane(cx),
             Pane::Angles => s.angles_pane(cx),

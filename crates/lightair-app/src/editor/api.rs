@@ -1108,29 +1108,54 @@ impl Model {
             }
             "editor.markers.list" => {
                 self.on_canvas(p)?;
-                Ok(json!({"markers": self.seq().map(|s| s.markers.clone()).unwrap_or_default()}))
+                Ok(self.markers_answer())
             }
             "editor.markers.add" | "editor.markers.remove" => {
                 self.on_canvas(p)?;
                 let at = ms(p, "at_ms").unwrap_or(self.playhead);
                 let add = method.ends_with("add");
-                self.edit(|s| {
-                    if add {
+                // a clip's marker (at a time of the timeline, kept at the clip's medium's time)
+                let clip = match text(p, "clip") {
+                    Some(c) => Some(self.clip_named(c)?),
+                    None => None,
+                };
+                let colour = p.get("colour").and_then(Value::as_str).and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok());
+                let name = text(p, "name").unwrap_or_default().to_string();
+                let note = text(p, "note").unwrap_or_default().to_string();
+                let len = ms(p, "len_ms").unwrap_or(0);
+                self.edit(|s| match (clip, add) {
+                    (None, true) => {
                         if !s.markers.iter().any(|m| m.at_ms == at) {
                             let mut m = lightair_render::sequence::Marker::at(at);
-                            m.name = text(p, "name").unwrap_or_default().to_string();
-                            m.len_ms = ms(p, "len_ms").unwrap_or(0);
-                            m.colour = p
-                                .get("colour")
-                                .and_then(Value::as_str)
-                                .and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok());
+                            m.name = name;
+                            m.note = note;
+                            m.len_ms = len;
+                            m.colour = colour;
                             s.add_marker(m);
                         }
-                    } else {
-                        s.markers.retain(|m| m.at_ms.abs_diff(at) > 40);
+                    }
+                    (None, false) => s.markers.retain(|m| m.at_ms.abs_diff(at) > 40),
+                    (Some(id), true) => {
+                        if let Some(c) = s.clip_mut(id) {
+                            if let Some(src) = c.source_at(at) {
+                                let mut m = lightair_render::sequence::ClipMarker::at(src);
+                                m.name = name;
+                                m.note = note;
+                                m.len_ms = len;
+                                m.colour = colour;
+                                c.markers.push(m);
+                                c.markers.sort_by_key(|m| m.at_ms);
+                            }
+                        }
+                    }
+                    (Some(id), false) => {
+                        if let Some(c) = s.clip_mut(id) {
+                            let src = c.source_at(at).unwrap_or(c.in_ms);
+                            c.markers.retain(|m| m.at_ms.abs_diff(src) > 40);
+                        }
                     }
                 });
-                Ok(json!({"markers": self.seq().map(|s| s.markers.clone()).unwrap_or_default()}))
+                Ok(self.markers_answer())
             }
             _ => Err(Refusal::NotFound(format!("no method {method}"))),
         }
@@ -1204,6 +1229,28 @@ impl Model {
             .and_then(|s| s.clip(id))
             .map(|c| c.id)
             .ok_or_else(|| Refusal::NotFound(format!("no clip {key} on this canvas")))
+    }
+
+    /// The canvas's markers: the timeline's, and each clip's (at their place on the timeline).
+    fn markers_answer(&self) -> Value {
+        let markers = self.seq().map(|s| s.markers.clone()).unwrap_or_default();
+        let clips: Vec<Value> = self
+            .seq()
+            .map(|s| {
+                s.tracks
+                    .iter()
+                    .flat_map(|t| t.clips.iter())
+                    .flat_map(|c| {
+                        c.markers.iter().filter_map(move |m| {
+                            c.marker_time(m).map(|at| {
+                                json!({"clip": c.id, "at_ms": at, "source_ms": m.at_ms, "len_ms": m.len_ms, "name": m.name, "note": m.note, "colour": m.colour})
+                            })
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        json!({"markers": markers, "clip_markers": clips})
     }
 
     fn clip_ids(&self) -> Vec<Id> {
