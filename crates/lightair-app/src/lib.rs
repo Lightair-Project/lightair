@@ -217,6 +217,8 @@ pub fn run() {
         lightair_host::plugins::set_main_thread(move |job| {
             let _ = jobs.unbounded_send(job);
         });
+        // the Editor's mix runs plugin effects with instances of its own from the same host
+        lightair_render::plugin_host::set_loader(lightair_host::plugins::load_for_editor);
         cx.foreground_executor()
             .spawn(async move {
                 use futures_util::StreamExt;

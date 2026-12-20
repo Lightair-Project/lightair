@@ -183,6 +183,16 @@ impl EditSession {
         )
     }
 
+    /// The check driver's `editor-fx-add <n>`: the add card for the mixer's nth strip.
+    pub fn check_fx_add(&mut self, n: usize, cx: &mut Context<Self>) {
+        let ws = self.mixer_workspace();
+        if let Some(t) = ws.tracks.get(n) {
+            self.mixer_adding = Some(t.id);
+            self.open_fx = None;
+            cx.notify();
+        }
+    }
+
     /// The effects to add to the track whose + was clicked.
     fn add_effect_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let track = self.mixer_adding?;
@@ -216,6 +226,58 @@ impl EditSession {
                             cx,
                         );
                         this.open_fx = Some(e.id);
+                        cx.notify();
+                    })),
+            );
+        }
+        // the installed plugins, as Live's effect catalog lists them (read once, then kept)
+        static PLUGINS: std::sync::Mutex<Option<Vec<lightair_host::plugins::PluginInfo>>> = std::sync::Mutex::new(None);
+        let plugins = PLUGINS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| {
+                let mut all: Vec<_> =
+                    lightair_host::plugins::scan_audio_units().into_iter().chain(crate::shell::api_mixer::cached_vst3()).collect();
+                all.sort_by_key(|p| (p.name.to_lowercase(), p.vendor.to_lowercase()));
+                all
+            })
+            .clone();
+        if !plugins.is_empty() {
+            list = list.child(
+                div()
+                    .pt_2()
+                    .px_2()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tok::text_tertiary())
+                    .child("PLUGINS"),
+            );
+        }
+        for (n, info) in plugins.into_iter().enumerate() {
+            let label = if info.vendor.is_empty() { info.name.clone() } else { format!("{} · {}", info.name, info.vendor) };
+            list = list.child(
+                div()
+                    .id(("ed-fx-add-plugin", n))
+                    .h(px(26.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.))
+                    .text_size(px(12.))
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(tok::bg_selected()))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut effect = lightair_model::catalog::plugin_effect(&info.format, &info.id, &info.name, &info.vendor);
+                        if !info.path.is_empty() {
+                            effect.settings["path"] = serde_json::Value::String(info.path.clone());
+                        }
+                        this.mixer_adding = None;
+                        this.mixer_execute(
+                            Command::AddStripEffect { strip: MixerStrip::Track(track), effect, index: None },
+                            cx,
+                        );
                         cx.notify();
                     })),
             );

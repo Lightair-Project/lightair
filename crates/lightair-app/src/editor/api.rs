@@ -1084,6 +1084,17 @@ impl Model {
                             .map(|e| {
                                 let kind =
                                     e.get("kind").and_then(Value::as_str).or_else(|| e.as_str()).unwrap_or_default();
+                                // a plugin (`{kind: "audio.plugin", format, id, name, vendor, path, state}`)
+                                if kind == lightair_render::plugin_host::KIND {
+                                    let settings: serde_json::Map<String, Value> = e
+                                        .as_object()
+                                        .into_iter()
+                                        .flatten()
+                                        .filter(|(k, _)| *k != "kind")
+                                        .map(|(k, v)| (k.clone(), v.clone()))
+                                        .collect();
+                                    return Ok(lightair_render::sequence::ClipEffect::new(kind, settings));
+                                }
                                 let def = lightair_render::sound::SOUND_EFFECTS
                                     .contains(&kind)
                                     .then(|| lightair_model::catalog::def(kind))

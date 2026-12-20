@@ -134,6 +134,101 @@ impl Hosted {
     }
 }
 
+// ------------------------------------------------------------------ the Editor's own instances
+
+/// Instances made for the Editor's mix (docs/plans/live-editor-shared.md, S11): by what they are
+/// (format, id, state). One in use by a mix isn't handed out again; an idle one is reset and
+/// reused, so a mix made again after an edit doesn't load its plugins again.
+static EDITOR_POOL: LazyLock<Mutex<Vec<(String, Hosted)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// How many idle instances the Editor keeps.
+const EDITOR_POOL_KEEP: usize = 24;
+
+impl Hosted {
+    /// Whether a mix still holds it (the pool's own handle aside).
+    fn in_use(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Hosted::Au(p) => Arc::strong_count(p) > 1,
+            Hosted::Vst3(p) => Arc::strong_count(p) > 1,
+        }
+    }
+}
+
+/// An instance of the plugin a plugin effect names (its settings: format, id, name, vendor, path,
+/// state), for the Editor's mix: loaded now (waiting at most ten seconds; on the main thread for a
+/// VST3, as Live loads them), its state applied. Its own instance, never Live's. `None`: not
+/// installed, failed, in safe mode, or the main thread didn't get to it.
+pub fn load_for_editor(settings: &serde_json::Map<String, serde_json::Value>, rate: u32) -> Option<Arc<dyn Plugin>> {
+    let get = |k: &str| settings.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
+    let (format, id, state) = (get("format"), get("id"), get("state"));
+    if (format != "au" && format != "vst3") || id.is_empty() || crate::safe_mode::on() {
+        return None;
+    }
+    let key = format!("{format}|{id}|{rate}|{state}");
+    {
+        let pool = EDITOR_POOL.lock();
+        if let Some((_, h)) = pool.iter().find(|(k, h)| *k == key && !h.in_use() && !h.failed()) {
+            let p = h.plugin();
+            p.reset();
+            return Some(p);
+        }
+    }
+    let info = PluginInfo {
+        format: format.to_string(),
+        id: id.to_string(),
+        name: get("name").to_string(),
+        vendor: get("vendor").to_string(),
+        version: String::new(),
+        v3: false,
+        path: get("path").to_string(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Hosted, String>>();
+    let wait = std::time::Duration::from_secs(10);
+    let hosted = if format == "au" {
+        #[cfg(target_os = "macos")]
+        {
+            load_audio_unit(&info, rate as f64, move |r| {
+                let _ = tx.send(r.map(Hosted::Au));
+            });
+            rx.recv_timeout(wait).ok()?.ok()?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            drop(tx);
+            return None;
+        }
+    } else {
+        let load = move || {
+            let mut info = info;
+            if !std::path::Path::new(&info.path).exists()
+                && let Some(path) = find_vst3(&info.id)
+            {
+                info.path = path;
+            }
+            let _ = tx.send(vst3::Vst3Plugin::load(&info, rate as f64).map(Hosted::Vst3));
+        };
+        if std::thread::current().name() == Some("main") {
+            load();
+        } else {
+            on_main(Box::new(load));
+        }
+        rx.recv_timeout(wait).ok()?.ok()?
+    };
+    if !state.is_empty() {
+        hosted.set_state(state);
+    }
+    let p = hosted.plugin();
+    let mut pool = EDITOR_POOL.lock();
+    // (the idle ones beyond what's kept let go, oldest first)
+    while pool.iter().filter(|(_, h)| !h.in_use()).count() >= EDITOR_POOL_KEEP {
+        let Some(i) = pool.iter().position(|(_, h)| !h.in_use()) else { break };
+        pool.remove(i);
+    }
+    pool.push((key, hosted));
+    Some(p)
+}
+
 /// Where a plugin insert stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {

@@ -22,7 +22,7 @@ pub(crate) mod app_menu;
 mod add_object;
 mod agent_guard;
 mod control;
-mod api_mixer;
+pub(crate) mod api_mixer;
 mod api_more;
 mod api_studio;
 mod api_packages;

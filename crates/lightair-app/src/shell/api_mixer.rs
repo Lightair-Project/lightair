@@ -131,7 +131,7 @@ fn plugin_json(p: &PluginInfo) -> Value {
 }
 
 /// The VST3 effects found by the last scan (the scan's cache file), without scanning.
-fn cached_vst3() -> Vec<PluginInfo> {
+pub(crate) fn cached_vst3() -> Vec<PluginInfo> {
     let file = crate::prefs::path().with_file_name("vst3-plugins.json");
     let Some(cache) = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
         return Vec::new();

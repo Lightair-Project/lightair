@@ -28,7 +28,11 @@ pub(super) fn sounding_tracks(seq: &Sequence, has_sound: impl Fn(Id) -> bool) ->
 }
 
 fn as_effect(e: &ClipEffect) -> Effect {
-    let name = lightair_model::catalog::def(&e.kind).map_or_else(|| e.kind.clone(), |d| d.name.to_string());
+    // (a plugin by its own name)
+    let name = match e.settings.get("name").and_then(serde_json::Value::as_str) {
+        Some(n) if e.kind == lightair_render::plugin_host::KIND => n.to_string(),
+        _ => lightair_model::catalog::def(&e.kind).map_or_else(|| e.kind.clone(), |d| d.name.to_string()),
+    };
     Effect {
         id: e.id,
         name,
