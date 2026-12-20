@@ -31,6 +31,7 @@ pub mod api;
 mod take_look;
 mod markers;
 mod scenes;
+mod multicam_sheet;
 mod transcript_panel;
 mod keys_ui;
 mod speedup;
@@ -78,6 +79,7 @@ mod mixer;
 mod panels;
 mod speaker;
 mod speed;
+mod playback;
 mod reframe;
 mod stabilise;
 mod select;
@@ -102,6 +104,8 @@ enum Done {
     Frame(u64, Option<Picture>, Vec<lightair_render::seqrender::Placed>),
     /// A frame for the source viewer.
     SourceFrame(Option<Picture>),
+    /// A frame the player skipped to keep up while playing (the dropped-frame readout).
+    Dropped,
     Progress(f32),
     Exported(Result<PathBuf, String>),
     /// One of several canvases exported (the export goes on).
@@ -153,6 +157,8 @@ enum Done {
     Swatches(Vec<u64>),
     /// A multicam lined up (the clips it was made from).
     Multicam(Result<Multicam, String>, Vec<Id>),
+    /// Where each angle of the multicam sheet starts by sound (ms against the first).
+    MulticamSound(Result<Vec<i64>, String>),
     /// Motion tracked: each point as it's found (with how far it's got), then them all.
     TrackPoint(lightair_render::tracking::TrackPoint, f32),
     Tracked(Result<Vec<lightair_render::tracking::TrackPoint>, String>),
@@ -552,6 +558,8 @@ pub struct EditSession {
     /// Frames shown while playing, and when the first was (for measuring).
     shown: u64,
     shown_since: Option<std::time::Instant>,
+    /// Playback quality and the dropped-frame readout (editor/playback).
+    playback: playback::Playback,
     naming: Option<(Option<Id>, Entity<InputState>)>,
     watching: bool,
     /// The canvas is in a window of its own, and the shell's way to put it there.
@@ -599,6 +607,8 @@ pub struct EditSession {
     markers_ui: markers::Ui,
     /// Detect Scenes' popover (editor/scenes).
     scenes: Option<scenes::Scenes>,
+    /// Make Multicam Clip's sheet (editor/multicam_sheet).
+    multicam_sheet: Option<multicam_sheet::Sheet>,
     /// The Transcript panel's search, scope and marks.
     transcript_ui: transcript_panel::Ui,
     media_naming: Option<(Id, bool, Entity<InputState>)>,
@@ -694,6 +704,8 @@ struct Pending {
     zooms_hidden: bool,
     /// Large videos through their proxies (the project's setting).
     proxies: bool,
+    /// The player's pictures at this share of its size (the playback quality).
+    scale: f32,
 }
 
 /// The renderer brought up to the sequence's last change and the player's size.
@@ -709,7 +721,8 @@ fn catch_up(r: &mut SequenceRenderer, pending: &Mutex<Pending>) {
         let _ = r.set(o.view());
     }
     r.set_proxies(p.proxies);
-    r.set_preview(p.preview);
+    let scale = p.scale.clamp(0.1, 1.0);
+    r.set_preview(p.preview.map(|(w, h)| if scale < 1.0 { (((w as f32 * scale) as u32).max(160), ((h as f32 * scale) as u32).max(90)) } else { (w, h) }));
 }
 
 /// Preview sizes, smallest first: the player gets the first that covers it.
@@ -888,7 +901,7 @@ impl EditSession {
             drag_before: None,
             drag_packed: false,
             renderer: Arc::new(Mutex::new(None)),
-            pending: Arc::new(Mutex::new(Pending { seq: None, preview: Some(PREVIEW_BOXES[2]), zooms_hidden: false, proxies: true })),
+            pending: Arc::new(Mutex::new(Pending { seq: None, preview: Some(PREVIEW_BOXES[2]), zooms_hidden: false, proxies: true, scale: 1.0 })),
             retired: None,
             player_px: Default::default(),
             preview_box: Some(PREVIEW_BOXES[2]),
@@ -970,6 +983,7 @@ impl EditSession {
             strips: Default::default(),
             shown: 0,
             shown_since: None,
+            playback: Default::default(),
             naming: None,
             watching: false,
             canvas_away: false,
@@ -989,6 +1003,7 @@ impl EditSession {
             media_kind: MediaFilter::All,
             markers_ui: Default::default(),
             scenes: None,
+            multicam_sheet: None,
             transcript_ui: Default::default(),
             drawing: None,
             curve_of: None,
@@ -1102,6 +1117,7 @@ impl EditSession {
                                     this.playhead = t;
                                 }
                                 if this.playing.is_some() {
+                                    this.playback_shown(cx);
                                     this.shown += 1;
                                     this.shown_since.get_or_insert_with(std::time::Instant::now);
                                 }
@@ -1112,6 +1128,11 @@ impl EditSession {
                                     if let Some(Picture::Image(gone)) = std::mem::replace(&mut this.retired, last) {
                                         cx.drop_image(gone, None);
                                     }
+                                }
+                            }
+                            Done::Dropped => {
+                                if this.playing.is_some() {
+                                    this.playback_dropped(cx);
                                 }
                             }
                             Done::Progress(p) => this.exporting = Some(p),
@@ -1145,6 +1166,7 @@ impl EditSession {
                             Done::Transcript(m, r) => this.take_transcript(m, r, cx),
                             Done::Frozen(c, t, r) => this.take_frozen(c, t, r, cx),
                             Done::Multicam(r, ids) => this.take_multicam(r, ids, cx),
+                            Done::MulticamSound(r) => this.take_multicam_sound(r, cx),
                             Done::TrackPoint(p, f) => this.take_track_point(p, f, cx),
                             Done::Tracked(r) => this.take_tracked(r, cx),
                             Done::SceneProgress(c, f) => this.take_scene_progress(c, f, cx),
@@ -1243,7 +1265,12 @@ impl EditSession {
         if let Some(mut s) = p.seq_mut(self.canvas) {
             s.absorb_take_zooms();
         }
-        self.pending.lock().unwrap().proxies = p.proxies;
+        {
+            let mut pending = self.pending.lock().unwrap();
+            pending.proxies = p.proxies;
+            pending.scale = p.playback_quality().scale();
+        }
+        self.playback = Default::default();
         // its compositions' folders watched: a file saved there is drawn at once
         for m in p.media.iter().filter(|m| m.kind == MediaKind::Composition) {
             compositions::watch(&m.path);
@@ -1661,6 +1688,7 @@ impl EditSession {
             self.halt(cx);
             return;
         }
+        self.playback.reset();
         self.play_with(true, cx);
     }
 
@@ -1718,6 +1746,9 @@ impl EditSession {
                             }
                             if n >= due {
                                 // more than two frames late: skipped
+                                if n > due + 2 * step {
+                                    let _ = paced_tx.send(Done::Dropped);
+                                }
                                 return Some(n <= due + 2 * step);
                             }
                             std::thread::sleep(std::time::Duration::from_millis((due - n).min(10)));
@@ -1762,6 +1793,7 @@ impl EditSession {
                 }
                 // more than two frames late: skipped (unless nothing has been shown lately)
                 if now() > due + 2 * step && shown.elapsed() < std::time::Duration::from_millis(100) {
+                    let _ = tx.send(Done::Dropped);
                     continue;
                 }
                 shown = std::time::Instant::now();
@@ -2750,6 +2782,7 @@ impl EditSession {
                             .gap_1()
                             .text_size(px(11.))
                             .text_color(tok::text_tertiary())
+                            .child(self.playback_controls(cx))
                             .child(format!("{}×{}", size.0, size.1)),
                     ),
             )
