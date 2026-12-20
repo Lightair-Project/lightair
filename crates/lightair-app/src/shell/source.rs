@@ -1125,6 +1125,46 @@ impl StudioWindow {
                     set("hide_obs", Some(json!(shows_lightair))),
                     cx,
                 ));
+                // what the picture leaves out (macOS: the capture filter does it)
+                #[cfg(target_os = "macos")]
+                {
+                    let mut rows = vec![
+                        (
+                            "capture-hide-icons",
+                            "Hide desktop icons",
+                            "hide_icons",
+                            Some(("capture-hide-icons-info", "Leaves the icons on the desktop out of the picture. The wallpaper shows instead.")),
+                        ),
+                        (
+                            "capture-hide-menubar",
+                            "Hide menu bar",
+                            "hide_menubar",
+                            Some(("capture-hide-menubar-info", "Leaves the menu bar out of the picture. The wallpaper shows in that strip.")),
+                        ),
+                    ];
+                    if lightair_capture::screen::notch(s["display"].as_str().unwrap_or("")) > 0.0 {
+                        rows.push((
+                            "capture-hide-notch",
+                            "Hide notch area",
+                            "hide_notch",
+                            Some((
+                                "capture-hide-notch-info",
+                                "Starts the picture just below the notch, so the notch never appears in the recording. The picture is a little shorter.",
+                            )),
+                        ));
+                    }
+                    for (row_id, label, key, info) in rows {
+                        let on = s[key].as_bool().unwrap_or(false);
+                        section = section.child(self.capture_switch(
+                            row_id,
+                            label,
+                            info,
+                            on,
+                            set(key, if on { None } else { Some(json!(true)) }),
+                            cx,
+                        ));
+                    }
+                }
             }
         }
         Some(section.into_any_element())
