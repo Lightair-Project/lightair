@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use gpui_kit::component::Disableable;
 use lightair_render::moments::{self, Kind as Found, Log, Mark, Moment, Options, Peak, Sources};
-use lightair_render::sequence::Refit;
 use lightair_render::speech::Word;
 
 use super::*;
@@ -430,6 +429,7 @@ impl EditSession {
             (1920, 1080)
         };
         let mut made = Vec::new();
+        let mut following: Vec<Id> = Vec::new();
         self.change_project(
             |p| {
                 let media = p.add_media(medium);
@@ -449,14 +449,16 @@ impl EditSession {
                     if shorts {
                         let short = size.0.min(size.1) & !1;
                         let tall = (short, (short * 16 / 9) & !1);
-                        let Some(v) = p.copy_canvas(
+                        // its frame follows the speaker (auto-reframe), not the centre
+                        let Some((v, followed)) = p.copy_canvas_following(
                             id,
                             (tall.0.max(2), tall.1.max(2)),
-                            Refit::Fill,
+                            Default::default(),
                             Some(&format!("{name} · Short")),
                         ) else {
                             continue;
                         };
+                        following.extend(followed);
                         p.delete_canvas(id);
                         id = v;
                         // its words as captions, in the clip's time
@@ -490,6 +492,9 @@ impl EditSession {
             },
             cx,
         );
+        for clip in following {
+            self.analyse_reframe(clip, cx);
+        }
         let n = made.len();
         if let Some(first) = made.first() {
             self.show_canvas(*first, cx);
