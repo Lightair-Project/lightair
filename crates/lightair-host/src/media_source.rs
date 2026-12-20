@@ -163,9 +163,12 @@ pub(crate) struct Opened {
 }
 
 /// How pictures are decoded for a live source: on the GPU (an IOSurface on macOS, a Direct3D 11
-/// texture on Windows), converted there into its buffers; 8-bit is enough for them.
+/// texture on Windows), converted there into its buffers; 8-bit is enough for them, except while
+/// a canvas is HDR (an HDR video's 10 bits kept for it).
 fn video_options() -> VideoOptions {
-    VideoOptions { gpu: true, keep_depth: false }
+    let hdr = crate::show::snapshot()
+        .is_some_and(|s| s.workspace.canvases.iter().any(|c| s.workspace.canvas_colour(c.id).is_hdr()));
+    VideoOptions { gpu: true, keep_depth: hdr }
 }
 
 /// Whether the reader plays `input` (a network input other than HTTP(S), HLS and the live

@@ -723,8 +723,10 @@ impl Pictures {
         }
         let setting = crate::deinterlace::setting(id);
         let Some(b) = self.buffer(frame, look) else { return Vec::new() };
-        // (a turned picture's fields run the other way: not deinterlaced)
-        if !setting.on() || look.turns != 0 {
+        // (a turned picture's fields run the other way: not deinterlaced; nor is an HDR
+        // picture passed on as decoded)
+        let bgra = objc2_core_video::CVPixelBufferGetPixelFormatType(&b) == objc2_core_video::kCVPixelFormatType_32BGRA;
+        if !setting.on() || look.turns != 0 || !bgra {
             return vec![(0.0, b)];
         }
         let height = objc2_core_video::CVPixelBufferGetHeight(&b) as u32;
@@ -755,8 +757,61 @@ impl Pictures {
 
     #[cfg(target_os = "macos")]
     fn make(&mut self, frame: &VideoFrame, look: Look) -> Option<Buffer> {
+        /// Whether a canvas of the show is HDR.
+        fn hdr_canvas() -> bool {
+            crate::show::snapshot()
+                .is_some_and(|s| s.workspace.canvases.iter().any(|c| s.workspace.canvas_colour(c.id).is_hdr()))
+        }
+        /// The decoder's buffer tagged with `colour` where it doesn't say its own.
+        fn tag_colour(buffer: &objc2_core_video::CVPixelBuffer, colour: Colour) {
+            use objc2_core_video::{
+                CVAttachmentMode, CVColorPrimariesGetStringForIntegerCodePoint,
+                CVTransferFunctionGetStringForIntegerCodePoint, CVYCbCrMatrixGetStringForIntegerCodePoint,
+                kCVImageBufferColorPrimariesKey, kCVImageBufferTransferFunctionKey, kCVImageBufferYCbCrMatrixKey,
+            };
+            type Named = extern "C-unwind" fn(
+                std::ffi::c_int,
+            ) -> Option<
+                objc2_core_foundation::CFRetained<objc2_core_foundation::CFString>,
+            >;
+            let tag = |key: &objc2_core_foundation::CFString, code: u8, name: Named| {
+                // SAFETY: a null attachment mode is allowed; the key is CoreVideo's
+                let has = unsafe { buffer.attachment(key, std::ptr::null_mut()) }.is_some();
+                if let (false, Some(value)) = (has, name(code as std::ffi::c_int)) {
+                    // SAFETY: as above
+                    unsafe { buffer.set_attachment(key, value.as_ref(), CVAttachmentMode::ShouldPropagate) };
+                }
+            };
+            // SAFETY: CoreVideo's constants
+            unsafe {
+                tag(kCVImageBufferColorPrimariesKey, colour.primaries, CVColorPrimariesGetStringForIntegerCodePoint);
+                tag(kCVImageBufferTransferFunctionKey, colour.transfer, CVTransferFunctionGetStringForIntegerCodePoint);
+                tag(kCVImageBufferYCbCrMatrixKey, colour.matrix, CVYCbCrMatrixGetStringForIntegerCodePoint);
+            }
+        }
         use lightair_render::convert::{self, Kind, Siting, Spec};
         let image = &frame.image;
+        // an HDR picture (PQ, HLG) while a canvas is HDR: the decoder's own buffer, tagged with
+        // its colour, so each canvas converts it for itself (an HDR canvas keeps its HDR, an
+        // SDR one tone-maps it, with the picture's own mastering peak)
+        let colour = if image.colour == Colour::UNSPECIFIED { look.colour } else { image.colour };
+        if let Pixels::PixelBuffer(b) = &image.pixels
+            && !look.alpha
+            && !look.flip
+            && look.turns.is_multiple_of(4)
+            && colour.is_hdr()
+            && hdr_canvas()
+        {
+            let raw = std::ptr::NonNull::new(b.clone().into_raw().cast::<objc2_core_video::CVPixelBuffer>())?;
+            // SAFETY: `into_raw` gave up the clone's reference, now this one's
+            let buffer = unsafe { objc2_core_foundation::CFRetained::from_raw(raw) };
+            tag_colour(&buffer, colour.or_default_for(b.size().0, b.size().1));
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                tracing::info!(?colour, "media: an HDR picture passed on as decoded, for the HDR canvas");
+            }
+            return Some(buffer);
+        }
         if let Pixels::PixelBuffer(b) = &image.pixels
             && !look.alpha
             && !look.flip
@@ -773,14 +828,14 @@ impl Pictures {
             }
             Pixels::Cpu(cpu) => (self.upload(&gpu.device, &gpu.queue, cpu)?, None),
         };
-        let colour = if image.colour == Colour::UNSPECIFIED { look.colour } else { image.colour };
         let spec = Spec {
             colour: colour.or_default_for(planes.size.0, planes.size.1),
             siting: Siting::Left,
             turns: look.turns,
             flip: look.flip,
             out: None,
-            peak_nits: 1000.0,
+            // the picture's own mastering peak where the decoder tagged it
+            peak_nits: _decoded.as_ref().and_then(|d| d.peak_nits()).unwrap_or(1000.0),
         };
         let size = spec.shown(planes.size);
         if self.pool.as_ref().is_none_or(|p| p.size != size) {

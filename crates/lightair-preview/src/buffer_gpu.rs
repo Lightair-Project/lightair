@@ -77,6 +77,19 @@ pub(crate) fn shot(buffer: &Buffer, premultiplied: bool) -> Option<Shot> {
     Some(Shot { size: buffer.size(), picture: Picture::Texture(texture), premultiplied })
 }
 
+/// Whether `buffer` is BGRA (what keys and looks take); not an HDR picture (16-bit float, or
+/// Y'CbCr as decoded).
+#[cfg(target_os = "macos")]
+pub(crate) fn is_bgra(buffer: &Buffer) -> bool {
+    objc2_core_video::CVPixelBufferGetPixelFormatType(buffer) == objc2_core_video::kCVPixelFormatType_32BGRA
+}
+
+/// Whether `buffer` is BGRA: Lightair's Windows pictures always are.
+#[cfg(windows)]
+pub(crate) fn is_bgra(_buffer: &Buffer) -> bool {
+    true
+}
+
 /// Whether something besides its owner holds `buffer` (it mustn't be drawn into again yet).
 #[cfg(target_os = "macos")]
 pub(crate) fn held_elsewhere(buffer: &Buffer) -> bool {
