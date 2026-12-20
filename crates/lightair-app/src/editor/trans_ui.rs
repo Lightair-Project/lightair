@@ -458,9 +458,10 @@ impl EditSession {
         }
         let query = self.trans_search.as_ref().map(|i| i.read(cx).value().trim().to_lowercase()).unwrap_or_default();
         let width = self.trans_width.get();
-        // four to a row, as wide as the panel lets them be (fewer only when it's very narrow)
+        // four to a row, as wide as the panel lets them be; three when four would be too narrow
+        // for their names (a word on a line of its own, two lines at most)
         let cols = match width {
-            w if w == 0.0 || w >= 230.0 => 4,
+            w if w == 0.0 || w >= 330.0 => 4,
             w if w >= 170.0 => 3,
             _ => 2,
         };
@@ -526,7 +527,7 @@ impl EditSession {
             move |b, _, cx| {
                 let w = f32::from(b.size.width);
                 let before = width_cell.replace(w);
-                if [170.0, 230.0].iter().any(|edge| (before >= *edge) != (w >= *edge)) {
+                if [170.0, 330.0].iter().any(|edge| (before >= *edge) != (w >= *edge)) {
                     let me = me.clone();
                     cx.defer(move |cx| {
                         let _ = me.update(cx, |_, cx| cx.notify());

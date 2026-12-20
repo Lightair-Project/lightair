@@ -227,7 +227,17 @@ impl EditSession {
                     })
                     .child(ui::motion::ticking(moving)),
             )
-            .child(div().text_size(px(11.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(if on { tok::text() } else { tok::text_secondary() }).child(name))
+            // a transition's name (four to a row) on two lines when it needs them, every row of
+            // names the same height; the others on one
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .map(|d| if key.starts_with("ed-tr-") { d.whitespace_normal().line_clamp(2).line_height(px(13.)).h(px(26.)) } else { d.whitespace_nowrap() })
+                    .text_color(if on { tok::text() } else { tok::text_secondary() })
+                    .child(name),
+            )
             .tooltip(ui::tip(name))
             .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
             .when_some(drag, |d, look| {
