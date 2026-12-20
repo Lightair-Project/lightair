@@ -656,7 +656,7 @@ impl EditSession {
                 Found::Chat => r.log.as_ref().is_some_and(|l| l.chat_read),
                 Found::Loud => r.log.as_ref().is_some_and(|l| !l.loudness.is_empty()) || !r.level.is_empty(),
                 Found::Keyword => !r.words.is_empty(),
-                Found::Marker => !r.markers.is_empty() || r.log.as_ref().is_some_and(|l| !l.markers.is_empty()),
+                Found::Marker => !r.markers.is_empty(),
             }
         };
         let mut chips = div().flex().flex_wrap().gap(px(6.));

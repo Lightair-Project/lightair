@@ -1737,7 +1737,7 @@ impl Studio {
         if let Some(m) = p.moments.take() {
             let videos: Vec<PathBuf> =
                 p.item.files.iter().map(|f| f.path.clone()).filter(|f| crate::moments_log::is_video(f)).collect();
-            p.item.files.extend(m.finish(&p.item.markers, &videos).into_iter().map(ItemFile::new));
+            p.item.files.extend(m.finish(&videos).into_iter().map(ItemFile::new));
         }
         let (dir, item) = (p.workspace, p.item);
         self.index_add(&dir, item);

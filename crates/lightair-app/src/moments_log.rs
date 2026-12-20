@@ -1,6 +1,6 @@
 //! The moments log a recording keeps beside it (docs/plans/highlights.md): each second, the
-//! chat's activity and the program's level; at the end, the markers set while it ran. The
-//! Editor's Highlights panel finds the moments worth keeping in it
+//! chat's activity and the program's level (the markers stay in the recording's Library item
+//! only). The Editor's Highlights panel finds the moments worth keeping in it
 //! (`lightair_render::moments`).
 //!
 //! The level comes from a tap on the mixer's Program (what the recording records): the tap's
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lightair_live::Kind as ChatKind;
-use lightair_render::moments::{self, Log, Mark};
+use lightair_render::moments::{self, Log};
 
 /// Saved this often while it runs (a crash still leaves most of it).
 const SAVE_EVERY: Duration = Duration::from_secs(30);
@@ -86,10 +86,9 @@ impl MomentsRecorder {
         }
     }
 
-    /// The recording ended: its markers added, the log written beside each of its pictures'
-    /// files. Where it was written.
-    pub fn finish(mut self, markers: &[lightair_store::recordings::Marker], files: &[PathBuf]) -> Vec<PathBuf> {
-        self.log.markers = markers.iter().map(|m| Mark { at_ms: m.at_ms, label: m.label.clone() }).collect();
+    /// The recording ended: the log written beside each of its pictures' files. Where it was
+    /// written.
+    pub fn finish(self, files: &[PathBuf]) -> Vec<PathBuf> {
         let mut written = Vec::new();
         for f in files {
             let path = moments::log_path(f);
