@@ -700,11 +700,11 @@ impl StudioWindow {
                 let mut object = Object::new(&name, source.id, layouts);
                 object.parent = parent;
                 let id = object.id;
-                (
-                    vec![Command::AddSource { source }, Command::AddObject { scene: scene.id, object, index }],
-                    Some(id),
-                    format!("Add {name}"),
-                )
+                // a media file's sound gets its mixer strip with it (without one the layer plays silent)
+                let track = matches!(asset.kind, AssetKind::Video | AssetKind::Audio).then(|| lightair_model::Track::new(&name, source.id));
+                let mut commands = vec![Command::AddSource { source }, Command::AddObject { scene: scene.id, object, index }];
+                commands.extend(track.map(|track| Command::AddTrack { track, index: None }));
+                (commands, Some(id), format!("Add {name}"))
             }
             AssetKind::Scene | AssetKind::Folder | AssetKind::Other => return None,
         };

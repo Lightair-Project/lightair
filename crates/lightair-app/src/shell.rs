@@ -2604,8 +2604,10 @@ impl StudioWindow {
                 "looping": true,
                 "restart_on_activate": true,
             });
-            let _ = this
-                .update(cx, |this, cx| this.add_source_object(&name, "ffmpeg_source", settings, (1920.0, 1080.0), cx));
+            // (with a mixer track: its sound)
+            let _ = this.update(cx, |this, cx| {
+                this.add_placed_object(&name, "ffmpeg_source", settings, (1920.0, 1080.0), (0.5, 0.5), true, cx);
+            });
         })
         .detach();
     }
