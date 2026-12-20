@@ -209,10 +209,16 @@ impl EditSession {
                 13..=19 => "Medium",
                 _ => "Large",
             };
+            let stretches = look.pointer_hidden.len();
             format!(
-                "{size} · smoothing {:.0}%{}",
+                "{size} · smoothing {:.0}%{}{}",
                 p.smoothing * 100.0,
-                if p.idle_hide { " · hides when idle" } else { "" }
+                if p.idle_hide { " · hides when idle" } else { "" },
+                match stretches {
+                    0 => String::new(),
+                    1 => " · hidden for 1 stretch".to_string(),
+                    n => format!(" · hidden for {n} stretches"),
+                }
             )
         };
         let zoom_summary = format!(
@@ -284,6 +290,21 @@ impl EditSession {
                     move |this, v, cx| this.change_look(mid, |e| e.pointer.hide_typing = v, cx),
                     cx,
                 ))
+                .when(!look.pointer_hidden.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().text_size(px(12.)).text_color(tok::text_secondary()).child(match look.pointer_hidden.len() {
+                                1 => "Hidden for 1 stretch".to_string(),
+                                n => format!("Hidden for {n} stretches"),
+                            }))
+                            .child(Button::new("ed-pointer-show-all").label("Show all").xsmall().outline().on_click(cx.listener(
+                                move |this, _, _, cx| this.show_all_pointer(mid, cx),
+                            ))),
+                    )
+                })
                 .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child("Clicks"))
                 .child(self.chips(
                     "ed-clicks",
@@ -360,6 +381,22 @@ impl EditSession {
                 .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child("Wallpapers"))
                 .child(list)
         };
+        let shutter_row = div().child(with_hint(
+            self.number(
+                SharedString::from("ed-shutter"),
+                "Shutter",
+                l.shutter,
+                format!("{:.0}°", l.shutter),
+                1.0,
+                5.0,
+                Some(180.0),
+                std::rc::Rc::new(move |this: &mut Self, v: f32, cx: &mut Context<Self>| {
+                    this.change_look(mid, |e| e.look.shutter = v.clamp(0.0, 360.0), cx)
+                }),
+                cx,
+            ),
+            "How long the shutter stays open for each frame, in degrees. 180° is the film look; 360° is the most blur; 0° is none.",
+        ));
         let zoom_body = {
             div()
                 .flex()
@@ -416,6 +453,24 @@ impl EditSession {
                             this.change_look(mid, |e| e.zoom_feel.camera_shrink = !e.zoom_feel.camera_shrink, cx)
                         }))),
                 )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_h(px(28.))
+                        .child(
+                            with_hint(
+                                div().text_size(px(12.)).text_color(tok::text_secondary()).child("Motion blur"),
+                                "Blurs fast zooms and pointer moves the way a film camera does. Nothing changes while the picture is still.",
+                            )
+                            .flex_1(),
+                        )
+                        .child(ui::switch_small("ed-zblur", l.motion_blur).on_click(cx.listener(move |this, _, _, cx| {
+                            this.change_look(mid, |e| e.look.motion_blur = !e.look.motion_blur, cx)
+                        }))),
+                )
+                .child(ui::motion::reveal("ed-zshutter", 6., l.motion_blur, move || shutter_row))
         };
         let mut saved_rows = div().flex().flex_col().gap_1();
         for (n, (path, saved)) in saved_looks().into_iter().enumerate() {
@@ -544,7 +599,10 @@ impl EditSession {
             .child(self.fold("zoom", "Zoom", zoom_summary, cx))
             .child(ui::motion::reveal("ed-look-zoom", 8., self.look_open.contains("zoom"), move || zoom_body))
             .child(label_hint("ZOOMS", "Automatic zooms are made from the clicks and typing in the take. Change or add zooms on the zoom track."))
-            .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(format!("{} zooms over it, on the zoom track", self.zooms_over(mid))))
+            .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(match self.zooms_over(mid) {
+                1 => "1 zoom over it, on the zoom track".to_string(),
+                n => format!("{n} zooms over it, on the zoom track"),
+            }))
             .child(Button::new("ed-autozoom").label("Automatic zooms").icon(ui::icon("sparkles")).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| {
                 let Some(m) = this.medium(mid).cloned() else { return };
                 let Some(log) = m.studio_take.as_ref().and_then(|t| lightair_store::input_log::Log::read(&t.join("input.bin")).ok()) else { return };

@@ -528,6 +528,10 @@ impl EditSession {
     /// picked, extract between the marks.
     pub(super) fn ripple_delete(&mut self, cx: &mut Context<Self>) {
         let picked = self.picked_with_links();
+        // a stretch picked on the Pointer lane: ⇧⌫ shows the pointer there again
+        if picked.is_empty() && self.show_picked_pointer(cx) {
+            return;
+        }
         if picked.is_empty() {
             if self.mark_in().is_some() || self.mark_out().is_some() {
                 self.lift_or_extract(true, cx);

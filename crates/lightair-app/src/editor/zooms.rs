@@ -10,12 +10,16 @@
 //! A take's own zooms (its look's, the automatic ones) are moved onto the track when it's in a
 //! project (`Sequence::absorb_take_zooms`), so the track is where every zoom is.
 
+use super::looks::with_hint;
 use super::*;
-use lightair_render::edit::{Focus, Zoom};
+use gpui_kit::component::menu::PopupMenu;
+use lightair_render::edit::{Focus, Loupe, Zoom};
 
 pub(super) const ZOOM_H: f32 = 34.0;
 /// A zoom at least this long (ms).
 const SHORTEST: u64 = 300;
+/// The magnifications a loupe offers (hundredths).
+const LOUPE_SCALES: [i32; 5] = [150, 200, 250, 300, 400];
 /// A new zoom's length (ms).
 const NEW_LEN: u64 = 2_000;
 
@@ -53,7 +57,9 @@ impl EditSession {
     pub(super) fn tracks_top(&self) -> f32 {
         RULER_H
             + if self.has_zoomable() { ZOOM_H } else { 0.0 }
+            + if self.has_keys_lane() { super::keys_lane::KEYS_H } else { 0.0 }
             + if self.has_layouts_lane() { super::layouts::LAYOUT_H } else { 0.0 }
+            + if self.has_pointer_lane() { super::pointer_lane::POINTER_H } else { 0.0 }
     }
 
     /// A video, picture or take on a picture track: there's something to zoom.
@@ -145,8 +151,14 @@ impl EditSession {
 
     /// A zoom added at timeline time `t` (over a video, picture or take there), picked.
     pub(super) fn add_zoom_at(&mut self, t: u64, cx: &mut Context<Self>) {
+        self.add_zoom_kind_at(t, false, cx)
+    }
+
+    /// A zoom, or a loupe, added at timeline time `t`: a loupe starts as a circle, 28 % of the
+    /// frame's height, 2×.
+    pub(super) fn add_zoom_kind_at(&mut self, t: u64, loupe: bool, cx: &mut Context<Self>) {
         if !self.zoomable_spans().iter().any(|(a, b)| *a <= t && t < *b) {
-            self.note = Some("Zooms go over videos, pictures and takes: put the playhead over one.".into());
+            self.note = Some("Zooms and loupes go over videos, pictures and takes: put the playhead over one.".into());
             cx.notify();
             return;
         }
@@ -160,13 +172,20 @@ impl EditSession {
         let next = zooms.iter().map(|z| z.start_ms).filter(|st| *st > t).min().unwrap_or(u64::MAX);
         let end = (t + NEW_LEN).min(next).min(total);
         if end < t + SHORTEST {
-            self.note = Some("No room for a zoom there.".into());
+            self.note = Some(if loupe { "No room for a loupe there." } else { "No room for a zoom there." }.into());
             cx.notify();
             return;
         }
         // over a take it follows the take's pointer; elsewhere a region, at first the middle
         let focus = if self.take_under(t) { Focus::Pointer } else { Focus::Point { x: 0.5, y: 0.5 } };
-        let z = Zoom { start_ms: t, end_ms: end, scale: lightair_render::zoom::DEFAULT_SCALE, focus, auto: false, loupe: None };
+        let z = Zoom {
+            start_ms: t,
+            end_ms: end,
+            scale: lightair_render::zoom::DEFAULT_SCALE,
+            focus,
+            auto: false,
+            loupe: loupe.then(Loupe::default),
+        };
         self.change(
             |s| {
                 s.zooms.push(z);
@@ -248,6 +267,27 @@ impl EditSession {
         self.after_drag_change();
     }
 
+    /// The + menu and the lane's right-click: a zoom or a loupe at the playhead.
+    fn zoom_add_menu(ed: gpui::WeakEntity<Self>, m: PopupMenu) -> PopupMenu {
+        let (zoom, loupe) = (ed.clone(), ed);
+        m.item(PopupMenuItem::new("Zoom").icon(ui::icon("zoom-in")).on_click(move |_, _, cx| {
+            if let Some(e) = zoom.upgrade() {
+                e.update(cx, |e, cx| {
+                    let t = e.playhead;
+                    e.add_zoom_kind_at(t, false, cx)
+                });
+            }
+        }))
+        .item(PopupMenuItem::new("Loupe").icon(ui::icon("search")).on_click(move |_, _, cx| {
+            if let Some(e) = loupe.upgrade() {
+                e.update(cx, |e, cx| {
+                    let t = e.playhead;
+                    e.add_zoom_kind_at(t, true, cx)
+                });
+            }
+        }))
+    }
+
     /// The zoom lane, above the tracks.
     pub(super) fn zoom_lane(&self, cx: &mut Context<Self>) -> Option<Div> {
         if !self.has_zoomable() {
@@ -271,7 +311,13 @@ impl EditSession {
             }
             let on = picked == Some(index);
             let pointer = matches!(zoom.focus, Focus::Pointer) && self.take_under((zoom.start_ms + zoom.end_ms) / 2);
-            let text = format!("{:.1}×{}", zoom.scale, if zoom.auto { " · Auto" } else { "" });
+            let is_loupe = zoom.loupe.is_some();
+            let text = format!(
+                "{}{:.1}×{}",
+                if is_loupe { "Loupe " } else { "" },
+                zoom.scale,
+                if zoom.auto { " · Auto" } else { "" }
+            );
             let mut block = div()
                 .id(SharedString::from(format!("ed-zoom-{index}-{}", zoom.start_ms)))
                 .absolute()
@@ -280,7 +326,7 @@ impl EditSession {
                 .left(px(left))
                 .w(px(width))
                 .rounded(px(5.))
-                .bg(rgb(0x7C3AED))
+                .bg(if is_loupe { rgb(0x2563EB) } else { rgb(0x7C3AED) })
                 .border_2()
                 .border_color(if on { rgb(0xFFFFFF) } else { rgba(0x00000000) })
                 .overflow_hidden()
@@ -291,7 +337,7 @@ impl EditSession {
                 .text_size(px(11.))
                 .text_color(rgb(0xFFFFFF))
                 .cursor(CursorStyle::OpenHand)
-                .child(ui::icon("zoom-in").size(px(11.)))
+                .child(ui::icon(if is_loupe { "search" } else { "zoom-in" }).size(px(11.)))
                 .child(div().whitespace_nowrap().child(text))
                 .child(ui::icon(if pointer { "mouse-pointer-2" } else { "scan" }).size(px(10.)).opacity(0.8))
                 .on_mouse_down(
@@ -317,7 +363,7 @@ impl EditSession {
                     let ed = cx.entity().downgrade();
                     move |m, _, _| {
                         let ed = ed.clone();
-                        m.item(PopupMenuItem::new("Delete zoom").icon(ui::icon("trash")).on_click(move |_, _, cx| {
+                        m.item(PopupMenuItem::new(if is_loupe { "Delete loupe" } else { "Delete zoom" }).icon(ui::icon("trash")).on_click(move |_, _, cx| {
                             if let Some(e) = ed.upgrade() {
                                 e.update(cx, |e, cx| {
                                     e.delete_zoom(cx);
@@ -353,6 +399,10 @@ impl EditSession {
                 }
             }),
         );
+        let lane = lane.context_menu({
+            let ed = cx.entity().downgrade();
+            move |m, _, _| Self::zoom_add_menu(ed.clone(), m)
+        });
         let hidden = self.seq().is_some_and(|s| s.zooms_hidden);
         let header = div()
             .flex()
@@ -371,12 +421,12 @@ impl EditSession {
                 ui::icon_button("ed-zoom-hide", if hidden { "eye-off" } else { "eye" }, tok::text_secondary())
                     .on_click(cx.listener(|this, _, _, cx| this.change(|s| s.zooms_hidden = !s.zooms_hidden, cx))),
             )
-            .child(ui::icon_button("ed-zoom-add", "plus", tok::text_secondary()).on_click(cx.listener(
-                |this, _, _, cx| {
-                    let t = this.playhead;
-                    this.add_zoom_at(t, cx)
-                },
-            )));
+            .child(
+                Button::new("ed-zoom-add").icon(ui::icon("plus")).ghost().xsmall().tooltip("Add a zoom or a loupe at the playhead").dropdown_menu({
+                    let ed = cx.entity().downgrade();
+                    move |m, _, _| Self::zoom_add_menu(ed.clone(), m)
+                }),
+            );
         Some(
             div()
                 .flex()
@@ -393,11 +443,16 @@ impl EditSession {
     /// The inspector for the picked zoom: its head and body.
     pub(super) fn zoom_inspector(&self, cx: &mut Context<Self>) -> Option<(AnyElement, Div)> {
         let (_, z) = self.picked_zoom()?;
+        let loupe = z.loupe;
         let head = self.inspector_head(
-            "zoom-in",
-            "Zoom".into(),
+            if loupe.is_some() { "search" } else { "zoom-in" },
+            if loupe.is_some() { "Loupe" } else { "Zoom" }.into(),
             format!(
-                "The whole frame · {:.1} s{}",
+                "{} · {:.1} s{}",
+                match loupe {
+                    Some(l) => format!("{} · {:.0}%", if l.circle { "Circle" } else { "Rounded" }, l.size * 100.0),
+                    None => "The whole frame".into(),
+                },
                 (z.end_ms - z.start_ms) as f32 / 1000.0,
                 if z.auto { " · Automatic" } else { "" }
             ),
@@ -474,23 +529,68 @@ impl EditSession {
             .px_3()
             .pb_4()
             .child(label_hint("ZOOM", "On the zoom track: drag a zoom to move it, its edges to lengthen it; click the track over a video, picture or take to add one. A zoom magnifies the whole frame."))
-            .child(self.chips("ed-zoom-scale", &[("1.25×", 125), ("1.5×", 150), ("2×", 200), ("2.5×", 250), ("3×", 300), ("4×", 400)], scale, |this, v, cx| this.change_zoom(|z| z.scale = v as f32 / 100.0, cx), cx))
+            .child(with_hint(
+                div().text_size(px(12.)).text_color(tok::text_secondary()).child("Type"),
+                "Whole frame zooms the entire picture. Loupe magnifies a small circle or rounded box and leaves the rest as it is.",
+            ))
+            .child(self.chips("ed-zoom-type", &[("Whole frame", false), ("Loupe", true)], loupe.is_some(), |this, v, cx| {
+                this.change_zoom(
+                    |z| {
+                        z.loupe = v.then(|| z.loupe.unwrap_or_default());
+                        // a loupe starts at 2×; a zoom keeps what it had
+                        if v && !LOUPE_SCALES.contains(&((z.scale * 100.0).round() as i32)) {
+                            z.scale = 2.0;
+                        }
+                    },
+                    cx,
+                )
+            }, cx))
+            .when_some(loupe, |d, l| {
+                d.child(div().text_size(px(12.)).text_color(tok::text_secondary()).child("Shape"))
+                    .child(self.chips("ed-loupe-shape", &[("Circle", true), ("Rounded", false)], l.circle, |this, v, cx| {
+                        this.change_zoom(|z| z.loupe = z.loupe.map(|l| Loupe { circle: v, ..l }), cx)
+                    }, cx))
+                    .child(with_hint(
+                        self.number(
+                            SharedString::from("ed-loupe-size"),
+                            "Size",
+                            l.size * 100.0,
+                            format!("{:.0}%", l.size * 100.0),
+                            0.5,
+                            1.0,
+                            Some(28.0),
+                            std::rc::Rc::new(|this: &mut Self, v: f32, cx: &mut Context<Self>| {
+                                this.change_zoom(|z| z.loupe = z.loupe.map(|l| Loupe { size: (v / 100.0).clamp(0.1, 0.5), ..l }), cx)
+                            }),
+                            cx,
+                        ),
+                        "How large the loupe is, as a share of the picture's height.",
+                    ))
+                    .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child("Magnification"))
+            })
+            .child(if loupe.is_some() {
+                self.chips("ed-zoom-scale", &[("1.5×", 150), ("2×", 200), ("2.5×", 250), ("3×", 300), ("4×", 400)], scale, |this, v, cx| this.change_zoom(|z| z.scale = v as f32 / 100.0, cx), cx)
+            } else {
+                self.chips("ed-zoom-scale", &[("1.25×", 125), ("1.5×", 150), ("2×", 200), ("2.5×", 250), ("3×", 300), ("4×", 400)], scale, |this, v, cx| this.change_zoom(|z| z.scale = v as f32 / 100.0, cx), cx)
+            })
             .child(label_hint(
-                "SHOWS",
-                if pointer {
+                if loupe.is_some() { "FOLLOWS" } else { "SHOWS" },
+                if loupe.is_some() {
+                    "Pointer keeps the loupe on the pointer as it moves. A region fixes it on one spot: drag on the player or click a spot here."
+                } else if pointer {
                     "The view follows the take's pointer while it's zoomed."
                 } else {
                     "A region of the whole frame: drag on the player (inside it to move it, a corner to size it, elsewhere to draw a new one), or click here where it should look."
                 },
             ))
             .when(take, |d| {
-                d.child(self.segmented("ed-zoom-focus".into(), &[("Follow pointer", true), ("A region", false)], pointer, move |this, v, cx| {
+                d.child(self.segmented("ed-zoom-focus".into(), &[(if loupe.is_some() { "Pointer" } else { "Follow pointer" }, true), ("A region", false)], pointer, move |this, v, cx| {
                     this.change_zoom(|z| z.focus = if v { Focus::Pointer } else { Focus::Point { x: at.0, y: at.1 } }, cx)
                 }, cx))
             })
             .when(!pointer, |d| d.child(spots))
             .child(
-                div().flex().pt_2().child(Button::new("ed-zoom-del").label("Delete zoom").icon(ui::icon("trash")).xsmall().outline().on_click(cx.listener(|this, _, _, cx| {
+                div().flex().pt_2().child(Button::new("ed-zoom-del").label(if loupe.is_some() { "Delete loupe" } else { "Delete zoom" }).icon(ui::icon("trash")).xsmall().outline().on_click(cx.listener(|this, _, _, cx| {
                     this.delete_zoom(cx);
                 }))),
             );

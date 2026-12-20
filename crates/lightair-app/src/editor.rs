@@ -34,6 +34,7 @@ mod scenes;
 mod multicam_sheet;
 mod transcript_panel;
 mod keys_ui;
+mod keys_lane;
 mod speedup;
 mod highlights;
 mod audio;
@@ -80,13 +81,14 @@ mod panels;
 mod speaker;
 mod speed;
 mod playback;
-mod reframe;
+mod pointer_lane;
 mod media_list;
 mod sheets;
 mod proxies;
 mod collect;
 mod versions;
 mod api_media;
+mod reframe;
 mod stabilise;
 mod camera_bg;
 mod select;
@@ -326,6 +328,10 @@ enum Drag {
     Zoom { media: Id, index: usize, clip: Id, part: zooms::ZoomPart },
     /// A stretch on the layouts track (its place in the canvas's layouts).
     Layout { index: usize, part: layouts::LayoutPart },
+    /// A stretch picked by dragging across the Keys lane (from a time).
+    Keys { anchor: u64 },
+    /// A stretch picked along the Pointer lane, from a timeline time.
+    PointerSel { from: u64 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -474,6 +480,8 @@ pub struct EditSession {
     drag_alone: bool,
     /// The zoom picked on the zoom track (`Id::nil()`, its place in the project's zooms).
     zoom_sel: Option<(Id, usize)>,
+    /// The stretch picked on the Keys lane (timeline ms).
+    keys_sel: Option<(u64, u64)>,
     /// The stretch picked on the layouts track (its place in the canvas's layouts).
     layout_sel: Option<usize>,
     axis: bool,
@@ -573,14 +581,8 @@ pub struct EditSession {
     shown_since: Option<std::time::Instant>,
     /// Playback quality and the dropped-frame readout (editor/playback).
     playback: playback::Playback,
-    naming: Option<(Option<Id>, Entity<InputState>)>,
-    watching: bool,
-    /// The canvas is in a window of its own, and the shell's way to put it there.
-    pub canvas_away: bool,
-    pub canvas_out: Option<docked::CanvasOut>,
-    /// The meters: each track's level and the master's while playing.
-    levels: std::collections::HashMap<Id, (f32, f32)>,
-    master_level: (f32, f32),
+    /// The Pointer lane's picked stretch (editor/pointer_lane).
+    pointer_lane: pointer_lane::PointerLane,
     /// The Media panel's picks and the facts asked for (editor/media_list).
     media_list: media_list::MediaList,
     /// Media › Proxies…: its sheet and the queue's state (editor/proxies).
@@ -589,6 +591,14 @@ pub struct EditSession {
     collect: Option<collect::Collect>,
     /// File › Versions… and the automatic backups (editor/versions).
     versions: versions::Versions,
+    naming: Option<(Option<Id>, Entity<InputState>)>,
+    watching: bool,
+    /// The canvas is in a window of its own, and the shell's way to put it there.
+    pub canvas_away: bool,
+    pub canvas_out: Option<docked::CanvasOut>,
+    /// The meters: each track's level and the master's while playing.
+    levels: std::collections::HashMap<Id, (f32, f32)>,
+    master_level: (f32, f32),
     /// The loudness measured (of a revision), and being measured.
     measured: Option<mixer::Measured>,
     measuring: bool,
@@ -939,6 +949,7 @@ impl EditSession {
             snap_off: false,
             drag_alone: false,
             zoom_sel: None,
+            keys_sel: None,
             layout_sel: None,
             axis: false,
             hover: None,
@@ -1003,6 +1014,11 @@ impl EditSession {
             shown: 0,
             shown_since: None,
             playback: Default::default(),
+            pointer_lane: Default::default(),
+            media_list: Default::default(),
+            proxy_q: Default::default(),
+            collect: None,
+            versions: Default::default(),
             naming: None,
             watching: false,
             canvas_away: false,
@@ -1014,10 +1030,6 @@ impl EditSession {
             fader_drag: None,
             open_fx: None,
             looping: false,
-            media_list: Default::default(),
-            proxy_q: Default::default(),
-            collect: None,
-            versions: Default::default(),
             shuttle: None,
             k_held: false,
             shuttle_gen: 0,
@@ -1515,7 +1527,10 @@ impl EditSession {
     }
 
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        if self.delete_zoom(cx) || self.delete_layout(cx) {
+        if self.delete_zoom(cx) || self.delete_layout(cx) || self.hide_keys_selection(true, cx) {
+            return;
+        }
+        if self.picked_with_links().is_empty() && self.hide_picked_pointer(cx) {
             return;
         }
         // with linkage, what's linked to it goes too
@@ -2041,6 +2056,12 @@ impl EditSession {
             }
             Drag::Zoom { media, index, clip, part } => self.drag_zoom(media, index, clip, part, t),
             Drag::Layout { index, part } => self.drag_layout(index, part, t),
+            Drag::PointerSel { from } => self.drag_pointer_sel(from, t),
+            Drag::Keys { anchor } => {
+                self.drag_keys(anchor, t);
+                cx.notify();
+                return;
+            }
             Drag::TrackHeight { track, y, from } => {
                 // (dragged as drawn; kept at the height it is with the slider at its middle)
                 let h = ((from + f32::from(pos.y) - y) / self.rows_zoom).clamp(26.0, 220.0).round();
@@ -2146,6 +2167,10 @@ impl EditSession {
         self.snap_off = false;
         if matches!(drag, Drag::Scrub) {
             self.scrub_at = None;
+            return;
+        }
+        if matches!(drag, Drag::Keys { .. }) {
+            self.drag_before = None;
             return;
         }
         if let Some(before) = self.drag_before.take() {
@@ -3017,6 +3042,7 @@ impl EditSession {
                     InspectorTab::Screen => {
                         body = self.take_look_section(&m, body, cx);
                         body = self.take_keys_section(&m, body, cx);
+                        body = self.take_clicks_section(&m, body, cx);
                     }
                 }
             }
@@ -3491,7 +3517,9 @@ impl EditSession {
         // empty room under the last track, to start a box in
         let rows = rows.child(div().h(px(SPARE_H)).flex_none());
         let zoom_lane = self.zoom_lane(cx);
+        let keys_lane = self.keys_lane(cx);
         let layout_lane = self.layout_lane(cx);
+        let pointer_lane = self.pointer_lane(cx);
         let scroll_y = self.scroll_y();
         let head = HEADER_W + self.x_of(self.playhead);
         // markers on the ruler; the moment under the pointer (preview axis)
@@ -3551,8 +3579,12 @@ impl EditSession {
             )
             // the zoom track, under the ruler (when there's a screen studio_take)
             .children(zoom_lane)
+            // the Keys lane, under it (when a take shows its keys)
+            .children(keys_lane)
             // the layouts track, under it (when there's a take's camera)
             .children(layout_lane)
+            // the Pointer lane, under that (a take whose pointer is shown)
+            .children(pointer_lane)
             // the tracks, scrolled up and down under the ruler and the zoom track
             .child(div().relative().flex_1().min_h_0().overflow_hidden().child(rows.absolute().left_0().right_0().top(px(-scroll_y))))
             // in and out: the range between them shaded on the ruler, a bracket at each
