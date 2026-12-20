@@ -971,6 +971,12 @@ impl Model {
                         }
                         None => {}
                     }
+                    // sharpen and denoise: an object switches it on with its numbers, null off
+                    for kind in ["sharpen", "denoise"] {
+                        if let Some(v) = p.get(kind) {
+                            super::grade::apply_detail_fx(c, kind, v);
+                        }
+                    }
                 });
                 Ok(self.clip_answer(clip))
             }

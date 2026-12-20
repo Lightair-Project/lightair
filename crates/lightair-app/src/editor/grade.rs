@@ -5,6 +5,9 @@
 //! put on with a click, dragged, and taken off with a double-click. The wheels are keyable
 //! (`grade.<wheel>.<r|g|b|master>`); a drag is one undo step.
 
+mod detail_fx;
+pub(super) use detail_fx::apply_detail_fx;
+
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -215,8 +218,10 @@ impl EditSession {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.grade_move(ev.position, ev.modifiers.shift, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.grade_end(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.grade_end(cx)));
-        // the LUT after the grade
-        self.lut_section(c, graded_body, cx)
+        // the LUT after the grade, then sharpen and denoise
+        let body = self.lut_section(c, graded_body, cx);
+        let body = self.sharpen_section(c, body, cx);
+        self.denoise_section(c, body, cx)
     }
 
     /// One wheel: the colour circle, its puck, its name and its push in numbers.
