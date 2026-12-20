@@ -29,32 +29,32 @@ lightair-phone-camera = { path = "crates/lightair-phone-camera" }
 # (`cargo xtask core-pin <rev>` moves it). To work on lightair-core and the desktop together,
 # `cargo xtask core-link` builds against the checkout beside this repo (`../lightair-core`) until
 # `cargo xtask core-unlink`; `cargo xtask check` refuses while it's linked.
-lightair-model = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-encode = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-capture = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-packages = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-feed = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-store = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-audio = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-render = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
+lightair-model = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-encode = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-capture = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-packages = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-feed = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-store = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-audio = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-render = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
 # media read by Lightair's own demuxers and the platforms' decoders (live media sources, stingers)
-lightair-media = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-live = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-widgets = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-automation = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-remote = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-platform = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-pngtuber = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
+lightair-media = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-live = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-widgets = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-automation = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-remote = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-platform = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-pngtuber = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
 # voices and hearing: text to speech, cloud speech to text, the filter for what's said aloud
-lightair-voice = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-script = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
+lightair-voice = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-script = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
 # the faces lightair-render draws text with (the compositor gives it the system's)
-lightair-fonts = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
+lightair-fonts = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
 # Lightair's own engine: the compositor's native pictures and the keyers
-lightair-engine = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
-lightair-guests = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
+lightair-engine = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
+lightair-guests = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
 # web compositions read (HyperFrames' format): size, rate, timed elements, sound, variables, lint
-lightair-composition = { git = "https://github.com/Lightair-Project/lightair-core", rev = "df5c34d0b575643a3733a504e07b3cae194587c6" }
+lightair-composition = { git = "https://github.com/Lightair-Project/lightair-core", rev = "0b0d71103ca9969ddd2db633631130af6e965ae1" }
 
 anyhow = "1"
 thiserror = "2"
