@@ -1171,7 +1171,7 @@ impl Model {
                     return Err(Refusal::Invalid("`scale` is 1 to 8 (times)".into()));
                 }
                 let focus = focus_of(p, None)?.unwrap_or(Focus::Point { x: 0.5, y: 0.5 });
-                let z = Zoom { start_ms: start, end_ms: end, scale, focus, auto: false };
+                let z = Zoom { start_ms: start, end_ms: end, scale, focus, auto: false, loupe: None };
                 self.edit(|s| {
                     s.zooms.push(z);
                     s.zooms.sort_by_key(|z| z.start_ms);

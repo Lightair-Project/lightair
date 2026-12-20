@@ -166,7 +166,7 @@ impl EditSession {
         }
         // over a take it follows the take's pointer; elsewhere a region, at first the middle
         let focus = if self.take_under(t) { Focus::Pointer } else { Focus::Point { x: 0.5, y: 0.5 } };
-        let z = Zoom { start_ms: t, end_ms: end, scale: lightair_render::zoom::DEFAULT_SCALE, focus, auto: false };
+        let z = Zoom { start_ms: t, end_ms: end, scale: lightair_render::zoom::DEFAULT_SCALE, focus, auto: false, loupe: None };
         self.change(
             |s| {
                 s.zooms.push(z);
