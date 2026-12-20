@@ -44,6 +44,7 @@ mod editor_dock;
 mod api_editor;
 mod effects;
 mod golive;
+pub mod quit_sheet;
 mod cant_read;
 mod hierarchy;
 mod inspector;
@@ -615,6 +616,10 @@ pub struct StudioWindow {
     palette: Option<palette::Palette>,
     /// The Go Live review sheet, while open.
     go_live_sheet: Option<golive::GoLiveSheet>,
+    /// Quitting while live or recording (quit_sheet.rs): the sheet, the banner after a script's refused quit.
+    quit_sheet: Option<quit_sheet::QuitSheet>,
+    quit_banner: Option<std::time::Instant>,
+    quit_ticking: bool,
     /// Packages: the Export as package sheet, and drops of package files (shell/packages.rs).
     packages: packages::PackagesUi,
     /// A drag-to-select box on the canvas: canvas, start and current point (canvas units), and
@@ -1224,6 +1229,9 @@ impl StudioWindow {
             safe_vertical: None,
             palette: None,
             go_live_sheet: None,
+            quit_sheet: None,
+            quit_banner: None,
+            quit_ticking: false,
             packages: Default::default(),
             marquee: None,
             canvas_sheet: None,
@@ -1537,6 +1545,7 @@ impl StudioWindow {
             || self.add_object.is_some()
             || self.effect_sheet.is_some()
             || self.go_live_sheet.is_some()
+            || self.quit_sheet.is_some()
             || self.packages.export.is_some()
             || self.packages.full_access.is_some()
             || self.packages.permission_ask.is_some()
@@ -3186,6 +3195,8 @@ impl Render for StudioWindow {
             .children(self.permission_ask_overlay(cx))
             .children(self.start_failure_overlay(cx))
             .children(self.plan_warning_overlay(cx))
+            .children(self.quit_banner_overlay(cx))
+            .children(self.quit_overlay(cx))
             .children({
                 self.settings_arrived(window, cx);
                 self.settings_overlay(cx)

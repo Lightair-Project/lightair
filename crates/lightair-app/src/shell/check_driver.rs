@@ -629,6 +629,10 @@ impl StudioWindow {
             }
             // a Studio take started or stopped, and the Toggle zoom key, as their global shortcuts do
             "studio-take" => self.studio.update(cx, |s, cx| s.toggle_studio_take(cx)),
+            // quitting while live or recording: the ⌘Q question, and its two answers
+            "quit-request" => self.open_quit_sheet(cx),
+            "quit-keep" => self.quit_sheet_answer(false, cx),
+            "quit-stop" => self.quit_sheet_answer(true, cx),
             "follow-zoom" => {
                 let on = lightair_host::pointer::toggle_follow();
                 tracing::info!(on, "CHECK follow-zoom");

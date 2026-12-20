@@ -302,7 +302,7 @@ pub fn run() {
             let main_id = main_window.clone();
             cx.on_window_closed(move |cx, closed| {
                 if main_id.get().is_none_or(|main| main == closed) {
-                    cx.quit();
+                    shell::quit_sheet::finish_quit(cx);
                 }
             })
             .detach();
@@ -327,8 +327,18 @@ pub fn run() {
                 ..Default::default()
             };
             let preview = preview.clone();
-            let (main, _) = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| StudioWindow::new(studio, preview, window, cx)))
-                .expect("open window");
+            let studio_for_note = studio.clone();
+            let (main, view) = gpui_kit::open_window(options, cx, |window, cx| {
+                // the close button asks first while live or recording (shell/quit_sheet.rs)
+                window.on_window_should_close(cx, |_, cx| shell::quit_sheet::allow_close(cx));
+                cx.new(|cx| StudioWindow::new(studio, preview, window, cx))
+            })
+            .expect("open window");
+            shell::quit_sheet::start(main, &view, cx);
+            // the Mac shut down with something running: the recording was finished first
+            if let Some(note) = shell::quit_sheet::shutdown_note() {
+                studio_for_note.update(cx, |s, _| s.issue = Some(note.into()));
+            }
             main_window.set(Some(main.window_id()));
             if !background {
                 cx.activate(true);
