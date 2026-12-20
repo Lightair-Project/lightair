@@ -136,9 +136,9 @@ impl EditSession {
             )
             .absolute()
             .left_0()
-            .top(px(height * 0.3))
+            .top(px(height * 0.05))
             .w(px(width))
-            .h(px(height * 0.62))
+            .h(px(height * 0.9))
             .into_any_element(),
         )
     }

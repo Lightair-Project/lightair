@@ -444,7 +444,9 @@ const EDGE: f32 = 8.0;
 /// Where a fade's knob sits when there's no fade: clear of the clip's edge, which trims.
 const FADE_KNOB: f32 = 16.0;
 /// Where a picture clip's fade curves end (and their dots sit), from the clip's top (px).
-const FADE_TOP: f32 = 6.0;
+/// A clip's header: its name across its whole width, the same height however tall the track
+/// is; its pictures, waveform, volume line and fades are below it.
+const CLIP_HEAD: f32 = 18.0;
 
 pub struct EditSession {
     studio: Entity<Studio>,
@@ -2097,8 +2099,14 @@ impl EditSession {
             }
             Drag::Volume { clip, y, from } => {
                 let playhead = self.playhead;
-                // half the clip's height is a doubling
-                let v = (from + (y - f32::from(pos.y)) / ((VIDEO_H.min(AUDIO_H) - 10.0) / 2.0)).clamp(0.0, 2.0);
+                // the line follows the pointer: half the part under the header is a doubling
+                let body = self
+                    .seq()
+                    .and_then(|s| s.find(clip).map(|(t, _)| self.base_row_h(&s.tracks[t])))
+                    .unwrap_or(AUDIO_H)
+                    - 10.0
+                    - CLIP_HEAD;
+                let v = (from + (y - f32::from(pos.y)) / (body.max(8.0) / 2.0)).clamp(0.0, 2.0);
                 let v = (v * 20.0).round() / 20.0;
                 if let Some(c) = self.sequence_mut().and_then(|s| s.clip_mut(clip)) {
                     // with volume keys, all of them move together
@@ -3332,11 +3340,12 @@ impl EditSession {
                 let diamonds: Vec<f32> = c.key_times().into_iter().map(|k| k as f32 / 1000.0 * pps_).collect();
                 let volume_marks: Vec<f32> = c.volume_keys.iter().map(|k| k.at_ms as f32 / 1000.0 * pps_).collect();
                 let colour: Hsla = if broken { tok::bg_raised() } else { colour.into() };
-                let wave = if track.kind == TrackKind::Audio && !broken { self.wave(c, m, left, width, h) } else { None };
+                // under the header: what grows with the track
+                let body_h = (base_h - 10.0 - CLIP_HEAD).max(4.0);
+                let wave = if track.kind == TrackKind::Audio && !broken { self.wave(c, m, left, width, body_h) } else { None };
                 // a ducked clip: how far down it goes, over time
-                let duck_line = self.duck_line(c, left, width, h - 10.0);
-                let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken { self.filmstrip(c, m, left, width, h - 6.0) } else { None };
-                let has_strip = strip.is_some();
+                let duck_line = self.duck_line(c, left, width, body_h);
+                let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken { self.filmstrip(c, m, left, width, body_h) } else { None };
                 // a transition straddles the cut before the clip
                 if let Some(tn) = c.transition {
                     let half = tn.duration_ms as f32 / 2000.0 * pps;
@@ -3358,9 +3367,8 @@ impl EditSession {
                 let (cid, start, locked) = (c.id, c.start_ms, track.locked);
                 // fades: shaded ends; the selected clip's handles and, for sound, its volume line
                 let (fin, fout) = (c.fade_in_ms as f32 / 1000.0 * pps, c.fade_out_ms as f32 / 1000.0 * pps);
-                let inner = h - 10.0;
                 let is_audio = track.kind == TrackKind::Audio;
-                let volume_y = (1.0 - c.volume_at(self.playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1))).min(2.0) / 2.0) * inner;
+                let volume_y = CLIP_HEAD + (1.0 - c.volume_at(self.playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1))).min(2.0) / 2.0) * body_h;
                 let mut extras: Vec<AnyElement> = Vec::new();
                 extras.extend(self.clip_flags(c, cx));
                 extras.extend(self.scene_ticks(c));
@@ -3371,8 +3379,8 @@ impl EditSession {
                     extras.extend(self.comp_ready_bar(c.id));
                 }
                 // fades: what each takes away, shaded dark above its curve (an S from the clip's foot
-                // up to its level: the volume line for sound, the top for pictures)
-                let level = if is_audio { volume_y } else { FADE_TOP };
+                // up to its level: the volume line for sound, the header's foot for pictures)
+                let level = if is_audio { volume_y } else { CLIP_HEAD };
                 if fin > 0.5 || fout > 0.5 {
                     extras.push(
                         canvas(
@@ -3472,8 +3480,6 @@ impl EditSession {
                         .border_2()
                         .border_color(if selected { tok::playhead() } else if broken { tok::error() } else { tok::bg_app() })
                         .overflow_hidden()
-                        .px_1p5()
-                        .py_0p5()
                         .text_size(px(11.))
                         .text_color(rgb(0xFFFFFF))
                         // the tool's cursor over clips too
@@ -3486,23 +3492,38 @@ impl EditSession {
                             tools::Tool::Select => d,
                         })
                         .children(broken.then(|| cant_read::hatch(tok::error().opacity(0.14), 12.)))
-                        .children(wave)
-                        .children(duck_line)
-                        .children(strip)
+                        // under the header: the pictures or the waveform, and the ducking
                         .child(
                             div()
-                                .relative()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(px(CLIP_HEAD))
+                                .h(px(body_h))
+                                .children(wave)
+                                .children(duck_line)
+                                .children(strip),
+                        )
+                        // the header: a bar across the whole clip, a shade lighter than it
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .h(px(CLIP_HEAD))
+                                .px_1p5()
+                                .bg(ui::motion::mix_color(colour, rgb(0xFFFFFF).into(), 0.12))
                                 .flex()
+                                .items_center()
                                 .gap_2()
                                 .whitespace_nowrap()
-                                .when(has_strip, |d| d.self_start().px_1().rounded(px(3.)).bg(rgba(0x000000a0)))
                                 .when(broken, |d| d.items_center().child(ui::icon("triangle-alert").flex_none().size(px(12.)).text_color(tok::error())))
                                 .when(linked, |d| d.child(ui::icon("link").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFD0))))
                                 // a composition: its lint pill, the chevron opening its lanes, `code`
                                 .when(comp_start.is_some(), |d| d.items_center().gap_1())
                                 .children(comp_start.into_iter().flatten())
-                                .child(div().min_w_0().truncate().when(linked, |d| d.underline()).child(title))
-                                .child(div().flex_none().opacity(0.7).child(short(c.len_ms())))
+                                .child(div().min_w_0().truncate().child(title))
                                 .children(changed)
                                 .when_some(slip, |d, ms| {
                                     d.child(
@@ -3524,7 +3545,7 @@ impl EditSession {
                             div().absolute().bottom(px(2.)).left(px(x - 5.0)).child(ui::icon("diamond").size(px(10.)).text_color(rgb(0xFDE68A)))
                         }))
                         .children(volume_marks.into_iter().map(|x| {
-                            div().absolute().top(px(2.)).left(px(x - 5.0)).child(ui::icon("diamond").size(px(10.)).text_color(rgb(0x93C5FD)))
+                            div().absolute().top(px(CLIP_HEAD + 1.0)).left(px(x - 5.0)).child(ui::icon("diamond").size(px(10.)).text_color(rgb(0x93C5FD)))
                         }))
                         .when(c.fade_in_ms > 0 || c.fade_out_ms > 0, |d| d.child(div().absolute().right(px(4.)).top(px(2.)).child(ui::icon("audio-waveform").size(px(10.)).text_color(rgba(0xFFFFFFA0)))))
                         .when(c.voice.is_some(), |d| d.child(div().absolute().right(px(16.)).top(px(2.)).child(ui::icon("mic-vocal").size(px(10.)).text_color(rgba(0xFFFFFFA0)))))
@@ -3572,10 +3593,10 @@ impl EditSession {
                                     (c.fade_in_ms as f32 / 1000.0 * this.pps(), c.fade_out_ms as f32 / 1000.0 * this.pps(), c.volume_at(this.playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1))))
                                 });
                                 let local = x - left;
-                                let line_y = (1.0 - vol.min(2.0) / 2.0) * inner;
+                                let line_y = CLIP_HEAD + (1.0 - vol.min(2.0) / 2.0) * body_h;
                                 let near_line = is_audio && (top - line_y).abs() < 5.0;
                                 // the fade dots sit where their curves end: on the volume line for sound
-                                let knob_y = if is_audio { line_y } else { FADE_TOP };
+                                let knob_y = if is_audio { line_y } else { CLIP_HEAD };
                                 let tool = this.tool;
                                 let edge = local < EDGE || width - local < EDGE;
                                 // the cut before it: the clip that ends where it starts
