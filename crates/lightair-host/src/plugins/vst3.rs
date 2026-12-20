@@ -152,13 +152,15 @@ unsafe fn load_factory(path: &Path) -> Result<*mut IPluginFactory, String> {
     }
 }
 
-/// Windows: the module's DLL (inside a bundle, `Contents/x86_64-win/<name>.vst3`; or a single
+/// Windows: the module's DLL (inside a bundle, `Contents/x86_64-win/<name>.vst3`, on ARM
+/// `Contents/arm64-win/<name>.vst3`; or a single
 /// `.vst3` file), `InitDll`, then `GetPluginFactory`. Never unloaded.
 #[cfg(windows)]
 unsafe fn load_factory(path: &Path) -> Result<*mut IPluginFactory, String> {
     let dll = if path.is_dir() {
         let name = path.file_name().ok_or("no bundle name")?;
-        path.join("Contents").join("x86_64-win").join(name)
+        let arch = if cfg!(target_arch = "aarch64") { "arm64-win" } else { "x86_64-win" };
+        path.join("Contents").join(arch).join(name)
     } else {
         path.to_path_buf()
     };

@@ -183,7 +183,7 @@ fn modules() -> anyhow::Result<()> {
         configure.arg("-S").arg(&dir).arg("-B").arg(&build);
         if cfg!(windows) {
             // Visual Studio's generator (Ninja needs a developer prompt for MSVC)
-            configure.args(["-A", "x64"]);
+            configure.args(["-A", if cfg!(target_arch = "aarch64") { "ARM64" } else { "x64" }]);
         } else {
             configure.args(["-G", "Ninja", "-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DCMAKE_OSX_ARCHITECTURES=arm64"]);
         }
@@ -378,6 +378,11 @@ fn dev(release: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The architecture a Windows build is for, as the installer's name and the redistributable's folder
+/// say it (`dist` builds natively: Windows on ARM builds the ARM64 app, with ARM64 trackers).
+#[cfg(windows)]
+const WINDOWS_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+
 /// Windows: the app to ship, its installer `target/dist/Lightair-<version>-windows-x64-setup.exe`
 /// (`packaging/windows/lightair.iss`, Inno Setup), made from the folder `target/dist/Lightair`.
 /// Everything Lightair runs sits beside `lightair.exe`: Chromium for web sources, the MSVC
@@ -419,7 +424,7 @@ fn dist_windows() -> anyhow::Result<()> {
     }
     // their symbols, kept beside the installer (not in it): a crash minidump from this build is
     // read with them
-    let symbols = dist.join(format!("Lightair-{}-windows-x64-symbols", app_version()?));
+    let symbols = dist.join(format!("Lightair-{}-windows-{WINDOWS_ARCH}-symbols", app_version()?));
     let _ = std::fs::remove_dir_all(&symbols);
     std::fs::create_dir_all(&symbols)?;
     for file in ["lightair.pdb", "lightair_web_helper.pdb", "lightair_camera.pdb"] {
@@ -482,13 +487,14 @@ fn dist_windows() -> anyhow::Result<()> {
         None => eprintln!("unsigned (set LIGHTAIR_SIGN_CERT to a code-signing certificate's thumbprint)"),
     }
     let version = app_version()?;
-    let setup = dist.join(format!("Lightair-{version}-windows-x64-setup.exe"));
+    let setup = dist.join(format!("Lightair-{version}-windows-{WINDOWS_ARCH}-setup.exe"));
     let _ = std::fs::remove_file(&setup);
     let mut iscc = Command::new(iscc);
     iscc.current_dir(root.join("packaging/windows"))
         .arg("/Q")
         .arg(format!("/DVersion={version}"))
         .arg(format!("/DFileVersion={}", numeric_version(&version)))
+        .arg(format!("/DArch={WINDOWS_ARCH}"))
         .arg(format!("/DSource={}", out.display()))
         .arg(format!("/DOutput={}", dist.display()));
     if let Some(thumbprint) = &signing {
@@ -673,7 +679,7 @@ fn msvc_runtime() -> Option<PathBuf> {
             for edition in std::fs::read_dir(year.path()).into_iter().flatten().flatten() {
                 let redist = edition.path().join(r"VC\Redist\MSVC");
                 for version in std::fs::read_dir(&redist).into_iter().flatten().flatten() {
-                    let crt = version.path().join(r"x64\Microsoft.VC143.CRT");
+                    let crt = version.path().join(WINDOWS_ARCH).join("Microsoft.VC143.CRT");
                     if crt.join("vcruntime140.dll").exists() {
                         found.push(crt);
                     }

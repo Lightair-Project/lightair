@@ -38,8 +38,18 @@ DefaultGroupName=Lightair
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog commandline
+; (x64compatible also installs the x64 build on Windows on ARM, where it runs emulated; the ARM64
+; build, `cargo xtask dist` on Windows on ARM, passes /DArch=arm64)
+#ifndef Arch
+  #define Arch "x64"
+#endif
+#if Arch == "arm64"
+ArchitecturesAllowed=arm64
+ArchitecturesInstallIn64BitMode=arm64
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
+#endif
 ; Windows 10 1903 (DirectML in the system) and later
 MinVersion=10.0.18362
 LicenseFile=..\..\LICENSE
@@ -47,7 +57,7 @@ SetupIconFile=..\..\branding\final\icon\Lightair.ico
 UninstallDisplayIcon={app}\lightair.exe
 UninstallDisplayName=Lightair
 OutputDir={#Output}
-OutputBaseFilename=Lightair-{#Version}-windows-x64-setup
+OutputBaseFilename=Lightair-{#Version}-windows-{#Arch}-setup
 Compression={#Compression}
 SolidCompression=yes
 WizardStyle=modern

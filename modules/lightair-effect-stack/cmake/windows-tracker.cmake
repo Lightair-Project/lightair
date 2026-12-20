@@ -97,9 +97,16 @@ if(MSVC)
   target_compile_options(lightair-tracker PRIVATE /W3 /utf-8)
 endif()
 
-# the runtime and the models beside the library
+# the runtime and the models beside the library (Windows on ARM: the ARM64 builds of both)
+if(CMAKE_GENERATOR_PLATFORM STREQUAL "ARM64" OR CMAKE_SYSTEM_PROCESSOR STREQUAL "ARM64")
+  set(ORT_RID win-arm64)
+  set(DML_DIR arm64-win)
+else()
+  set(ORT_RID win-x64)
+  set(DML_DIR x64-win)
+endif()
 add_custom_command(TARGET lightair-tracker POST_BUILD
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${DEPS}/ort/runtimes/win-x64/native/onnxruntime.dll" "${CMAKE_BINARY_DIR}/"
-  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${DEPS}/dml/bin/x64-win/DirectML.dll" "${CMAKE_BINARY_DIR}/"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${DEPS}/ort/runtimes/${ORT_RID}/native/onnxruntime.dll" "${CMAKE_BINARY_DIR}/"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${DEPS}/dml/bin/${DML_DIR}/DirectML.dll" "${CMAKE_BINARY_DIR}/"
   COMMAND "${CMAKE_COMMAND}" -E copy_directory "${MODELS_DIR}" "${CMAKE_BINARY_DIR}/tracker-models"
   VERBATIM)

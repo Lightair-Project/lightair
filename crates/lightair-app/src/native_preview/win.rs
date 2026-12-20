@@ -285,10 +285,42 @@ impl NativePreview {
         }
     }
 
+    /// The window moved to a monitor of another scale (or the scale was changed in Settings):
+    /// everything placed in window points is placed again at the new scale, and the meters'
+    /// visuals and glyphs (drawn at the old one) are made anew by the next `place_meters`.
+    fn rescale(&mut self) {
+        let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd as _) };
+        if dpi == 0 {
+            return;
+        }
+        let scale = dpi as f32 / 96.0;
+        if (scale - self.scale).abs() < 0.001 {
+            return;
+        }
+        self.scale = scale;
+        if let Some(p) = self.player.as_mut() {
+            p.placed = None;
+        }
+        {
+            let mut m = self.meters.lock();
+            for (_, v) in m.strips.drain() {
+                unsafe {
+                    let _ = self.meters_root.RemoveVisual(&v.clip);
+                }
+            }
+            m.glyphs = None;
+        }
+        self.apply();
+        unsafe {
+            let _ = self.device.Commit();
+        }
+    }
+
     /// Places the pictures again when a swap chain changed size since (it's resized to the
     /// frames presented to it, a frame after they change): called on a timer, cheap. Shows
     /// the Editor player's new swap chain (the renderer made one: it shows once committed).
     pub fn refit(&mut self) {
+        self.rescale();
         if self.pictures.values().any(|p| p.layer.size() != p.sized) {
             self.apply();
         }

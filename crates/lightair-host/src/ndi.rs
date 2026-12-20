@@ -120,7 +120,10 @@ unsafe impl Sync for Lib {}
 /// licensed to that app).
 pub fn candidates() -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
-    let file = if cfg!(windows) { "Processing.NDI.Lib.x64.dll" } else { "libndi.dylib" };
+    // (Windows on ARM: a program of that architecture loads only the runtime's ARM64 library,
+    // NDI 6's `Processing.NDI.Lib.Arm64.dll`)
+    let windows_lib = if cfg!(target_arch = "aarch64") { "Processing.NDI.Lib.Arm64.dll" } else { "Processing.NDI.Lib.x64.dll" };
+    let file = if cfg!(windows) { windows_lib } else { "libndi.dylib" };
     for var in ["NDI_RUNTIME_DIR_V6", "NDI_RUNTIME_DIR_V5"] {
         if let Ok(dir) = std::env::var(var) {
             out.push(std::path::Path::new(&dir).join(file));
@@ -135,8 +138,8 @@ pub fn candidates() -> Vec<std::path::PathBuf> {
             out.push(p.into());
         }
     } else if cfg!(windows) {
-        out.push(r"C:\Program Files\NDI\NDI 6 Runtime\v6\Processing.NDI.Lib.x64.dll".into());
-        out.push(r"C:\Program Files\NDI\NDI 5 Runtime\v5\Processing.NDI.Lib.x64.dll".into());
+        out.push(format!(r"C:\Program Files\NDI\NDI 6 Runtime\v6\{windows_lib}").into());
+        out.push(format!(r"C:\Program Files\NDI\NDI 5 Runtime\v5\{windows_lib}").into());
     }
     out
 }

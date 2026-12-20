@@ -51,16 +51,18 @@ pub fn start(cx: &mut gpui_kit::App) {
 mod win {
     use super::*;
     use windows_sys::Win32::Foundation::CloseHandle;
+    #[cfg(target_arch = "x86_64")]
     use windows_sys::Win32::System::Diagnostics::Debug::{
         CONTEXT, CONTEXT_CONTROL_AMD64, CONTEXT_INTEGER_AMD64, GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_NHANDLER,
     };
-    use windows_sys::Win32::System::Threading::{
-        OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
-    };
+    #[cfg(target_arch = "x86_64")]
+    use windows_sys::Win32::System::Threading::{ResumeThread, SuspendThread};
+    use windows_sys::Win32::System::Threading::{OpenThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME};
 
     const DEPTH: usize = 64;
 
     /// CONTEXT must be 16-byte aligned.
+    #[cfg(target_arch = "x86_64")]
     #[repr(C, align(16))]
     struct Aligned(CONTEXT);
 
@@ -120,6 +122,14 @@ mod win {
 
     /// The paused thread's return addresses, innermost first. Nothing here allocates: the
     /// thread may be paused holding the allocator's lock.
+    #[cfg(not(target_arch = "x86_64"))]
+    unsafe fn sample(_thread: windows_sys::Win32::Foundation::HANDLE, _out: &mut [u64; DEPTH]) -> usize {
+        // (Windows on ARM: the x64 register walk doesn't apply; a stall is reported without its
+        // stack there)
+        0
+    }
+
+    #[cfg(target_arch = "x86_64")]
     unsafe fn sample(thread: windows_sys::Win32::Foundation::HANDLE, out: &mut [u64; DEPTH]) -> usize {
         if unsafe { SuspendThread(thread) } == u32::MAX {
             return 0;
