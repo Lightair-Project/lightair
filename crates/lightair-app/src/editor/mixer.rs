@@ -273,6 +273,16 @@ impl EditSession {
         .detach();
     }
 
+    /// The check driver's `editor-plugin-window <track> <n>`: the nth sound effect of the track
+    /// with that index, a plugin, in its own window.
+    pub fn check_plugin_window(&mut self, line: &str, cx: &mut Context<Self>) {
+        let mut w = line.split_whitespace().filter_map(|x| x.parse::<usize>().ok());
+        let (Some(track), Some(n)) = (w.next(), w.next()) else { return };
+        if let Some(e) = self.seq().and_then(|s| s.tracks.get(track)).and_then(|t| t.audio_effects.get(n)).map(|e| e.id) {
+            self.open_plugin_window(track, e, cx);
+        }
+    }
+
     /// The check driver's `editor-fx-add <n> [plugins]`: the add card for the mixer's nth strip
     /// (scrolled to its plugins).
     pub fn check_fx_add(&mut self, line: &str, cx: &mut Context<Self>) {

@@ -513,6 +513,8 @@ impl StudioWindow {
             // the Export sheet open (its YouTube section: editor/publish)
             // the Editor's mixer asking for an effect for its nth strip (the add card): `editor-fx-add <n>`
             "editor-fx-add" => self.editor.update(cx, |e, cx| e.check_fx_add(rest, cx)),
+            // a plugin effect's own window: `editor-plugin-window <track> <n>`
+            "editor-plugin-window" => self.editor.update(cx, |e, cx| e.check_plugin_window(rest, cx)),
             "editor-export" => {
                 self.show_place(super::Place::Editor, cx);
                 self.editor.update(cx, |e, cx| e.hook_export(None, cx));
