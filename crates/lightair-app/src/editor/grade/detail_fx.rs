@@ -89,6 +89,57 @@ impl EditSession {
             .child(crate::ui::info(SharedString::from(format!("hint-{tip}")), tip))
     }
 
+    /// Sets the preview's compare from the row (a viewing aid: never saved, never exported), and
+    /// draws the frame again.
+    fn apply_compare(&mut self, clip: Id, cx: &mut Context<Self>) {
+        let (mode, off) = self.grade_ui.compare.get();
+        lightair_render::seqrender::set_compare((mode > 0).then_some(lightair_render::seqrender::Compare {
+            clip,
+            split: (50 + off) as f32 / 100.0,
+            whole: mode == 2,
+        }));
+        let t = self.playhead;
+        self.seek(t, cx);
+    }
+
+    /// Compare: the picture with and without Sharpen and Denoise, on the stage.
+    fn compare_row(&self, c: &Clip, mut body: Div, cx: &mut Context<Self>) -> Div {
+        let cid = c.id;
+        let (mode, off) = self.grade_ui.compare.get();
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(28.))
+                .child(div().w(px(84.)).flex_none().text_size(px(12.)).text_color(tok::text_secondary()).child("Compare"))
+                .child(div().flex_1().child(self.segmented(
+                    "ed-detail-compare".into(),
+                    &[("Off", 0u8), ("Split", 1), ("Before", 2)],
+                    mode,
+                    move |this, v, cx| {
+                        let (_, off) = this.grade_ui.compare.get();
+                        this.grade_ui.compare.set((v, off));
+                        this.apply_compare(cid, cx)
+                    },
+                    cx,
+                )))
+                .child(crate::ui::info(
+                    "hint-detail-compare",
+                    "Shows the picture on the stage without Sharpen and Denoise: on the left of a line (Split), or all of it (Before). Only for looking: it isn't saved or exported.",
+                )),
+        );
+        if mode == 1 {
+            let apply: crate::number_field::Apply<Self> = Rc::new(move |this, shown, cx| {
+                let (m, _) = this.grade_ui.compare.get();
+                this.grade_ui.compare.set((m, shown.clamp(5.0, 95.0).round() as i32 - 50));
+                this.apply_compare(cid, cx)
+            });
+            body = body.child(self.number("ed-detail-split".into(), "Split at", (50 + off) as f32, format!("{}", 50 + off), 1.0, 0.0, Some(50.0), apply, cx));
+        }
+        body
+    }
+
     pub(in crate::editor) fn sharpen_section(&self, c: &Clip, mut body: Div, cx: &mut Context<Self>) -> Div {
         let kind = "fx.sharpen";
         body = body.child(self.detail_head(c, kind, "SHARPEN", "Brings out edges with an unsharp mask on brightness.", cx));
@@ -98,6 +149,9 @@ impl EditSession {
                 .child(self.keyed(c, k("amount"), "Amount", Rc::new(|v| format!("{:.0}", v * 100.0)), 0.05, (0.0, 2.0), cx))
                 .child(self.keyed(c, k("radius"), "Radius", Rc::new(|v| format!("{v:.1}")), 0.1, (0.3, 4.0), cx))
                 .child(self.detail_switch(c, kind, "only_edges", "Only edges", "Keeps smooth areas such as skin and sky from getting grainy.", cx));
+            if !effect_of(c, "fx.denoise").is_some_and(|d| d.on) {
+                body = self.compare_row(c, body, cx);
+            }
         }
         body
     }
@@ -113,6 +167,7 @@ impl EditSession {
                 .child(self.keyed(c, k("keep_detail"), "Keep detail", pct.clone(), 0.05, (0.0, 1.0), cx))
                 .child(self.keyed(c, k("colour"), "Colour noise", pct, 0.05, (0.0, 1.0), cx))
                 .child(self.detail_switch(c, kind, "over_time", "Over time", "Compares neighbouring frames, which removes more noise from still shots. Moving subjects keep their detail.", cx));
+            body = self.compare_row(c, body, cx);
         }
         body
     }

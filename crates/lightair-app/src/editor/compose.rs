@@ -106,6 +106,41 @@ impl EditSession {
                             })),
                     );
                 }
+                // the colour in use when it isn't one of the three, and the eyedropper (it reads the
+                // stage, so the picture is shown as it was while it picks)
+                if !KEY_COLOURS.iter().any(|(k, _)| *k == color) {
+                    swatches = swatches.child(
+                        div().size(px(24.)).rounded(px(6.)).border_2().border_color(tok::text()).bg(rgb(color)),
+                    );
+                }
+                let was = view;
+                swatches = swatches.child(
+                    ui::icon_button("ed-key-pick", "pipette", tok::text_secondary())
+                        .tooltip(ui::tip("Pick the key colour: click it in the picture on the stage."))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(
+                                |s| {
+                                    if let Some(Some(Keyer::Chroma { view, .. })) = s.clip_mut(cid).map(|c| c.key.as_mut()) {
+                                        *view = KeyView::Source
+                                    }
+                                },
+                                cx,
+                            );
+                            this.pick_from_stage(cx, move |this, picked, cx| {
+                                this.change(
+                                    |s| {
+                                        if let Some(Some(Keyer::Chroma { color, view, .. })) = s.clip_mut(cid).map(|c| c.key.as_mut()) {
+                                            *view = was;
+                                            if let Some(p) = picked {
+                                                *color = p;
+                                            }
+                                        }
+                                    },
+                                    cx,
+                                )
+                            });
+                        })),
+                );
                 body = body
                     .child(swatches)
                     .child(self.keyed(

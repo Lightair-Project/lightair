@@ -7,9 +7,11 @@
 
 mod detail_fx;
 mod limit;
+mod pick;
 pub(super) use detail_fx::apply_detail_fx;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::Sizable;
@@ -106,6 +108,11 @@ pub(super) struct GradeUi {
     pub(super) channel: usize,
     /// Where the curve was last drawn (window coordinates), for the pointer.
     pub(super) curve_box: Rc<Cell<Bounds<Pixels>>>,
+    /// The colour range's three sliders (0 hue, 1 saturation, 2 brightness).
+    pub(super) limit_sliders: RefCell<HashMap<usize, limit::RangeSlider>>,
+    /// Compare (Sharpen and Denoise): 0 off, 1 split, 2 all without them; and where the split
+    /// is, in percent away from the middle.
+    pub(super) compare: Cell<(u8, i32)>,
 }
 
 fn channel(curves: &Curves, ch: usize) -> &Vec<(f32, f32)> {
@@ -507,6 +514,37 @@ impl EditSession {
                                 this.change(|s| toggle_curve_key(s.clip_mut(cid), t), cx)
                             })),
                     )
+                    .when(is_colour(ch), |d| {
+                        d.child(
+                            pick::button("ed-curve-pick", "Pick from picture: click a colour on the stage and a point goes on the curve there.")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let t = this.playhead;
+                                    this.pick_from_stage(cx, move |this, picked, cx| {
+                                        let Some(p) = picked else { return };
+                                        let (h, _, l) = pick::hsl_of(p);
+                                        let x = if ch == 6 { l } else { h };
+                                        this.change(
+                                            |s| {
+                                                write_curves(s.clip_mut(cid), t, |cv| {
+                                                    let pts = channel_mut(cv, ch);
+                                                    if pts.iter().any(|q| (q.0 - x).abs() < 0.03) {
+                                                        return;
+                                                    }
+                                                    // the first point comes with a neighbour each side at the
+                                                    // middle, so pulling it moves a stretch of colours
+                                                    if pts.is_empty() {
+                                                        pts.push(((x - 0.12).clamp(0.0, 1.0), 0.5));
+                                                        pts.push(((x + 0.12).clamp(0.0, 1.0), 0.5));
+                                                    }
+                                                    pts.push((x, 0.5));
+                                                })
+                                            },
+                                            cx,
+                                        )
+                                    })
+                                })),
+                        )
+                    })
                     .when(!own.is_empty(), |d| {
                         d.child(
                             ui::icon_button("ed-curve-reset", "rotate-ccw", tok::text_secondary())

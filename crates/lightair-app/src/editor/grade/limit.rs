@@ -7,12 +7,33 @@ use std::rc::Rc;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use lightair_render::grade::{Grade, Limit};
 use lightair_render::sequence::{Clip, Mask, MaskShape};
 
 use super::super::looks::label_hint;
 use super::super::*;
 use crate::ui::tok;
+
+/// A range slider's state: its clip, the value it shows (as the slider holds it), whether it's
+/// being dragged, and what it listens for.
+pub(in crate::editor) struct RangeSlider {
+    clip: Id,
+    state: Entity<SliderState>,
+    value: (f32, f32),
+    dragging: bool,
+    _events: Subscription,
+}
+
+/// The hue window a slider's two ends make (the slider shows it unrolled).
+fn wrap_hue(a: f32, b: f32) -> (f32, f32) {
+    if b - a >= 1.0 {
+        return (0.0, 1.0);
+    }
+    let lo = if a.abs() < 1e-4 { 0.0 } else { a.rem_euclid(1.0) };
+    let hi = if (b - 1.0).abs() < 1e-4 { 1.0 } else { b.rem_euclid(1.0) };
+    (lo, hi)
+}
 
 /// Colours to start a range from: what they're called and their colour (0xRRGGBB).
 const STARTS: [(&str, u32); 6] = [
@@ -57,31 +78,95 @@ impl EditSession {
         );
     }
 
-    /// A number of the range (an index into its six numbers), as a field.
-    fn range_number(&self, c: &Clip, n: usize, name: &'static str, cx: &mut Context<Self>) -> Div {
+    /// One of the range's three windows (0 hue, 1 saturation, 2 brightness) as a slider with two
+    /// handles over its colours, what's outside dimmed. The hue window goes round through red, so
+    /// its slider shows it unrolled (a window past red starts below 0).
+    fn range_row(&self, c: &Clip, which: usize, name: &'static str, cx: &mut Context<Self>) -> Div {
         let cid = c.id;
         let Some(Limit::Range { hue, sat, lum, .. }) = c.grade.as_ref().map(|g| &g.limit) else { return div() };
-        let v = [hue.0, hue.1, sat.0, sat.1, lum.0, lum.1][n];
-        let apply: crate::number_field::Apply<Self> = Rc::new(move |this, shown, cx| {
-            let v = (shown / 100.0).clamp(0.0, 1.0);
-            this.set_limit(
-                cid,
-                |l, _| {
-                    if let Limit::Range { hue, sat, lum, .. } = l {
-                        match n {
-                            0 => hue.0 = v,
-                            1 => hue.1 = v,
-                            2 => sat.0 = v,
-                            3 => sat.1 = v,
-                            4 => lum.0 = v,
-                            _ => lum.1 = v,
-                        }
+        let (lo, hi) = match which {
+            0 if hue.0 <= hue.1 => *hue,
+            0 => (hue.0 - 1.0, hue.1),
+            1 => *sat,
+            _ => *lum,
+        };
+        let (min, max) = if which == 0 { (-0.25, 1.25) } else { (0.0, 1.0) };
+        let centre_hue = ((hue.0 + if hue.0 <= hue.1 { hue.1 } else { hue.1 + 1.0 }) / 2.0).rem_euclid(1.0);
+        {
+            let mut map = self.grade_ui.limit_sliders.borrow_mut();
+            let stale = map.get(&which).is_none_or(|s| {
+                s.clip != cid || (!s.dragging && ((s.value.0 - lo).abs() > 1e-4 || (s.value.1 - hi).abs() > 1e-4))
+            });
+            if stale {
+                let state = cx.new(|_| SliderState::new().min(min).max(max).step(0.005).default_value((lo, hi)));
+                let events = cx.subscribe(&state, move |this, _, ev: &SliderEvent, cx| {
+                    let (v, release) = match ev {
+                        SliderEvent::Change(v) => (*v, false),
+                        SliderEvent::Release(v) => (*v, true),
+                    };
+                    let (a, b) = (v.start(), v.end());
+                    let first = {
+                        let mut m = this.grade_ui.limit_sliders.borrow_mut();
+                        let Some(s) = m.get_mut(&which) else { return };
+                        let first = !s.dragging;
+                        s.dragging = !release;
+                        s.value = (a, b);
+                        first
+                    };
+                    if first {
+                        crate::number_field::Host::begin_gesture(this, cx);
                     }
-                },
-                cx,
-            )
-        });
-        self.number(SharedString::from(format!("ed-limit-{n}")), name, v * 100.0, format!("{:.0}", v * 100.0), 1.0, 0.0, None, apply, cx)
+                    this.set_limit(
+                        cid,
+                        |l, _| {
+                            if let Limit::Range { hue, sat, lum, .. } = l {
+                                match which {
+                                    0 => *hue = wrap_hue(a, b),
+                                    1 => *sat = (a.clamp(0.0, 1.0), b.clamp(0.0, 1.0)),
+                                    _ => *lum = (a.clamp(0.0, 1.0), b.clamp(0.0, 1.0)),
+                                }
+                            }
+                        },
+                        cx,
+                    );
+                    if release {
+                        crate::number_field::Host::end_gesture(this, cx);
+                    }
+                });
+                map.insert(which, RangeSlider { clip: cid, state, value: (lo, hi), dragging: false, _events: events });
+            }
+        }
+        let slider = Slider::new(&self.grade_ui.limit_sliders.borrow()[&which].state);
+        let (lo_f, hi_f) = ((lo - min) / (max - min), (hi - min) / (max - min));
+        let strip = canvas(
+            |_, _, _| (),
+            move |b, _, window, _| {
+                let (x0, y0) = (f32::from(b.origin.x), f32::from(b.origin.y));
+                let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+                let n = 48;
+                for i in 0..n {
+                    let t = i as f32 / n as f32;
+                    let c: Hsla = match which {
+                        0 => hsla((min + t * (max - min)).rem_euclid(1.0), 0.8, 0.5, 1.0),
+                        1 => hsla(centre_hue, t, 0.5 + 0.2 * (1.0 - t), 1.0),
+                        _ => hsla(0.0, 0.0, t, 1.0),
+                    };
+                    let inside = t + 0.5 / n as f32 >= lo_f && t + 0.5 / n as f32 <= hi_f;
+                    window.paint_quad(fill(
+                        Bounds::new(point(px(x0 + t * w), px(y0)), size(px(w / n as f32 + 0.5), px(h))),
+                        if inside { c } else { c.opacity(0.28) },
+                    ));
+                }
+            },
+        )
+        .w_full()
+        .h(px(6.));
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().w(px(72.)).flex_none().text_size(px(12.)).text_color(tok::text_secondary()).child(name))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(slider).child(strip))
     }
 
     fn limit_switch(&self, id: &'static str, name: &'static str, on: bool, set: impl Fn(&mut Limit, bool) + Copy + 'static, cid: Id, cx: &mut Context<Self>) -> Div {
@@ -160,14 +245,37 @@ impl EditSession {
                             .items_center()
                             .gap_2()
                             .child(div().w(px(84.)).flex_none().text_size(px(12.)).text_color(tok::text_secondary()).child("Start from"))
-                            .child(starts),
+                            .child(starts)
+                            .child(
+                                super::pick::button("ed-limit-pick", "Pick a colour: click it in the picture on the stage. It reads what's shown there, so pick before grading.")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.pick_from_stage(cx, move |this, picked, cx| {
+                                            if let Some(p) = picked {
+                                                let c = super::pick::unit_of(p);
+                                                this.set_limit(
+                                                    cid,
+                                                    |l, _| {
+                                                        // (its softness and Invert kept)
+                                                        let (soft, invert) = match l {
+                                                            Limit::Range { soft, invert, .. } => (*soft, *invert),
+                                                            _ => (0.3, false),
+                                                        };
+                                                        *l = Limit::around(c);
+                                                        if let Limit::Range { soft: s, invert: i, .. } = l {
+                                                            *s = soft;
+                                                            *i = invert;
+                                                        }
+                                                    },
+                                                    cx,
+                                                )
+                                            }
+                                        })
+                                    })),
+                            ),
                     )
-                    .child(self.range_number(c, 0, "Hue from", cx))
-                    .child(self.range_number(c, 1, "Hue to", cx))
-                    .child(self.range_number(c, 2, "Sat from", cx))
-                    .child(self.range_number(c, 3, "Sat to", cx))
-                    .child(self.range_number(c, 4, "Light from", cx))
-                    .child(self.range_number(c, 5, "Light to", cx))
+                    .child(self.range_row(c, 0, "Hue", cx))
+                    .child(self.range_row(c, 1, "Saturation", cx))
+                    .child(self.range_row(c, 2, "Brightness", cx))
                     .child({
                         let apply: crate::number_field::Apply<Self> = Rc::new(move |this, shown, cx| {
                             let v = (shown / 100.0).clamp(0.0, 1.0);
