@@ -1338,6 +1338,8 @@ impl EditSession {
                 // macOS: the player shows what the GPU drew, with no read back
                 r.set_zero_copy(true);
                 r.set_scope_link(Some(scopes));
+                // the stage's viewing aids (a key's matte) show in the preview, never in an export
+                r.set_show_views(true);
                 // Windows: presented into the player's visual under the UI
                 #[cfg(windows)]
                 if visual != 0 {

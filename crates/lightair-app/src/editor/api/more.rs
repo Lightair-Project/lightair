@@ -740,7 +740,7 @@ impl Model {
                 };
                 // a setting of the other kind of key: said, not ignored
                 let chroma_only =
-                    ["color", "colour", "similarity", "smoothness", "spill", "despill", "wrap", "clip_black", "clip_white"];
+                    ["color", "colour", "similarity", "smoothness", "spill", "wrap", "clip_black", "clip_white"];
                 let luma_only = ["low", "high", "softness"];
                 let given = |ks: &[&str]| ks.iter().find(|k| p.get(**k).is_some()).map(|k| k.to_string());
                 match key {
@@ -754,7 +754,7 @@ impl Model {
                     Some(Some(Keyer::Chroma { .. })) => {
                         if let Some(k) = given(&luma_only) {
                             return Err(Refusal::Invalid(format!(
-                                "`{k}` is a luma key's setting; this key is chroma (color, similarity, smoothness, spill, despill, wrap, clip_black, clip_white)"
+                                "`{k}` is a luma key's setting; this key is chroma (color, similarity, smoothness, spill, wrap, clip_black, clip_white)"
                             )));
                         }
                     }
@@ -766,7 +766,6 @@ impl Model {
                         similarity,
                         smoothness,
                         spill,
-                        despill,
                         wrap,
                         clip_black,
                         clip_white,
@@ -781,7 +780,6 @@ impl Model {
                             similarity: unit("similarity")?.unwrap_or(similarity),
                             smoothness: unit("smoothness")?.unwrap_or(smoothness),
                             spill: unit("spill")?.unwrap_or(spill),
-                            despill: unit("despill")?.unwrap_or(despill),
                             wrap: unit("wrap")?.unwrap_or(wrap),
                             clip_black: unit("clip_black")?.unwrap_or(clip_black),
                             clip_white: unit("clip_white")?.unwrap_or(clip_white),
@@ -803,7 +801,6 @@ impl Model {
                         "similarity",
                         "smoothness",
                         "spill",
-                        "despill",
                         "wrap",
                         "clip_black",
                         "clip_white",
@@ -833,9 +830,9 @@ impl Model {
                 let key = match c.key {
                     None => json!(null),
                     Some(Keyer::Chroma {
-                        color, similarity, smoothness, spill, despill, wrap, clip_black, clip_white, ..
+                        color, similarity, smoothness, spill, wrap, clip_black, clip_white, ..
                     }) => {
-                        json!({"key": "chroma", "color": hex(color), "similarity": similarity, "smoothness": smoothness, "spill": spill, "despill": despill, "wrap": wrap, "clip_black": clip_black, "clip_white": clip_white})
+                        json!({"key": "chroma", "color": hex(color), "similarity": similarity, "smoothness": smoothness, "spill": spill, "wrap": wrap, "clip_black": clip_black, "clip_white": clip_white})
                     }
                     Some(Keyer::Luma { low, high, softness }) => {
                         json!({"key": "luma", "low": low, "high": high, "softness": softness})

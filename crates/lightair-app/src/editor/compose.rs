@@ -131,15 +131,6 @@ impl EditSession {
                         "key.spill",
                         "Spill",
                         Rc::new(|v| format!("{:.0}%", v * 100.0)),
-                        0.01,
-                        (0.0, 1.0),
-                        cx,
-                    ))
-                    .child(self.keyed(
-                        c,
-                        "key.despill",
-                        "Despill",
-                        Rc::new(|v| format!("{:.0}%", v * 100.0)),
                         0.02,
                         (0.0, 1.0),
                         cx,
