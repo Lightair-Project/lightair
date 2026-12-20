@@ -280,7 +280,7 @@ impl EditSession {
             let me = cx.entity().downgrade();
             let picked = tn.source;
             out.push(
-                super::kit::row_of("Plays")
+                super::kit::row_of(if kind == TransitionKind::LumaMatte { "Matte" } else { "Plays" })
                     .child(div().flex_1().child(Button::new("ed-tn-source").label(name).xsmall().outline().w_full().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
                         for (id, n, len, mk) in media.clone() {
                             let me = me.clone();
