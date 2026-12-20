@@ -2646,9 +2646,7 @@ fn tone(c: vec3<f32>) -> vec3<f32> {
     if (m <= knee) {
         return l;
     }
-    let x = (m - knee) / (1.0 - knee);
-    let r = x * (1.0 + x / (span * span)) / (1.0 + x);
-    return l * ((knee + (1.0 - knee) * min(r, 1.0)) / m);
+    return l * (min(rolloff(m, knee, 1.0, span), 1.0) / m);
 }
 
 fn encode(c: vec3<f32>) -> vec3<f32> {
@@ -2694,24 +2692,6 @@ fn fs_over_copy(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 override white_nits: f32 = 203.0;
 // HLG: 1, else 0
 override hlg: f32 = 0.0;
-
-fn pq_oetf(nits: vec3<f32>) -> vec3<f32> {
-    let m1 = 2610.0 / 16384.0;
-    let m2 = 2523.0 / 4096.0 * 128.0;
-    let c1 = 3424.0 / 4096.0;
-    let c2 = 2413.0 / 4096.0 * 32.0;
-    let c3 = 2392.0 / 4096.0 * 32.0;
-    let y = pow(clamp(nits / 10000.0, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(m1));
-    return pow((c1 + c2 * y) / (1.0 + c3 * y), vec3<f32>(m2));
-}
-
-fn hlg_oetf(e: vec3<f32>) -> vec3<f32> {
-    let a = 0.17883277;
-    let b = 1.0 - 4.0 * a;
-    let c = 0.5 - a * log(4.0 * a);
-    let x = clamp(e, vec3<f32>(0.0), vec3<f32>(1.0));
-    return select(a * log(max(12.0 * x - b, vec3<f32>(1e-6))) + c, sqrt(3.0 * x), x <= vec3<f32>(1.0 / 12.0));
-}
 
 fn to_bt2020(c: vec3<f32>) -> vec3<f32> {
     let w = max(
@@ -2760,7 +2740,7 @@ impl Blit {
     fn new(device: &wgpu::Device, mode: BlitMode) -> Blit {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lightair-compose-blit"),
-            source: wgpu::ShaderSource::Wgsl(BLIT.into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{BLIT}", lightair_render::convert::HDR_WGSL).into()),
         });
         let texture = |binding| wgpu::BindGroupLayoutEntry {
             binding,
