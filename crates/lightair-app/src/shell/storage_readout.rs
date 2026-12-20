@@ -48,11 +48,14 @@ impl StorageReadout {
         let workspace = studio.workspace();
         let recording = studio.studio_take_status().is_some()
             || workspace.canvases.iter().any(|f| runtime().get(OutputKey::Recording(f.id)).state.is_running());
-        self.disk.poll(&folder, recording, Instant::now(), lightair_platform::files::space);
+        // while recording, the recording's own disk watch (rec_watch) reads the free space every
+        // second; the drive is then looked at here only for its size, at the idle pace
+        let disk = studio.disk_status().filter(|_| recording);
+        self.disk.poll(&folder, recording && disk.is_none(), Instant::now(), lightair_platform::files::space);
         let (free, total) = self.disk.space?;
+        let free = disk.as_ref().map_or(free, |d| d.free_bytes);
         // plain text; only running low while recording colours it: the time left under the
         // warning time (Settings › Recording › Disk) is amber, a recording stopped for the disk red
-        let disk = studio.disk_status().filter(|_| recording);
         let warn = std::time::Duration::from_secs(workspace.outputs.recording.disk_warn_minutes as u64 * 60);
         let left = disk.and_then(|d| d.left);
         let stopped = studio.notice_shown().is_some_and(|n| n.error);
