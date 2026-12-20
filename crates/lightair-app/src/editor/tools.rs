@@ -622,8 +622,8 @@ impl EditSession {
             .child(sep())
             .child(
                 ui::icon_button("ed-vo", if self.recorder.is_some() { "square" } else { "mic" }, if self.recorder.is_some() { rgb(0xEF4444).into() } else { tok::text_secondary() })
-                    .tooltip(tip("Record a voice-over from the playhead"))
-                    .on_click(cx.listener(|this, _, _, cx| this.voice_over(cx))),
+                    .tooltip(tip(if self.recorder.is_some() { "Stop and place the voice-over" } else { "Voice-over: record it, or make it from text" }))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_voice_sheet(window, cx))),
             )
             .when_some(self.recorder.as_ref(), |d, r| {
                 let s = r.began.elapsed().as_secs();

@@ -78,6 +78,9 @@ mod ducking;
 mod menus;
 mod mixer;
 mod mix_doc;
+mod publish;
+mod connections;
+mod voice_text;
 mod panels;
 mod speaker;
 mod speed;
@@ -130,6 +133,12 @@ enum Done {
     Exported(Result<PathBuf, String>),
     /// One of several canvases exported (the export goes on).
     ExportedOne(Result<PathBuf, String>),
+    /// The YouTube upload's news (editor/publish).
+    YouTube(publish::Event),
+    /// A service's news (editor/connections).
+    Connect(connections::Event),
+    /// A voice-over made from text (editor/voice_text).
+    Voice(voice_text::Event),
     /// While playing: each track's level and the master's (peaks, left and right).
     Levels(mixer::Levels, (f32, f32)),
     /// The canvas's loudness, measured at a change (`revision`).
@@ -623,6 +632,12 @@ pub struct EditSession {
     mix_cache: std::cell::RefCell<mix_doc::MixCache>,
     /// The track whose + in the mixer asked for an effect (the picker shows beside the strips).
     mixer_adding: Option<Id>,
+    /// The export's YouTube upload (editor/publish).
+    yt: publish::YouTubeUi,
+    /// Services: their keys, the ask before sound is sent, speakers (editor/connections).
+    conn: connections::ConnUi,
+    /// The Voice-over sheet (editor/voice_text).
+    vt: voice_text::VoiceUi,
     /// Playing goes round, between the in and out marks (or the whole canvas).
     looping: bool,
     /// J/K/L: shuttling (its speed, from where and when), K held down, and which shuttle is the
@@ -1051,6 +1066,9 @@ impl EditSession {
             mixer: None,
             mix_cache: Default::default(),
             mixer_adding: None,
+            yt: Default::default(),
+            conn: Default::default(),
+            vt: Default::default(),
             open_fx: None,
             looping: false,
             shuttle: None,
@@ -1197,6 +1215,9 @@ impl EditSession {
                             Done::Collected(r) => this.take_collected(*r, cx),
                             Done::Progress(p) => this.exporting = Some(p),
                             Done::ExportedOne(r) => this.exports_done.push(r),
+                            Done::YouTube(e) => this.take_youtube(e, cx),
+                            Done::Connect(e) => this.take_connect(e, cx),
+                            Done::Voice(e) => this.take_voice(e, cx),
                             Done::Levels(tracks, master) => {
                                 if this.playing.is_some() {
                                     // the mixer's meters read the meter bank (as Live's do)
@@ -1221,6 +1242,7 @@ impl EditSession {
                             Done::Exported(r) => {
                                 this.exporting = None;
                                 this.export_ended(r);
+                                this.upload_after_export(cx);
                                 this.studio.update(cx, |s, _| s.library_version += 1);
                             }
                             Done::Media(media, put, track) => this.take_media(media, put, track, cx),

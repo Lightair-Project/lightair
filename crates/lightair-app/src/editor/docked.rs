@@ -351,6 +351,7 @@ impl EditSession {
     /// Over every panel: the export panel, when open.
     pub(super) fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_fields(window, cx);
+        self.sync_youtube(window, cx);
         // (its loudness row says how loud the canvas is now)
         if self.export_panel.is_some() {
             self.want_measure(cx);
@@ -359,7 +360,7 @@ impl EditSession {
         self.sync_batch(window, cx);
         self.sync_new_sheet(window, cx);
         self.sync_versions(window, cx);
-        self.export_overlay(cx).or_else(|| self.marker_popover(window, cx)).or_else(|| self.scenes_popover(cx)).or_else(|| self.playback_popover(cx)).or_else(|| self.proxies_sheet(cx)).or_else(|| self.collect_sheet(cx)).or_else(|| self.versions_sheet(cx)).or_else(|| self.multicam_sheet_view(cx)).or_else(|| self.relink_sheet(cx)).or_else(|| self.reframe_sheet(cx)).or_else(|| self.new_project_sheet(cx))
+        self.send_sheet(cx).or_else(|| self.voice_sheet(cx)).or_else(|| self.export_overlay(cx)).or_else(|| self.marker_popover(window, cx)).or_else(|| self.scenes_popover(cx)).or_else(|| self.playback_popover(cx)).or_else(|| self.proxies_sheet(cx)).or_else(|| self.collect_sheet(cx)).or_else(|| self.versions_sheet(cx)).or_else(|| self.multicam_sheet_view(cx)).or_else(|| self.relink_sheet(cx)).or_else(|| self.reframe_sheet(cx)).or_else(|| self.new_project_sheet(cx))
     }
 
     /// Captions made from the project's sound.
@@ -456,6 +457,8 @@ impl EditSession {
                     ),
             );
         }
+        // the YouTube uploads (editor/publish)
+        list = list.children(self.youtube_rows(cx));
         for (n, done) in self.exports_done.iter().enumerate().rev() {
             list = list.child(match done {
                 Ok(path) => {
@@ -492,7 +495,7 @@ impl EditSession {
                     .child(div().flex_1().min_w_0().child(format!("Stopped: {e}"))),
             });
         }
-        if self.exporting.is_none() && self.exports_done.is_empty() {
+        if self.exporting.is_none() && self.exports_done.is_empty() && self.yt.running.is_none() && self.yt.done.is_empty() {
             return empty("No exports yet");
         }
         let _ = cx;

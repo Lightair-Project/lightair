@@ -510,6 +510,17 @@ impl StudioWindow {
                 }
             }
             "export-all" => self.editor.update(cx, |e, cx| e.check_export_all(rest.trim(), cx)),
+            // the Export sheet open (its YouTube section: editor/publish)
+            "editor-export" => {
+                self.show_place(super::Place::Editor, cx);
+                self.editor.update(cx, |e, cx| e.hook_export(None, cx));
+            }
+            // every sheet over the Editor closed
+            "editor-close-sheets" => self.editor.update(cx, |e, cx| e.check_close_sheets(cx)),
+            // the Voice-over sheet: `open <script>`, `add` (editor/voice_text)
+            "editor-voice" => self.editor.update(cx, |e, cx| e.check_voice_text(rest.trim(), window, cx)),
+            // the Transcript panel's engine: local, elevenlabs, groq or openai (editor/connections)
+            "editor-engine" => self.editor.update(cx, |e, cx| e.check_engine(rest.trim(), cx)),
             "settings-editor" => self.open_settings(super::settings::Page::Editor, cx),
             "settings-general" => self.open_settings(super::settings::Page::General, cx),
             "settings-recording" => self.open_settings(super::settings::Page::Recording, cx),

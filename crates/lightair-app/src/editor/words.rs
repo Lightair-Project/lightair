@@ -15,6 +15,12 @@ impl EditSession {
         if self.transcribing.is_some() {
             return;
         }
+        // with a service: asked once per project before its sound goes (editor/connections)
+        let engine = self.transcribe_engine();
+        if engine != "local" {
+            self.send_or_ask(super::connections::Ask::Transcribe { engine, media: Box::new(media.clone()) }, cx);
+            return;
+        }
         let files = if media.audio.is_empty() { vec![media.path.clone()] } else { media.audio.clone() };
         let (id, tx) = (media.id, self.tx.clone());
         self.transcribing = Some(id);
@@ -31,7 +37,16 @@ impl EditSession {
         match r {
             Ok(t) => {
                 let n = t.words.len();
-                self.change(|s| if let Some(m) = s.media.iter_mut().find(|m| m.id == media) { m.transcript = Some(t) }, cx);
+                // (heard on this computer: no speakers told apart)
+                self.change(
+                    |s| {
+                        if let Some(m) = s.media.iter_mut().find(|m| m.id == media) {
+                            m.transcript = Some(t);
+                            speech::Speakers::set(m, None);
+                        }
+                    },
+                    cx,
+                );
                 self.note = Some(format!("{n} words heard").into());
             }
             Err(e) => self.note = Some(format!("It couldn't be transcribed: {e}").into()),

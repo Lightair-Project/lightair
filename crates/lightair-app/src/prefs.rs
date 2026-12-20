@@ -130,6 +130,12 @@ pub struct EditorDefaults {
     pub scopes: ScopesPrefs,
     /// The timeline's magnet (the main track keeps its clips end to end), as it was left.
     pub magnet: bool,
+    /// Who transcribes: "local" (whisper on this computer) or a cloud engine's id
+    /// (`lightair_voice::transcribe::ENGINES`).
+    pub transcribe_with: String,
+    /// The projects whose sound may go to a service, and which: (project id, service), each
+    /// asked once (editor/connections).
+    pub sends: Vec<(String, String)>,
 }
 
 /// The Scopes panel's choices, kept for next time (editor/scopes).
@@ -173,7 +179,7 @@ impl Default for ScopesPrefs {
 
 impl Default for EditorDefaults {
     fn default() -> Self {
-        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, copy_export: false, recent_luts: Vec::new(), lut_folder: None, scopes: ScopesPrefs::default(), magnet: true }
+        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, copy_export: false, recent_luts: Vec::new(), lut_folder: None, scopes: ScopesPrefs::default(), magnet: true, transcribe_with: "local".into(), sends: Vec::new() }
     }
 }
 

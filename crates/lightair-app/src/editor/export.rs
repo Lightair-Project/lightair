@@ -375,6 +375,11 @@ impl EditSession {
         cx.notify();
     }
 
+    /// `export_range`, for the YouTube section (editor/publish).
+    pub(super) fn export_range_pub(&self) -> (u64, u64) {
+        self.export_range()
+    }
+
     /// `start..end` of the result the panel's range is.
     fn export_range(&self) -> (u64, u64) {
         let Some(seq) = self.seq() else { return (0, 0) };
@@ -855,6 +860,11 @@ impl EditSession {
                     .when(s.alpha && s.video == VideoCodec::Hevc, |d| d.child(crate::ui::info("exp-alpha-tip", "HEVC with transparency plays in Final Cut, Motion, Safari and Keynote")))
                     .into_any_element(),
             ));
+        }
+
+        // then uploaded to YouTube (one canvas's export)
+        if s.container.has_video() && !panel.all {
+            body = body.child(self.youtube_section(cx));
         }
 
         // the rest, folded

@@ -267,7 +267,8 @@ impl EditSession {
                 )
             }
             "editor.words.transcribe" => {
-                // a clip's speech heard on this computer (in the background)
+                // a clip's speech heard on this computer, or by the service picked in the
+                // Transcript panel (in the background; editor/connections)
                 self.with_canvas(p, cx)?;
                 let clip = self.clip_named(need(p, "clip")?)?;
                 let c = self
@@ -282,7 +283,7 @@ impl EditSession {
                 if m.kind == MediaKind::Image {
                     return Err(Refusal::Invalid("a picture has no sound to hear".into()));
                 }
-                if !super::looks::model().is_file() {
+                if self.transcribe_engine() == "local" && !super::looks::model().is_file() {
                     return Err(Refusal::State(
                         "the speech model isn't on this computer yet: get it from the Captions panel".into(),
                     ));
@@ -486,6 +487,7 @@ impl EditSession {
                 Ok(json!({"started": true}))
             }
             "editor.export.start" => self.api_export(p, cx),
+            m if m.starts_with("editor.export.youtube.") => self.api_youtube(m, p, cx),
             "editor.export.status" => {
                 // a batch's rows: each one's file, or why not (editor/batch)
                 let mut status = self.api_export_status();
@@ -746,7 +748,7 @@ impl Model {
             || more::READS.contains(&method)
             || comp::READS.contains(&method)
             || ["editor.snapshot", "editor.compositions.check", "editor.export.still", "editor.templates.new"].contains(&method)
-            || ["editor.commands", "editor.projects.rename", "editor.words.status"].contains(&method);
+            || ["editor.commands", "editor.projects.rename", "editor.words.status", "editor.export.youtube.get"].contains(&method);
         (self.read_only() && !reads).then(|| {
             let name = self.project.as_ref().map_or(String::new(), |p| p.name.clone());
             Refusal::State(format!(

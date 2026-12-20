@@ -26,6 +26,8 @@ struct W {
     sb: u64,
     text: String,
     filler: bool,
+    /// Who said it (its place among the medium's speakers), when a service told them apart.
+    speaker: Option<u8>,
 }
 
 /// What the panel's data was worked out for: the project's version, whole timeline or not, the clips.
@@ -40,6 +42,9 @@ enum Body {
 
 struct Group {
     clip: Id,
+    /// Its medium, and its speakers' names (editor/connections).
+    media: Id,
+    speakers: Vec<String>,
     name: String,
     start: u64,
     end: u64,
@@ -133,15 +138,17 @@ impl EditSession {
             let name = clip_name(&view, c);
             let (start, end) = (c.start_ms, c.end_ms());
             let Some(t) = &m.transcript else {
-                groups.push(Group { clip: c.id, name, start, end, body: Body::Untranscribed(Box::new(m.clone())), fillers: Vec::new(), pauses: Vec::new() });
+                groups.push(Group { clip: c.id, media: m.id, speakers: Vec::new(), name, start, end, body: Body::Untranscribed(Box::new(m.clone())), fillers: Vec::new(), pauses: Vec::new() });
                 continue;
             };
             let at = |s: u64| c.start_ms + c.rel_of(s.clamp(c.in_ms, c.out_ms).saturating_sub(c.in_ms) as f64).round() as u64;
+            let spk = speech::Speakers::of(m);
             let words: Vec<W> = t
                 .words
                 .iter()
-                .filter(|w| w.end_ms > c.in_ms && w.start_ms < c.out_ms)
-                .map(|w| W { a: at(w.start_ms), b: at(w.end_ms), sa: w.start_ms.max(c.in_ms), sb: w.end_ms.min(c.out_ms), text: w.text.clone(), filler: speech::filler(t, &w.text) })
+                .enumerate()
+                .filter(|(_, w)| w.end_ms > c.in_ms && w.start_ms < c.out_ms)
+                .map(|(i, w)| W { a: at(w.start_ms), b: at(w.end_ms), sa: w.start_ms.max(c.in_ms), sb: w.end_ms.min(c.out_ms), text: w.text.clone(), filler: speech::filler(t, &w.text), speaker: spk.as_ref().and_then(|s| s.of_word.get(i).copied()) })
                 .collect();
             let fillers: Vec<(u64, u64)> = words.iter().filter(|w| w.filler).map(|w| (w.sa, w.sb)).collect();
             let mut pauses = Vec::new();
@@ -151,7 +158,7 @@ impl EditSession {
                 }
             }
             let body = if words.is_empty() { Body::Silent } else { Body::Words(words) };
-            groups.push(Group { clip: c.id, name, start, end, body, fillers, pauses });
+            groups.push(Group { clip: c.id, media: m.id, speakers: spk.map(|s| s.names).unwrap_or_default(), name, start, end, body, fillers, pauses });
         }
         Data { groups }
     }
@@ -291,6 +298,9 @@ impl EditSession {
                 .item(item("Save as .vtt", |this, cx| this.save_transcript("vtt", cx)))
             })
         };
+        // who transcribes (editor/connections)
+        let engine = self.engine_menu(cx);
+        let local = self.transcribe_engine() == "local";
         let step = |id: &'static str, icon: &'static str, up: bool, n: usize, cx: &mut Context<Self>| {
             Button::new(id).icon(ui::icon(icon)).xsmall().ghost().on_click(cx.listener(move |this, _, _, cx| {
                 if n == 0 {
@@ -319,6 +329,7 @@ impl EditSession {
                     .items_center()
                     .gap_1()
                     .child(div().flex_1().min_w_0().child(Input::new(&search).xsmall()))
+                    .child(div().flex_none().child(engine))
                     .when(!q.is_empty(), |d| {
                         d.child(div().flex_none().text_size(px(11.)).text_color(tok::text_secondary()).child(if hits.is_empty() { "No matches".to_string() } else { format!("{} of {}", hit + 1, hits.len()) }))
                             .child(step("ed-tr-up", "chevron-up", true, hits.len(), cx))
@@ -362,7 +373,7 @@ impl EditSession {
                     let mid = m.clone();
                     group = group.child(div().flex().child(if self.transcribing.is_some() {
                         Button::new(("ed-tr-go", gi)).label("Listening…").xsmall().outline().loading(true).into_any_element()
-                    } else if !looks::MODEL_THERE.get() {
+                    } else if local && !looks::MODEL_THERE.get() {
                         Button::new(("ed-tr-go", gi))
                             .label("Get speech model")
                             .icon(ui::icon("download"))
@@ -384,10 +395,20 @@ impl EditSession {
                 Body::Words(words) => {
                     // paragraphs: a pause of over 0.6 s, or six seconds, starts the next
                     let mut start = 0;
+                    let mut said: Option<u8> = None;
                     while start < words.len() {
                         let mut end = start + 1;
-                        while end < words.len() && words[end].a < words[end - 1].b + 600 && words[end].b < words[start].a + 6_000 {
+                        while end < words.len() && words[end].a < words[end - 1].b + 600 && words[end].b < words[start].a + 6_000 && words[end].speaker == words[start].speaker {
                             end += 1;
+                        }
+                        // who says it, where it changes
+                        if let Some(sp) = words[start].speaker
+                            && said != Some(sp)
+                            && let Some(name) = g.speakers.get(sp as usize)
+                        {
+                            said = Some(sp);
+                            let chip = self.speaker_chip(g.media, sp, name, gi * 10_000 + start, cx);
+                            group = group.child(div().flex().items_center().gap_2().pt_1().child(div().w(px(36.)).flex_none()).child(chip));
                         }
                         let first = words[start].a;
                         let mut line = div().flex().flex_wrap().gap_x_1().gap_y_0p5().flex_1().min_w_0().text_size(px(13.)).line_height(px(20.));
