@@ -793,6 +793,55 @@ impl EditSession {
             }
         }
 
+        // the markers as chapters (the formats that have them)
+        if matches!(s.container, Container::Mp4 | Container::Mov | Container::Mkv | Container::WebM) && !seq.markers.is_empty() {
+            use lightair_render::exporter::{ChapterMode, chapters, is_chapter_marker};
+            let on = s.chapters == ChapterMode::On;
+            let list = chapters(seq, self.export_range(), ChapterMode::On);
+            let all = !seq.markers.iter().any(is_chapter_marker);
+            let switch = ui::switch_small("exp-chapters", on).on_click(cx.listener(move |this, _, _, cx| {
+                this.set_export(|x| x.chapters = if on { ChapterMode::Off } else { ChapterMode::On }, cx)
+            }));
+            let head = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(switch)
+                .child(
+                    super::looks::with_hint(
+                        div().text_size(px(12.)).text_color(tok::text_secondary()).child(format!("From markers · {}", list.len())),
+                        "Writes your timeline's markers into the file as chapters. Players show them as a list you can jump through.",
+                    ),
+                );
+            body = body.child(row("Chapters", head.into_any_element()));
+            if on && !list.is_empty() {
+                let mut items = div().flex().flex_col().flex_1().min_w_0().gap_0p5();
+                if all {
+                    items = items.child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(11.))
+                            .text_color(tok::text_tertiary())
+                            .child("All markers become chapters. Name a marker 'Chapter: …' or colour it purple to pick which."),
+                    );
+                }
+                for (at, name) in list {
+                    let t = at / 1000;
+                    let clock = if t >= 3600 { format!("{}:{:02}:{:02}", t / 3600, (t / 60) % 60, t % 60) } else { format!("{}:{:02}", t / 60, t % 60) };
+                    items = items.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .child(div().flex_none().w(px(56.)).font_family(ui::MONO).text_color(tok::text_tertiary()).child(clock))
+                            .child(div().min_w_0().truncate().text_color(tok::text_secondary()).child(name)),
+                    );
+                }
+                body = body.child(row("", items.into_any_element()));
+            }
+        }
+
         // see-through where nothing covers the frame (formats that can carry it)
         if s.alpha_possible() {
             body = body.child(row(

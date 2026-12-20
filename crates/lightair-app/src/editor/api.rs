@@ -617,7 +617,7 @@ impl EditSession {
     }
 
     /// Starts an export: a preset (by name), the canvas shown or every canvas (`all`), a
-    /// loudness target ("off", "streaming", "podcast", or a number of LUFS).
+    /// loudness target ("off", "streaming", "podcast", or a number of LUFS), `chapters` (bool).
     fn api_export(&mut self, p: &Value, cx: &mut Context<Self>) -> Answer {
         if self.exporting.is_some() {
             return Err(Refusal::State("an export is running (editor.export.status)".into()));
@@ -658,6 +658,11 @@ impl EditSession {
                 "embed+srt" => SubtitleOut { embed: true, file: Some(SubtitleFile::Srt) },
                 _ => return Err(Refusal::Invalid("`subtitles` is none, embed, srt, vtt or embed+srt".into())),
             };
+        }
+        // the timeline's markers as chapters (on by default; MP4, MOV, MKV and WebM)
+        if let Some(on) = p.get("chapters").and_then(Value::as_bool) {
+            use lightair_render::exporter::ChapterMode;
+            panel.settings.chapters = if on { ChapterMode::On } else { ChapterMode::Off };
         }
         if let Some(folder) = text(p, "folder") {
             panel.folder = std::path::PathBuf::from(folder);
