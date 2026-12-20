@@ -673,6 +673,10 @@ impl EditSession {
         if let Some(folder) = text(p, "folder") {
             panel.folder = std::path::PathBuf::from(folder);
         }
+        // a dubbed canvas: the language it plays, a file each, or one file with a track each
+        if let Some(l) = text(p, "languages") {
+            self.set_export_languages(l).map_err(Refusal::Invalid)?;
+        }
         // a batch: one export per row, with the panel's settings (editor/batch)
         if let Some(batch) = p.get("batch") {
             let rows = self.api_batch(batch, cx).map_err(Refusal::Invalid)?;

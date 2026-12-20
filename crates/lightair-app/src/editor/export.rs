@@ -115,6 +115,20 @@ pub(super) enum Range {
     Marks,
 }
 
+/// What a dubbed canvas's export carries (editor/dubbing).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Languages {
+    /// The language it plays.
+    One,
+    /// A file for each language.
+    Each,
+    /// One file, each language its own sound track (MP4, MOV, MKV).
+    Tracks,
+}
+
+/// The file's own sound (name, ISO 639-2), then each further language (its code, name, ISO 639-2).
+type Tracks = ((String, String), Vec<(Option<String>, String, String)>);
+
 /// The export panel, open.
 pub(super) struct ExportPanel {
     pub(super) settings: ExportSettings,
@@ -133,8 +147,9 @@ pub(super) struct ExportPanel {
     pub(super) all: bool,
     /// Put the finished file on the clipboard as it ends (kept for the next export).
     copy_when_done: bool,
-    /// A dubbed canvas: a file for each language (the original's too), not only the one it plays.
-    each_language: bool,
+    /// A dubbed canvas: the language it plays, a file for each (the original's too), or one
+    /// file with each as its own sound track.
+    each_language: Languages,
     /// When the file was last copied (its button says Copied for two seconds).
     copied_at: Option<Instant>,
     /// A repaint is waiting for the Copied to wear off.
@@ -355,7 +370,7 @@ impl EditSession {
             result: None,
             all: false,
             copy_when_done: crate::prefs::load_from(&crate::prefs::path()).editor.copy_export,
-            each_language: false,
+            each_language: Languages::One,
             copied_at: None,
             copied_tick: std::cell::Cell::new(false),
         });
@@ -448,6 +463,24 @@ impl EditSession {
         let folder = panel.folder.clone();
         let all = panel.all && p.canvases.len() > 1;
         let shown = self.seq().map_or((1920, 1080), |s| s.size);
+        // one file with a sound track for each language: the original's, then each dub's
+        let tracks: Option<Tracks> = (panel.each_language == Languages::Tracks
+            && !all
+            && matches!(settings.container, Container::Mp4 | Container::Mov | Container::Mkv))
+        .then(|| self.dub_languages())
+        .filter(|l| !l.is_empty())
+        .map(|langs| {
+            (
+                ("Original".to_string(), "und".to_string()),
+                langs
+                    .into_iter()
+                    .map(|l| {
+                        let (name, iso) = (lightair_voice::eleven::language_name(&l).to_string(), lightair_voice::eleven::iso639_2(&l).to_string());
+                        (Some(l), name, iso)
+                    })
+                    .collect(),
+            )
+        });
         // what to export: (title, sequence with the media, its settings, its range)
         let jobs: Vec<(String, Owned, ExportSettings, (u64, u64))> = if all {
             p.canvases
@@ -461,7 +494,7 @@ impl EditSession {
                     (format!("{typed} · {}", c.name), Owned { media: p.media.clone(), seq: c.sequence.clone(), compounds: p.compounds.clone(), multicams: p.multicams.clone(), variables: p.variables.clone(), values: p.values.clone() }, st, c.sequence.export_range())
                 })
                 .collect()
-        } else if panel.each_language && !self.dub_languages().is_empty() {
+        } else if panel.each_language == Languages::Each && !self.dub_languages().is_empty() {
             // a file per language (editor/dubbing): the original, then each dub
             let Some(owned) = self.owned() else { return };
             let range = self.export_range();
@@ -475,7 +508,11 @@ impl EditSession {
                 })
                 .collect()
         } else {
-            let Some(owned) = self.owned() else { return };
+            let Some(mut owned) = self.owned() else { return };
+            // (all tracks: the file's own sound is the original's)
+            if tracks.is_some() {
+                owned.seq.language = None;
+            }
             vec![(typed.clone(), owned, settings, self.export_range())]
         };
         let taken = |path: &std::path::Path| if settings.container == Container::Png { path.with_extension("").exists() } else { path.exists() };
@@ -514,6 +551,9 @@ impl EditSession {
                     };
                     // compositions: drawn frame-exact in a render process (render_process.rs)
                     let written = if super::render_process::needed(&owned.media) {
+                        if tracks.is_some() {
+                            return Err("a canvas with compositions exports its languages one file each".to_string());
+                        }
                         let job = super::render_process::Job {
                             name: &title,
                             media: &owned.media,
@@ -526,7 +566,7 @@ impl EditSession {
                         super::render_process::export(job, &out, &settings, range, step)?
                     } else {
                         let mut r = SequenceRenderer::new(owned.view()).map_err(|e| e.to_string())?;
-                        r.export_with(&out, &settings, range, step).map_err(|e| e.to_string())?
+                        r.export_languages(&out, &settings, range, tracks.clone(), step).map_err(|e| e.to_string())?
                     };
                     let mut item = Item::new(Kind::Export, title, vec![ItemFile::new(written.clone())], chrono::Utc::now().timestamp_millis());
                     item.duration_ms = Some(range.1.saturating_sub(range.0));
@@ -550,6 +590,21 @@ impl EditSession {
             let _ = tx.send(Done::Exported(last));
         });
         cx.notify();
+    }
+
+    /// What a dubbed canvas's export carries: `one` (the language it plays), `each` (a file
+    /// for each language) or `tracks` (one file, each language its own sound track).
+    pub(super) fn set_export_languages(&mut self, which: &str) -> Result<(), String> {
+        let l = match which {
+            "one" => Languages::One,
+            "each" => Languages::Each,
+            "tracks" => Languages::Tracks,
+            _ => return Err("`languages` is one, each or tracks".into()),
+        };
+        if let Some(p) = &mut self.export_panel {
+            p.each_language = l;
+        }
+        Ok(())
     }
 
     /// The export ended (`Done::Exported`): the panel says how.
@@ -887,7 +942,11 @@ impl EditSession {
         let langs = self.dub_languages();
         if !langs.is_empty() && !panel.all && s.container.has_audio() {
             let now = seq.language.as_deref().map_or("Original", lightair_voice::eleven::language_name).to_string();
-            let choices: Vec<(String, bool)> = vec![(format!("{now} only"), false), (format!("One per language · {}", langs.len() + 1), true)];
+            let mut choices: Vec<(String, Languages)> = vec![(format!("{now} only"), Languages::One), (format!("One per language · {}", langs.len() + 1), Languages::Each)];
+            // a sound track each, in a file that holds several
+            if matches!(s.container, Container::Mp4 | Container::Mov | Container::Mkv) {
+                choices.push((format!("One file, all tracks · {}", langs.len() + 1), Languages::Tracks));
+            }
             body = body.child(row(
                 "Languages",
                 self.menu_button("exp-languages", choices, panel.each_language, |this, v, cx| {
