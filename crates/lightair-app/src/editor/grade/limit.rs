@@ -164,10 +164,10 @@ impl EditSession {
                     )
                     .child(self.range_number(c, 0, "Hue from", cx))
                     .child(self.range_number(c, 1, "Hue to", cx))
-                    .child(self.range_number(c, 2, "Saturation from", cx))
-                    .child(self.range_number(c, 3, "Saturation to", cx))
-                    .child(self.range_number(c, 4, "Brightness from", cx))
-                    .child(self.range_number(c, 5, "Brightness to", cx))
+                    .child(self.range_number(c, 2, "Sat from", cx))
+                    .child(self.range_number(c, 3, "Sat to", cx))
+                    .child(self.range_number(c, 4, "Light from", cx))
+                    .child(self.range_number(c, 5, "Light to", cx))
                     .child({
                         let apply: crate::number_field::Apply<Self> = Rc::new(move |this, shown, cx| {
                             let v = (shown / 100.0).clamp(0.0, 1.0);
