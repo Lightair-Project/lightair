@@ -77,6 +77,7 @@ mod docked;
 mod ducking;
 mod menus;
 mod mixer;
+mod mix_doc;
 mod panels;
 mod speaker;
 mod speed;
@@ -615,8 +616,13 @@ pub struct EditSession {
     measured: Option<mixer::Measured>,
     measuring: bool,
     /// A mixer fader being dragged; the track effect whose settings show in its strip.
-    fader_drag: Option<mixer::FaderDrag>,
     open_fx: Option<Id>,
+    /// The Editor's mixer: Live's (`crate::mixer`) over the project's sound, its GPUI meters,
+    /// and the project's sound as it last showed it.
+    mixer: Option<(Entity<crate::mixer::MixerPanel>, Entity<crate::mixer::MeterOverlay>)>,
+    mix_cache: std::cell::RefCell<mix_doc::MixCache>,
+    /// The track whose + in the mixer asked for an effect (the picker shows beside the strips).
+    mixer_adding: Option<Id>,
     /// Playing goes round, between the in and out marks (or the whole canvas).
     looping: bool,
     /// J/K/L: shuttling (its speed, from where and when), K held down, and which shuttle is the
@@ -1043,7 +1049,9 @@ impl EditSession {
             master_level: (0.0, 0.0),
             measured: None,
             measuring: false,
-            fader_drag: None,
+            mixer: None,
+            mix_cache: Default::default(),
+            mixer_adding: None,
             open_fx: None,
             looping: false,
             shuttle: None,
@@ -1192,6 +1200,17 @@ impl EditSession {
                             Done::ExportedOne(r) => this.exports_done.push(r),
                             Done::Levels(tracks, master) => {
                                 if this.playing.is_some() {
+                                    // the mixer's meters read the meter bank (as Live's do)
+                                    let bank = lightair_host::meters::meters();
+                                    let store = |id: Id, (l, r): (f32, f32)| {
+                                        let cell = bank.get(id).unwrap_or_else(|| bank.insert(id));
+                                        let db = [mixer::peak_db(l), mixer::peak_db(r)];
+                                        cell.store(&db, &db);
+                                    };
+                                    for (id, peak) in &tracks {
+                                        store(*id, *peak);
+                                    }
+                                    store(crate::mixer::editor_master_id(), master);
                                     this.levels = tracks.into_iter().collect();
                                     this.master_level = master;
                                 }

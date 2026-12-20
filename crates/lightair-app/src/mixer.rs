@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui_kit::component::Sizable;
@@ -75,8 +76,133 @@ pub fn voice_clarity() -> Vec<Effect> {
     lightair_model::catalog::def("audio.voice").map(|d| vec![d.create()]).unwrap_or_default()
 }
 
+/// What a mixer works on (docs/plans/live-editor-shared.md, S1): Live's workspace, or an Editor
+/// project's sound seen as one (`editor::mix_doc`). The same strips, knobs, meters and menus draw
+/// both; what's Live's alone (sources, routing, buses, Cue) shows only for Live.
+#[derive(Clone)]
+pub enum MixerDoc {
+    Live(Entity<Studio>),
+    Editor(WeakEntity<crate::editor::EditSession>),
+}
+
+#[derive(Clone)]
+pub enum WeakMixerDoc {
+    Live(WeakEntity<Studio>),
+    Editor(WeakEntity<crate::editor::EditSession>),
+}
+
+/// The Editor's master strip's id (its meter's), apart from Live's master.
+pub fn editor_master_id() -> Id {
+    static ID: std::sync::OnceLock<Id> = std::sync::OnceLock::new();
+    *ID.get_or_init(Id::new)
+}
+
+impl WeakMixerDoc {
+    fn upgrade(&self) -> Option<MixerDoc> {
+        match self {
+            WeakMixerDoc::Live(s) => s.upgrade().map(MixerDoc::Live),
+            WeakMixerDoc::Editor(e) => Some(MixerDoc::Editor(e.clone())),
+        }
+    }
+}
+
+impl MixerDoc {
+    fn live(&self) -> bool {
+        matches!(self, MixerDoc::Live(_))
+    }
+
+    fn downgrade(&self) -> WeakMixerDoc {
+        match self {
+            MixerDoc::Live(s) => WeakMixerDoc::Live(s.downgrade()),
+            MixerDoc::Editor(e) => WeakMixerDoc::Editor(e.clone()),
+        }
+    }
+
+    pub fn workspace(&self, cx: &App) -> Arc<Workspace> {
+        match self {
+            MixerDoc::Live(s) => s.read(cx).workspace().clone(),
+            MixerDoc::Editor(e) => {
+                e.upgrade().map_or_else(|| Arc::new(Workspace::new("")), |e| e.read(cx).mixer_workspace())
+            }
+        }
+    }
+
+    /// What it shows changed: the workspace (or project) and the selected track.
+    fn seen(&self, cx: &App) -> (u64, Option<Id>) {
+        match self {
+            MixerDoc::Live(s) => {
+                let s = s.read(cx);
+                (s.workspace_changes(), s.selected_track)
+            }
+            MixerDoc::Editor(e) => e.upgrade().map_or((0, None), |e| (e.read(cx).mixer_revision(), None)),
+        }
+    }
+
+    fn selected_track(&self, cx: &App) -> Option<Id> {
+        match self {
+            MixerDoc::Live(s) => s.read(cx).selected_track,
+            MixerDoc::Editor(_) => None,
+        }
+    }
+
+    fn select_track(&self, id: Option<Id>, cx: &mut App) {
+        if let MixerDoc::Live(s) = self {
+            s.update(cx, |s, cx| {
+                s.selected_object = None;
+                s.select_track(id);
+                cx.notify();
+            });
+        }
+    }
+
+    fn execute(&self, cmd: Command, cx: &mut App) {
+        match self {
+            MixerDoc::Live(s) => s.update(cx, |s, cx| {
+                let _ = s.execute(cmd, cx);
+            }),
+            MixerDoc::Editor(e) => {
+                let _ = e.update(cx, |e, cx| e.mixer_execute(cmd, cx));
+            }
+        }
+    }
+
+    fn begin_gesture(&self, cx: &mut App) {
+        match self {
+            MixerDoc::Live(s) => s.update(cx, |s, _| s.begin_gesture()),
+            MixerDoc::Editor(e) => {
+                let _ = e.update(cx, crate::number_field::Host::begin_gesture);
+            }
+        }
+    }
+
+    fn end_gesture(&self, cx: &mut App) {
+        match self {
+            MixerDoc::Live(s) => s.update(cx, |s, cx| {
+                s.end_gesture();
+                cx.notify();
+            }),
+            MixerDoc::Editor(e) => {
+                let _ = e.update(cx, crate::number_field::Host::end_gesture);
+            }
+        }
+    }
+
+    /// An effect opened (its settings), or the catalog asked for to add one.
+    fn request(&self, req: crate::studio::UiRequest, cx: &mut App) {
+        match self {
+            MixerDoc::Live(s) => s.update(cx, |s, cx| {
+                s.ui_request = Some(req);
+                cx.notify();
+            }),
+            MixerDoc::Editor(e) => {
+                let _ = e.update(cx, |e, cx| e.mixer_request(req, cx));
+            }
+        }
+    }
+}
+
 pub struct MixerPanel {
-    studio: Entity<Studio>,
+    doc: MixerDoc,
     faders: Rc<RefCell<HashMap<Id, Bounds<Pixels>>>>,
     dragging: Option<Id>,
     /// The small sliders (pan, trim, sends): where each is, and the one being dragged.
@@ -108,26 +234,31 @@ pub struct MixerPanel {
 }
 
 impl MixerPanel {
-    pub fn new(studio: Entity<Studio>, native: crate::native_preview::Shared, cx: &mut Context<Self>) -> Self {
+    pub fn new(doc: MixerDoc, native: crate::native_preview::Shared, cx: &mut Context<Self>) -> Self {
         // drawn again only when what it shows changed: the workspace or the selected track (the
         // studio also notifies every second while live)
-        cx.observe(&studio, |this, studio, cx| {
-            let s = studio.read(cx);
-            let seen = (s.workspace_changes(), s.selected_track);
+        let observe = |this: &mut Self, cx: &mut Context<Self>| {
+            let seen = this.doc.seen(cx);
             if std::mem::replace(&mut this.seen, seen) != seen {
                 cx.notify();
             }
-        })
-        .detach();
+        };
+        match &doc {
+            MixerDoc::Live(studio) => cx.observe(studio, move |this, _, cx| observe(this, cx)).detach(),
+            MixerDoc::Editor(e) => {
+                if let Some(e) = e.upgrade() {
+                    cx.observe(&e, move |this, _, cx| observe(this, cx)).detach();
+                }
+            }
+        }
         // a device's name (the strips' sources) found again
         crate::slow::watch(cx);
-        let seen = {
-            let s = studio.read(cx);
-            (s.workspace_changes(), s.selected_track)
-        };
+        // (the Editor makes its mixer while it draws: it can't be read then; its first change
+        // after draws the mixer again)
+        let seen = if doc.live() { doc.seen(cx) } else { (u64::MAX, None) };
         Self {
             seen,
-            studio,
+            doc,
             faders: Rc::default(),
             dragging: None,
             knobs: Rc::default(),
@@ -158,10 +289,32 @@ impl MixerPanel {
         cx.notify();
     }
 
+    /// The strips as this mixer shows them: Live's all; the Editor's without what's Live's alone
+    /// (Cue, a track's trim stays, its routing is the master's), with Solo, and its master
+    /// without effects or trim (the Editor has its fader only).
+    fn views(&self, workspace: &Workspace) -> Vec<StripView> {
+        let mut v = strip_views(workspace);
+        if !self.doc.live() {
+            for s in &mut v {
+                s.cue = None;
+                s.color = None;
+                if let MixerStrip::Track(id) = s.kind {
+                    s.solo = workspace.track(id).map(|t| t.solo);
+                } else {
+                    s.trim = None;
+                    s.effects.clear();
+                }
+                // (its own meter: Live's master meter is Program's)
+                if s.kind == MixerStrip::Master {
+                    s.id = editor_master_id();
+                }
+            }
+        }
+        v
+    }
+
     fn exec(&self, cmd: Command, cx: &mut Context<Self>) {
-        self.studio.update(cx, |s, cx| {
-            let _ = s.execute(cmd, cx);
-        });
+        self.doc.execute(cmd, cx);
     }
 
     fn fader_to(&self, track: Id, y: Pixels, cx: &mut Context<Self>) {
@@ -170,8 +323,9 @@ impl MixerPanel {
         let h = f32::from(b.size.height).max(1.0);
         let pos = 1.0 - ((f32::from(y) - top) / h).clamp(0.0, 1.0);
         let db = (pos_to_db(pos) * 2.0).round() / 2.0;
-        let workspace = self.studio.read(cx).workspace().clone();
-        if let Some(cmd) = MixerStrip::find(&workspace, track).and_then(|k| volume_cmd(&workspace, k, db)) {
+        let workspace = self.doc.workspace(cx);
+        let kind = if track == editor_master_id() { Some(MixerStrip::Master) } else { MixerStrip::find(&workspace, track) };
+        if let Some(cmd) = kind.and_then(|k| volume_cmd(&workspace, k, db)) {
             self.exec(cmd, cx);
         }
     }
@@ -198,11 +352,11 @@ impl MixerPanel {
 
 impl Render for MixerPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let workspace = self.studio.read(cx).workspace().clone();
+        let workspace = self.doc.workspace(cx);
         let mut strips = Vec::new();
         // Program, pinned to the right edge (the others scroll beside it)
         let mut master = None;
-        let views = strip_views(&workspace);
+        let views = self.views(&workspace);
         self.sections.borrow_mut().retain(|id, _| views.iter().any(|v| v.id == *id));
         let layout = Layout::fit(self.panel_h.get(), self.sections.borrow().values().copied().fold(0.0, f32::max));
         // what the layout shows or hides moves there (not before the panel's been measured)
@@ -237,18 +391,15 @@ impl Render for MixerPanel {
                     .h_full()
                     .child(strip)
                     .on_mouse_down(MouseButton::Right, {
-                        let (studio, id) = (self.studio.downgrade(), view.id);
+                        let (doc, id) = (self.doc.downgrade(), view.id);
                         move |_, _, cx| {
-                            if let Some(s) = studio.upgrade() {
-                                s.update(cx, |s, cx| {
-                                    s.select_track(Some(id));
-                                    cx.notify();
-                                });
+                            if let Some(d) = doc.upgrade() {
+                                d.select_track(Some(id), cx);
                             }
                         }
                     })
                     .context_menu({
-                        let f = strip_menu(self.studio.downgrade(), cx.entity().downgrade(), menu);
+                        let f = strip_menu(self.doc.downgrade(), cx.entity().downgrade(), menu);
                         move |m, window, cx| f(m, window, cx)
                     })
                     .into_any_element();
@@ -262,7 +413,7 @@ impl Render for MixerPanel {
 
         let panel_h = self.panel_h.clone();
         let me = cx.entity().downgrade();
-        let native = crate::native_preview::on();
+        let native = crate::native_preview::on() && self.doc.live();
         let (spots, holes_spots) = (self.spots.clone(), self.spots.clone());
         let native_ref = self.native.clone();
         div()
@@ -372,10 +523,7 @@ impl MixerPanel {
     fn end_drag(&mut self, cx: &mut Context<Self>) {
         let knob = self.knob_drag.take().is_some();
         if self.dragging.take().is_some() || knob {
-            self.studio.update(cx, |s, cx| {
-                s.end_gesture();
-                cx.notify();
-            });
+            self.doc.end_gesture(cx);
         }
     }
 
@@ -446,25 +594,19 @@ impl MixerPanel {
             .child(entry("add-bus", "group", "Bus", "Group tracks, or share a reverb").on_click(cx.listener(
                 |this, _, _, cx| {
                     this.add_track_menu = false;
-                    let bus = crate::shell::mixer_props::new_bus(this.studio.read(cx).workspace());
+                    let bus = crate::shell::mixer_props::new_bus(&this.doc.workspace(cx));
                     let id = bus.id;
                     this.exec(Command::AddBus { bus, index: None }, cx);
-                    this.studio.update(cx, |s, cx| {
-                        s.select_track(Some(id));
-                        cx.notify();
-                    });
+                    this.doc.select_track(Some(id), cx);
                 },
             )))
             .child(entry("add-mix", "split", "Mix", "Headphones, VOD, a call's mix-minus").on_click(cx.listener(
                 |this, _, _, cx| {
                     this.add_track_menu = false;
-                    let mix = crate::shell::mixer_props::new_mix(this.studio.read(cx).workspace());
+                    let mix = crate::shell::mixer_props::new_mix(&this.doc.workspace(cx));
                     let id = mix.id;
                     this.exec(Command::AddMix { mix }, cx);
-                    this.studio.update(cx, |s, cx| {
-                        s.select_track(Some(id));
-                        cx.notify();
-                    });
+                    this.doc.select_track(Some(id), cx);
                 },
             )))
             .child(div().mx_2().my_1().h(px(1.)).bg(tok::border()))
@@ -518,7 +660,7 @@ impl MixerPanel {
             Knob::Pan(_) => (v * 100.0).round() / 100.0,
             _ => (v * 2.0).round() / 2.0,
         };
-        let workspace = self.studio.read(cx).workspace().clone();
+        let workspace = self.doc.workspace(cx);
         if let Some(cmd) = knob.set(&workspace, v) {
             self.exec(cmd, cx);
         }
@@ -580,13 +722,13 @@ impl MixerPanel {
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     if ev.click_count >= 2 {
-                        let workspace = this.studio.read(cx).workspace().clone();
+                        let workspace = this.doc.workspace(cx);
                         if let Some(cmd) = knob.set(&workspace, knob.reset()) {
                             this.exec(cmd, cx);
                         }
                         return;
                     }
-                    this.studio.update(cx, |s, _| s.begin_gesture());
+                    this.doc.begin_gesture(cx);
                     this.knob_drag = Some(KnobDrag::Slide(knob));
                     this.knob_to(knob, ev.position.x, cx);
                 }),
@@ -598,8 +740,8 @@ impl MixerPanel {
         if strip == MixerStrip::Master {
             return;
         }
-        let workspace = self.studio.read(cx).workspace().clone();
-        let Some(name) = strip_views(&workspace).into_iter().find(|v| v.kind == strip).map(|v| v.name) else { return };
+        let workspace = self.doc.workspace(cx);
+        let Some(name) = self.views(&workspace).into_iter().find(|v| v.kind == strip).map(|v| v.name) else { return };
         self.renaming = Some(crate::rows::Renaming::open(
             crate::rows::RowTarget::Strip(strip),
             &name,
@@ -612,7 +754,7 @@ impl MixerPanel {
 
     fn finish_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
         let Some(r) = self.renaming.take() else { return };
-        let workspace = self.studio.read(cx).workspace().clone();
+        let workspace = self.doc.workspace(cx);
         if commit && let Some(cmd) = r.command(&workspace, cx) {
             self.exec(cmd, cx);
         }
@@ -655,7 +797,7 @@ impl MixerPanel {
                         move |_, _, cx| {
                             if let Some(me) = me.upgrade() {
                                 me.update(cx, |this, cx| {
-                                    let p = this.studio.read(cx).workspace().clone();
+                                    let p = this.doc.workspace(cx);
                                     if let Some(m) = p.audio.mix(id) {
                                         let mix = AudioMix { to_program: to, ..m.clone() };
                                         this.exec(Command::UpdateMix { mix }, cx);
@@ -742,7 +884,7 @@ impl MixerPanel {
                         this.knob_value(knob, knob.reset(), cx);
                         return;
                     }
-                    this.studio.update(cx, |s, _| s.begin_gesture());
+                    this.doc.begin_gesture(cx);
                     this.knob_drag = Some(KnobDrag::Turn { knob, y0: f32::from(ev.position.y), v0: value });
                 }),
             )
@@ -795,7 +937,7 @@ impl MixerPanel {
                         move |_, _, cx| {
                             if let Some(me) = me.upgrade() {
                                 me.update(cx, |this, cx| {
-                                    let p = this.studio.read(cx).workspace().clone();
+                                    let p = this.doc.workspace(cx);
                                     if let Some(cmd) = strip_update(&p, id, |f| *f.route = r) {
                                         this.exec(cmd, cx);
                                     }
@@ -816,7 +958,8 @@ impl MixerPanel {
             .py_1p5()
             .border_b_1()
             .border_color(tok::border())
-            .child(output);
+            // (routing is Live's: the Editor's tracks all go to its master)
+            .when(self.doc.live(), |d| d.child(output));
 
         // switches
         let chip = |key: &'static str, text: &'static str, tip: &'static str, on: bool, on_bg: Hsla| {
@@ -841,7 +984,7 @@ impl MixerPanel {
         let toggle = move |f: fn(StripFields)| {
             move |this: &mut MixerPanel, _: &ClickEvent, _: &mut Window, cx: &mut Context<MixerPanel>| {
                 cx.stop_propagation();
-                let p = this.studio.read(cx).workspace().clone();
+                let p = this.doc.workspace(cx);
                 if let Some(cmd) = strip_update(&p, id, f) {
                     this.exec(cmd, cx);
                 }
@@ -860,10 +1003,12 @@ impl MixerPanel {
                     .on_click(cx.listener(toggle(|f| if let Some(v) = f.mono { *v = !*v }))),
             );
         }
-        switches = switches.child(
-            chip("ch-rec", "REC", "Record to its own file (multitrack recordings)", ch.record, tok::error())
-                .on_click(cx.listener(toggle(|f| *f.record = !*f.record))),
-        );
+        if self.doc.live() {
+            switches = switches.child(
+                chip("ch-rec", "REC", "Record to its own file (multitrack recordings)", ch.record, tok::error())
+                    .on_click(cx.listener(toggle(|f| *f.record = !*f.record))),
+            );
+        }
         col = col.child(switches);
 
         // sends
@@ -888,7 +1033,7 @@ impl MixerPanel {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            let p = this.studio.read(cx).workspace().clone();
+                            let p = this.doc.workspace(cx);
                             let cmd = strip_update(&p, id, |f| {
                                 if f.sends.iter().any(|s| s.mix == mix_id) {
                                     f.sends.retain(|s| s.mix != mix_id);
@@ -935,7 +1080,7 @@ impl MixerPanel {
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        let p = this.studio.read(cx).workspace().clone();
+                                        let p = this.doc.workspace(cx);
                                         let cmd = strip_update(&p, id, |f| {
                                             for x in f.sends.iter_mut().filter(|x| x.mix == mix_id) {
                                                 x.pre_fader = !x.pre_fader;
@@ -976,22 +1121,19 @@ impl MixerPanel {
         let id = view.id;
         let kind = view.kind;
         let (muted, cue, volume) = (view.muted, view.cue, view.volume_db);
-        let selected = self.studio.read(cx).selected_track == Some(id);
-        let workspace = self.studio.read(cx).workspace().clone();
+        let selected = self.doc.selected_track(cx) == Some(id);
+        let workspace = self.doc.workspace(cx);
         let unity = volume_cmd(&workspace, kind, 0.0);
         let mute = mute_cmd(&workspace, kind, !muted);
-        let studio = self.studio.downgrade();
+        let doc = self.doc.downgrade();
         let request = move |req: crate::studio::UiRequest, cx: &mut App| {
-            if let Some(s) = studio.upgrade() {
-                s.update(cx, |s, cx| {
-                    s.ui_request = Some(req);
-                    cx.notify();
-                });
+            if let Some(d) = doc.upgrade() {
+                d.request(req, cx);
             }
         };
 
         // ---- header: the name, and its menu
-        let menu = strip_menu(self.studio.downgrade(), cx.entity().downgrade(), StripMenu::of(&workspace, view));
+        let menu = strip_menu(self.doc.downgrade(), cx.entity().downgrade(), StripMenu::of(&workspace, view));
         // the name is centred on the strip; the tag, effect count (left) and menu (right) sit
         // over equal margins either side of it
         // (the effects' count in the header while they're hidden, fading as they come in)
@@ -1117,7 +1259,7 @@ impl MixerPanel {
         let home = crate::effect_drag::Home::Strip(kind);
         let drop_at = move |before: Option<Id>| {
             move |this: &mut MixerPanel, d: &crate::effect_drag::DraggedEffect, _: &mut Window, cx: &mut Context<MixerPanel>| {
-                let p = this.studio.read(cx).workspace().clone();
+                let p = this.doc.workspace(cx);
                 if let Some(cmd) = crate::effect_drag::move_cmd(&p, d, home, before) {
                     this.exec(cmd, cx);
                 }
@@ -1242,7 +1384,7 @@ impl MixerPanel {
             .size_full()
         };
         // natively drawn meters (native_preview): the strip leaves holes for them
-        let native = crate::native_preview::on();
+        let native = crate::native_preview::on() && self.doc.live();
         let bar = |c: usize| div().relative().w(px(6.)).h_full().when(!native, |d| d.bg(tok::bg_panel())).child(spot(Spot::Bar(c)));
         let mut scale = div().relative().flex_1().h_full();
         // a label every 6 dB when the meter is tall enough to read them, every 12 when it's short,
@@ -1351,7 +1493,7 @@ impl MixerPanel {
                         }
                         return;
                     }
-                    this.studio.update(cx, |s, _| s.begin_gesture());
+                    this.doc.begin_gesture(cx);
                     this.dragging = Some(id);
                     this.fader_to(id, ev.position.y, cx);
                 }),
@@ -1420,7 +1562,7 @@ impl MixerPanel {
             let tip = if cue { "Stop listening in headphones" } else { "Listen in headphones" };
             button("cue", "headphones", tip, cue, tok::warn(), CELL).on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                let p = this.studio.read(cx).workspace().clone();
+                let p = this.doc.workspace(cx);
                 if let Some(cmd) = cue_cmd(&p, kind, !cue) {
                     this.exec(cmd, cx);
                 }
@@ -1434,6 +1576,18 @@ impl MixerPanel {
                 }
             }),
         );
+        // S: the Editor's solo (amber, as a strip in headphones is in Live), where Live has Cue
+        let solo_button = view.solo.map(|solo| {
+            let tip = if solo { "Stop soloing" } else { "Hear only this track (and other soloed ones) while playing; exports never solo" };
+            button("solo", "S", tip, solo, tok::warn(), CELL).on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                let p = this.doc.workspace(cx);
+                if let Some(t) = p.track(id) {
+                    this.exec(Command::UpdateTrack { track: Track { solo: !solo, ..(**t).clone() } }, cx);
+                }
+            }))
+        });
+        let cue_button = cue_button.or(solo_button);
         // (right, bottom) of each: in the column (t = 1) and two by two (t = 0)
         let lerp = |a: (f32, f32), b: (f32, f32)| (b.0 + (a.0 - b.0) * t, b.1 + (a.1 - b.1) * t);
         // top to bottom in the column: Cue, M; two by two: Cue beside M, the knobs above them
@@ -1524,23 +1678,20 @@ impl MixerPanel {
             .border_1()
             .border_color(if selected {
                 tok::accent_primary()
-            } else if view.cue == Some(true) {
+            } else if view.cue == Some(true) || view.solo == Some(true) {
                 // in headphones: outlined amber, as its Cue button is
                 tok::warn()
             } else {
                 tok::border()
             })
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.studio.update(cx, |s, cx| {
-                    s.selected_object = None;
-                    s.select_track(Some(id));
-                    cx.notify();
-                })
+                this.doc.select_track(Some(id), cx)
             }))
             .child(header)
             // effects and routing: the same height on every strip
             // (each clipped to the height it has so far, and faded as much)
-            .when(reveal.fx > 0.0, |d| {
+            // (the Editor's master has no effects)
+            .when(reveal.fx > 0.0 && (self.doc.live() || kind != MixerStrip::Master), |d| {
                 d.child(div().flex().flex_col().flex_shrink(1.0).min_h_0().h(px(fx_h)).overflow_hidden().child(fx))
             })
             .when(reveal.routing > 0.0, |d| {
@@ -1563,10 +1714,13 @@ impl MixerPanel {
                 )
             })
             .child(levels)
-            // the source, full width, centred in its row: always shown
-            .child(
-                div().flex().flex_col().flex_none().justify_center().h(px(FOOT_H)).px_2().pb_1().child(self.strip_source(i, view, cx)),
-            )
+            // the source, full width, centred in its row: always shown in Live (the Editor's
+            // tracks play their clips)
+            .when(self.doc.live(), |d| {
+                d.child(
+                    div().flex().flex_col().flex_none().justify_center().h(px(FOOT_H)).px_2().pb_1().child(self.strip_source(i, view, cx)),
+                )
+            })
     }
 
     /// The strip's foot: a track's device (pick another here), or what the strip is.
@@ -1869,6 +2023,12 @@ pub struct MeterOverlay {
 }
 
 impl MeterOverlay {
+    /// The meters GPUI draws for `panel` (the Editor's mixer: never natively).
+    pub fn of(panel: &Entity<MixerPanel>, cx: &mut App) -> Entity<MeterOverlay> {
+        let spots = panel.read(cx).spots.clone();
+        cx.new(|cx| MeterOverlay::new(spots, cx))
+    }
+
     fn new(spots: Spots, cx: &mut Context<Self>) -> Self {
         // about 30 times a second, in step with the canvas's frames when it shows a live picture
         // (`tick`: one window redraw for both); on its own when it doesn't
@@ -2178,17 +2338,14 @@ enum FxAction {
 
 impl MixerPanel {
     fn effect_action(&mut self, strip: MixerStrip, effect: Id, action: FxAction, cx: &mut Context<Self>) {
-        let p = self.studio.read(cx).workspace().clone();
+        let p = self.doc.workspace(cx);
         let home = crate::effect_drag::Home::Strip(strip);
         let Some(effects) = home.effects(&p) else { return };
         let Some(at) = effects.iter().position(|e| e.id == effect) else { return };
         let fx = effects[at].clone();
         let cmd = match action {
             FxAction::Open => {
-                self.studio.update(cx, |s, cx| {
-                    s.ui_request = Some(crate::studio::UiRequest::OpenEffect(strip, effect));
-                    cx.notify();
-                });
+                self.doc.request(crate::studio::UiRequest::OpenEffect(strip, effect), cx);
                 return;
             }
             FxAction::Toggle => Command::SetStripEffectEnabled { strip, effect, enabled: !fx.enabled },
@@ -2264,7 +2421,7 @@ fn effect_menu(
 }
 
 fn strip_menu(
-    studio: WeakEntity<Studio>,
+    studio: WeakMixerDoc,
     me: WeakEntity<MixerPanel>,
     m: StripMenu,
 ) -> impl Fn(
@@ -2279,9 +2436,7 @@ fn strip_menu(
             let studio = studio.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 if let Some(s) = studio.upgrade() {
-                    s.update(cx, |s, cx| {
-                        let _ = s.execute(cmd.clone(), cx);
-                    });
+                    s.execute(cmd.clone(), cx);
                 }
             }
         };
@@ -2307,17 +2462,15 @@ fn strip_menu(
                 },
             ));
         }
-        // the header's colour
-        {
+        // the header's colour (Live's: the Editor's strips keep none)
+        if matches!(studio, WeakMixerDoc::Live(_)) {
             let (studio, strip, current) = (studio.clone(), m.strip, m.color);
             menu = menu.submenu_with_icon(Some(crate::ui::icon("palette")), "Colour", window, cx, move |mut sub, _, _| {
                 let set = |color: Option<u32>| {
                     let studio = studio.clone();
                     move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                         if let Some(s) = studio.upgrade() {
-                            s.update(cx, |s, cx| {
-                                let _ = s.execute(Command::SetStripColor { strip, color }, cx);
-                            });
+                            s.execute(Command::SetStripColor { strip, color }, cx);
                         }
                     }
                 };
@@ -2357,8 +2510,10 @@ struct StripView {
     name: String,
     volume_db: f32,
     muted: bool,
-    /// Tracks have a cue button.
+    /// Tracks have a cue button (Live's).
     cue: Option<bool>,
+    /// The Editor's tracks have a solo button instead.
+    solo: Option<bool>,
     /// Its effects: id, name, on.
     effects: Vec<(Id, String, bool)>,
     badge: Option<&'static str>,
@@ -2615,7 +2770,7 @@ fn source_item(
     gpui_kit::component::menu::PopupMenuItem::new(label).checked(on).on_click(move |_, _, cx| {
         if let Some(me) = me.upgrade() {
             me.update(cx, |this, cx| {
-                let p = this.studio.read(cx).workspace().clone();
+                let p = this.doc.workspace(cx);
                 if let Some(cmd) = source_cmd(&p, track, &to, &app) {
                     this.exec(cmd, cx);
                 }
@@ -2730,6 +2885,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
             pan: Some(t.pan),
             trim: Some(t.trim_db),
             color: t.color,
+            solo: None,
         })
         .collect();
     v.extend(p.audio.buses.iter().map(|b| StripView {
@@ -2753,6 +2909,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
         pan: Some(b.pan),
         trim: Some(b.trim_db),
         color: b.color,
+        solo: None,
     }));
     v.extend(p.audio.mixes.iter().map(|x| StripView {
         id: x.id,
@@ -2769,6 +2926,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
         pan: Some(x.pan),
         trim: Some(x.trim_db),
         color: x.color,
+        solo: None,
     }));
     // the master last: always the right-most strip
     let m = &p.audio.master;
@@ -2787,6 +2945,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
         pan: None,
         trim: Some(m.trim_db),
         color: m.color,
+        solo: None,
     });
     v
 }

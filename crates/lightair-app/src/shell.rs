@@ -906,7 +906,7 @@ impl StudioWindow {
             });
         }
         let native: crate::native_preview::Shared = Default::default();
-        let mixer = cx.new(|cx| MixerPanel::new(studio.clone(), native.clone(), cx));
+        let mixer = cx.new(|cx| MixerPanel::new(crate::mixer::MixerDoc::Live(studio.clone()), native.clone(), cx));
         let mixer_dock = cx.new(|cx| MixerDock::new(mixer.clone(), cx));
         let sign_ins = cx.new(|_| crate::sign_in::SignIns::new(studio.clone()));
         cx.observe(&sign_ins, |_, _, cx| cx.notify()).detach();

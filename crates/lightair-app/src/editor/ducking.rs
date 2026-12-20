@@ -156,6 +156,7 @@ impl EditSession {
                     .gap_2()
                     .p_2()
                     .flex_1()
+                    .min_h_0()
                     .scroll_y("ed-ducking")
                     .child(self.chips(
                         "ed-duck-on",
