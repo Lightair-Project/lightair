@@ -39,10 +39,12 @@ pub enum Pane {
     Scopes,
     /// The moments worth keeping in a stream recording (editor/highlights).
     Highlights,
+    /// The whole timeline's speech as text (editor/transcript_panel).
+    Transcript,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 17] = [
+    pub const ALL: [Pane; 18] = [
         Pane::Media,
         Pane::Text,
         Pane::Looks,
@@ -60,6 +62,7 @@ impl Pane {
         Pane::Blocks,
         Pane::Scopes,
         Pane::Highlights,
+        Pane::Transcript,
     ];
 
     /// Its name in saved layouts (`BasePanel::panel_name`): apart from Live's panels.
@@ -82,6 +85,7 @@ impl Pane {
             Pane::Blocks => "editor-blocks",
             Pane::Scopes => "editor-scopes",
             Pane::Highlights => "editor-highlights",
+            Pane::Transcript => "editor-transcript",
         }
     }
 
@@ -104,6 +108,7 @@ impl Pane {
             Pane::Blocks => "Blocks",
             Pane::Scopes => "Scopes",
             Pane::Highlights => "Highlights",
+            Pane::Transcript => "Transcript",
         }
     }
 
@@ -126,6 +131,7 @@ impl Pane {
             Pane::Blocks => "blocks",
             Pane::Scopes => "activity",
             Pane::Highlights => "star",
+            Pane::Transcript => "file-text",
         }
     }
 
@@ -145,6 +151,7 @@ impl Pane {
                     | Pane::Mixer
                     | Pane::Inspector
                     | Pane::Words
+                    | Pane::Transcript
                     | Pane::Markers
                     | Pane::Angles
                     | Pane::Scopes
@@ -192,11 +199,14 @@ impl EditorPane {
             if this.pane == Pane::Words {
                 this.word = session.read(cx).playing_word();
             }
+            if this.pane == Pane::Transcript {
+                this.word = session.read(cx).transcript_now();
+            }
             cx.notify();
         })
         .detach();
         // (whether the speech model, or voice isolation's, is there is a slow answer: crate::slow)
-        if matches!(pane, Pane::Captions | Pane::Words | Pane::Inspector) {
+        if matches!(pane, Pane::Captions | Pane::Words | Pane::Transcript | Pane::Inspector) {
             crate::slow::watch(cx);
         }
         cx.subscribe(&session, |this: &mut Self, session, tick: &Tick, cx| {
@@ -208,6 +218,13 @@ impl EditorPane {
                 Pane::Canvas if !this.own_window && s.canvas_away => {}
                 Pane::Words => {
                     let word = s.playing_word();
+                    if word != this.word {
+                        this.word = word;
+                        cx.notify();
+                    }
+                }
+                Pane::Transcript => {
+                    let word = s.transcript_now();
                     if word != this.word {
                         this.word = word;
                         cx.notify();
@@ -243,6 +260,7 @@ impl Render for EditorPane {
             Pane::Blocks => s.blocks_pane(window, cx),
             Pane::Scopes => s.scopes_pane(cx),
             Pane::Highlights => s.highlights_pane(window, cx),
+            Pane::Transcript => s.transcript_pane(window, cx),
         })
     }
 }

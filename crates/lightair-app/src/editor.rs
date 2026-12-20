@@ -31,6 +31,7 @@ pub mod api;
 mod take_look;
 mod markers;
 mod scenes;
+mod transcript_panel;
 mod keys_ui;
 mod speedup;
 mod highlights;
@@ -598,6 +599,8 @@ pub struct EditSession {
     markers_ui: markers::Ui,
     /// Detect Scenes' popover (editor/scenes).
     scenes: Option<scenes::Scenes>,
+    /// The Transcript panel's search, scope and marks.
+    transcript_ui: transcript_panel::Ui,
     media_naming: Option<(Id, bool, Entity<InputState>)>,
     /// The History panel's step names, and what they were worked out for (project, canvas,
     /// revision, undo and redo steps).
@@ -986,6 +989,7 @@ impl EditSession {
             media_kind: MediaFilter::All,
             markers_ui: Default::default(),
             scenes: None,
+            transcript_ui: Default::default(),
             drawing: None,
             curve_of: None,
             grade_ui: grade::GradeUi::default(),

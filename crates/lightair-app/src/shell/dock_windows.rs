@@ -439,6 +439,7 @@ actions!(
         WindowEditorVariables,
         WindowEditorScopes,
         WindowEditorHighlights,
+        WindowEditorTranscript,
         EditorCanvasDisplay
     ]
 );
@@ -479,6 +480,7 @@ fn panel_item(name: &str, title: &str, checked: bool) -> MenuItem {
         "editor-variables" => MenuItem::action(title.to_string(), WindowEditorVariables),
         "editor-scopes" => MenuItem::action(title.to_string(), WindowEditorScopes),
         "editor-highlights" => MenuItem::action(title.to_string(), WindowEditorHighlights),
+        "editor-transcript" => MenuItem::action(title.to_string(), WindowEditorTranscript),
         _ => MenuItem::action(title.to_string(), WindowPackages),
     };
     item.checked(checked)
@@ -540,6 +542,7 @@ pub(super) fn bind(cx: &mut App) {
     show!(WindowEditorVariables, "editor-variables");
     show!(WindowEditorScopes, "editor-scopes");
     show!(WindowEditorHighlights, "editor-highlights");
+    show!(WindowEditorTranscript, "editor-transcript");
     cx.on_action(|_: &EditorCanvasDisplay, cx| with_shell(cx, |s, _, cx| s.editor_canvas_elsewhere(cx)));
     cx.on_action(|_: &ResetLayout, cx| {
         let Some((main, me)) = SHELL.with(|s| s.borrow().clone()) else { return };
