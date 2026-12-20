@@ -144,6 +144,20 @@ static EDITOR_POOL: LazyLock<Mutex<Vec<(String, Hosted)>>> = LazyLock::new(|| Mu
 /// How many idle instances the Editor keeps.
 const EDITOR_POOL_KEEP: usize = 24;
 
+/// The instance the Editor's player plays for each plugin effect (its window shows that one).
+static EDITOR_PLAYED: LazyLock<Mutex<HashMap<Id, Hosted>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The Editor's instance for plugin effect `effect`, for its own window: the one the player is
+/// playing, or (nothing playing) one loaded now from `settings` and kept as the effect's, so what
+/// the window changes is heard when it plays (its state is saved into the effect on close).
+pub fn editor_instance(effect: Id, settings: &serde_json::Map<String, serde_json::Value>, rate: u32) -> Option<Hosted> {
+    if let Some(h) = EDITOR_PLAYED.lock().get(&effect).filter(|h| !h.failed()).cloned() {
+        return Some(h);
+    }
+    load_for_editor(effect, settings, rate, true)?;
+    EDITOR_PLAYED.lock().get(&effect).cloned()
+}
+
 impl Hosted {
     /// Whether a mix still holds it (the pool's own handle aside).
     fn in_use(&self) -> bool {
@@ -159,7 +173,12 @@ impl Hosted {
 /// state), for the Editor's mix: loaded now (waiting at most ten seconds; on the main thread for a
 /// VST3, as Live loads them), its state applied. Its own instance, never Live's. `None`: not
 /// installed, failed, in safe mode, or the main thread didn't get to it.
-pub fn load_for_editor(settings: &serde_json::Map<String, serde_json::Value>, rate: u32) -> Option<Arc<dyn Plugin>> {
+pub fn load_for_editor(
+    effect: Id,
+    settings: &serde_json::Map<String, serde_json::Value>,
+    rate: u32,
+    played: bool,
+) -> Option<Arc<dyn Plugin>> {
     let get = |k: &str| settings.get(k).and_then(serde_json::Value::as_str).unwrap_or("");
     let (format, id, state) = (get("format"), get("id"), get("state"));
     if (format != "au" && format != "vst3") || id.is_empty() || crate::safe_mode::on() {
@@ -171,6 +190,9 @@ pub fn load_for_editor(settings: &serde_json::Map<String, serde_json::Value>, ra
         if let Some((_, h)) = pool.iter().find(|(k, h)| *k == key && !h.in_use() && !h.failed()) {
             let p = h.plugin();
             p.reset();
+            if played {
+                EDITOR_PLAYED.lock().insert(effect, h.clone());
+            }
             return Some(p);
         }
     }
@@ -219,6 +241,9 @@ pub fn load_for_editor(settings: &serde_json::Map<String, serde_json::Value>, ra
         hosted.set_state(state);
     }
     let p = hosted.plugin();
+    if played {
+        EDITOR_PLAYED.lock().insert(effect, hosted.clone());
+    }
     let mut pool = EDITOR_POOL.lock();
     // (the idle ones beyond what's kept let go, oldest first)
     while pool.iter().filter(|(_, h)| !h.in_use()).count() >= EDITOR_POOL_KEEP {

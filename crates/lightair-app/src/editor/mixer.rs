@@ -17,9 +17,9 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::{Command, Effect, Id, MixerStrip};
 use lightair_render::loudness::LoudnessTarget;
-use lightair_render::sequence::ClipEffect;
+use lightair_render::sequence::{ClipEffect, TrackKind};
 
-use super::{Done, EditSession, Owned};
+use super::{Done, EditSession, Owned, docked::track_name};
 use crate::mixer::{MeterOverlay, MixerDoc, MixerPanel};
 use crate::ui::tok;
 
@@ -150,8 +150,13 @@ impl EditSession {
             .iter()
             .enumerate()
             .find_map(|(i, t)| t.audio_effects.iter().find(|e| e.id == open).map(|e| (i, e.clone())))?;
-        let name = lightair_model::catalog::def(&e.kind).map_or_else(|| e.kind.clone(), |d| d.name.to_string());
+        let plugin = e.kind == lightair_render::plugin_host::KIND;
+        let name = match e.settings.get("name").and_then(serde_json::Value::as_str) {
+            Some(n) if plugin => n.to_string(),
+            _ => lightair_model::catalog::def(&e.kind).map_or_else(|| e.kind.clone(), |d| d.name.to_string()),
+        };
         let track = super::docked::track_name(seq, i);
+        let eid = e.id;
         Some(
             div()
                 .flex_none()
@@ -166,6 +171,17 @@ impl EditSession {
                             .min_h_0()
                             .overflow_y_scroll()
                             .p_2()
+                            // a plugin: its own window, as Live's Inspector opens it
+                            .when(plugin, |d| {
+                                d.child(div().pb_2().child(
+                                    Button::new("ed-fx-plugin-open")
+                                        .label(if plugin_window_open(eid) { "Show editor" } else { "Open editor" })
+                                        .icon(crate::ui::icon("square-arrow-out-up-right"))
+                                        .xsmall()
+                                        .outline()
+                                        .on_click(cx.listener(move |this, _, _, cx| this.open_plugin_window(i, eid, cx))),
+                                ))
+                            })
                             .child(self.fx_settings(i, &e, cx))
                             .child(
                                 div().flex().justify_end().pt_1().child(
@@ -181,6 +197,80 @@ impl EditSession {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// A plugin effect's own window, for the Editor's own instance (the one the player plays, or
+    /// one made for it): loaded off the main thread, opened as Live opens one, and when it closes
+    /// the plugin's state is saved into the effect (one step to undo).
+    pub fn open_plugin_window(&mut self, track: usize, effect: Id, cx: &mut Context<Self>) {
+        if PLUGIN_WINDOWS.with(|w| w.borrow().get(&effect).filter(|ed| ed.is_open()).map(|ed| ed.front()).is_some()) {
+            return;
+        }
+        let Some(seq) = self.seq() else { return };
+        let Some(e) = seq.tracks.get(track).and_then(|t| t.audio_effects.iter().find(|e| e.id == effect)).cloned() else { return };
+        let name = e.settings.get("name").and_then(serde_json::Value::as_str).unwrap_or("Plugin").to_string();
+        let title = format!("{name} — {}", track_name(seq, track));
+        let settings = e.settings.clone();
+        let rate = lightair_render::sound::RATE;
+        cx.spawn(async move |this, cx| {
+            let hosted = cx
+                .background_executor()
+                .spawn(async move { lightair_host::plugins::editor_instance(effect, &settings, rate) })
+                .await;
+            let Some(hosted) = hosted else {
+                let _ = this.update(cx, |this, cx| {
+                    this.note = Some(format!("{name} couldn't be opened.").into());
+                    cx.notify();
+                });
+                return;
+            };
+            let editor = match &hosted {
+                lightair_host::plugins::Hosted::Vst3(p) => crate::plugin_editor::Editor::open_vst3(p.clone(), &title),
+                #[cfg(target_os = "macos")]
+                lightair_host::plugins::Hosted::Au(unit) => {
+                    let made = crate::plugin_editor::request(unit);
+                    // an AUv3 answers on its own time
+                    let mut got = None;
+                    for _ in 0..100 {
+                        if let Ok(m) = made.try_recv() {
+                            got = Some(m);
+                            break;
+                        }
+                        cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
+                    }
+                    crate::plugin_editor::Editor::open_au(unit.clone(), got.unwrap_or(crate::plugin_editor::Made::Generic), &title)
+                }
+            };
+            let Some(editor) = editor else { return };
+            PLUGIN_WINDOWS.with(|w| w.borrow_mut().insert(effect, editor));
+            let _ = this.update(cx, |_, cx| cx.notify());
+            // closed: what it changed saved into the effect
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                if PLUGIN_WINDOWS.with(|w| w.borrow().get(&effect).is_some_and(|ed| ed.is_open())) {
+                    continue;
+                }
+                PLUGIN_WINDOWS.with(|w| w.borrow_mut().remove(&effect));
+                let state = hosted.state();
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(state) = state {
+                        this.change(
+                            |s| {
+                                if let Some(e) = s.tracks.iter_mut().flat_map(|t| t.audio_effects.iter_mut()).find(|e| e.id == effect)
+                                    && e.settings.get("state").and_then(serde_json::Value::as_str) != Some(state.as_str())
+                                {
+                                    e.settings.insert("state".into(), serde_json::Value::String(state));
+                                }
+                            },
+                            cx,
+                        );
+                    }
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
     }
 
     /// The check driver's `editor-fx-add <n>`: the add card for the mixer's nth strip.
@@ -375,6 +465,46 @@ impl EditSession {
         let mut body = div().flex().flex_col().gap_1().px_1().pb_1();
         let Some(def) = lightair_model::catalog::def(&e.kind) else { return body };
         let eid = e.id;
+        // a key track (a ducker's "when this plays"): the project's other tracks as chips, as
+        // Live's Inspector has them
+        for c in def.controls {
+            let lightair_model::catalog::Control::Track { key, label } = *c else { continue };
+            let current = e.settings.get(key).and_then(serde_json::Value::as_str).unwrap_or("").to_string();
+            let Some(seq) = self.seq() else { continue };
+            let mut row = div().flex().flex_wrap().gap_1();
+            for (n, t) in seq.tracks.iter().enumerate().filter(|(n, t)| *n != track && t.kind == TrackKind::Audio) {
+                let (id, name) = (t.id.0.to_string(), track_name(seq, n));
+                let on = id == current;
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("ed-fx-key-{eid}-{n}")))
+                        .px_2()
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(5.))
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
+                        .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_raised())))
+                        .child(name)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let id = id.clone();
+                            this.change(
+                                |s| {
+                                    if let Some(e) =
+                                        s.tracks.get_mut(track).and_then(|t| t.audio_effects.iter_mut().find(|e| e.id == eid))
+                                    {
+                                        e.settings.insert(key.to_string(), serde_json::json!(if on { String::new() } else { id }));
+                                    }
+                                },
+                                cx,
+                            )
+                        })),
+                );
+            }
+            body = body.child(div().text_size(px(10.)).text_color(tok::text_secondary()).child(label)).child(row);
+        }
         for (n, sl) in def.sliders().enumerate() {
             let v = e.settings.get(sl.key).and_then(serde_json::Value::as_f64).unwrap_or(sl.default) as f32;
             let key = sl.key;
@@ -432,3 +562,13 @@ pub(super) fn level_bar(peak: (f32, f32), w: f32) -> Div {
 /// Track ids with their levels (for the session's map).
 pub(super) type Levels = Vec<(Id, (f32, f32))>;
 
+thread_local! {
+    /// The Editor's plugin windows by effect (main thread).
+    static PLUGIN_WINDOWS: std::cell::RefCell<std::collections::HashMap<Id, crate::plugin_editor::Editor>> =
+        Default::default();
+}
+
+/// Whether a plugin effect's own window is open.
+fn plugin_window_open(effect: Id) -> bool {
+    PLUGIN_WINDOWS.with(|w| w.borrow().get(&effect).is_some_and(|ed| ed.is_open()))
+}
