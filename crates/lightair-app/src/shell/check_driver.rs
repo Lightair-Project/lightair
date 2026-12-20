@@ -472,6 +472,7 @@ impl StudioWindow {
             "settings-general" => self.open_settings(super::settings::Page::General, cx),
             "settings-recording" => self.open_settings(super::settings::Page::Recording, cx),
             "settings-streaming" => self.open_settings(super::settings::Page::Streaming, cx),
+            "settings-remote" => self.open_settings(super::settings::Page::Remote, cx),
             "settings-permissions" => self.open_settings(super::settings::Page::Permissions, cx),
             // Settings' search holding this text (empty: cleared), as typing it does
             "settings-search" => {

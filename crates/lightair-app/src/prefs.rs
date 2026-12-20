@@ -67,6 +67,8 @@ pub struct Preferences {
     pub macos_background_before: Option<String>,
     /// The remote API: obs-websocket, JSON-RPC and MCP (Settings › Remote API).
     pub remote: RemoteApi,
+    /// OSC and tally (Settings › Remote control).
+    pub control: ControlSurfaces,
     /// Look for a new Lightair at launch and every few hours (Settings › About).
     pub check_updates: bool,
     /// Which releases updates come from: betas too (`true`) or finished ones only; `None`: as
@@ -176,6 +178,41 @@ impl Default for EditorDefaults {
 pub const PREVIEW_RATES: [u32; 2] = [30, 15];
 
 /// The remote API's server (its password is in the Keychain: `secrets`).
+/// OSC and tally (docs/plans/control-surfaces.md): all off until switched on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ControlSurfaces {
+    pub osc: bool,
+    pub osc_port: u16,
+    /// Tell displays which scenes and sources are on air and cued (TSL UMD 5.0).
+    pub tsl: bool,
+    pub tsl_tcp: bool,
+    pub tsl_host: String,
+    pub tsl_port: u16,
+    /// The TSL screen index.
+    pub tsl_screen: u16,
+    /// The display index of the first scene or source.
+    pub tsl_from: u16,
+    /// NDI cameras learn when they are on air.
+    pub ndi_tally: bool,
+}
+
+impl Default for ControlSurfaces {
+    fn default() -> Self {
+        Self {
+            osc: false,
+            osc_port: lightair_remote::osc::DEFAULT_PORT,
+            tsl: false,
+            tsl_tcp: false,
+            tsl_host: String::new(),
+            tsl_port: lightair_remote::tsl::DEFAULT_PORT,
+            tsl_screen: 0,
+            tsl_from: 1,
+            ndi_tally: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RemoteApi {
@@ -271,6 +308,7 @@ impl Default for Preferences {
             privacy: PrivacyCut::default(),
             macos_background_before: None,
             remote: RemoteApi::default(),
+            control: ControlSurfaces::default(),
             check_updates: true,
             beta_updates: None,
             midi_maps: Vec::new(),

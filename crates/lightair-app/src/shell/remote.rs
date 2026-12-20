@@ -50,6 +50,13 @@ pub(crate) struct Remote {
     pub(super) phones: super::phones::Phones,
     /// AI agents' on-air actions ask the person first (agent_guard.rs).
     pub(super) guard: super::agent_guard::AgentGuard,
+    /// OSC (control.rs), off unless switched on in Settings.
+    pub(super) osc: Option<lightair_remote::Osc>,
+    pub(super) osc_error: Option<String>,
+    /// TSL tally to displays, and the words of its status line.
+    pub(super) tsl: Option<lightair_remote::Tsl>,
+    pub(super) tsl_note: String,
+    pub(super) tsl_host: Option<Entity<gpui_kit::component::input::InputState>>,
 }
 
 struct Shot {
@@ -103,6 +110,11 @@ struct Told {
 }
 
 /// A still as a small JPEG (`width` px wide at most): `{mime, data}` (base64).
+/// `audio.set` on the master (`master: true`), not a track.
+fn v_master(p: &Value) -> bool {
+    p.get("master").and_then(Value::as_bool) == Some(true)
+}
+
 fn small_jpeg(path: &std::path::Path, width: u32) -> Option<Value> {
     let img = image::open(path).ok()?;
     let img = if img.width() > width { img.resize(width, u32::MAX, image::imageops::FilterType::Triangle) } else { img };
@@ -307,7 +319,7 @@ impl StudioWindow {
         let cpu = Some((Instant::now(), process_usage().0));
         let phones = Self::new_phones(window, cx);
         let guard = super::agent_guard::AgentGuard::new(crate::prefs::load_from(&crate::prefs::path()).remote.agents_on_air, window, cx);
-        Remote { server: None, error: None, jobs, told: None, shot: None, cpu, show_password: false, password: None, reading_password: false, phones, guard }
+        Remote { server: None, error: None, jobs, told: None, shot: None, cpu, show_password: false, password: None, reading_password: false, phones, guard, osc: None, osc_error: None, tsl: None, tsl_note: String::new(), tsl_host: None }
     }
 
     /// Starts, restarts or stops the server to match the preferences.
@@ -454,11 +466,14 @@ impl StudioWindow {
     pub(super) fn tell_remote(&mut self, cx: &mut Context<Self>) {
         // mDNS says whether this desktop is live
         self.sync_phones(cx);
-        let Some(server) = &self.remote.server else { return };
-        if server.clients().is_empty() {
+        self.tell_tally(cx);
+        let osc = self.remote.osc.as_ref().filter(|o| o.has_peers());
+        let server = self.remote.server.as_ref();
+        if server.is_none_or(|s| s.clients().is_empty()) && osc.is_none() {
             self.remote.told = None;
             return;
         }
+        let server = super::control::Out { server, osc };
         let studio = self.studio.read(cx);
         let w = studio.workspace().clone();
         let canvas = w.primary_canvas().id;
@@ -933,6 +948,17 @@ impl StudioWindow {
                 ok()
             }
             "audio.set" => {
+                if v_master(p) {
+                    let mut m = w.audio.master.clone();
+                    if let Some(v) = num(p, "volume_db") {
+                        m.volume_db = v.clamp(-100.0, 26.0);
+                    }
+                    if let Some(x) = p.get("muted").and_then(Value::as_bool) {
+                        m.muted = x;
+                    }
+                    self.remote_exec(who, "Change master", vec![Command::UpdateMaster { master: m }], cx)?;
+                    return ok();
+                }
                 let t = track_by(&w, need(p, "track")?)?;
                 let mut cmds = vec![];
                 if let Some(v) = num(p, "volume_db") {

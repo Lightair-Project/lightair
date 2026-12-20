@@ -6384,3 +6384,5 @@ mod keys {
         }
     }
 }
+mod control;
+            this.sync_control(cx);

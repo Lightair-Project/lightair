@@ -51,7 +51,7 @@ const PAGE_WORDS: &[(Page, &str)] = &[
     (Page::Shortcuts, "hotkey keys keyboard bindings"),
     (Page::Permissions, "privacy access"),
     (Page::Connections, "accounts tokens tips donations"),
-    (Page::Remote, "websocket mcp api agents"),
+    (Page::Remote, "websocket mcp api agents osc tally tsl companion"),
     (Page::CoHost, "agent bot ai"),
     (Page::Midi, "controller"),
     (Page::Voices, "speech tts"),
