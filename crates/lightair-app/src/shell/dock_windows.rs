@@ -999,7 +999,7 @@ impl StudioWindow {
         }
     }
 
-    /// The floating windows put away (the canvas full screen, which they'd float over),
+    /// The floating windows put away (a full-screen canvas projector, ⇧⌘F, which they'd float over),
     /// their layouts kept.
     pub(super) fn stash_floating(&mut self, cx: &mut Context<Self>) {
         if self.floating_stash.is_some() || self.dock_windows.is_empty() {

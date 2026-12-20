@@ -263,6 +263,8 @@ impl StudioWindow {
         match super::projectors::full_on(what, display, cx) {
             Some(id) => super::projectors::close(id, cx),
             None => {
+                // floating panels would float over it: away until it closes (`projectors::changed`)
+                self.stash_floating(cx);
                 super::projectors::open(what, display, cx);
             }
         }

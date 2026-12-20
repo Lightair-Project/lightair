@@ -45,13 +45,6 @@ pub fn hide_cursor() {
     mac::hide_cursor();
 }
 
-/// Hides the menu bar and the Dock outright (not just until the pointer reaches them: the
-/// canvas full screen). Leaving full screen puts back what was there.
-pub fn hide_menu_bar() {
-    #[cfg(target_os = "macos")]
-    mac::hide_menu_bar();
-}
-
 /// Whether the preview is drawn under the UI (macOS: Core Animation; Windows: DirectComposition,
 /// `native_preview/win.rs`; `LIGHTAIR_GPUI_PREVIEW=1` draws it with GPUI as before).
 pub fn on() -> bool {
@@ -164,11 +157,6 @@ unsafe fn set_colour(layer: Id_, colour: Hsla) {
 
 unsafe fn new_layer() -> Id_ {
     unsafe { send(class(c"CALayer"), c"new") }
-}
-
-pub(super) fn hide_menu_bar() {
-    // NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar
-    unsafe { send_u64(send(class(c"NSApplication"), c"sharedApplication"), c"setPresentationOptions:", (1 << 1) | (1 << 3)) };
 }
 
 pub(super) fn hide_cursor() {

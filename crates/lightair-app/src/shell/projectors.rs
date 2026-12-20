@@ -446,7 +446,12 @@ fn changed(cx: &mut App) {
     // (after the update that changed them: it may be the main window's)
     cx.defer(|cx| {
         if let Some(shell) = super::dock_windows::shell(cx) {
+            let full = cx.default_global::<Projectors>().open.iter().any(|o| o.place.display.is_some());
             shell.update(cx, |s, cx| {
+                // the floating panels put away for a full-screen canvas (⇧⌘F) come back with it
+                if !full && s.floating_stash.is_some() {
+                    s.unstash_floating(cx);
+                }
                 s.remember_menus(true, cx);
                 cx.notify();
             });
