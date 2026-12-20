@@ -18,7 +18,7 @@ use gpui_kit::*;
 use lightair_model::Id;
 use lightair_render::edit::Edit;
 use lightair_render::seqrender::SequenceRenderer;
-use lightair_render::sequence::{Canvas, Project, Media, MediaKind, SeqMut, SeqRef, Sequence, Part, TrackKind, Transform};
+use lightair_render::sequence::{Canvas, Project, Media, MediaKind, SeqMut, SeqRef, Sequence, Part, TrackKind, Transform, TransitionKind};
 use lightair_render::zoom;
 use lightair_render::multicam::Multicam;
 use multicam::multicam_name;
@@ -650,6 +650,11 @@ pub struct EditSession {
     trans_ghost: std::cell::Cell<Option<trans_ui::TransGhost>>,
     /// The preview comes from a drag being held (not from the check driver).
     trans_held: std::cell::Cell<bool>,
+    /// The Transitions tab: the kind shown (`None`: all), only the starred ones, and the starred
+    /// ones (read from Settings once).
+    trans_section: std::cell::Cell<Option<&'static str>>,
+    trans_only_favs: std::cell::Cell<bool>,
+    trans_favs: std::cell::RefCell<Option<Vec<TransitionKind>>>,
     /// Picked keys on the timeline: a clip's, ms from its start (editor/clip_keys).
     key_pick: Option<(Id, Vec<u64>)>,
     /// The clip as it was when its picked keys began to be dragged.
@@ -1093,6 +1098,9 @@ impl EditSession {
             picked_transition: None,
             trans_ghost: Default::default(),
             trans_held: Default::default(),
+            trans_section: Default::default(),
+            trans_only_favs: Default::default(),
+            trans_favs: Default::default(),
             key_pick: None,
             key_drag_from: None,
             last_drag_x: None,

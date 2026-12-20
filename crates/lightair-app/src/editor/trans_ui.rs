@@ -7,10 +7,11 @@
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::Id;
-use lightair_render::sequence::{Clip, Transition, TransitionAlign, TransitionKind, Track, TrackKind};
+use lightair_render::sequence::{Clip, MediaKind, Transition, TransitionAlign, TransitionEase, TransitionKind, Track, TrackKind};
 
 use super::{CLIP_HEAD, Drag, EditSession, grids};
 use crate::ui::{self, tok};
@@ -183,23 +184,20 @@ impl EditSession {
             self.medium(m).map(|m| m.name.clone()).or_else(|| c.content.as_ref().map(super::looks::content_name)).unwrap_or_else(|| "Clip".into())
         };
         let head = self.inspector_head("blend", "Transition".to_string(), format!("{} → {}", name(prev.media, &prev), name(c.media, &c)));
-        let mut kinds = div().grid().grid_cols(3).gap_1();
-        for (n, kind) in TransitionKind::ALL {
-            let on = tn.kind == kind;
-            kinds = kinds.child(
-                div()
-                    .id(SharedString::from(format!("ed-tn-kind-{n}")))
-                    .py(px(5.))
-                    .rounded(px(5.))
-                    .text_center()
-                    .text_size(px(11.))
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()).border_1().border_color(tok::live()))
-                    .when(!on, |d| d.bg(tok::bg_raised()).text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
-                    .child(n)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_transition(cid, |t, _, _| t.kind = kind, cx))),
-            );
-        }
+        let me = cx.entity().downgrade();
+        let current = tn.kind;
+        let kinds = Button::new("ed-tn-kind").label(tn.kind.name()).xsmall().outline().w_full().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+            for section in TransitionKind::SECTIONS {
+                menu = menu.label(section);
+                for (n, kind) in TransitionKind::ALL.iter().copied().filter(|(_, k)| k.section() == section) {
+                    let me = me.clone();
+                    menu = menu.item(PopupMenuItem::new(n).checked(kind == current).on_click(move |_, _, cx| {
+                        let _ = me.update(cx, |this, cx| this.set_transition(cid, |t, _, _| t.kind = kind, cx));
+                    }));
+                }
+            }
+            menu.max_h(px(420.)).scrollable(true)
+        });
         let length = crate::number_field::Field {
             key: SharedString::from(format!("ed-tn-len-{cid}")),
             label: div().into_any_element(),
@@ -229,6 +227,7 @@ impl EditSession {
             .child(kinds)
             .child(super::kit::row_of("Length").child(div().flex_1().child(crate::number_field::field(&self.number_fields, length, cx))))
             .child(super::kit::row_of("Over the cut").child(div().flex_1().child(align)))
+            .children(self.transition_extras(cid, &tn, cx))
             .child(
                 div().flex().justify_end().pt_2().child(
                     Button::new("ed-tn-delete").label("Delete transition").icon(ui::icon("trash")).xsmall().outline().on_click(cx.listener(
@@ -240,6 +239,235 @@ impl EditSession {
                 ),
             );
         Some((head, body))
+    }
+
+    /// The rows that depend on its kind (a dip's colour, the medium it plays, a stinger's cut),
+    /// its ease and its sound.
+    fn transition_extras(&self, cid: Id, tn: &Transition, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out: Vec<AnyElement> = Vec::new();
+        if tn.kind == TransitionKind::DipToColour {
+            let current = tn.colour.unwrap_or(0x000000);
+            let mut row = div().flex().gap_1();
+            for (n, c) in [(0usize, 0x000000u32), (1, 0xFFFFFF), (2, 0xFF3B4A), (3, 0x3B82F6), (4, 0xFACC15), (5, 0x10B981)] {
+                row = row.child(
+                    div()
+                        .id(("ed-tn-colour", n))
+                        .size(px(20.))
+                        .rounded(px(4.))
+                        .bg(rgb(c))
+                        .border_2()
+                        .border_color(if c == current { tok::live() } else { tok::border_strong() })
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_transition(cid, |t, _, _| t.colour = Some(c), cx))),
+                );
+            }
+            out.push(super::kit::row_of("Colour").child(row).into_any_element());
+        }
+        if tn.kind.needs_source() {
+            let want = |k: MediaKind| match tn.kind {
+                TransitionKind::LumaMatte => matches!(k, MediaKind::Image | MediaKind::Video),
+                TransitionKind::Composition | TransitionKind::Scene => matches!(k, MediaKind::Composition | MediaKind::Video),
+                _ => k == MediaKind::Video,
+            };
+            let media: Vec<(Id, String)> =
+                self.project.as_ref().map(|p| p.media.iter().filter(|m| want(m.kind)).map(|m| (m.id, m.name.clone())).collect()).unwrap_or_default();
+            let name = tn.source.and_then(|s| media.iter().find(|(id, _)| *id == s)).map_or("Pick a medium".to_string(), |(_, n)| n.clone());
+            let me = cx.entity().downgrade();
+            let picked = tn.source;
+            out.push(
+                super::kit::row_of("Plays")
+                    .child(div().flex_1().child(Button::new("ed-tn-source").label(name).xsmall().outline().w_full().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+                        for (id, n) in media.clone() {
+                            let me = me.clone();
+                            menu = menu.item(PopupMenuItem::new(n).checked(picked == Some(id)).on_click(move |_, _, cx| {
+                                let _ = me.update(cx, |this, cx| this.set_transition(cid, |t, _, _| t.source = Some(id), cx));
+                            }));
+                        }
+                        menu
+                    })))
+                    .into_any_element(),
+            );
+            if tn.kind == TransitionKind::Stinger {
+                let f = crate::number_field::Field {
+                    key: SharedString::from(format!("ed-tn-cut-{cid}")),
+                    label: div().into_any_element(),
+                    value: tn.cut_ms as f32 / 1000.0,
+                    text: format!("{:.2} s", tn.cut_ms as f32 / 1000.0),
+                    step: 0.02,
+                    snap: 0.01,
+                    reset: Some(0.0),
+                    apply: std::rc::Rc::new(move |this: &mut Self, v, cx| {
+                        this.set_transition(cid, |t, _, _| t.cut_ms = ((v.max(0.0) * 1000.0).round() as u64).min(t.duration_ms), cx)
+                    }),
+                };
+                out.push(super::kit::row_of("Cut at").child(div().flex_1().child(crate::number_field::field(&self.number_fields, f, cx))).into_any_element());
+            }
+        }
+        // its ease
+        let ease_now = match tn.ease {
+            TransitionEase::Bend(_) => TransitionEase::Bend(0.0),
+            e => e,
+        };
+        let ease = self.segmented(
+            "ed-tn-ease".into(),
+            &[
+                ("Auto", TransitionEase::Auto),
+                ("Linear", TransitionEase::Linear),
+                ("In", TransitionEase::In),
+                ("Out", TransitionEase::Out),
+                ("In-out", TransitionEase::InOut),
+                ("Bent", TransitionEase::Bend(0.0)),
+            ],
+            ease_now,
+            move |this, v, cx| {
+                this.set_transition(
+                    cid,
+                    |t, _, _| {
+                        t.ease = match (v, t.ease) {
+                            (TransitionEase::Bend(_), TransitionEase::Bend(b)) => TransitionEase::Bend(b),
+                            (TransitionEase::Bend(_), _) => TransitionEase::Bend(0.5),
+                            (v, _) => v,
+                        }
+                    },
+                    cx,
+                )
+            },
+            cx,
+        );
+        out.push(super::looks::label("MOVES").into_any_element());
+        out.push(div().child(ease).into_any_element());
+        if let TransitionEase::Bend(b) = tn.ease {
+            let f = crate::number_field::Field {
+                key: SharedString::from(format!("ed-tn-bend-{cid}")),
+                label: div().into_any_element(),
+                value: b,
+                text: format!("{b:+.2}"),
+                step: 0.02,
+                snap: 0.05,
+                reset: Some(0.0),
+                apply: std::rc::Rc::new(move |this: &mut Self, v, cx| this.set_transition(cid, |t, _, _| t.ease = TransitionEase::Bend(v.clamp(-1.0, 1.0)), cx)),
+            };
+            out.push(super::kit::row_of("Bend").child(div().flex_1().child(crate::number_field::field(&self.number_fields, f, cx))).into_any_element());
+        }
+        // its sound
+        out.push(super::looks::label("SOUND").into_any_element());
+        let fade = tn.sound.crossfade;
+        out.push(
+            super::kit::row_of("Cross-fade")
+                .child(
+                    ui::switch_small(SharedString::from(format!("ed-tn-xf-{cid}")), fade)
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_transition(cid, |t, _, _| t.sound.crossfade = !fade, cx))),
+                )
+                .into_any_element(),
+        );
+        let off = crate::number_field::Field {
+            key: SharedString::from(format!("ed-tn-off-{cid}")),
+            label: div().into_any_element(),
+            value: tn.sound.offset_ms as f32 / 1000.0,
+            text: match tn.sound.offset_ms {
+                0 => "With the picture".to_string(),
+                o if o < 0 => format!("J · {:.2} s early", -o as f32 / 1000.0),
+                o => format!("L · {:.2} s on", o as f32 / 1000.0),
+            },
+            step: 0.02,
+            snap: 0.05,
+            reset: Some(0.0),
+            apply: std::rc::Rc::new(move |this: &mut Self, v, cx| {
+                this.set_transition(cid, |t, _, _| t.sound.offset_ms = (v.clamp(-5.0, 5.0) * 1000.0).round() as i64, cx)
+            }),
+        };
+        out.push(super::kit::row_of("J / L cut").child(div().flex_1().child(crate::number_field::field(&self.number_fields, off, cx))).into_any_element());
+        let sounds: Vec<(Id, String)> = self
+            .project
+            .as_ref()
+            .map(|p| p.media.iter().filter(|m| m.kind == MediaKind::Audio).map(|m| (m.id, m.name.clone())).collect())
+            .unwrap_or_default();
+        let whoosh = tn.sound.whoosh;
+        let wname = whoosh.and_then(|w| sounds.iter().find(|(id, _)| *id == w)).map_or("None".to_string(), |(_, n)| n.clone());
+        let me = cx.entity().downgrade();
+        out.push(
+            super::kit::row_of("Whoosh")
+                .child(div().flex_1().child(Button::new("ed-tn-whoosh").label(wname).xsmall().outline().w_full().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+                    let none = me.clone();
+                    menu = menu.item(PopupMenuItem::new("None").checked(whoosh.is_none()).on_click(move |_, _, cx| {
+                        let _ = none.update(cx, |this, cx| this.set_transition(cid, |t, _, _| t.sound.whoosh = None, cx));
+                    }));
+                    for (id, n) in sounds.clone() {
+                        let me = me.clone();
+                        menu = menu.item(PopupMenuItem::new(n).checked(whoosh == Some(id)).on_click(move |_, _, cx| {
+                            let _ = me.update(cx, |this, cx| this.set_transition(cid, |t, _, _| t.sound.whoosh = Some(id), cx));
+                        }));
+                    }
+                    menu
+                })))
+                .into_any_element(),
+        );
+        out
+    }
+
+    // ------------------------------------------------------------ the Transitions tab
+
+    /// The starred transitions (Settings keep them).
+    pub(super) fn trans_favourites(&self) -> Vec<TransitionKind> {
+        let mut favs = self.trans_favs.borrow_mut();
+        favs.get_or_insert_with(|| {
+            crate::prefs::load_from(&crate::prefs::path())
+                .editor
+                .transition_favourites
+                .iter()
+                .filter_map(|n| serde_json::from_value(serde_json::Value::String(n.clone())).ok())
+                .collect()
+        })
+        .clone()
+    }
+
+    /// ☆ on a transition's card: starred, or not any more.
+    pub(super) fn toggle_trans_favourite(&mut self, kind: TransitionKind, cx: &mut Context<Self>) {
+        let mut favs = self.trans_favourites();
+        if let Some(i) = favs.iter().position(|k| *k == kind) {
+            favs.remove(i);
+        } else {
+            favs.push(kind);
+        }
+        *self.trans_favs.borrow_mut() = Some(favs.clone());
+        let path = crate::prefs::path();
+        let mut prefs = crate::prefs::load_from(&path);
+        prefs.editor.transition_favourites =
+            favs.iter().filter_map(|k| serde_json::to_value(k).ok()).filter_map(|v| v.as_str().map(str::to_string)).collect();
+        let _ = crate::prefs::save_to(&path, &prefs);
+        cx.notify();
+    }
+
+    /// A transition double-clicked in the tab: on the cut nearest the playhead (on any picture
+    /// track), replacing one there, one step.
+    pub(super) fn place_transition_near_playhead(&mut self, kind: TransitionKind, cx: &mut Context<Self>) {
+        let Some(seq) = self.seq() else { return };
+        let at = self.playhead;
+        let near = seq
+            .tracks
+            .iter()
+            .flat_map(cuts)
+            .min_by_key(|(_, cut)| cut.abs_diff(at))
+            .map(|(c, _)| c);
+        let Some(clip) = near else {
+            self.note = Some("There's no cut between two clips to put it on.".into());
+            cx.notify();
+            return;
+        };
+        self.change(
+            |s| {
+                let before = s.before(clip).map_or(0, Clip::len_ms);
+                if let Some(c) = s.clip_mut(clip) {
+                    let after = c.len_ms();
+                    let mut tn = c.transition.unwrap_or(Transition::new(kind, 500));
+                    tn.kind = kind;
+                    tn.duration_ms = tn.duration_ms.clamp(100, tn.longest(before, after));
+                    c.transition = Some(tn);
+                }
+            },
+            cx,
+        );
+        self.picked_transition = Some(clip);
     }
 
     // ------------------------------------------------------------ dragged in

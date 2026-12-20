@@ -139,6 +139,8 @@ pub struct EditorDefaults {
     /// The projects whose sound may go to a service, and which: (project id, service), each
     /// asked once (editor/connections).
     pub sends: Vec<(String, String)>,
+    /// The transitions starred in the Transitions tab (their saved names).
+    pub transition_favourites: Vec<String>,
 }
 
 /// The Scopes panel's choices, kept for next time (editor/scopes).
@@ -182,7 +184,7 @@ impl Default for ScopesPrefs {
 
 impl Default for EditorDefaults {
     fn default() -> Self {
-        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, copy_export: false, recent_luts: Vec::new(), lut_folder: None, scopes: ScopesPrefs::default(), magnet: true, always_patching: false, transcribe_with: "local".into(), sends: Vec::new() }
+        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, copy_export: false, recent_luts: Vec::new(), lut_folder: None, scopes: ScopesPrefs::default(), magnet: true, always_patching: false, transcribe_with: "local".into(), sends: Vec::new(), transition_favourites: Vec::new() }
     }
 }
 

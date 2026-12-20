@@ -240,6 +240,12 @@ impl EditSession {
             cx.notify();
             return;
         }
+        // ("transitions": the Effects panel's Transitions tab shown)
+        if tab == "transitions" {
+            self.left = super::LeftTab::Transitions;
+            cx.notify();
+            return;
+        }
         if let Some(x) = tab.strip_prefix("ghost:").and_then(|x| x.parse::<f32>().ok()) {
             self.transition_drag_over(n, x, cx);
             return;
