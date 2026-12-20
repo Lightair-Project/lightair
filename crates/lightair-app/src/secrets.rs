@@ -63,6 +63,7 @@ pub fn stream_key(destination: Id) -> Option<String> {
 }
 
 pub fn delete_stream_key(destination: Id) {
+    delete_extras(destination);
     if keychain_off() {
         run_keys().retain(|(d, _)| *d != destination);
         return;
@@ -70,6 +71,66 @@ pub fn delete_stream_key(destination: Id) {
     if let Some(e) = entry(destination) {
         let _ = e.delete_credential();
     }
+}
+
+/// A destination's other secrets, kept beside its stream key: its backup stream's key
+/// (`backup`) and an SRT listener's passphrase (`srt`).
+fn extra_entry(destination: Id, kind: &str) -> Option<keyring::Entry> {
+    keyring::Entry::new(SERVICE, &format!("{destination}-{kind}")).ok()
+}
+
+static RUN_EXTRA: std::sync::Mutex<Vec<(Id, &'static str, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn set_extra(destination: Id, kind: &'static str, value: &str) -> Result<(), String> {
+    if keychain_off() {
+        let mut all = RUN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|(d, k, _)| !(*d == destination && *k == kind));
+        all.push((destination, kind, value.to_string()));
+        return Ok(());
+    }
+    extra_entry(destination, kind).ok_or("credential store unavailable")?.set_password(value).map_err(|e| e.to_string())
+}
+
+fn get_extra(destination: Id, kind: &'static str) -> Option<String> {
+    if keychain_off() {
+        let all = RUN_EXTRA.lock().unwrap_or_else(|e| e.into_inner());
+        return all.iter().find(|(d, k, _)| *d == destination && *k == kind).map(|(_, _, v)| v.clone());
+    }
+    extra_entry(destination, kind)?.get_password().ok()
+}
+
+fn delete_extra(destination: Id, kind: &'static str) {
+    if keychain_off() {
+        RUN_EXTRA.lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, k, _)| !(*d == destination && *k == kind));
+        return;
+    }
+    if let Some(e) = extra_entry(destination, kind) {
+        let _ = e.delete_credential();
+    }
+}
+
+/// A destination's backup stream key (none saved: the main key is used).
+pub fn backup_key(destination: Id) -> Option<String> {
+    get_extra(destination, "backup").filter(|k| !k.is_empty())
+}
+
+pub fn set_backup_key(destination: Id, key: &str) -> Result<(), String> {
+    set_extra(destination, "backup", key)
+}
+
+/// An SRT listener destination's passphrase (none: open to any player).
+pub fn srt_passphrase(destination: Id) -> Option<String> {
+    get_extra(destination, "srt").filter(|k| !k.is_empty())
+}
+
+pub fn set_srt_passphrase(destination: Id, passphrase: &str) -> Result<(), String> {
+    set_extra(destination, "srt", passphrase)
+}
+
+/// A removed destination's extra secrets go with its key.
+pub fn delete_extras(destination: Id) {
+    delete_extra(destination, "backup");
+    delete_extra(destination, "srt");
 }
 
 const REMOTE: &str = "Lightair remote API";

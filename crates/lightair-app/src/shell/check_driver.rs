@@ -199,6 +199,48 @@ impl StudioWindow {
                 let added = self.studio.update(cx, |s, cx| s.execute(Command::AddDestination { destination }, cx).is_ok());
                 tracing::info!(added, key_held = set.is_ok(), "CHECK soak-dest");
             }
+            // the soak destination's extras, as JSON: `{"av1":true, "backup":{"server","key","after_s"},
+            // "srt_listen":{"port","latency_ms","passphrase"}, "server":"…"}` (checks of AV1,
+            // backup streams and the SRT listener)
+            "dest-extras" => {
+                let v: serde_json::Value = serde_json::from_str(rest).unwrap_or_default();
+                let found = workspace.outputs.destinations.iter().find(|d| d.name == "Soak").cloned();
+                if let Some(mut d) = found {
+                    if v["av1"].as_bool().unwrap_or(false) {
+                        d.encoding = Some(lightair_model::Encoding {
+                            encoder: lightair_model::VideoEncoder::Av1,
+                            ..lightair_model::Encoding::default()
+                        });
+                    }
+                    if let Some(server) = v["server"].as_str() {
+                        d.server = server.into();
+                    }
+                    if let Some(b) = v.get("backup") {
+                        d.options.backup = Some(lightair_model::Backup {
+                            server: b["server"].as_str().unwrap_or_default().into(),
+                            after_s: b["after_s"].as_u64().unwrap_or(10) as u32,
+                            go_back: b["go_back"].as_bool().unwrap_or(true),
+                        });
+                        let _ = crate::secrets::set_backup_key(d.id, b["key"].as_str().unwrap_or_default());
+                    }
+                    if let Some(l) = v.get("srt_listen") {
+                        d.options.srt_listen = Some(lightair_model::SrtListen {
+                            port: l["port"].as_u64().unwrap_or(9000) as u16,
+                            latency_ms: l["latency_ms"].as_u64().unwrap_or(250) as u32,
+                        });
+                        d.server = format!("srt://0.0.0.0:{}", d.options.srt_listen.map_or(9000, |l| l.port));
+                        let _ = crate::secrets::set_srt_passphrase(d.id, l["passphrase"].as_str().unwrap_or_default());
+                    }
+                    self.exec(Command::UpdateDestination { destination: d }, cx);
+                    tracing::info!("CHECK dest-extras applied");
+                }
+            }
+            // the soak destination's editor open
+            "dest-open" => {
+                if let Some(id) = workspace.outputs.destinations.iter().find(|d| d.name == "Soak").map(|d| d.id) {
+                    self.outputs.update(cx, |o, cx| o.open_edit(id, window, cx));
+                }
+            }
             "soak-record-folder" => {
                 let mut settings = workspace.outputs.recording.clone();
                 settings.folder = Some(PathBuf::from(rest.trim()));

@@ -74,6 +74,11 @@ struct Edit {
     asking_to_close: bool,
     /// The Quality card's Advanced section is open.
     advanced_open: bool,
+    /// The backup stream's server and key (a new key; empty keeps the saved one).
+    backup_server: Entity<InputState>,
+    backup_key: Entity<InputState>,
+    /// An SRT listener's passphrase.
+    srt_pass: Entity<InputState>,
 }
 
 /// Asks the window to open Settings at its Recording page.
@@ -176,13 +181,25 @@ fn status_text(state: &OutputState) -> (String, Hsla) {
 /// it isn't H.264 ("HEVC · 9 Mbps · 1440p").
 fn encoder_spec(cfg: &lightair_host::outputs::EncoderConfig, canvas: &Canvas) -> String {
     let (_, h) = cfg.scaled.unwrap_or((canvas.width, canvas.height));
-    let codec = if cfg.video_encoder.contains("hevc") { "HEVC · " } else { "" };
+    let codec = if cfg.video_encoder.contains("hevc") {
+        "HEVC · "
+    } else if cfg.video_encoder.contains("av1") {
+        "AV1 · "
+    } else {
+        ""
+    };
     format!("{codec}{} Mbps · {h}p", mbps(cfg.video_bitrate_kbps))
 }
 
 /// "Apple hardware · H.264 · adaptive bitrate": the rest of an encoder's settings, on hover.
 fn encoder_detail(cfg: &lightair_host::outputs::EncoderConfig) -> String {
-    let codec = if cfg.video_encoder.contains("hevc") { "HEVC" } else { "H.264" };
+    let codec = if cfg.video_encoder.contains("hevc") {
+        "HEVC"
+    } else if cfg.video_encoder.contains("av1") {
+        "AV1"
+    } else {
+        "H.264"
+    };
     format!(
         "{} · {codec} · {} bitrate",
         lightair_host::outputs::encoder_maker(&cfg.video_encoder),
@@ -357,6 +374,15 @@ fn edited(e: &Edit, old: &Destination, cx: &App) -> Destination {
         None => e.server_input.read(cx).value().trim().to_string(),
     };
     let name = e.name.read(cx).value().trim().to_string();
+    let mut options = e.options.clone();
+    if let Some(b) = &mut options.backup {
+        b.server = e.backup_server.read(cx).value().trim().to_string();
+    }
+    // an SRT listener has no server to call: its port is its address
+    let server = match &options.srt_listen {
+        Some(l) => format!("srt://0.0.0.0:{}", l.port),
+        None => server,
+    };
     Destination {
         name: if name.is_empty() { old.name.clone() } else { name },
         server,
@@ -364,10 +390,22 @@ fn edited(e: &Edit, old: &Destination, cx: &App) -> Destination {
         encoding: e.encoding,
         audio_mix: e.audio_mix,
         vod_mix: e.vod_mix,
-        options: e.options.clone(),
+        options,
         chat: Some(e.chat.read(cx).value().trim().to_string()).filter(|c| !c.is_empty()),
         ..old.clone()
     }
+}
+
+/// This computer's address on the network, for an SRT listener's players to connect to (the
+/// first connection that's up; "localhost" when there is none).
+fn lan_address() -> String {
+    lightair_platform::net::interfaces()
+        .into_iter()
+        .find_map(|i| match i.address {
+            std::net::IpAddr::V4(a) if !a.is_link_local() => Some(a.to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "localhost".into())
 }
 
 /// A sheet's footer, pinned under what scrolls: a note or question at the left, its buttons at
@@ -425,6 +463,7 @@ thread_local! {
     /// The settings a revealed block last held, to close on.
     static LAST_ENCODING: std::cell::Cell<Option<Encoding>> = const { std::cell::Cell::new(None) };
     static LAST_DELAY: std::cell::Cell<Option<lightair_model::StreamDelay>> = const { std::cell::Cell::new(None) };
+    static LAST_BACKUP: std::cell::Cell<Option<(u32, bool)>> = const { std::cell::Cell::new(None) };
 }
 
 /// A segment's look as it's chosen or let go: 1 chosen, 0 not, easing between.
@@ -1342,6 +1381,19 @@ impl OutputsPanel {
                 .masked(true)
         });
         let chat = chat_input(platform, d.chat.as_deref(), window, cx);
+        let backup_server = cx.new(|cx| InputState::new(window, cx).placeholder("rtmp://backup.example.com/live"));
+        if let Some(b) = &d.options.backup {
+            backup_server.update(cx, |i, cx| i.set_value(b.server.clone(), window, cx));
+        }
+        let backup_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Empty: the same key as the main stream")
+                .masked(true)
+        });
+        let srt_pass = cx.new(|cx| InputState::new(window, cx).placeholder("10 to 79 characters").masked(true));
+        if let Some(pass) = crate::secrets::srt_passphrase(id) {
+            srt_pass.update(cx, |i, cx| i.set_value(pass, window, cx));
+        }
         self.setup = Some(Setup::Edit(Box::new(Edit {
             id,
             platform,
@@ -1360,6 +1412,9 @@ impl OutputsPanel {
             error: None,
             asking_to_close: false,
             advanced_open: false,
+            backup_server,
+            backup_key,
+            srt_pass,
         })));
         self.window = Some(window.window_handle());
         cx.notify();
@@ -1378,6 +1433,28 @@ impl OutputsPanel {
         }
         if platforms::is_auto(&destination.server) {
             platforms::warm_twitch_auto();
+        }
+        if let Some(b) = &destination.options.backup
+            && !matches!(StreamProtocol::of(&b.server), Some(StreamProtocol::Rtmp))
+        {
+            e.asking_to_close = false;
+            e.error = Some("The backup stream needs an rtmp:// or rtmps:// server.".into());
+            cx.notify();
+            return;
+        }
+        let pass = e.srt_pass.read(cx).value().trim().to_string();
+        if destination.options.srt_listen.is_some() && !pass.is_empty() && !(10..=79).contains(&pass.chars().count()) {
+            e.asking_to_close = false;
+            e.error = Some("The passphrase needs 10 to 79 characters.".into());
+            cx.notify();
+            return;
+        }
+        let backup_key = e.backup_key.read(cx).value().trim().to_string();
+        if destination.options.backup.is_some() && !backup_key.is_empty() {
+            let _ = crate::secrets::set_backup_key(e.id, &backup_key);
+        }
+        if destination.options.srt_listen.is_some() {
+            let _ = crate::secrets::set_srt_passphrase(e.id, &pass);
         }
         let key = e.key.read(cx).value().trim().to_string();
         if !key.is_empty()
@@ -1425,7 +1502,11 @@ impl OutputsPanel {
         // (an empty chat channel saved as Some("") is the same as none)
         let mut was = old.clone();
         was.chat = was.chat.map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
-        edited(e, old, cx) != was || !e.key.read(cx).value().trim().is_empty()
+        edited(e, old, cx) != was
+            || !e.key.read(cx).value().trim().is_empty()
+            || !e.backup_key.read(cx).value().trim().is_empty()
+            || (e.options.srt_listen.is_some()
+                && e.srt_pass.read(cx).value().trim() != crate::secrets::srt_passphrase(e.id).unwrap_or_default())
     }
 
     /// Escape on the destination sheet (the window's Deselect, which Escape is bound to): closes
@@ -1787,9 +1868,20 @@ impl OutputsPanel {
         }
         if let Some(enc) = e.encoding.or_else(|| LAST_ENCODING.with(|l| l.get())) {
             let mut encoders = seg();
-            for (i, choice) in [VideoEncoder::H264, VideoEncoder::Hevc, VideoEncoder::Software].into_iter().enumerate() {
-                let ok = crate::encoding::available(&caps, choice);
+            let wanted_address = match e.server.and_then(|i| e.platform.servers.get(i)) {
+                Some((_, url)) => url.to_string(),
+                None => e.server_input.read(cx).value().to_string(),
+            };
+            let av1_over = matches!(StreamProtocol::of(&wanted_address), Some(StreamProtocol::Rtmp) | None);
+            let av1_ok = platforms::takes_av1(p) && av1_over;
+            for (i, choice) in
+                [VideoEncoder::H264, VideoEncoder::Hevc, VideoEncoder::Av1, VideoEncoder::Software].into_iter().enumerate()
+            {
+                let ok = crate::encoding::available(&caps, choice) && (choice != VideoEncoder::Av1 || av1_ok);
                 let mut c = chip(("edit-encoder", i), choice.label().to_string(), enc.encoder == choice, ok);
+                if choice == VideoEncoder::Av1 && !ok && crate::encoding::available(&caps, choice) {
+                    c = c.line_through();
+                }
                 if ok {
                     c = c.on_click(set(Box::new(move |e| e.encoder = choice)));
                 }
@@ -1869,6 +1961,13 @@ impl OutputsPanel {
                 );
             }
             let hevc = enc.encoder == VideoEncoder::Hevc;
+            let encoder_tip: &'static str = if av1_ok {
+                "H.264 plays everywhere; HEVC streams to YouTube (most other platforms need H.264). AV1 is about a third smaller than H.264 at the same quality. It travels over enhanced RTMP, which YouTube and some servers take, and Lightair uses it for this destination only. Uses the graphics card's AV1 encoder where there is one, otherwise the CPU. Software encodes H.264 on the processor, for a computer without a hardware encoder."
+            } else if p.id == "twitch" {
+                "H.264 plays everywhere; HEVC streams to YouTube (most other platforms need H.264). Twitch doesn't take AV1. Custom servers that speak enhanced RTMP do. Software encodes H.264 on the processor, for a computer without a hardware encoder."
+            } else {
+                "H.264 plays everywhere; HEVC streams to YouTube (most other platforms need H.264). This destination doesn't take AV1: it needs an rtmp:// or rtmps:// server that speaks enhanced RTMP, like YouTube or a custom server. Software encodes H.264 on the processor, for a computer without a hardware encoder."
+            };
             let advanced = self.advanced_section(e, enc, cx);
             let cqp = matches!(enc.advanced.rate_control, Some(RateControl::Cqp { .. }));
             quality = quality.child(ui::motion::reveal("out-quality", 10., shown_own, move || {
@@ -1876,7 +1975,7 @@ impl OutputsPanel {
                 .child(div().h(px(1.)).bg(tok::border()))
                 .child(row(
                     "Encoder",
-                    Some("H.264 plays everywhere; HEVC streams to YouTube (most other platforms need H.264); Software encodes H.264 on the processor, for a computer without a hardware encoder."),
+                    Some(encoder_tip),
                     div().flex().items_center().gap_2().child(encoders).when(hevc, |d| {
                         d.child(div().text_size(px(11.)).text_color(tok::warn()).child("YouTube only"))
                     }).into_any_element(),
@@ -2375,8 +2474,221 @@ impl OutputsPanel {
                     .on_click(set_opts(Box::new(move |o| o.account_key = source))),
             );
         }
+        // Backup stream: a second server the stream switches to when the main one stops.
+        let backup_card = (rtmp && e.options.srt_listen.is_none() && e.options.enhanced.is_none()).then(|| {
+            let current = e.options.backup.clone();
+            let status = runtime().get(OutputKey::Stream(e.id));
+            let mut card_ = card("Backup").child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(px(13.))
+                                    .child("Backup stream")
+                                    .child(ui::info("edit-backup-info", "Lightair keeps a second connection to the backup ready and switches to it when the main stream has been down for this long, without ending the broadcast. YouTube takes the same stream key on its backup address.")),
+                            )
+                            .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(
+                                match &current {
+                                    None => "Switches over if the main one stops".to_string(),
+                                    Some(b) => format!("Switches after {} s", b.after_s),
+                                },
+                            )),
+                    )
+                    .child(toggle("edit-backup", current.is_some()).on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(Setup::Edit(e)) = &mut this.setup {
+                            e.options.backup = match e.options.backup {
+                                Some(_) => None,
+                                None => Some(lightair_model::Backup::default()),
+                            };
+                        }
+                        cx.notify();
+                    }))),
+            );
+            let shown = current.is_some();
+            if let Some(b) = &current {
+                LAST_BACKUP.with(|l| l.set(Some((b.after_s, b.go_back))));
+            }
+            let (after_s, go_back) = current
+                .as_ref()
+                .map(|b| (b.after_s, b.go_back))
+                .or_else(|| LAST_BACKUP.with(|l| l.get()))
+                .unwrap_or((10, true));
+            let mut after = seg();
+            for (i, n) in [5u32, 10, 20].into_iter().enumerate() {
+                after = after.child(chip(("edit-backup-after", i), format!("{n} s"), after_s == n, true).on_click(
+                    set_opts(Box::new(move |o| {
+                        if let Some(b) = &mut o.backup {
+                            b.after_s = n
+                        }
+                    })),
+                ));
+            }
+            let back = toggle("edit-backup-back", go_back).on_click(set_opts(Box::new(|o| {
+                if let Some(b) = &mut o.backup {
+                    b.go_back = !b.go_back
+                }
+            })));
+            let line = match (status.state.is_running(), status.backup) {
+                (true, lightair_host::outputs::BackupState::Ready) => Some(("Main healthy · backup ready", tok::live())),
+                (true, lightair_host::outputs::BackupState::BackupFailed) => Some(("Backup can't connect", tok::warn())),
+                (true, lightair_host::outputs::BackupState::OnBackup { .. }) => Some(("On the backup stream", tok::warn())),
+                _ => None,
+            };
+            let server_in = e.backup_server.clone();
+            let key_in = e.backup_key.clone();
+            card_ = card_.child(ui::motion::reveal("out-backup", 10., shown, move || {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(div().h(px(1.)).bg(tok::border()))
+                    .child(form_row("Server", None, div().flex_1().min_w_0().child(Input::new(&server_in).small()).into_any_element()))
+                    .child(form_row(
+                        "Stream key",
+                        None,
+                        div().flex_1().min_w_0().child(Input::new(&key_in).small().mask_toggle()).into_any_element(),
+                    ))
+                    .child(form_row(
+                        "Switch after",
+                        Some("How long the main stream may be down before Lightair uses the backup.".into()),
+                        after.into_any_element(),
+                    ))
+                    .child(form_row(
+                        "Go back",
+                        Some("When the main stream has been healthy for 30 seconds, Lightair goes back to it and keeps the backup ready again.".into()),
+                        back.into_any_element(),
+                    ))
+                    .children(line.map(|(t, c)| div().text_size(px(12.)).text_color(c).child(t)))
+            }));
+            card_
+        });
         let id = e.id;
+        // An SRT address: Caller (Lightair connects out) or Listener (players connect in).
+        let listen = e.options.srt_listen;
+        let mode_row = (address.to_ascii_lowercase().starts_with("srt://") || listen.is_some()).then(|| {
+            let mut m = seg();
+            for (i, on) in [listen.is_none(), listen.is_some()].into_iter().enumerate() {
+                m = m.child(chip(("edit-srt-mode", i), ["Caller", "Listener"][i].to_string(), on, true).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        if let Some(Setup::Edit(e)) = &mut this.setup {
+                            if i == 1 {
+                                e.options.srt_listen.get_or_insert_with(Default::default);
+                                // a listener asks for a passphrase by default: a made one
+                                if e.srt_pass.read(cx).value().trim().is_empty() {
+                                    let pass = lightair_remote::new_password();
+                                    e.srt_pass.update(cx, |s, cx| s.set_value(pass, window, cx));
+                                }
+                            } else {
+                                e.options.srt_listen = None;
+                            }
+                        }
+                        cx.notify();
+                    }),
+                ));
+            }
+            row(
+                "Mode",
+                Some("Caller: Lightair connects out to a server. Listener: Lightair waits and the player or server connects in, which suits a decoder or an app on your network."),
+                m.into_any_element(),
+            )
+        });
+        let (mode_for_listener, mode_for_caller) =
+            if listen.is_some() { (mode_row, None) } else { (None, mode_row) };
+        let mut connection_listener: Option<Div> = None;
+        if let Some(l) = listen {
+            let status = runtime().get(OutputKey::Stream(e.id));
+            let running = status.state.is_running();
+            let mut ports = div().min_w_0().flex().items_center().gap_1();
+            ports = ports
+                .child(Button::new("edit-port-down").icon(ui::icon("minus")).xsmall().ghost().on_click(set_opts(Box::new(|o| {
+                    if let Some(l) = &mut o.srt_listen {
+                        l.port = l.port.saturating_sub(1).max(1024)
+                    }
+                }))))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(60.))
+                        .text_center()
+                        .text_size(px(12.))
+                        .font_family(crate::ui::MONO)
+                        .child(l.port.to_string()),
+                )
+                .child(Button::new("edit-port-up").icon(ui::icon("plus")).xsmall().ghost().on_click(set_opts(Box::new(|o| {
+                    if let Some(l) = &mut o.srt_listen {
+                        l.port = l.port.saturating_add(1).min(65535)
+                    }
+                }))));
+            let mut latency = seg();
+            for (i, ms) in [120u32, 250, 500].into_iter().enumerate() {
+                latency = latency.child(chip(("edit-srt-latency", i), format!("{ms} ms"), l.latency_ms == ms, true).on_click(
+                    set_opts(Box::new(move |o| {
+                        if let Some(l) = &mut o.srt_listen {
+                            l.latency_ms = ms
+                        }
+                    })),
+                ));
+            }
+            let (status_text, status_color) = match (running, status.players) {
+                (true, Some(n)) if n > 0 => (
+                    format!("{n} player{} · {:.1} Mbps", if n == 1 { "" } else { "s" }, status.send_kbps as f32 / 1000.0),
+                    tok::live(),
+                ),
+                (true, _) => ("Waiting for a player".to_string(), tok::text_tertiary()),
+                _ => ("Opens when you go live".to_string(), tok::text_tertiary()),
+            };
+            let url = format!("srt://{}:{}", lan_address(), l.port);
+            let open = e.srt_pass.read(cx).value().trim().is_empty();
+            let copy_url = url.clone();
+            connection_listener = Some(
+                card("Connection")
+                    .children(mode_for_listener)
+                    .child(row("Port", Some("The UDP port Lightair listens on. Open it in your router only if players outside your network need to connect."), ports.into_any_element()))
+                    .child(row(
+                        "Passphrase",
+                        Some("Optional. Players must use the same passphrase, and the stream is encrypted (AES). 10 to 79 characters."),
+                        div().flex_1().min_w_0().child(Input::new(&e.srt_pass).small().mask_toggle()).into_any_element(),
+                    ))
+                    .child(row("Latency", Some("How long players wait before showing a frame; more rides out a poor network."), latency.into_any_element()))
+                    .child(row(
+                        "Status",
+                        None,
+                        div().text_size(px(12.)).text_color(status_color).child(status_text).into_any_element(),
+                    ))
+                    .when(open, |d| {
+                        d.child(div().text_size(px(11.)).text_color(tok::warn()).child("No passphrase: anyone who can reach the port can watch."))
+                    })
+                    .child(row(
+                        "Players connect to",
+                        None,
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).font_family(crate::ui::MONO).child(url))
+                            .child(Button::new("edit-srt-copy").label("Copy").xsmall().outline().on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()))
+                            }))
+                            .into_any_element(),
+                    )),
+            );
+        }
         let connection = card("Connection")
+            .children(mode_for_caller)
             .child(server)
             .when(crate::keys::offers_account_key(e.platform.id), |d| {
                 d.child(row(
@@ -2398,6 +2710,7 @@ impl OutputsPanel {
                 ))
             })
             .children(self.sending_row(e.platform.id, e.official_in, cx));
+        let connection = connection_listener.unwrap_or(connection);
         let picture_sound = card("Picture & sound")
             .child(row("Canvas", None, shapes.into_any_element()))
             .children(landscape_mismatch(p, workspace, e.canvas).map(|(text, target, label)| {
@@ -2448,6 +2761,7 @@ impl OutputsPanel {
             .child(picture_sound)
             .children(self.dual_format_card(e, workspace, cx))
             .child(quality)
+            .children(backup_card)
             .child(reconnect)
             .child(network)
             .child(delay)
@@ -3271,6 +3585,25 @@ impl Render for OutputsPanel {
                 }
                 _ => state,
             };
+            // A destination with a backup stream: where the stream is.
+            let on_backup = matches!(st.backup, lightair_host::outputs::BackupState::OnBackup { .. });
+            let backup_failed = running && st.backup == lightair_host::outputs::BackupState::BackupFailed;
+            let state = match (&st.state, st.backup) {
+                (OutputState::Active { .. }, lightair_host::outputs::BackupState::OnBackup { at, .. }) => (
+                    format!("On backup · since {} · main down", chrono::DateTime::<chrono::Local>::from(at).format("%H:%M")),
+                    tok::warn(),
+                ),
+                (OutputState::Active { .. }, lightair_host::outputs::BackupState::Ready) => {
+                    (format!("{} · backup ready", state.0), state.1)
+                }
+                (OutputState::Active { .. }, lightair_host::outputs::BackupState::BackupFailed) => {
+                    (format!("{} · backup can't connect", state.0), tok::warn())
+                }
+                (OutputState::Reconnecting { .. }, b) if b != lightair_host::outputs::BackupState::Off => {
+                    (format!("{} · main and backup down", state.0), tok::warn())
+                }
+                _ => state,
+            };
             let platform = d
                 .platform
                 .as_deref()
@@ -3310,7 +3643,10 @@ impl Render for OutputsPanel {
             streams = streams.child(
                 {
                     let (o, moving) = dimmed(&ElementId::from(("out-dest", i)), if enabled { 1.0 } else { 0.6 });
-                    card(("out-dest", i).into()).opacity(o).child(div().absolute().child(ui::motion::ticking(moving)))
+                    card(("out-dest", i).into())
+                        .opacity(o)
+                        .when(backup_failed, |d| d.border_color(tok::warn()))
+                        .child(div().absolute().child(ui::motion::ticking(moving)))
                 }
                     .cursor_pointer()
                     // drag to reorder: the order is the order they start in
@@ -3363,6 +3699,16 @@ impl Render for OutputsPanel {
                         }
                     })))
                     .when(!state.0.is_empty(), |row| row.child(status(state)))
+                    .when(on_backup, |d| {
+                        d.child(
+                            Button::new(("dest-back", i)).label("Back to main").xsmall().outline().on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    lightair_host::own_outputs::back_to_main(id);
+                                },
+                            )),
+                        )
+                    })
                     .when(reconnecting, |d| {
                         d.child(
                             ui::icon_button(("dest-retry", i), "refresh-cw", tok::text_secondary())

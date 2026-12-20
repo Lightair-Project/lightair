@@ -307,6 +307,21 @@ fn stream_net(
         bind_ip,
         ip_family: net.ip_family,
         delay: d.options.delay.filter(|x| x.seconds > 0).map(|x| (x.seconds, x.preserve_cutoff)),
+        // a backup stream, RTMP only (its key: its own, else the main one's)
+        backup: d.options.backup.as_ref().filter(|b| !b.server.trim().is_empty()).map(|b| {
+            lightair_host::outputs::StreamBackup {
+                server: b.server.clone(),
+                key: crate::secrets::backup_key(d.id).unwrap_or_default(),
+                after: std::time::Duration::from_secs(b.after_s.clamp(1, 120) as u64),
+                go_back: b.go_back,
+            }
+        }),
+        // an SRT destination that waits for players
+        srt_listen: d.options.srt_listen.as_ref().map(|l| lightair_host::outputs::StreamSrtListen {
+            port: l.port,
+            passphrase: crate::secrets::srt_passphrase(d.id).unwrap_or_default(),
+            latency_ms: l.latency_ms,
+        }),
     })
 }
 

@@ -93,6 +93,26 @@ pub struct OutputStatus {
     pub files: u32,
     /// Recording: the disk is writing slower than the encoder produces (packets are queueing).
     pub write_behind: bool,
+    /// Streams with a backup: where the stream is (the main connection, or the backup).
+    pub backup: BackupState,
+    /// An SRT listener: the players connected now (`None`: not a listener), and what it sends.
+    pub players: Option<u32>,
+    pub send_kbps: u32,
+}
+
+/// A destination's backup stream (failover) as the output's row shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackupState {
+    /// The destination has no backup.
+    #[default]
+    Off,
+    /// The main stream is carrying it and the backup connection is ready.
+    Ready,
+    /// The main stream is up and the backup connection can't be made.
+    BackupFailed,
+    /// The backup is carrying the stream: since when (and at what time of day), and how long the
+    /// main stream had been down before the switch.
+    OnBackup { since: Instant, at: std::time::SystemTime, down_s: u32 },
 }
 
 impl OutputStatus {
@@ -125,6 +145,9 @@ impl Default for OutputStatus {
             markers: 0,
             files: 0,
             write_behind: false,
+            backup: BackupState::Off,
+            players: None,
+            send_kbps: 0,
         }
     }
 }
@@ -460,6 +483,31 @@ pub struct StreamNet {
     /// Seconds to hold the stream back, and whether a dropped connection carries on from where
     /// it stopped ("preserve cutoff point").
     pub delay: Option<(u32, bool)>,
+    /// A second server to switch to when this one stops (RTMP only).
+    pub backup: Option<StreamBackup>,
+    /// An SRT destination that waits for players to connect in.
+    pub srt_listen: Option<StreamSrtListen>,
+}
+
+/// A destination's backup stream.
+#[derive(Debug, Clone)]
+pub struct StreamBackup {
+    pub server: String,
+    /// Its stream key; empty: the main one's (YouTube takes the same key on its backup address).
+    pub key: String,
+    /// How long the main stream may be down before the backup is used.
+    pub after: std::time::Duration,
+    /// Go back to the main stream once it has been healthy for 30 seconds.
+    pub go_back: bool,
+}
+
+/// An SRT destination in listener mode.
+#[derive(Debug, Clone)]
+pub struct StreamSrtListen {
+    pub port: u16,
+    /// Empty: open to any player.
+    pub passphrase: String,
+    pub latency_ms: u32,
 }
 
 /// A stream sent as several encodes in one RTMP connection (Enhanced Broadcasting: Twitch's

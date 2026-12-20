@@ -114,8 +114,20 @@ pub fn device_items(w: &Workspace, connected: Option<&Connected>) -> Vec<Attenti
 pub fn output_items(w: &Workspace) -> Vec<Attention> {
     let mut out = Vec::new();
     for d in &w.outputs.destinations {
-        if let OutputState::Failed(why) = &runtime().get(OutputKey::Stream(d.id)).state {
+        let st = runtime().get(OutputKey::Stream(d.id));
+        if let OutputState::Failed(why) = &st.state {
             out.push(Attention { key: format!("stream-{}", d.id), title: format!("Streaming to {} stopped", d.name), detail: why.clone(), fix: Fix::None });
+        }
+        // a backup stream took over: said once it did, until the main stream is carrying it again
+        if let lightair_host::outputs::BackupState::OnBackup { down_s, .. } = st.backup
+            && st.state.is_running()
+        {
+            out.push(Attention {
+                key: format!("failover-{}", d.id),
+                title: format!("{} switched to its backup", d.name),
+                detail: format!("The main stream stopped for {down_s} s. Viewers kept watching."),
+                fix: Fix::None,
+            });
         }
     }
     // a canvas's name only when there are several

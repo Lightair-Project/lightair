@@ -64,6 +64,9 @@ use parking_lot::Mutex;
 #[path = "own_outputs_win.rs"]
 mod pictures;
 
+mod failover;
+use failover::Failover;
+
 use crate::outputs::{
     self, ClipsConfig, Container, EncoderConfig, OutputKey, OutputState, OutputStatus, ReconnectInfo, RecordingConfig,
     StreamConfig, StreamProtocol, runtime,
@@ -1463,7 +1466,7 @@ impl Drop for AudioPipe {
 
 /// The codec an encoder id (as workspaces store them) stands for (any H.264 encoder, x264
 /// included, is VideoToolbox's here). AV1 (Windows, where the GPU has an AV1 encoder) is
-/// recorded only: no stream sends it yet (`can_stream`).
+/// sent over RTMP only, as Enhanced RTMP's `av01` (`can_stream`).
 fn video_codec(id: &str) -> VideoCodec {
     let id = id.to_ascii_lowercase();
     if id.contains("prores") {
@@ -1848,6 +1851,8 @@ enum Out {
     Srt(Mutex<SrtOut>),
     Udp(Mutex<UdpOut>),
     Whip(Mutex<WhipSender>),
+    /// An RTMP stream with a backup connection beside it.
+    Failover(Failover),
 }
 
 struct SrtOut {
@@ -1903,15 +1908,30 @@ struct Stats {
     dropped: u64,
     error: Option<String>,
     retry_in: Option<Duration>,
+    /// An SRT listener: the players connected now.
+    players: Option<u32>,
+}
+
+/// Gives an RTMP sender a picture's decoder configuration: the record as the encoder made it for
+/// HEVC and AV1, H.264's parameter sets.
+fn rtmp_format(s: &RtmpSender, format: &VideoFormat) {
+    if matches!(format.codec, VideoCodec::Hevc { .. } | VideoCodec::Av1) {
+        s.config_record(&format.config);
+    } else {
+        s.parameter_sets(&format.parameter_sets);
+    }
 }
 
 impl Out {
     fn parameter_sets(&self, track: u8, format: &VideoFormat) {
         let sets = &format.parameter_sets;
         match self {
+            Out::Failover(f) => f.both().into_iter().for_each(|s| rtmp_format(s, format)),
             Out::Multi(s) => s.track_config_record(track as usize, &format.config),
-            // HEVC over Enhanced RTMP takes the `hvcC` record as the encoder made it
-            Out::Rtmp(s) if matches!(format.codec, VideoCodec::Hevc { .. }) => s.config_record(&format.config),
+            // HEVC and AV1 over Enhanced RTMP take the `hvcC` or `av1C` record as the encoder made it
+            Out::Rtmp(s) if matches!(format.codec, VideoCodec::Hevc { .. } | VideoCodec::Av1) => {
+                s.config_record(&format.config)
+            }
             Out::Rtmp(s) => s.parameter_sets(sets),
             Out::Srt(s) => s.lock().mux.parameter_sets(sets.to_vec()),
             Out::Udp(s) => s.lock().mux.parameter_sets(sets.to_vec()),
@@ -1923,6 +1943,11 @@ impl Out {
         match self {
             Out::Multi(s) => s.track_video(track as usize, &p.data, NalFormat::LengthPrefixed, pts_us, dts_us, p.key),
             Out::Rtmp(s) => s.video(&p.data, NalFormat::LengthPrefixed, pts_us, dts_us, p.key),
+            Out::Failover(f) => {
+                if f.takes_picture(p.key) {
+                    f.active().video(&p.data, NalFormat::LengthPrefixed, pts_us, dts_us, p.key)
+                }
+            }
             Out::Srt(s) => {
                 let mut o = s.lock();
                 if o.sender.begin_picture(p.key) {
@@ -1943,11 +1968,12 @@ impl Out {
     /// Sound track `track`'s packet: RTMP carries several (Twitch's VOD track after the live
     /// ones), the others the first only.
     fn audio(&self, track: u8, data: &[u8], pts_us: u64) {
-        if track > 0 && !matches!(self, Out::Rtmp(_) | Out::Multi(_)) {
+        if track > 0 && !matches!(self, Out::Rtmp(_) | Out::Multi(_) | Out::Failover(_)) {
             return;
         }
         match self {
             Out::Rtmp(s) | Out::Multi(s) => s.track_audio(track as usize, data, pts_us),
+            Out::Failover(f) => f.active().track_audio(track as usize, data, pts_us),
             Out::Srt(s) => {
                 let mut o = s.lock();
                 if !o.sender.waiting_for_keyframe() {
@@ -1975,21 +2001,43 @@ impl Out {
                     dropped: s.dropped,
                     error: s.error,
                     retry_in: s.retry_in,
+                    players: None,
+                }
+            }
+            // what is carrying the stream (the bytes the idle connection sent are its own setup)
+            Out::Failover(f) => {
+                let a = f.active().stats();
+                Stats {
+                    connected: a.connected,
+                    sent_bytes: f.main.stats().sent_bytes + f.backup.stats().sent_bytes,
+                    dropped: a.dropped,
+                    error: a.error,
+                    retry_in: a.retry_in,
+                    players: None,
                 }
             }
             Out::Srt(s) => {
                 let s = s.lock().sender.stats();
+                // a listener is up while its port is open, with or without a player
                 Stats {
-                    connected: s.connected,
+                    connected: s.connected || s.listening,
                     sent_bytes: s.sent_bytes,
-                    dropped: s.dropped,
+                    dropped: if s.listening { 0 } else { s.dropped },
                     error: s.error,
                     retry_in: s.retry_in,
+                    players: s.listening.then_some(s.players),
                 }
             }
             Out::Udp(s) => {
                 let s = s.lock();
-                Stats { connected: true, sent_bytes: s.sent, dropped: s.dropped, error: None, retry_in: None }
+                Stats {
+                    connected: true,
+                    sent_bytes: s.sent,
+                    dropped: s.dropped,
+                    error: None,
+                    retry_in: None,
+                    players: None,
+                }
             }
             Out::Whip(s) => {
                 let s = s.lock().stats();
@@ -1999,6 +2047,7 @@ impl Out {
                     dropped: s.dropped,
                     error: s.error,
                     retry_in: s.retry_in,
+                    players: None,
                 }
             }
         }
@@ -2008,6 +2057,7 @@ impl Out {
     fn connected(&self) -> bool {
         match self {
             Out::Rtmp(s) | Out::Multi(s) => s.stats().connected,
+            Out::Failover(f) => f.active().stats().connected,
             Out::Srt(s) => s.lock().sender.stats().connected,
             Out::Udp(_) => true,
             Out::Whip(s) => s.lock().stats().connected,
@@ -2019,6 +2069,8 @@ impl Out {
     fn set_retry_wait(&self, wait: Duration) {
         match self {
             Out::Rtmp(s) | Out::Multi(s) => s.set_retry_wait(wait),
+            // (the main connection's tries; the backup is tried every few seconds anyway)
+            Out::Failover(f) => f.main.set_retry_wait(wait),
             Out::Srt(s) => s.lock().sender.set_retry_wait(wait),
             Out::Udp(_) => {}
             Out::Whip(s) => s.lock().set_retry_wait(wait),
@@ -2028,6 +2080,7 @@ impl Out {
     fn take_keyframe_request(&self) -> bool {
         match self {
             Out::Rtmp(s) | Out::Multi(s) => s.take_keyframe_request(),
+            Out::Failover(f) => f.take_keyframe_request(),
             Out::Srt(s) => s.lock().sender.take_keyframe_request(),
             Out::Udp(_) => false,
             Out::Whip(s) => s.lock().take_keyframe_request(),
@@ -2038,6 +2091,7 @@ impl Out {
     fn queued_bytes(&self) -> Option<u64> {
         match self {
             Out::Rtmp(s) | Out::Multi(s) => Some(s.queued_bytes()),
+            Out::Failover(f) => Some(f.active().queued_bytes()),
             Out::Srt(s) => Some(s.lock().sender.queued() as u64 * lightair_feed::srt::DATAGRAM as u64),
             Out::Udp(_) => None,
             Out::Whip(s) => Some(s.lock().queued_bytes()),
@@ -2047,8 +2101,31 @@ impl Out {
     fn set_bitrate(&self, kbps: u32) {
         if let Out::Rtmp(s) | Out::Multi(s) = self {
             s.set_bitrate(kbps);
+        } else if let Out::Failover(f) = self {
+            f.both().into_iter().for_each(|s| s.set_bitrate(kbps));
         }
     }
+
+    /// Looks at a destination with a backup: switches when it's time, and says where the stream is.
+    fn failover_tick(&self) -> Option<crate::outputs::BackupState> {
+        if let Out::Failover(f) = self { Some(f.tick()) } else { None }
+    }
+
+    /// The main stream is down but the backup is up and has yet to take over.
+    fn failing_over(&self) -> bool {
+        matches!(self, Out::Failover(f) if f.holding())
+    }
+}
+
+/// The destinations streaming with a backup, to switch one back to its main stream.
+static FAILOVERS: std::sync::LazyLock<Mutex<std::collections::HashMap<Id, std::sync::Weak<Out>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// "Back to main": a destination that is on its backup stream goes back to the main one now,
+/// if the main one is up. Whether it did.
+pub fn back_to_main(id: Id) -> bool {
+    let out = FAILOVERS.lock().get(&id).and_then(std::sync::Weak::upgrade);
+    matches!(out.as_deref(), Some(Out::Failover(f)) if f.back_to_main())
 }
 
 /// What a destination's sender is handed; pictures and formats by picture track (0 when it
@@ -2313,6 +2390,7 @@ impl Watch {
         let mut ever = false;
         let mut adapt_at = Instant::now();
         let mut kbps = self.kbps.load(Ordering::Acquire);
+        let (mut sent_bytes, mut sent_at, mut send_kbps) = (0u64, Instant::now(), 0u32);
         loop {
             if self.pump.is_finished() {
                 break;
@@ -2328,11 +2406,22 @@ impl Watch {
                 v.ask_keyframe();
             }
             let s = self.out.stats();
+            let backup = self.out.failover_tick();
+            let failing_over = self.out.failing_over();
+            if sent_at.elapsed() >= Duration::from_secs(2) {
+                send_kbps = (s.sent_bytes.saturating_sub(sent_bytes) * 8 / 1000 / sent_at.elapsed().as_secs().max(1)) as u32;
+                (sent_bytes, sent_at) = (s.sent_bytes, Instant::now());
+            }
             let frames = self.frames.load(Ordering::Relaxed);
             let stopping = self.stopping.load(Ordering::Acquire);
             let mut give_up = None;
             runtime().update(self.key, |st| {
                 st.bytes = s.sent_bytes;
+                st.players = s.players;
+                st.send_kbps = send_kbps;
+                if let Some(b) = backup {
+                    st.backup = b;
+                }
                 st.dropped_frames = s.dropped.min(i32::MAX as u64) as i32;
                 st.total_frames = frames.min(i32::MAX as u64) as i32;
                 if stopping || matches!(st.state, OutputState::Failed(_)) {
@@ -2361,7 +2450,7 @@ impl Watch {
                         }
                         Some(r) => r,
                     };
-                    if info.attempt > self.retries {
+                    if info.attempt > self.retries && !failing_over {
                         give_up = Some("The connection to the server was lost.".to_string());
                     }
                     st.reconnect = Some(info);
@@ -3098,14 +3187,14 @@ pub fn add_marker(name: &str) -> bool {
 
 /// Whether Lightair sends to this destination itself: RTMP(S) with H.264, or HEVC over Enhanced
 /// RTMP, with Twitch's VOD track too when it has one; SRT and UDP (MPEG-TS) with H.264 or HEVC;
-/// WHIP with H.264. AV1 isn't streamed yet.
+/// WHIP with H.264. AV1 goes over Enhanced RTMP (`av01`) only.
 pub fn can_stream(cfg: &StreamConfig) -> bool {
     let server = cfg.server.trim().to_ascii_lowercase();
     let codec = video_codec(&cfg.encoders.video_encoder);
     match StreamProtocol::of(&server) {
         Some(StreamProtocol::Rtmp) => {
             (server.starts_with("rtmp://") || server.starts_with("rtmps://"))
-                && matches!(codec, VideoCodec::H264 | VideoCodec::Hevc { .. })
+                && matches!(codec, VideoCodec::H264 | VideoCodec::Hevc { .. } | VideoCodec::Av1)
         }
         Some(StreamProtocol::MpegTs) => {
             (server.starts_with("srt://") || server.starts_with("udp://"))
@@ -3158,16 +3247,41 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
                     },
                     None => None,
                 };
-                let video = if matches!(codec, VideoCodec::Hevc { .. }) { RtmpVideo::Hevc } else { RtmpVideo::Avc };
+                let video = match codec {
+                    VideoCodec::Hevc { .. } => RtmpVideo::Hevc,
+                    VideoCodec::Av1 => RtmpVideo::Av1,
+                    _ => RtmpVideo::Avc,
+                };
+                let sounds = if cfg.vod_mix.is_some() { 2 } else { 1 };
+                let setup = |s: &RtmpSender| {
+                    s.audio_config(sound_rate(acodec), CHANNELS as u8);
+                    if cfg.vod_mix.is_some() {
+                        s.track_audio_config(1, sound_rate(acodec), CHANNELS as u8);
+                    }
+                    s.set_bitrate(enc.video_bitrate_kbps + enc.audio_bitrate_kbps * sounds);
+                };
+                let backup = cfg.net.backup.as_ref().filter(|b| !b.server.trim().is_empty());
+                let backup = match backup {
+                    Some(b) => {
+                        let key = if b.key.trim().is_empty() { cfg.key.clone() } else { b.key.clone() };
+                        let target = RtmpTarget { url: b.server.trim().to_string(), key, bind: bind.clone() };
+                        match RtmpSender::start_with(target, video) {
+                            Ok(s) => Some((s, b.after, b.go_back)),
+                            Err(e) => return fail(format!("The backup stream: {e}")),
+                        }
+                    }
+                    None => None,
+                };
                 match RtmpSender::start_with(RtmpTarget { url: server, key: cfg.key.clone(), bind }, video) {
                     Ok(s) => {
-                        s.audio_config(sound_rate(acodec), CHANNELS as u8);
-                        if cfg.vod_mix.is_some() {
-                            s.track_audio_config(1, sound_rate(acodec), CHANNELS as u8);
+                        setup(&s);
+                        match backup {
+                            Some((b, after, go_back)) => {
+                                setup(&b);
+                                Out::Failover(Failover::new(s, b, after, go_back))
+                            }
+                            None => Out::Rtmp(s),
                         }
-                        let sounds = if cfg.vod_mix.is_some() { 2 } else { 1 };
-                        s.set_bitrate(enc.video_bitrate_kbps + enc.audio_bitrate_kbps * sounds);
-                        Out::Rtmp(s)
                     }
                     Err(e) => return fail(e),
                 }
@@ -3200,18 +3314,31 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
                 Out::Udp(Mutex::new(UdpOut { mux, socket, to, sent: 0, dropped: 0, warned: false }))
             }
             Some(StreamProtocol::MpegTs) => {
-                let mut target = match lightair_feed::srt::parse_url(&server) {
-                    Ok(t) => t,
-                    Err(e) => return fail(e),
-                };
-                if target.stream_id.as_deref().is_none_or(str::is_empty) && !cfg.key.trim().is_empty() {
-                    target.stream_id = Some(cfg.key.trim().to_string());
-                }
                 let ts = if matches!(codec, VideoCodec::Hevc { .. }) { TsCodec::Hevc } else { TsCodec::H264 };
                 let mux = Muxer::new(ts, Some(AudioConfig { sample_rate: sound_rate(acodec), channels: CHANNELS as u8 }));
-                match SrtSender::start(target) {
-                    Ok(sender) => Out::Srt(Mutex::new(SrtOut { mux, sender })),
-                    Err(e) => return fail(format!("Couldn't start SRT: {e}")),
+                // a listener waits for players on its port
+                if let Some(l) = &cfg.net.srt_listen {
+                    let target = lightair_feed::SrtListenTarget {
+                        port: l.port,
+                        passphrase: l.passphrase.clone(),
+                        latency: Duration::from_millis(l.latency_ms as u64),
+                    };
+                    match SrtSender::listen(target) {
+                        Ok(sender) => Out::Srt(Mutex::new(SrtOut { mux, sender })),
+                        Err(e) => return fail(format!("Couldn't start SRT: {e}")),
+                    }
+                } else {
+                    let mut target = match lightair_feed::srt::parse_url(&server) {
+                        Ok(t) => t,
+                        Err(e) => return fail(e),
+                    };
+                    if target.stream_id.as_deref().is_none_or(str::is_empty) && !cfg.key.trim().is_empty() {
+                        target.stream_id = Some(cfg.key.trim().to_string());
+                    }
+                    match SrtSender::start(target) {
+                        Ok(sender) => Out::Srt(Mutex::new(SrtOut { mux, sender })),
+                        Err(e) => return fail(format!("Couldn't start SRT: {e}")),
+                    }
                 }
             }
             Some(StreamProtocol::Whip) => {
@@ -3224,7 +3351,7 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
             None => return fail("Use an rtmp://, rtmps://, srt://, udp:// or https:// (WHIP) address.".into()),
         };
         // B-frames only over RTMP (the SRT and WebRTC senders give no decode times)
-        let reorder = enc.bframes && protocol == Some(StreamProtocol::Rtmp);
+        let reorder = enc.bframes && protocol == Some(StreamProtocol::Rtmp) && codec != VideoCodec::Av1;
         // (with adaptive bitrate too: destinations on one encoder follow the slowest connection)
         let video = match st.video_pipe(canvas, &enc, reorder, false, Carry::Stream) {
             Ok(v) => v,
@@ -3253,6 +3380,11 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
             out.set_retry_wait(Duration::from_secs(wait_s as u64));
         }
         let out = Arc::new(out);
+        if matches!(*out, Out::Failover(_)) {
+            let mut all = FAILOVERS.lock();
+            all.retain(|_, o| o.strong_count() > 0);
+            all.insert(cfg.id, Arc::downgrade(&out));
+        }
         let abort = Arc::new(AtomicBool::new(false));
         let stopping = Arc::new(AtomicBool::new(false));
         let frames = Arc::new(AtomicU64::new(0));

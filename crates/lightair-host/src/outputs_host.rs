@@ -102,7 +102,7 @@ impl Outputs {
         #[cfg(any(target_os = "macos", windows))]
         {
             if !crate::own_outputs::can_stream(cfg) {
-                let why = "This destination can't take this encoder (AV1 isn't streamed yet).".to_string();
+                let why = "This destination can't take this encoder (AV1 goes over rtmp:// or rtmps:// only).".to_string();
                 crate::outputs::mark_failed(crate::outputs::OutputKey::Stream(cfg.id), &why);
                 return Err(why);
             }

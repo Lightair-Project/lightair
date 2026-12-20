@@ -74,7 +74,14 @@ fn platform_of(d: &Destination) -> Option<&'static platforms::Platform> {
 
 /// A destination's encoders.
 pub fn for_stream(caps: &[String], workspace: &Workspace, d: &Destination) -> EncoderConfig {
-    let e = d.encoding.unwrap_or_else(|| automatic(workspace, d));
+    let mut e = d.encoding.unwrap_or_else(|| automatic(workspace, d));
+    // AV1 travels over enhanced RTMP to a platform that takes it; anywhere else it is H.264
+    if e.encoder == VideoEncoder::Av1
+        && !(platform_of(d).is_none_or(platforms::takes_av1)
+            && matches!(StreamProtocol::of(&d.server), Some(StreamProtocol::Rtmp) | None))
+    {
+        e.encoder = VideoEncoder::H264;
+    }
     let canvas = d.canvas.and_then(|f| workspace.canvas(f)).unwrap_or(workspace.primary_canvas());
     EncoderConfig {
         video_encoder: encoder_id(caps, e.encoder),

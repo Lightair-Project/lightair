@@ -614,6 +614,12 @@ const fn service(id: &'static str, name: &'static str, color: u32, mark: &'stati
     }
 }
 
+/// Whether a platform takes AV1 over enhanced RTMP (YouTube does; Twitch's is HEVC only and the
+/// other platforms take H.264). A custom server decides for itself: Lightair offers it there.
+pub fn takes_av1(p: &Platform) -> bool {
+    matches!(p.id, "youtube" | "youtube-shorts" | "custom")
+}
+
 /// Whether a destination takes a second audio track for its VODs: Twitch's VOD track (OBS
 /// sends it to Twitch alone; other platforms ignore or reject a second track).
 pub fn takes_vod_track(d: &lightair_model::Destination) -> bool {

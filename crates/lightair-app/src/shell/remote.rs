@@ -285,6 +285,18 @@ fn output_json(key: Option<OutputKey>) -> Value {
         if status.delay_s > 0 {
             v["delay_s"] = status.delay_s.into();
         }
+        // a destination with a backup stream: where the stream is
+        match status.backup {
+            lightair_host::outputs::BackupState::Off => {}
+            lightair_host::outputs::BackupState::Ready => v["backup"] = json!({"state": "ready"}),
+            lightair_host::outputs::BackupState::BackupFailed => v["backup"] = json!({"state": "failed"}),
+            lightair_host::outputs::BackupState::OnBackup { since, down_s, .. } => {
+                v["backup"] = json!({"state": "on_backup", "since_s": since.elapsed().as_secs(), "main_down_s": down_s})
+            }
+        }
+        if let Some(n) = status.players {
+            v["players"] = n.into();
+        }
     }
     v
 }
