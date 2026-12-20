@@ -85,6 +85,7 @@ pub(super) const EDITOR_PANELS: &[&[(&str, &str, DockPlacement)]] = &[
         ("editor-highlights", "Highlights", DockPlacement::Center),
         ("editor-transcript", "Transcript", DockPlacement::Center),
         ("editor-looks", "Effects", DockPlacement::Center),
+        ("editor-transitions", "Transitions", DockPlacement::Center),
         ("editor-source", "Source", DockPlacement::Center),
         ("editor-canvas", "Canvas", DockPlacement::Center),
         ("editor-inspector", "Inspector", DockPlacement::Center),
@@ -107,8 +108,8 @@ pub(super) const EDITOR_PANELS: &[&[(&str, &str, DockPlacement)]] = &[
 /// The panels a panel is tabbed with when it comes back to the dock, nearest first.
 fn siblings(pane: Pane) -> &'static [Pane] {
     match pane {
-        Pane::Media | Pane::Text | Pane::Blocks | Pane::Looks | Pane::Highlights | Pane::Transcript => {
-            &[Pane::Media, Pane::Text, Pane::Blocks, Pane::Looks, Pane::Highlights, Pane::Transcript]
+        Pane::Media | Pane::Text | Pane::Blocks | Pane::Looks | Pane::Transitions | Pane::Highlights | Pane::Transcript => {
+            &[Pane::Media, Pane::Text, Pane::Blocks, Pane::Transitions, Pane::Looks, Pane::Highlights, Pane::Transcript]
         }
         Pane::Canvas => &[Pane::Canvas],
         // its own group, else with the media it opens (never a tab over the canvas)
@@ -161,7 +162,7 @@ fn populate(
         EditorLayout::Edit => DockLayout::v_split()
             .child(
                 DockLayout::h_split()
-                    .child(tabs(&[Pane::Media, Pane::Text, Pane::Blocks, Pane::Looks, Pane::Highlights, Pane::Transcript], cx), Some(px(300.)))
+                    .child(tabs(&[Pane::Media, Pane::Text, Pane::Blocks, Pane::Transitions, Pane::Looks, Pane::Highlights, Pane::Transcript], cx), Some(px(300.)))
                     .child(tabs(&[Pane::Source], cx), Some(px(420.)))
                     .child(tabs(&[Pane::Canvas], cx), None)
                     .child(tabs(&[Pane::Inspector, Pane::Variables, Pane::Scopes, Pane::History], cx), Some(px(330.))),

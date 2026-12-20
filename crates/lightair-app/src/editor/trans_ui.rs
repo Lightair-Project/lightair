@@ -269,30 +269,64 @@ impl EditSession {
                 TransitionKind::Composition | TransitionKind::Scene => matches!(k, MediaKind::Composition | MediaKind::Video),
                 _ => k == MediaKind::Video,
             };
-            let media: Vec<(Id, String)> =
-                self.project.as_ref().map(|p| p.media.iter().filter(|m| want(m.kind)).map(|m| (m.id, m.name.clone())).collect()).unwrap_or_default();
-            let name = tn.source.and_then(|s| media.iter().find(|(id, _)| *id == s)).map_or("Pick a medium".to_string(), |(_, n)| n.clone());
+            // (a medium's length: a stinger, scene or composition runs its own length)
+            let media: Vec<(Id, String, u64, MediaKind)> = self
+                .project
+                .as_ref()
+                .map(|p| p.media.iter().filter(|m| want(m.kind)).map(|m| (m.id, m.name.clone(), m.duration_ms, m.kind)).collect())
+                .unwrap_or_default();
+            let kind = tn.kind;
+            let name = tn.source.and_then(|s| media.iter().find(|(id, ..)| *id == s)).map_or("Pick a medium".to_string(), |(_, n, ..)| n.clone());
             let me = cx.entity().downgrade();
             let picked = tn.source;
             out.push(
                 super::kit::row_of("Plays")
                     .child(div().flex_1().child(Button::new("ed-tn-source").label(name).xsmall().outline().w_full().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
-                        for (id, n) in media.clone() {
+                        for (id, n, len, mk) in media.clone() {
                             let me = me.clone();
                             menu = menu.item(PopupMenuItem::new(n).checked(picked == Some(id)).on_click(move |_, _, cx| {
-                                let _ = me.update(cx, |this, cx| this.set_transition(cid, |t, _, _| t.source = Some(id), cx));
+                                let _ = me.update(cx, |this, cx| {
+                                    this.set_transition(
+                                        cid,
+                                        |t, _, _| {
+                                            t.source = Some(id);
+                                            // what plays over the cut takes as long as it runs
+                                            if kind != TransitionKind::LumaMatte && mk != MediaKind::Image && len > 0 {
+                                                t.duration_ms = len;
+                                                t.cut_ms = t.cut_ms.min(len);
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                });
                             }));
                         }
                         menu
                     })))
                     .into_any_element(),
             );
-            if tn.kind == TransitionKind::Stinger {
+            if tn.kind == TransitionKind::LumaMatte {
+                let soft = tn.soft.unwrap_or(0.1);
+                let f = crate::number_field::Field {
+                    key: SharedString::from(format!("ed-tn-soft-{cid}")),
+                    label: div().into_any_element(),
+                    value: soft * 100.0,
+                    text: format!("{:.0}%", soft * 100.0),
+                    step: 1.0,
+                    snap: 1.0,
+                    reset: Some(10.0),
+                    apply: std::rc::Rc::new(move |this: &mut Self, v, cx| {
+                        this.set_transition(cid, |t, _, _| t.soft = Some((v / 100.0).clamp(0.01, 1.0)), cx)
+                    }),
+                };
+                out.push(super::kit::row_of("Softness").child(div().flex_1().child(crate::number_field::field(&self.number_fields, f, cx))).into_any_element());
+            } else {
                 let f = crate::number_field::Field {
                     key: SharedString::from(format!("ed-tn-cut-{cid}")),
                     label: div().into_any_element(),
                     value: tn.cut_ms as f32 / 1000.0,
-                    text: format!("{:.2} s", tn.cut_ms as f32 / 1000.0),
+                    // (0: halfway through what it plays)
+                    text: if tn.cut_ms == 0 { "Middle".to_string() } else { format!("{:.2} s", tn.cut_ms as f32 / 1000.0) },
                     step: 0.02,
                     snap: 0.01,
                     reset: Some(0.0),
@@ -405,7 +439,237 @@ impl EditSession {
         out
     }
 
-    // ------------------------------------------------------------ the Transitions tab
+    // ------------------------------------------------------------ the Transitions panel
+
+    /// The Transitions panel (lightair-docs plans/transitions.md, the panel): one bar (search, a
+    /// kind menu that scrolls to its kind, ☆ for the starred ones), then each kind's transitions,
+    /// four to a row. A card plays while the pointer's over it; a red dot marks the new ones and
+    /// LIVE Live's. Drag one to a cut, double-click it for the cut nearest the playhead, or
+    /// click it with a clip after a cut picked.
+    pub(super) fn transitions_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.trans_search.is_none() {
+            let input = cx.new(|cx| gpui_kit::component::input::InputState::new(window, cx).placeholder("Search"));
+            let sub = cx.subscribe(&input, |this, _, _: &gpui_kit::component::input::InputEvent, cx| {
+                this.trans_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            });
+            self._subscriptions.push(sub);
+            self.trans_search = Some(input);
+        }
+        let query = self.trans_search.as_ref().map(|i| i.read(cx).value().trim().to_lowercase()).unwrap_or_default();
+        let width = self.trans_width.get();
+        // four to a row, as wide as the panel lets them be (fewer only when it's very narrow)
+        let cols = match width {
+            w if w == 0.0 || w >= 230.0 => 4,
+            w if w >= 170.0 => 3,
+            _ => 2,
+        };
+        let current = self.picked_picture().and_then(|c| c.transition.map(|t| t.kind));
+        let favs = self.trans_favourites();
+        let only_favs = self.trans_only_favs.get();
+        // the kinds shown, in order (the menu scrolls to one)
+        let mut sections: Vec<(&'static str, Div)> = Vec::new();
+        for section in TransitionKind::SECTIONS {
+            let mut grid = super::grids::cards(cols);
+            let mut n = 0;
+            for (i, (name, kind)) in TransitionKind::ALL.iter().enumerate() {
+                let kind = *kind;
+                if kind.section() != section || (!query.is_empty() && !name.to_lowercase().contains(&query)) || (only_favs && !favs.contains(&kind)) {
+                    continue;
+                }
+                n += 1;
+                grid = grid.child(self.transition_card(i, name, kind, current == Some(kind), favs.contains(&kind), cx));
+            }
+            if n > 0 {
+                sections.push((section, div().flex().flex_col().gap_2().pb_3().child(super::grids::section_head(section, Some(n))).child(grid)));
+            }
+        }
+        let shown: Vec<&'static str> = sections.iter().map(|(s, _)| *s).collect();
+        let me = cx.entity().downgrade();
+        let kinds_menu = Button::new("ed-tr-kinds").label("Kinds").icon(ui::icon("list")).xsmall().outline().dropdown_caret(true).dropdown_menu(move |mut menu, _, _| {
+            for (n, s) in shown.iter().copied().enumerate() {
+                let me = me.clone();
+                menu = menu.item(PopupMenuItem::new(s).on_click(move |_, _, cx| {
+                    let _ = me.update(cx, |this, cx| {
+                        this.trans_scroll.scroll_to_top_of_item(n);
+                        cx.notify();
+                    });
+                }));
+            }
+            menu
+        });
+        let star = div()
+            .id("ed-tr-favs")
+            .flex_none()
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(if only_favs { tok::live() } else { tok::border_strong() })
+            .cursor_pointer()
+            .child(ui::icon("star").size(px(13.)).text_color(if only_favs { tok::live() } else { tok::text_secondary() }))
+            .tooltip(ui::tip("Only the starred ones"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.trans_only_favs.set(!only_favs);
+                this.trans_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+            }));
+        let search = self.trans_search.as_ref().map(|i| {
+            gpui_kit::component::input::Input::new(i).small().cleanable(true).prefix(ui::icon("search").size(px(13.)).text_color(tok::text_tertiary()))
+        });
+        let empty = sections.is_empty();
+        let width_cell = self.trans_width.clone();
+        let me = cx.entity().downgrade();
+        let measure = canvas(
+            move |b, _, cx| {
+                let w = f32::from(b.size.width);
+                let before = width_cell.replace(w);
+                if [170.0, 230.0].iter().any(|edge| (before >= *edge) != (w >= *edge)) {
+                    let me = me.clone();
+                    cx.defer(move |cx| {
+                        let _ = me.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(measure)
+            .child(
+                div().flex_none().flex().items_center().gap_1p5().px_3().pt_2().pb_2().child(div().flex_1().min_w_0().children(search)).child(kinds_menu).child(star),
+            )
+            .child(
+                div()
+                    .id("ed-transitions")
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .pb_3()
+                    .children(sections.into_iter().map(|(_, d)| d))
+                    .when(empty, |d| d.child(super::looks::line(if only_favs { "Star transitions to keep them here." } else { "No transition matches." })))
+                    .track_scroll(&self.trans_scroll)
+                    .overflow_y_scroll(),
+            )
+            .into_any_element()
+    }
+
+    /// One transition's card: its move, a red dot if it's new, LIVE if it's Live's, ☆ to star
+    /// it; drag it to a cut, double-click it for the cut nearest the playhead.
+    fn transition_card(&self, i: usize, name: &'static str, kind: TransitionKind, on: bool, starred: bool, cx: &mut Context<Self>) -> AnyElement {
+        use super::grids::Look;
+        let frames = self.transition_frames(i, kind);
+        let group = SharedString::from(format!("ed-tr-card-{i}"));
+        self.thumb_card(
+            format!("ed-tr-{i}"),
+            name,
+            (frames, lightair_render::thumbs::STILL),
+            on,
+            Some(Look::Transition(Some(kind))),
+            move |this, cx| this.apply_look(Look::Transition(Some(kind)), Vec::new(), cx),
+            cx,
+        )
+        .relative()
+        .group(group.clone())
+        .when(kind.is_new(), |d| d.child(div().absolute().top(px(5.)).left(px(5.)).size(px(6.)).rounded_full().bg(tok::live())))
+        .when(kind.from_live(), |d| {
+            d.child(div().absolute().top(px(4.)).left(px(4.)).px_1().rounded(px(3.)).bg(rgba(0x000000A0)).text_size(px(9.)).text_color(tok::text_secondary()).child("LIVE"))
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!("ed-tr-star-{i}")))
+                .absolute()
+                .top(px(3.))
+                .right(px(3.))
+                .size(px(18.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .bg(rgba(0x000000A0))
+                .when(!starred, |d| d.invisible().group_hover(group.clone(), |d| d.visible()))
+                .child(ui::icon("star").size(px(10.)).text_color(if starred { tok::warn() } else { tok::text_secondary() }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_trans_favourite(kind, cx);
+                })),
+        )
+        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            if ev.click_count() >= 2 {
+                this.place_transition_near_playhead(kind, cx);
+            }
+        }))
+        .into_any_element()
+    }
+
+    /// The frames a card plays: while it's hovered, the project's own (the cut nearest the
+    /// playhead through it, once they're made); else the sample ones.
+    fn transition_frames(&self, i: usize, kind: TransitionKind) -> Vec<std::path::PathBuf> {
+        let hovered = self.thumbs.hovered(&format!("ed-tr-{i}"));
+        if hovered && let Some((_, frames)) = self.trans_own.get(&kind) {
+            return frames.clone();
+        }
+        (0..lightair_render::thumbs::FRAMES).map(|f| lightair_render::thumbs::transition(&self.thumbs.dir, i, f)).collect()
+    }
+
+    /// The pointer came over the `i`th transition's card: the two clips at the cut nearest the
+    /// playhead through it at its default length, made off the window's thread (once for that
+    /// cut as it is now), and the card plays them. With no cut, the card plays its samples.
+    pub(super) fn hover_transition(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(&(_, kind)) = TransitionKind::ALL.get(i) else { return };
+        let Some(o) = self.owned() else { return };
+        let at = self.playhead;
+        let near = o
+            .seq
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video && !t.captions)
+            .flat_map(|t| t.clips.windows(2).filter(|w| w[0].end_ms() == w[1].start_ms))
+            .min_by_key(|w| w[1].start_ms.abs_diff(at))
+            .map(|w| (w[0].clone(), w[1].clone()));
+        let Some((a, b)) = near else { return };
+        // the cut as it is (its clips and what they play): a new one is made when it changes
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            format!("{a:?}{b:?}").hash(&mut h);
+            o.media.iter().filter(|m| m.id == a.media || m.id == b.media).for_each(|m| format!("{:?}", m.path).hash(&mut h));
+            format!("{}-{:016x}", i, h.finish())
+        };
+        if self.trans_own.get(&kind).is_some_and(|(k, _)| *k == key) || self.trans_own_making.contains(&key) {
+            return;
+        }
+        self.trans_own_making.push(key.clone());
+        let media: Vec<_> = o.media.iter().filter(|m| m.id == a.media || m.id == b.media).cloned().collect();
+        let dir = self.thumbs.dir.join("own");
+        cx.spawn(async move |this, cx| {
+            let k = key.clone();
+            let made = cx
+                .background_executor()
+                .spawn(async move { lightair_render::thumbs::transition_on(&media, &a, &b, kind, &dir, &k) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.trans_own_making.retain(|m| *m != key);
+                match made {
+                    Ok(frames) => {
+                        this.trans_own.insert(kind, (key, frames));
+                        cx.emit(super::panels::Tick::Cards);
+                    }
+                    Err(e) => tracing::warn!("a transition's preview: {e}"),
+                }
+            });
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------ the starred ones
 
     /// The starred transitions (Settings keep them).
     pub(super) fn trans_favourites(&self) -> Vec<TransitionKind> {

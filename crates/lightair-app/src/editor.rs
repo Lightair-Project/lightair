@@ -420,7 +420,6 @@ impl MediaFilter {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LeftTab {
     Effects,
-    Transitions,
     Frames,
 }
 
@@ -650,11 +649,18 @@ pub struct EditSession {
     trans_ghost: std::cell::Cell<Option<trans_ui::TransGhost>>,
     /// The preview comes from a drag being held (not from the check driver).
     trans_held: std::cell::Cell<bool>,
-    /// The Transitions tab: the kind shown (`None`: all), only the starred ones, and the starred
-    /// ones (read from Settings once).
-    trans_section: std::cell::Cell<Option<&'static str>>,
+    /// The Transitions panel: only the starred ones, and the starred ones (read from Settings
+    /// once).
     trans_only_favs: std::cell::Cell<bool>,
     trans_favs: std::cell::RefCell<Option<Vec<TransitionKind>>>,
+    /// The Transitions panel's search, scroll and width.
+    trans_search: Option<Entity<gpui_kit::component::input::InputState>>,
+    trans_scroll: ScrollHandle,
+    trans_width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The transitions' previews on the project's own cut (by kind: the cut's key and its
+    /// frames), and the ones being made.
+    trans_own: std::collections::HashMap<TransitionKind, (String, Vec<std::path::PathBuf>)>,
+    trans_own_making: Vec<String>,
     /// Picked keys on the timeline: a clip's, ms from its start (editor/clip_keys).
     key_pick: Option<(Id, Vec<u64>)>,
     /// The clip as it was when its picked keys began to be dragged.
@@ -1098,9 +1104,13 @@ impl EditSession {
             picked_transition: None,
             trans_ghost: Default::default(),
             trans_held: Default::default(),
-            trans_section: Default::default(),
             trans_only_favs: Default::default(),
             trans_favs: Default::default(),
+            trans_search: None,
+            trans_scroll: ScrollHandle::new(),
+            trans_width: Default::default(),
+            trans_own: Default::default(),
+            trans_own_making: Vec::new(),
             key_pick: None,
             key_drag_from: None,
             last_drag_x: None,
@@ -1546,7 +1556,6 @@ impl EditSession {
     /// "frames").
     pub fn check_kind(&mut self, name: &str, cx: &mut Context<Self>) {
         self.left = match name {
-            "transitions" => LeftTab::Transitions,
             "frames" => LeftTab::Frames,
             _ => LeftTab::Effects,
         };
@@ -2742,8 +2751,7 @@ impl EditSession {
     /// the effects; Frames; Transitions); a search over the kind's cards; for Video, chips that
     /// jump to each section; and what a click changes. (Text has its panel; sound is media.)
     fn looks_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows: [&[(&'static str, LeftTab)]; 1] =
-            [&[("Video", LeftTab::Effects), ("Frames", LeftTab::Frames), ("Transitions", LeftTab::Transitions)]];
+        let rows: [&[(&'static str, LeftTab)]; 1] = [&[("Video", LeftTab::Effects), ("Frames", LeftTab::Frames)]];
         let mut kinds = div().flex().flex_col().gap(px(2.)).p(px(2.)).rounded(px(8.)).bg(tok::bg_app());
         for (r, row) in rows.into_iter().enumerate() {
             let mut line = div().flex().gap(px(2.));
@@ -2821,7 +2829,6 @@ impl EditSession {
         let hint = match self.left {
             LeftTab::Effects => Some("Click to add one to the clip (again to take it off), or drag it onto a clip, or onto a track's header for the whole track. A clip has one colour look at a time: fine-tune it in Adjust."),
             LeftTab::Frames => Some("Click to put the clip's picture in a frame, or drag it onto a clip. Set its finish, shadow and theme in the inspector's Frame tab."),
-            LeftTab::Transitions => Some("Across the cut before the clip: click one, or drag it onto the clip after a cut."),
         };
         let applies = hint.map(|hint| {
             let target = self.look_targets_label();
@@ -2841,11 +2848,10 @@ impl EditSession {
         });
         let cols = if self.looks_width.get() < 250.0 { 2 } else { 3 };
         let body = match self.left {
-            LeftTab::Transitions => self.transitions_tab(&query, cols, cx),
             LeftTab::Effects => self.effects_tab(&query, cols, cx),
             LeftTab::Frames => self.frames_tab(&query, cols, cx),
         };
-        let empty = !query.is_empty() && matches!(self.left, LeftTab::Effects | LeftTab::Frames | LeftTab::Transitions) && match self.left {
+        let empty = !query.is_empty() && matches!(self.left, LeftTab::Effects | LeftTab::Frames) && match self.left {
             LeftTab::Effects => !self.effects_match(&query),
             _ => false,
         };

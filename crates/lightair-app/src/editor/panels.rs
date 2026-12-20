@@ -43,10 +43,12 @@ pub enum Pane {
     Highlights,
     /// The whole timeline's speech as text (editor/transcript_panel).
     Transcript,
+    /// Every transition, by kind (editor/trans_ui).
+    Transitions,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 18] = [
+    pub const ALL: [Pane; 19] = [
         Pane::Media,
         Pane::Text,
         Pane::Looks,
@@ -65,6 +67,7 @@ impl Pane {
         Pane::Scopes,
         Pane::Highlights,
         Pane::Transcript,
+        Pane::Transitions,
     ];
 
     /// Its name in saved layouts (`BasePanel::panel_name`): apart from Live's panels.
@@ -88,6 +91,7 @@ impl Pane {
             Pane::Scopes => "editor-scopes",
             Pane::Highlights => "editor-highlights",
             Pane::Transcript => "editor-transcript",
+            Pane::Transitions => "editor-transitions",
         }
     }
 
@@ -111,6 +115,7 @@ impl Pane {
             Pane::Scopes => "Scopes",
             Pane::Highlights => "Highlights",
             Pane::Transcript => "Transcript",
+            Pane::Transitions => "Transitions",
         }
     }
 
@@ -134,6 +139,7 @@ impl Pane {
             Pane::Scopes => "activity",
             Pane::Highlights => "star",
             Pane::Transcript => "file-text",
+            Pane::Transitions => "blend",
         }
     }
 
@@ -160,7 +166,7 @@ impl Pane {
             ),
             Tick::Hover => self == Pane::Timeline,
             // the looks' grids, and the inspector's Animation
-            Tick::Cards => matches!(self, Pane::Looks | Pane::Inspector),
+            Tick::Cards => matches!(self, Pane::Looks | Pane::Inspector | Pane::Transitions),
             Tick::Highlights => self == Pane::Highlights,
         }
     }
@@ -253,6 +259,7 @@ impl Render for EditorPane {
             Pane::Scopes => s.scopes_pane(cx),
             Pane::Highlights => s.highlights_pane(window, cx),
             Pane::Transcript => s.transcript_pane(window, cx),
+            Pane::Transitions => s.transitions_pane(window, cx),
         })
     }
 }
