@@ -3323,8 +3323,8 @@ impl EditSession {
                 if Self::is_comp(m) && !broken {
                     extras.extend(self.comp_ready_bar(c.id));
                 }
-                // fades: each the curve it is (an S from the clip's foot up to its level: the volume
-                // line for sound, the top for pictures), what it takes away shaded above it
+                // fades: what each takes away, shaded dark above its curve (an S from the clip's foot
+                // up to its level: the volume line for sound, the top for pictures)
                 let level = if is_audio { volume_y } else { FADE_TOP };
                 if fin > 0.5 || fout > 0.5 {
                     extras.push(
@@ -3342,13 +3342,7 @@ impl EditSession {
                                     shade.line_to(point(start, top));
                                     shade.close();
                                     if let Ok(path) = shade.build() {
-                                        window.paint_path(path, rgba(0x00000073));
-                                    }
-                                    let mut line = PathBuilder::stroke(px(1.5));
-                                    line.move_to(point(start, foot));
-                                    line.cubic_bezier_to(point(end, top), c1, c2);
-                                    if let Ok(path) = line.build() {
-                                        window.paint_path(path, rgba(0xFFFFFFE0));
+                                        window.paint_path(path, rgba(0x000000B8));
                                     }
                                 };
                                 if fin > 0.5 {
