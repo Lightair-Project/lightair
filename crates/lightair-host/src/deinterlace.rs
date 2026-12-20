@@ -149,7 +149,8 @@ pub fn set(source: Id, setting: Setting) {
     SETTINGS.lock().insert(source, setting);
 }
 
-/// A media source's deinterlacing.
+/// A media source's deinterlacing (read by macOS's media pictures; Windows' don't deinterlace yet).
+#[cfg(target_os = "macos")]
 pub(crate) fn setting(source: Id) -> Setting {
     SETTINGS.lock().get(&source).copied().unwrap_or_default()
 }
