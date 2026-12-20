@@ -129,6 +129,10 @@ pub(crate) enum Plan {
         /// The system's pointer drawn into the picture.
         cursor: bool,
         buffering: bool,
+        /// A display capture without the desktop's icons, the menu bar, the notch's strip.
+        hide_icons: bool,
+        hide_menubar: bool,
+        hide_notch: bool,
         /// Captured in HDR, 16-bit float (macOS, while a canvas is HDR): an HDR canvas keeps the
         /// display's HDR, an SDR one shows it clipped at SDR white as before.
         hdr: bool,
@@ -209,13 +213,18 @@ impl Plan {
         };
         match source.kind.as_str() {
             kinds::SCREEN => {
-                let aim = screen_aim(s["mode"].as_i64().unwrap_or(kinds::DISPLAY), text)?;
+                let mode = s["mode"].as_i64().unwrap_or(kinds::DISPLAY);
+                let display = cfg!(target_os = "macos") && mode == kinds::DISPLAY;
+                let aim = screen_aim(mode, text)?;
                 Some(Plan::Screen {
                     aim,
                     exclude_own: s["hide_obs"].as_bool().unwrap_or(false),
                     fps: fps.ceil() as u32,
                     cursor: s["cursor"].as_bool().unwrap_or(true) && !pointer_hidden(ws, source),
                     buffering,
+                    hide_icons: display && s["hide_icons"].as_bool().unwrap_or(false),
+                    hide_menubar: display && s["hide_menubar"].as_bool().unwrap_or(false),
+                    hide_notch: display && s["hide_notch"].as_bool().unwrap_or(false),
                     hdr: cfg!(target_os = "macos") && ws.canvases.iter().any(|c| ws.canvas_colour(c.id).is_hdr()),
                 })
             }
@@ -273,9 +282,10 @@ impl Plan {
     /// pointer (the same screen target), rather than starting again.
     fn reconfigures(&self, other: &Plan) -> bool {
         match (self, other) {
-            (Plan::Screen { aim: a, exclude_own: ea, .. }, Plan::Screen { aim: b, exclude_own: eb, .. }) => {
-                a == b && ea == eb
-            }
+            (
+                Plan::Screen { aim: a, exclude_own: ea, hide_icons: ia, hide_menubar: ma, hide_notch: na, .. },
+                Plan::Screen { aim: b, exclude_own: eb, hide_icons: ib, hide_menubar: mb, hide_notch: nb, .. },
+            ) => a == b && ea == eb && ia == ib && ma == mb && na == nb,
             _ => false,
         }
     }
@@ -377,7 +387,20 @@ fn pointer_hidden(ws: &Workspace, source: &Source) -> bool {
 
 /// The screen capture's settings for `plan` at `size` (`None`: the target's own).
 fn screen_config(plan: &Plan, size: Option<(u32, u32)>) -> Option<screen::Config> {
-    let Plan::Screen { exclude_own, fps, cursor, buffering, hdr, .. } = plan else { return None };
+    let Plan::Screen {
+        exclude_own,
+        fps,
+        cursor,
+        buffering,
+        hide_icons,
+        hide_menubar,
+        hide_notch,
+        hdr,
+        ..
+    } = plan
+    else {
+        return None;
+    };
     // pictures held by Buffering are more in flight
     #[cfg(target_os = "macos")]
     let queue_depth = SCREEN_QUEUE_DEPTH + if *buffering { BUFFERED_EXTRA } else { 0 };
@@ -392,6 +415,9 @@ fn screen_config(plan: &Plan, size: Option<(u32, u32)>) -> Option<screen::Config
         format: if *hdr { PixelFormat::RgbaF16 } else { PixelFormat::Bgra },
         cursor: *cursor,
         exclude_own: *exclude_own,
+        hide_icons: *hide_icons,
+        hide_menubar: *hide_menubar,
+        hide_notch: *hide_notch,
         queue_depth,
         // Windows Graphics Capture, Desktop Duplication where it isn't there
         #[cfg(windows)]
