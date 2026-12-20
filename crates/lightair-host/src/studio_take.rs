@@ -4,12 +4,23 @@
 //! compositor captures them (`crate::bridge::publish_capture`) go to a recording of Lightair's
 //! own, keyed by a feed of the take's.
 //!
-//! Screens are recorded as captured (no effects); so are cameras for now (their effects aren't
-//! in the file). Sound goes to the take's multitrack files (the mixer's), started beside this.
+//! Screens are recorded as captured (no effects); so are cameras (their effects aren't in the
+//! file): a camera's background blur or removal is kept beside the file instead
+//! ([`background_of`], in `take.json`), so the Editor can change or turn it off. Sound goes to
+//! the take's multitrack files (the mixer's), started beside this.
 
 use std::path::{Path, PathBuf};
 
 use lightair_model::{Id, Source};
+
+/// The background effect a camera source has in the Studio, as `take.json` keeps it: the
+/// effect's own settings ([`lightair_render::cam_background::Look`], the last switched on, as the
+/// Studio draws it), so the Editor draws the take's camera as it was. Only the background is
+/// kept; the camera's other effects stay out of the take. macOS's own camera effect is in the
+/// camera's picture already, so it's recorded with it and nothing is kept.
+pub fn background_of(source: &Source) -> Option<serde_json::Value> {
+    serde_json::to_value(lightair_render::cam_background::look(source)?).ok()
+}
 
 /// One recorded file.
 #[derive(Debug, Clone)]

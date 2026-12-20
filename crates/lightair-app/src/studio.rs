@@ -1453,6 +1453,8 @@ impl Studio {
     }
 
     fn stop_studio_take(&mut self, cx: &mut Context<Self>) {
+        // (the cameras' background effects as they are now, for the take to keep)
+        let workspace = self.workspace().clone();
         let Some(t) = &mut self.studio_take else { return };
         if t.stopping {
             return;
@@ -1494,6 +1496,12 @@ impl Studio {
                 "input": k.source,
                 "width": k.width,
                 "height": k.height,
+                // the camera's background blur or removal, kept beside its file (not baked)
+                "background": if k.screen || !t.zoom.is_none_or(|z| z.camera_background) {
+                    None
+                } else {
+                    workspace.sources.get(&k.source).and_then(|s| lightair_host::studio_take::background_of(s))
+                },
             })).collect::<Vec<_>>(),
             "audio": t.audio.iter().filter_map(|(f, _)| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>(),
             // whose sound each track file is

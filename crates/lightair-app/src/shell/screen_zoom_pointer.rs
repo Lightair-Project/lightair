@@ -348,7 +348,19 @@ impl StudioWindow {
                     cx,
                 ));
         }
+        let keep = look.camera_background;
         body.child(self.keys_part(look, set, cx))
+            // ---- camera
+            .child(heading("CAMERA", "How a take records its camera."))
+            .child(tip_row(
+                "Background",
+                "Keeps the camera's background blur or removal in the take, so it can be changed in the Editor. Off records the camera as it is.",
+                div().flex().child(
+                    super::settings::switch("screen-camera-background", keep).on_click(cx.listener(move |this, _, _, cx| {
+                        this.exec(set(ScreenZoomPointer { camera_background: !keep, ..look }), cx)
+                    })),
+                ),
+            ))
     }
 
     /// KEYS: the keys pressed, drawn over the screen (docs/plans/keycaps.md).

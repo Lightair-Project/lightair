@@ -88,6 +88,7 @@ mod collect;
 mod versions;
 mod api_media;
 mod stabilise;
+mod camera_bg;
 mod select;
 mod source;
 mod stage;
@@ -179,6 +180,9 @@ enum Done {
     SceneProgress(Id, f32),
     Scenes(Id, Result<lightair_render::scenes::Scores, String>),
     Stabilising(Id, f32),
+    /// A take camera being studied for where the person is (editor/camera_bg), and its end.
+    CameraStudying(Id, f32),
+    CameraStudied(Id, Result<(u64, u64), String>),
     Stabilised(Id, Result<(u64, u64), String>),
     /// A clip being studied for auto-reframe (how far it's got), then studied (the stretch), or
     /// why not (empty: stopped).
@@ -550,6 +554,8 @@ pub struct EditSession {
     peaks: std::collections::HashMap<(PathBuf, Option<u32>), Option<Peaks>>,
     /// Clips being studied for stabilisation, and those that couldn't be (`stabilise.rs`).
     stabilising: stabilise::Stabilising,
+    /// Take cameras' backgrounds being studied (editor/camera_bg).
+    camera_bg: camera_bg::CameraBg,
     /// The Copy to another shape sheet, and the clips being studied to follow their subject (`reframe.rs`).
     reframing: reframe::Reframing,
     /// Speed up typing and idle (`speedup.rs`).
@@ -986,6 +992,7 @@ impl EditSession {
             downloading: false,
             peaks: Default::default(),
             stabilising: Default::default(),
+            camera_bg: Default::default(),
             reframing: Default::default(),
             speedup: Default::default(),
             highlights: Default::default(),
@@ -1191,6 +1198,8 @@ impl EditSession {
                             Done::Scenes(c, r) => this.take_scenes(c, r, cx),
                             Done::Stabilising(c, f) => this.take_stabilising(c, f, cx),
                             Done::Stabilised(c, r) => this.take_stabilised(c, r, cx),
+                            Done::CameraStudying(c, f) => this.take_camera_studying(c, f, cx),
+                            Done::CameraStudied(c, r) => this.take_camera_studied(c, r, cx),
                             Done::Reframing(c, f) => this.take_reframing(c, f, cx),
                             Done::Reframed(c, r) => this.take_reframed(c, r, cx),
                             Done::SpedUp(c, r) => this.take_sped_up(c, r, cx),
@@ -1487,6 +1496,7 @@ impl EditSession {
         self.clean_voices(cx);
         self.make_proxies(cx);
         self.want_duck_curve();
+        self.want_camera_studies(cx);
         cx.notify();
     }
 
@@ -2973,7 +2983,7 @@ impl EditSession {
                             body = div();
                         }
                     }
-                    InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.stabilise_section(&c, self.hidden_section(&c, self.camera_role_section(&c, self.transform_section(&c, self.angle_section(&c, body, cx), cx), cx), cx), cx), cx),
+                    InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.stabilise_section(&c, self.hidden_section(&c, self.camera_bg_section(&c, self.camera_role_section(&c, self.transform_section(&c, self.angle_section(&c, body, cx), cx), cx), cx), cx), cx), cx),
                     InspectorTab::Filter => body = self.grade_section(&c, self.filter_section(&c, body, cx), cx),
                     InspectorTab::Compose => body = self.compose_section(&c, self.reframe_section(&c, body, cx), cx),
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
