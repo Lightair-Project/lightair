@@ -173,17 +173,18 @@ pub fn field<V: Host>(fields: &Fields<V>, f: Field<V>, cx: &mut Context<V>) -> S
         .flex()
         .items_center()
         .gap_1p5()
-        .h(px(26.))
+        .h(px(24.))
         .min_w_0()
         .pl_2()
         .pr_1()
         .rounded(px(5.))
         .bg(tok::bg_raised())
+        // an edge at rest, so the field stands out from the panel; brighter while it's worked
         .border_1()
-        .border_color(crate::ui::motion::mix_color(tok::bg_raised(), tok::border_strong(), lit))
+        .border_color(crate::ui::motion::mix_color(tok::bg_selected(), tok::border_strong(), lit))
         .child(div().absolute().child(crate::ui::motion::ticking(moving)))
         .hover(|d| d.border_color(tok::border_strong()))
-        .child(div().flex().flex_none().items_center().text_size(px(11.)).text_color(tok::text_tertiary()).child(label))
+        .child(div().flex().flex_none().items_center().text_size(px(11.)).text_color(tok::text_secondary()).child(label))
         .map(|d| match editing {
             Some(input) => d.child(
                 div()

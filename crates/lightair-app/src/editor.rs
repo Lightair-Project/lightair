@@ -532,6 +532,9 @@ pub struct EditSession {
     scroll_y: f32,
     drag: Option<Drag>,
     timeline_bounds: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    /// The inspector's tab row: its scroll, and the tab last brought into view.
+    tab_scroll: ScrollHandle,
+    tab_in_view: std::cell::Cell<Option<usize>>,
     /// The media panel's list, as last laid out: its cards share its width.
     media_bounds: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     /// Where the timeline was right-pressed (for its menu's Paste here).
@@ -988,6 +991,8 @@ impl EditSession {
             scroll_y: 0.0,
             drag: None,
             timeline_bounds: Default::default(),
+            tab_scroll: ScrollHandle::new(),
+            tab_in_view: Default::default(),
             media_bounds: Default::default(),
             menu_at: None,
             tab: InspectorTab::Video,

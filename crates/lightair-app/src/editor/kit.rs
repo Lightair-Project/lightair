@@ -73,13 +73,7 @@ impl EditSession {
         cx: &mut Context<Self>,
     ) -> Div {
         let field = crate::number_field::Field { key, label: div().into_any_element(), value, text, step, snap, reset, apply };
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .h(px(28.))
-            .child(div().w(px(84.)).flex_none().text_size(px(12.)).text_color(tok::text_secondary()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
-            .child(div().flex_1().min_w_0().child(crate::number_field::field(&self.number_fields, field, cx)))
+        row_of(name).child(div().flex_1().min_w_0().child(crate::number_field::field(&self.number_fields, field, cx)))
     }
 
     /// One of several, as a segmented control.
@@ -107,7 +101,7 @@ impl EditSession {
                     .text_size(px(12.))
                     .cursor_pointer()
                     .when(sel, |d| d.bg(tok::bg_raised()).text_color(tok::text()).font_weight(FontWeight::MEDIUM).shadow_sm())
-                    .when(!sel, |d| d.text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
+                    .when(!sel, |d| d.text_color(tok::text().opacity(0.72)).hover(|d| d.text_color(tok::text())))
                     .child(*text)
                     .on_click(cx.listener(move |this, _, _, cx| on(this, v, cx))),
             );
@@ -123,7 +117,15 @@ impl EditSession {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut moving = false;
-        let mut row = div().id("ed-tabs").flex().items_end().gap_2().px_3().h(px(34.)).scroll_x("ed-tabs");
+        // no scroll bar: the row scrolls under its fade, and a newly chosen tab is brought into view
+        let chosen = options.iter().position(|(_, t)| *t == current);
+        if self.tab_in_view.get() != chosen {
+            self.tab_in_view.set(chosen);
+            if let Some(n) = chosen {
+                self.tab_scroll.scroll_to_item(n);
+            }
+        }
+        let mut row = div().id("ed-tabs").flex().items_end().gap_3().px_3().h(px(32.)).overflow_x_scroll().track_scroll(&self.tab_scroll);
         for (n, (text, t)) in options.iter().enumerate() {
             let (t, sel) = (*t, *t == current);
             // the underline fades in under the tab chosen and out under the one let go
@@ -136,11 +138,11 @@ impl EditSession {
                     .flex_none()
                     .pb(px(7.))
                     .border_b_2()
-                    .border_color(tok::accent_primary().opacity(lit.value(now)))
+                    .border_color(tok::live().opacity(lit.value(now)))
                     .text_size(px(12.))
                     .cursor_pointer()
                     .when(sel, |d| d.text_color(tok::text()).font_weight(FontWeight::SEMIBOLD))
-                    .when(!sel, |d| d.text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
+                    .when(!sel, |d| d.text_color(tok::text().opacity(0.72)).hover(|d| d.text_color(tok::text())))
                     .child(*text)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = t;
@@ -154,7 +156,7 @@ impl EditSession {
             .child(row.pr_6())
             .child(div().absolute().child(ui::motion::ticking(moving)))
             .child(
-                div().absolute().top_0().right_0().w(px(28.)).h(px(34.)).bg(linear_gradient(
+                div().absolute().top_0().right_0().w(px(28.)).h(px(32.)).bg(linear_gradient(
                     90.,
                     linear_color_stop(tok::bg_panel().opacity(0.0), 0.),
                     linear_color_stop(tok::bg_panel(), 1.),
@@ -434,6 +436,36 @@ impl EditSession {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn keyed(&self, c: &Clip, prop: impl Into<String>, name: &'static str, fmt: Rc<dyn Fn(f32) -> String>, delta: f32, range: (f32, f32), cx: &mut Context<Self>) -> Div {
         let prop: String = prop.into();
+        let at_key = c.start_ms <= self.playhead && self.playhead < c.end_ms() && has_key(c, &prop, self.playhead);
+        row_of(name)
+            .child(div().flex_1().min_w_0().child(self.keyed_field(c, &prop, None, fmt, delta, range, cx)))
+            // at a key: how it moves on to the next
+            .when(at_key, |d| d.children(self.ease_control(c, std::slice::from_ref(&prop), cx)))
+    }
+
+    /// Two keyable numbers on one row ("Position": X and Y), each named inside its field and
+    /// keyed by its own ◇.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn keyed_pair(
+        &self,
+        c: &Clip,
+        name: &'static str,
+        (a, a_name): (&str, &'static str),
+        (b, b_name): (&str, &'static str),
+        fmt: Rc<dyn Fn(f32) -> String>,
+        delta: f32,
+        range: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> Div {
+        row_of(name)
+            .child(div().flex_1().min_w_0().child(self.keyed_field(c, a, Some(a_name), fmt.clone(), delta, range, cx)))
+            .child(div().flex_1().min_w_0().child(self.keyed_field(c, b, Some(b_name), fmt, delta, range, cx)))
+    }
+
+    /// One keyable number's field (its row is the caller's), named inside it when `inner` is.
+    #[allow(clippy::too_many_arguments)]
+    fn keyed_field(&self, c: &Clip, prop: &str, inner: Option<&'static str>, fmt: Rc<dyn Fn(f32) -> String>, delta: f32, range: (f32, f32), cx: &mut Context<Self>) -> Stateful<Div> {
+        let prop: String = prop.to_string();
         let (cid, t) = (c.id, self.playhead);
         let v = prop_value(c, &prop, t);
         let (scale, offset, snap) = display_of(&prop);
@@ -456,22 +488,24 @@ impl EditSession {
                 cx,
             )
         });
-        let id = SharedString::from(format!("ed-k-{prop}"));
+        let key = SharedString::from(format!("ed-k-{prop}"));
+        let label = div().children(inner).into_any_element();
         // a step was 6 points of drag
-        self.number(id, name, v * scale + offset, fmt(v), delta * scale / 6.0, snap, reset, apply, cx).child(self.key_control(c, vec![prop], cx))
+        let field = crate::number_field::Field { key, label, value: v * scale + offset, text: fmt(v), step: delta * scale / 6.0, snap, reset, apply };
+        // its ◇ inside it, at the right
+        crate::number_field::field(&self.number_fields, field, cx).child(self.key_diamond(c, vec![prop], cx))
     }
 
-    /// ‹ ◇ ›: the keys of `props` (one, or a section's): the previous and next, and one at the
-    /// playhead (filled when there's one there).
-    pub(super) fn key_control(&self, c: &Clip, props: Vec<String>, cx: &mut Context<Self>) -> Div {
-        let (cid, t) = (c.id, self.playhead);
+    /// ‹ ◇ › for a section's properties (its title): the previous and next key of any of them,
+    /// and one ◇ that keys them all at the playhead.
+    fn key_control(&self, c: &Clip, props: Vec<String>, cx: &mut Context<Self>) -> Div {
+        let t = self.playhead;
         let inside = c.start_ms <= t && t < c.end_ms();
         let rel = t.saturating_sub(c.start_ms);
         let times: Vec<u64> = props.iter().flat_map(|p| key_times(c, p)).collect();
         let prev = times.iter().filter(|k| **k + 40 < rel).max().map(|k| c.start_ms + k);
         let next = times.iter().filter(|k| **k > rel + 40).min().map(|k| c.start_ms + k);
         let here = props.iter().all(|p| has_key(c, p, t));
-        let keyed = !times.is_empty();
         let id = props.join("+");
         let arrow = |icon: &'static str, to: Option<u64>, n: usize, cx: &mut Context<Self>| {
             div()
@@ -484,55 +518,64 @@ impl EditSession {
                 .child(ui::icon(icon).size(px(11.)))
                 .on_click(cx.listener(move |this, _, _, cx| if let Some(to) = to { this.seek(to, cx) }))
         };
-        let toggle_props = props.clone();
         div()
             .flex()
             .flex_none()
             .items_center()
             .child(arrow("chevron-left", prev, 0, cx))
-            .child(
-                div()
-                    .id(SharedString::from(format!("ed-kd-{id}")))
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .when(inside, |d| d.cursor_pointer().hover(|d| d.bg(tok::bg_raised())))
-                    // filled (in the accent) when there's a key at the playhead
-                    .when(here, |d| d.bg(rgba(0x3B82F633)))
-                    .child(ui::icon("diamond").size(px(12.)).text_color(if here { tok::accent_primary() } else if keyed { tok::text_secondary() } else { tok::text_tertiary() }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let at = this.playhead;
-                        if !this.seq().and_then(|s| s.clip(cid)).is_some_and(|c| c.start_ms <= at && at < c.end_ms()) {
-                            this.note = Some("Move the playhead over the clip to key it there.".into());
-                            cx.notify();
-                            return;
-                        }
-                        let ps = toggle_props.clone();
-                        let targets = ps.first().map(|p| this.keyed_clips(cid, p)).unwrap_or_else(|| vec![cid]);
-                        this.change(
-                            |s| {
-                                // a section's: all keyed there, or all taken away (as on the clip
-                                // picked, and its linked clips for speed)
-                                let all = s.clip(cid).is_some_and(|c| ps.iter().all(|p| has_key(c, p, at)));
-                                for id in &targets {
-                                    if let Some(c) = s.clip_mut(*id) {
-                                        for p in &ps {
-                                            if has_key(c, p, at) == all {
-                                                toggle_prop(c, p, at);
-                                            }
-                                        }
-                                    }
-                                }
-                            },
-                            cx,
-                        )
-                    })),
-            )
+            .child(self.key_diamond(c, props.clone(), cx))
             .child(arrow("chevron-right", next, 1, cx))
             // at a key: how it moves on to the next
             .when(here && inside, |d| d.children(self.ease_control(c, &props, cx)))
+    }
+
+    /// ◇ for `props`: keys them at the playhead (all, or all taken away), filled in Lightair red
+    /// where there's a key there. A click on it never starts a field's drag.
+    pub(super) fn key_diamond(&self, c: &Clip, props: Vec<String>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (cid, t) = (c.id, self.playhead);
+        let inside = c.start_ms <= t && t < c.end_ms();
+        let here = props.iter().all(|p| has_key(c, p, t));
+        let keyed = props.iter().any(|p| !key_times(c, p).is_empty());
+        let id = props.join("+");
+        div()
+            .id(SharedString::from(format!("ed-kd-{id}")))
+            .size(px(20.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .when(inside, |d| d.cursor_pointer().hover(|d| d.bg(tok::bg_selected())))
+            .when(here, |d| d.bg(tok::live().opacity(0.18)))
+            .child(ui::icon("diamond").size(px(12.)).text_color(if here { tok::live() } else if keyed { tok::text() } else { tok::text_secondary() }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let at = this.playhead;
+                if !this.seq().and_then(|s| s.clip(cid)).is_some_and(|c| c.start_ms <= at && at < c.end_ms()) {
+                    this.note = Some("Move the playhead over the clip to key it there.".into());
+                    cx.notify();
+                    return;
+                }
+                let ps = props.clone();
+                let targets = ps.first().map(|p| this.keyed_clips(cid, p)).unwrap_or_else(|| vec![cid]);
+                this.change(
+                    |s| {
+                        // a section's: all keyed there, or all taken away (as on the clip picked,
+                        // and its linked clips for speed)
+                        let all = s.clip(cid).is_some_and(|c| ps.iter().all(|p| has_key(c, p, at)));
+                        for id in &targets {
+                            if let Some(c) = s.clip_mut(*id) {
+                                for p in &ps {
+                                    if has_key(c, p, at) == all {
+                                        toggle_prop(c, p, at);
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    cx,
+                )
+            }))
     }
 
     /// A section's title with ‹ ◇ › for all its properties at once.
@@ -548,6 +591,16 @@ impl EditSession {
             .child(label(title).when_some(tip, super::looks::with_hint).flex_1())
             .child(self.key_control(c, props.iter().map(|p| p.to_string()).collect(), cx))
     }
+}
+
+/// A row with its name at the left (a number's, a pair's).
+fn row_of(name: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .h(px(24.))
+        .child(div().w(px(76.)).flex_none().text_size(px(12.)).text_color(tok::text().opacity(0.82)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
 }
 
 /// One speed for `group` (a clip and the clips linked with it): any ramp they had goes.

@@ -730,15 +730,19 @@ impl EditSession {
         } else {
             "Move the playhead over the clip to key its values."
         };
-        body.child(self.keyed_title_hint(c, "TRANSFORM", &KEYS, Some(tip), cx))
+        // five rows, 6 px apart: Position's X and Y and the 3D Tilt and Swivel share a row each
+        let rows = div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(self.keyed_pair(c, "Position", ("x", "X"), ("y", "Y"), Rc::new(|v| format!("{v:.0}")), 10.0, (-20_000.0, 20_000.0), cx))
             .child(self.keyed(c, "scale", "Scale", Rc::new(|v| format!("{:.0}%", v * 100.0)), 0.05, (0.05, 10.0), cx))
-            .child(self.keyed(c, "x", "Position X", Rc::new(|v| format!("{v:.0}")), 10.0, (-20_000.0, 20_000.0), cx))
-            .child(self.keyed(c, "y", "Position Y", Rc::new(|v| format!("{v:.0}")), 10.0, (-20_000.0, 20_000.0), cx))
             .child(self.keyed(c, "rotation", "Rotate", Rc::new(|v| format!("{v:.0}°")), 5.0, (-3_600.0, 3_600.0), cx))
             .child(self.keyed(c, "opacity", "Opacity", Rc::new(|v| format!("{:.0}%", v * 100.0)), 0.1, (0.0, 1.0), cx))
-            .child(self.keyed(c, "tilt.x", "Tilt", Rc::new(|v| format!("{v:.0}°")), 2.0, (-89.0, 89.0), cx))
-            .child(self.keyed(c, "tilt.y", "Swivel", Rc::new(|v| format!("{v:.0}°")), 2.0, (-89.0, 89.0), cx))
-            .child(Button::new("ed-reset").label("Reset").icon(ui::icon("rotate-ccw")).xsmall().ghost().on_click(cx.listener(move |this, _, _, cx| {
+            .child(self.keyed_pair(c, "3D", ("tilt.x", "Tilt"), ("tilt.y", "Swivel"), Rc::new(|v| format!("{v:.0}°")), 2.0, (-89.0, 89.0), cx));
+        body.child(self.keyed_title_hint(c, "TRANSFORM", &KEYS, Some(tip), cx))
+            .child(rows)
+            .child(div().flex().justify_end().child(Button::new("ed-reset").label("Reset").icon(ui::icon("rotate-ccw")).xsmall().ghost().on_click(cx.listener(move |this, _, _, cx| {
                 this.change(
                     |s| {
                         if let Some(c) = s.clip_mut(cid) {
@@ -752,7 +756,7 @@ impl EditSession {
                     },
                     cx,
                 )
-            })))
+            }))))
             .map(|b| self.fades_section(c, b, cx))
     }
 
