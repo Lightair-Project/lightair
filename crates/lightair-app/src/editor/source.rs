@@ -676,45 +676,8 @@ impl EditSession {
                 )
                 .child(div().w(px(1.)).h(px(16.)).bg(tok::border()))
             })
-            .child(
-                div()
-                    .id("ed-side-by-side")
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(tok::text_secondary())
-                    .child("Source viewer")
-                    .child(ui::switch_small("ed-side-by-side-switch", self.src.side_by_side))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.src.side_by_side = !this.src.side_by_side;
-                        cx.notify();
-                    })),
-            )
-            .child(ui::info("ed-side-by-side-hint", "Shows the source beside the program. Double-click a clip in Media to open it there. ⌥S swaps their places."))
-            .child(
-                div()
-                    .id("ed-false-colour")
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .text_color(tok::text_secondary())
-                    .child("False colour")
-                    .child(ui::switch_small("ed-false-colour-switch", self.scopes.link.false_colour()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let on = !this.scopes.link.false_colour();
-                        this.set_false_colour(on, cx);
-                    })),
-            )
-            .child(ui::info(
-                "ed-false-colour-hint",
-                "Paints the program's brightness in bands: purple crushed, blue near black, green at middle grey, yellow near white, orange and red clipped. Only the viewer changes; exports don't.",
-            ))
             .child(div().flex_1())
-            .child(self.rate_chip(cx))
+            .child(self.view_menu(cx))
     }
 
     /// The source viewer: its name and length, the picture, the mark bar (its in to out in

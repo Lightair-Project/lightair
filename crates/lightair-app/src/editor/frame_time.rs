@@ -101,24 +101,46 @@ impl EditSession {
         )
     }
 
-    /// The frame rate chip: the canvas's rate and timecode style, picked from the broadcast and
-    /// film rates.
-    pub(super) fn rate_chip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The viewer's one menu, labelled with the frame rate: the source viewer and false colour
+    /// switched on and off, and the sequence's frame rate and timecode.
+    pub(super) fn view_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (rate, drop) = self.seq().map_or((Rate::default(), false), |s| (s.rate(), s.drop_frame()));
         let label = if drop { format!("{rate} DF") } else { rate.label() };
         let me = cx.entity().downgrade();
+        let (side_by_side, false_colour) = (self.src.side_by_side, self.scopes.link.false_colour());
         let mut offered: Vec<(Rate, bool)> = OFFERED.to_vec();
         // a rate the list doesn't hold (from footage, a script) shows first, as it is
         if !offered.iter().any(|(r, _)| *r == rate) {
             offered.insert(0, (rate, drop));
         }
-        Button::new("ed-rate")
+        Button::new("ed-view-menu")
+            .icon(ui::icon("sliders-horizontal"))
             .label(label)
             .xsmall()
             .ghost()
             .dropdown_caret(true)
-            .tooltip("Frame rate and timecode")
-            .dropdown_menu(move |mut menu, _, _| {
+            .tooltip("The viewer: the source viewer, false colour, frame rate and timecode")
+            .dropdown_menu(move |menu, _, _| {
+                let (a, b) = (me.clone(), me.clone());
+                let mut menu = menu
+                    .min_w(px(220.))
+                    // beside the program, the source (double-click a clip in Media to open it; ⌥S swaps them)
+                    .item(PopupMenuItem::new("Source viewer").checked(side_by_side).on_click(move |_, _, cx| {
+                        if let Some(me) = a.upgrade() {
+                            me.update(cx, |this, cx| {
+                                this.src.side_by_side = !this.src.side_by_side;
+                                cx.notify();
+                            });
+                        }
+                    }))
+                    // the program's brightness in bands; only the viewer changes, never an export
+                    .item(PopupMenuItem::new("False colour").checked(false_colour).on_click(move |_, _, cx| {
+                        if let Some(me) = b.upgrade() {
+                            me.update(cx, |this, cx| this.set_false_colour(!false_colour, cx));
+                        }
+                    }))
+                    .separator()
+                    .label("Frame rate");
                 for (r, d) in offered.iter().copied() {
                     let me = me.clone();
                     let name = match (r.can_drop(), d) {
