@@ -122,10 +122,46 @@ impl EditSession {
         }
     }
 
-    /// Under the search: the grid or list, the rating filter and the "⋯" menu.
+    /// Under the search, one row: the kind (a menu: All, Takes, Video, Sound, Pictures), the grid
+    /// or list, the rating filter and the "⋯" menu.
     pub(super) fn media_toolbar(&self, cx: &mut Context<Self>) -> Div {
+        use super::MediaFilter;
         let v = self.media_view();
         let me = cx.entity().downgrade();
+        const KINDS: [(&str, MediaFilter); 5] = [
+            ("All", MediaFilter::All),
+            ("Takes", MediaFilter::Takes),
+            ("Video", MediaFilter::Video),
+            ("Sound", MediaFilter::Sound),
+            ("Pictures", MediaFilter::Pictures),
+        ];
+        let current = self.media_kind;
+        let kind_name = KINDS.iter().find(|(_, k)| *k == current).map_or("All", |(n, _)| n);
+        let kind = {
+            let me = me.clone();
+            Button::new("ed-media-kind")
+                .label(kind_name)
+                .xsmall()
+                // filtered: it reads as the kind shown, on a raised chip, so the filter never hides
+                .when(current == MediaFilter::All, |b| b.ghost())
+                .when(current != MediaFilter::All, |b| b.outline())
+                .dropdown_caret(true)
+                .tooltip("Which media show")
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (name, k) in KINDS {
+                        let me = me.clone();
+                        menu = menu.item(PopupMenuItem::new(name).checked(k == current).on_click(move |_, _, cx| {
+                            if let Some(me) = me.upgrade() {
+                                me.update(cx, |this, cx| {
+                                    this.media_kind = k;
+                                    cx.notify();
+                                });
+                            }
+                        }));
+                    }
+                    menu
+                })
+        };
         let switch = |id: &'static str, icon: &'static str, on: bool, list: bool, cx: &mut Context<Self>| {
             div()
                 .id(id)
@@ -216,7 +252,8 @@ impl EditSession {
             .flex()
             .items_center()
             .gap_1()
-            .pt_1()
+            .pt_2()
+            .child(kind)
             .child(div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_app()).border_1().border_color(tok::border()).child(switch("ed-media-grid", "layout-grid", !v.list, false, cx)).child(switch("ed-media-list", "list", v.list, true, cx)))
             .child(div().flex_1())
             .child(filter)

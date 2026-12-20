@@ -539,42 +539,8 @@ pub(super) fn empty(text: &'static str) -> AnyElement {
 }
 
 impl EditSession {
-    /// The media panel's search and its kinds (All, Takes, Video, Sound, Pictures).
-    pub(super) fn media_filters(&self, cx: &mut Context<Self>) -> Div {
-        use super::MediaFilter;
-        let mut chips = div().flex().flex_wrap().gap_1().pt_2();
-        for (n, (name, kind)) in [
-            ("All", MediaFilter::All),
-            ("Takes", MediaFilter::Takes),
-            ("Video", MediaFilter::Video),
-            ("Sound", MediaFilter::Sound),
-            ("Pictures", MediaFilter::Pictures),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let on = self.media_kind == kind;
-            chips = chips.child(
-                div()
-                    .id(("ed-media-kind", n))
-                    .h(px(24.))
-                    .px_2p5()
-                    .flex()
-                    .items_center()
-                    .rounded(px(12.))
-                    .cursor_pointer()
-                    .text_size(px(12.))
-                    .when(on, |d| d.bg(tok::text()).text_color(tok::bg_app()))
-                    .when(!on, |d| {
-                        d.bg(tok::bg_raised()).text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text()))
-                    })
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.media_kind = kind;
-                        cx.notify();
-                    })),
-            );
-        }
+    /// The media panel's search (its kinds are a menu in the bar under it: editor/media_list).
+    pub(super) fn media_filters(&self, _cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
@@ -584,7 +550,6 @@ impl EditSession {
                     .small()
                     .prefix(ui::icon("search").size(px(13.)).text_color(tok::text_tertiary()))
             }))
-            .child(chips)
     }
 }
 

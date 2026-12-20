@@ -532,6 +532,8 @@ pub struct EditSession {
     scroll_y: f32,
     drag: Option<Drag>,
     timeline_bounds: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    /// The media panel's list, as last laid out: its cards share its width.
+    media_bounds: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     /// Where the timeline was right-pressed (for its menu's Paste here).
     menu_at: Option<u64>,
     tab: InspectorTab,
@@ -986,6 +988,7 @@ impl EditSession {
             scroll_y: 0.0,
             drag: None,
             timeline_bounds: Default::default(),
+            media_bounds: Default::default(),
             menu_at: None,
             tab: InspectorTab::Video,
             left: LeftTab::Effects,
@@ -2366,6 +2369,20 @@ impl EditSession {
     fn media_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let hidden = self.drag_hidden.clone();
         let ed = cx.entity().downgrade();
+        // the cards share the panel's width: as many 122 px columns as fit, each stretched to fill
+        // the row (its thumbnail keeping its shape), so no gap is left at the right
+        let (card_w, thumb_h) = {
+            const W: f32 = 122.0;
+            const GAP: f32 = 8.0;
+            let inner = self.media_bounds.borrow().map_or(0.0, |b| f32::from(b.size.width) - 24.0);
+            if inner > W {
+                let cols = ((inner + GAP) / (W + GAP)).floor().max(1.0);
+                let w = ((inner - GAP * (cols - 1.0)) / cols).floor();
+                (w, (w * 68.0 / W).round())
+            } else {
+                (W, 68.0)
+            }
+        };
         let card = |id: SharedString, title: String, detail: String, icon: &'static str, thumb: Option<PathBuf>, source: MediaSource, cx: &mut Context<Self>| {
             let drag = DraggedMedia::new(title.clone(), source.clone(), thumb.clone(), icon, &hidden);
             let (ed, menu_source, open_source) = (ed.clone(), source.clone(), source.clone());
@@ -2374,7 +2391,7 @@ impl EditSession {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .w(px(122.))
+                .w(px(card_w))
                 .cursor_grab()
                 // a double-click opens it in the source viewer (editor/source)
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -2386,7 +2403,7 @@ impl EditSession {
                     div()
                         .relative()
                         .w_full()
-                        .h(px(68.))
+                        .h(px(thumb_h))
                         .rounded(px(6.))
                         .overflow_hidden()
                         .bg(tok::bg_canvas_well())
@@ -2576,7 +2593,34 @@ impl EditSession {
                 std::thread::spawn(move || Self::read_files(paths, Put::Keep, tx));
             }))
             .children(self.offline_banner(cx))
-            .child(div().id("ed-media").flex_1().min_h_0().scroll_y("ed-media").px_3().pb_3().pt_1().child(body))
+            .child({
+                // the list's width, for the cards (a change asks for one more frame)
+                let bounds = self.media_bounds.clone();
+                div()
+                    .id("ed-media")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .scroll_y("ed-media")
+                    .px_3()
+                    .pb_3()
+                    .pt_1()
+                    .child(
+                        canvas(
+                            move |b, window, _| {
+                                let changed = bounds.borrow().map(|o| o.size.width) != Some(b.size.width);
+                                *bounds.borrow_mut() = Some(b);
+                                if changed {
+                                    window.refresh();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(body)
+            })
             .child(self.cant_read_note(cx))
             .children(self.proxy_strip(cx))
     }
