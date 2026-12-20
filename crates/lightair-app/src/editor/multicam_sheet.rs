@@ -89,6 +89,11 @@ fn frames_label(f: i64) -> String {
     if f < 0 { format!("−{} f", -f) } else { format!("{f} f") }
 }
 
+/// A medium's start timecode: the one its facts keep (read for the Media panel), else read now.
+fn start_tc(m: &lightair_render::sequence::Media) -> Option<StartTimecode> {
+    m.facts().and_then(|f| f.timecode).or_else(|| start_timecode::read(&m.path))
+}
+
 fn fps_label(f: f64) -> String {
     if (f - f.round()).abs() < 0.001 { format!("{}", f.round() as i64) } else { format!("{f:.2}") }
 }
@@ -97,7 +102,7 @@ impl EditSession {
     /// The multicam made, its angles from `by_timecode` start timecodes (API: every angle needs one).
     pub(super) fn multicam_by_timecode(&self, media: &[Id]) -> Result<Vec<u64>, String> {
         let tcs: Vec<(String, Option<StartTimecode>)> =
-            media.iter().filter_map(|id| self.medium(*id)).map(|m| (m.name.clone(), start_timecode::read(&m.path))).collect();
+            media.iter().filter_map(|id| self.medium(*id)).map(|m| (m.name.clone(), start_tc(m))).collect();
         if let Some((name, _)) = tcs.iter().find(|(_, t)| t.is_none()) {
             return Err(format!("{name} has no timecode"));
         }
@@ -117,7 +122,7 @@ impl EditSession {
         let mut picked = Vec::new();
         for id in &media {
             let Some(m) = self.medium(*id) else { continue };
-            rows.push(Row { media: *id, name: m.name.clone(), video: m.kind == MediaKind::Video, tc: start_timecode::read(&m.path), edit: None });
+            rows.push(Row { media: *id, name: m.name.clone(), video: m.kind == MediaKind::Video, tc: start_tc(m), edit: None });
             picked.push(m.clone());
         }
         let fps = self.seq().map_or(30.0, |s| s.fps);
