@@ -55,7 +55,7 @@ struct StudioTakeRun {
     /// Its track files, and whose sound each is (the mixer track's name).
     /// Its sound files: each with whose sound it is and what that is ("track", "bus", "mix",
     /// "master").
-    audio: Vec<(PathBuf, String, &'static str)>,
+    audio: Vec<(PathBuf, String, &'static str, Option<serde_json::Value>)>,
     stopping: bool,
     thumbnail_due: Option<std::time::Instant>,
     /// Its pauses, from `started`: (from, to), `to` open while paused. The files leave them
@@ -428,7 +428,7 @@ pub struct Studio {
     pub library_version: u64,
     /// Multitrack audio files being recorded: their base name and paths.
     /// Multitrack audio being recorded: its files' base name, and each file with whose sound it is.
-    multitrack_files: Option<(String, Vec<(std::path::PathBuf, String)>)>,
+    multitrack_files: Option<(String, Vec<NamedFile>)>,
     /// What a new workspace starts as.
     starter: fn() -> Workspace,
 }
@@ -1254,7 +1254,7 @@ impl Studio {
             let master = settings.audio_only;
             match self.engine.call(move |s| s.reconciler.start_multitrack(&p, &folder, &base, false, master)) {
                 Ok(files) => {
-                    let files = files.into_iter().map(|(f, name, _)| (f, name)).collect();
+                    let files = files.into_iter().map(|(f, name, _, strip)| (f, name, fresh_plugin_states(strip))).collect();
                     self.multitrack_files = Some((format!("Lightair {stamp}"), files));
                     multitrack = true;
                 }
@@ -1404,7 +1404,7 @@ impl Studio {
         // are picture only)
         let (p, f) = (workspace.clone(), folder.clone());
         let audio = match self.engine.call(move |s| s.reconciler.start_multitrack(&p, &f, "Audio", true, true)) {
-            Ok(files) => files,
+            Ok(files) => files.into_iter().map(|(f, name, role, strip)| (f, name, role, fresh_plugin_states(strip))).collect(),
             Err(e) => {
                 self.issue = Some(format!("The raw recording's sound didn't start: {e}").into());
                 Vec::new()
@@ -1497,9 +1497,9 @@ impl Studio {
             t.audio = r
                 .files
                 .iter()
-                .map(|f| match named.iter().find(|(p, _, _)| p == f) {
-                    Some((_, n, role)) => (f.clone(), n.clone(), *role),
-                    None => (f.clone(), String::new(), "track"),
+                .map(|f| match named.iter().find(|(p, _, _, _)| p == f) {
+                    Some((_, n, role, strip)) => (f.clone(), n.clone(), *role, strip.clone()),
+                    None => (f.clone(), String::new(), "track", None),
                 })
                 .collect();
         }
@@ -1523,12 +1523,13 @@ impl Studio {
                 },
             })).collect::<Vec<_>>(),
             // the tracks' files: what plays (buses, mixes and the master are kept beside, not played)
-            "audio": t.audio.iter().filter(|(_, _, role)| *role == "track").filter_map(|(f, _, _)| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>(),
-            // whose sound each file is, and what that is
-            "audio_tracks": t.audio.iter().map(|(f, name, role)| serde_json::json!({
+            "audio": t.audio.iter().filter(|(_, _, role, _)| *role == "track").filter_map(|(f, _, _, _)| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>(),
+            // whose sound each file is, what that is, and an unbaked file's strip settings
+            "audio_tracks": t.audio.iter().map(|(f, name, role, strip)| serde_json::json!({
                 "file": f.file_name().map(|n| n.to_string_lossy().into_owned()),
                 "name": name,
                 "role": role,
+                "strip": strip,
             })).collect::<Vec<_>>(),
             "audio_start_ns": report.as_ref().map(|r| r.start_ns),
             "sample_rate": report.as_ref().map(|r| r.sample_rate),
@@ -1554,7 +1555,7 @@ impl Studio {
         }
         let edit_json = t.folder.join("edit.json");
         let edit_saved = edit.save(&edit_json).is_ok();
-        t.item.files.extend(t.audio.iter().map(|(f, _, _)| ItemFile::new(f.clone())));
+        t.item.files.extend(t.audio.iter().map(|(f, _, _, _)| ItemFile::new(f.clone())));
         t.item.files.push(ItemFile::new(t.folder.join("input.bin")));
         t.item.files.push(ItemFile::new(studio_take_json));
         if edit_saved {
@@ -1801,9 +1802,12 @@ impl Studio {
             .files
             .iter()
             .map(|f| {
+                let strip = named.iter().find(|(p, _, _)| p == f);
                 serde_json::json!({
                     "file": f.file_name().map(|n| n.to_string_lossy().into_owned()),
-                    "name": named.iter().find(|(p, _)| p == f).map(|(_, n)| n.clone()),
+                    "name": strip.map(|(_, n, _)| n.clone()),
+                    // an unbaked file: its strip's settings, to play it as heard
+                    "strip": strip.and_then(|(_, _, s)| s.clone()),
                 })
             })
             .collect();
@@ -2509,4 +2513,24 @@ mod stream_net_tests {
         d.options.delay = Some(StreamDelay { seconds: 0, preserve_cutoff: true });
         assert_eq!(stream_net(&d, &[]).unwrap().delay, None, "zero seconds is no delay");
     }
+}
+
+/// A sound file of a recording: its path, whose sound it is, and an unbaked file's strip settings.
+type NamedFile = (std::path::PathBuf, String, Option<serde_json::Value>);
+
+/// An unbaked file's strip settings with each plugin's state read from its running instance
+/// (main thread), so the file carries the plugin as it sounded.
+fn fresh_plugin_states(strip: Option<serde_json::Value>) -> Option<serde_json::Value> {
+    let mut strip = strip?;
+    if let Some(effects) = strip.get_mut("effects").and_then(serde_json::Value::as_array_mut) {
+        for e in effects.iter_mut().filter(|e| e["kind"] == "audio.plugin") {
+            let Ok(id) = serde_json::from_value::<lightair_model::Id>(e["id"].clone()) else { continue };
+            if let Some(state) = lightair_host::plugins::take_state(id)
+                && let Some(settings) = e.get_mut("settings").and_then(serde_json::Value::as_object_mut)
+            {
+                settings.insert("state".into(), serde_json::Value::String(state));
+            }
+        }
+    }
+    Some(strip)
 }

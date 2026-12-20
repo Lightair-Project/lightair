@@ -802,29 +802,6 @@ impl StudioWindow {
         .children(workspace.sources.get(&track.source).and_then(|i| self.source_section(&i.clone(), cx)))
         .children(self.track_channels(workspace, track, cx))
         .child(self.track_routing(workspace, track, cx))
-        .child({
-            let rec = track.record;
-            let cmd = Command::UpdateTrack { track: lightair_model::Track { record: !rec, ..track.clone() } };
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .py_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(div().text_size(px(12.)).child("Record to its own file"))
-                                .child(crate::ui::info("track-record-tip", "In multitrack recordings")),
-                        ),
-                )
-                .child(super::settings::switch("track-record", rec).on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx))))
-        })
         .child(self.track_effects_section(track, cx))
         .child(
             div().pt_2().child(

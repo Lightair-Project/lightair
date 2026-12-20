@@ -1894,7 +1894,7 @@ impl StudioWindow {
     /// Track files: how the sound files of strips whose REC is lit are made (REC, in the
     /// mixer, decides which), audio only, and mixes inside the video.
     fn multitrack_group(&self, rec: &RecordingSettings, cx: &mut Context<Self>) -> Div {
-        use lightair_model::{MultitrackFormat, MultitrackPoint};
+        use lightair_model::MultitrackFormat;
         let set = |r: RecordingSettings| Command::SetRecordingSettings { settings: r };
         let only = rec.audio_only;
         // (the file settings are always offered: REC in the mixer decides whether there are files)
@@ -1904,11 +1904,6 @@ impl StudioWindow {
             .into_iter()
             .map(|(f, l)| (l.to_string(), rec.multitrack_format == f, multi || only, set(RecordingSettings { multitrack_format: f, ..rec.clone() })))
             .collect();
-        let points: Vec<(String, bool, bool, Command)> =
-            [(MultitrackPoint::Input, "Before effects"), (MultitrackPoint::PreFader, "After effects"), (MultitrackPoint::PostFader, "As mixed")]
-                .into_iter()
-                .map(|(p, l)| (l.to_string(), rec.multitrack_point == p, multi || only, set(RecordingSettings { multitrack_point: p, ..rec.clone() })))
-                .collect();
         let workspace = self.studio.read(cx).workspace().clone();
         let mixes: Vec<(String, bool, bool, Command)> = workspace
             .audio
@@ -1936,7 +1931,7 @@ impl StudioWindow {
             }))
             .child(row(
                 "Which strips",
-                Some("Light REC on a strip in the mixer: its sound goes to a WAV file of its own beside the video, lined up to the sample. None lit: just the video."),
+                Some("Light REC on a strip in the mixer: its sound goes to a WAV file of its own beside the video, lined up to the sample. None lit: just the video. Each strip's Bake (in its Inspector) decides whether the file is as heard or its clean input."),
                 div(),
             ))
             .child(row(
@@ -1951,15 +1946,6 @@ impl StudioWindow {
                     MultitrackFormat::Float32 => "Can't clip: for music.",
                 }),
                 chips("rec-multitrack-format", formats, cx),
-            ))
-            .child(row(
-                "Record",
-                Some(match rec.multitrack_point {
-                    MultitrackPoint::Input => "The clean sources, to process later.",
-                    MultitrackPoint::PreFader => "With each track's effects, at full level.",
-                    MultitrackPoint::PostFader => "As the mix has them: faders and pan.",
-                }),
-                chips("rec-multitrack-point", points, cx),
             ))
     }
 

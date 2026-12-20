@@ -52,6 +52,127 @@ fn labelled(label: &'static str, control: impl IntoElement) -> Div {
         .child(div().flex_1().min_w_0().child(control))
 }
 
+/// The Recording rows (docs/plans/bake.md): REC for the mode the Record button is in (`raw`), and
+/// for a track Bake under it, growing in once REC is lit: as heard, or the clean input with what
+/// goes to the Editor beside it (`carried`).
+type Flip = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
+fn recording_rows(
+    key: &'static str,
+    raw: bool,
+    rec: bool,
+    flip_rec: impl Fn(&mut Window, &mut App) + 'static,
+    bake: Option<(bool, Vec<String>, Flip)>,
+) -> Div {
+    let line = |t: String| div().text_size(px(11.)).text_color(tok::text_tertiary()).child(t);
+    let switch_row = |id: &'static str, on: bool, what: &'static str| {
+        div().flex().items_center().gap_2().child(super::settings::switch(id, on)).child(
+            div().text_size(px(12.)).text_color(tok::text_secondary()).child(what),
+        )
+    };
+    let mut d = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .pt_1()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tok::text_tertiary())
+                .child("RECORDING"),
+        )
+        .child(labelled(
+            "REC",
+            switch_row(key, rec, if raw { "in raw recordings" } else { "in recordings" })
+                .id(key)
+                .on_click(move |_, window, cx| flip_rec(window, cx)),
+        ));
+    if let Some((on, carried, flip)) = bake {
+        d = d.child(crate::ui::motion::reveal("rec-bake", 8., rec, move || {
+            let flip = flip.clone();
+            let mut col = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(labelled(
+                    "Bake",
+                    switch_row("rec-bake-switch", on, if on { "what you hear" } else { "the clean input" })
+                        .id("rec-bake-row")
+                        .on_click(move |_, window, cx| flip(window, cx)),
+                ));
+            if on {
+                col = col.child(line(
+                    "The file has this strip as you hear it: effects, trim, polarity, mono, sync, fader and pan. Opened in the Editor, its track starts plain."
+                        .into(),
+                ));
+            } else {
+                col = col
+                    .child(line(
+                        "The file is the clean input. This strip goes with it to the Editor's track, so it sounds the same and stays editable:"
+                            .into(),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .px_2p5()
+                            .py_2()
+                            .rounded(px(6.))
+                            .bg(tok::bg_raised())
+                            .children(carried.iter().map(|t| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_size(px(11.5))
+                                    .text_color(tok::text_secondary())
+                                    .child(div().size(px(6.)).rounded_full().bg(tok::ok()))
+                                    .child(t.clone())
+                            })),
+                    );
+            }
+            col
+        }));
+    }
+    d
+}
+
+/// What an unbaked track's file carries to the Editor, line by line.
+fn carried_lines(t: &Track) -> Vec<String> {
+    let mut v: Vec<String> = t.effects.iter().filter(|e| e.enabled).map(|e| {
+        if e.kind == "audio.plugin" { format!("{} · plugin", e.name) } else { e.name.clone() }
+    }).collect();
+    if t.trim_db.abs() >= 0.05 {
+        v.push(format!("Trim {:+.1} dB", t.trim_db));
+    }
+    let pan = if t.pan.abs() < 0.005 {
+        "C".to_string()
+    } else if t.pan < 0.0 {
+        format!("L{:.0}", -t.pan * 100.0)
+    } else {
+        format!("R{:.0}", t.pan * 100.0)
+    };
+    v.push(format!("Fader {:.1} dB · Pan {pan}", t.volume_db));
+    let mut rest = Vec::new();
+    if t.invert {
+        rest.push("polarity".to_string());
+    }
+    if t.mono {
+        rest.push("mono".to_string());
+    }
+    if t.sync_ms > 0 {
+        rest.push(format!("sync {} ms", t.sync_ms));
+    }
+    if !rest.is_empty() {
+        let s = rest.join(", ");
+        let mut c = s.chars();
+        v.push(c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default());
+    }
+    v
+}
+
 fn header(icon: &'static str, name: String, kind: &'static str) -> Div {
     div()
         .flex()
@@ -454,6 +575,21 @@ impl StudioWindow {
                     .child("SENDS"),
             )
             .child(sends)
+            .child({
+                let raw = workspace.outputs.recording.raw;
+                let rec = if raw { track.record_raw } else { track.record };
+                let (t1, t2, me1, me2) = (track.clone(), track.clone(), cx.entity().downgrade(), cx.entity().downgrade());
+                let flip_rec = move |_: &mut Window, cx: &mut App| {
+                    let track = if raw { Track { record_raw: !rec, ..t1.clone() } } else { Track { record: !rec, ..t1.clone() } };
+                    let _ = me1.update(cx, |this, cx| this.exec(Command::UpdateTrack { track }, cx));
+                };
+                let bake = track.bake;
+                let flip_bake: Flip = std::rc::Rc::new(move |_, cx| {
+                    let track = Track { bake: !bake, ..t2.clone() };
+                    let _ = me2.update(cx, |this, cx| this.exec(Command::UpdateTrack { track }, cx));
+                });
+                recording_rows("track-rec", raw, rec, flip_rec, Some((bake, carried_lines(track), flip_bake)))
+            })
             .into_any_element()
     }
 
@@ -527,18 +663,18 @@ impl StudioWindow {
                         cx,
                     )
                 };
-                let rec = b.record;
-                let flip_rec = Command::UpdateBus { bus: Bus { record: !rec, ..b.clone() } };
+                let raw = workspace.outputs.recording.raw;
+                let rec = if raw { b.record_raw } else { b.record };
+                let flip_rec = if raw {
+                    Command::UpdateBus { bus: Bus { record_raw: !rec, ..b.clone() } }
+                } else {
+                    Command::UpdateBus { bus: Bus { record: !rec, ..b.clone() } }
+                };
                 body.child(header("group", b.name.clone(), "BUS"))
                     .child(
                         self.section("Mix", None, cx)
                             .child(labelled("Output", route))
                             .child(labelled("Pan", pan))
-                            .child(labelled(
-                                "Record",
-                                super::settings::switch("bus-record", rec)
-                                    .on_click(cx.listener(move |this, _, _, cx| this.exec(flip_rec.clone(), cx))),
-                            ))
                             .child(
                                 div()
                                     .pt_1()
@@ -547,7 +683,20 @@ impl StudioWindow {
                                     .text_color(tok::text_tertiary())
                                     .child("SENDS"),
                             )
-                            .child(sends),
+                            .child(sends)
+                            .child({
+                                let me = cx.entity().downgrade();
+                                recording_rows(
+                                    "bus-rec",
+                                    raw,
+                                    rec,
+                                    move |_, cx| {
+                                        let cmd = flip_rec.clone();
+                                        let _ = me.update(cx, |this, cx| this.exec(cmd, cx));
+                                    },
+                                    None,
+                                )
+                            }),
                     )
                     .child(self.strip_effects_section(strip, &b.effects, cx))
                     .child(
@@ -642,6 +791,26 @@ impl StudioWindow {
                                     .child(ui::info("mix-device-info", "This mix, as it sounds after its fader, on another output: a guest's headphones, a speaker in the room, an interface's outputs")),
                             )
                             .child(chips)
+                    })
+                    .child({
+                        let raw = workspace.outputs.recording.raw;
+                        let rec = if raw { m.record_raw } else { m.record };
+                        let flip = if raw {
+                            Command::UpdateMix { mix: AudioMix { record_raw: !rec, ..m.clone() } }
+                        } else {
+                            Command::UpdateMix { mix: AudioMix { record: !rec, ..m.clone() } }
+                        };
+                        let me = cx.entity().downgrade();
+                        recording_rows(
+                            "mix-rec",
+                            raw,
+                            rec,
+                            move |_, cx| {
+                                let cmd = flip.clone();
+                                let _ = me.update(cx, |this, cx| this.exec(cmd, cx));
+                            },
+                            None,
+                        )
                     })
                     .child(self.strip_effects_section(strip, &m.effects, cx))
                     .child(div().pt_2().child(

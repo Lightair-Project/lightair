@@ -825,8 +825,12 @@ impl Host {
 
     /// Starts recording sound files into `folder`, named "<base> - <strip>.wav": each track,
     /// bus and mix whose REC is lit (`raw`: their raw recordings' REC), and the master when
-    /// `master` (raw and audio-only recordings). Returns the files, whose sound each is, and
-    /// what that is ("track", "bus", "mix" or "master").
+    /// `master` (raw and audio-only recordings). A track's file is as heard (Bake on: after its
+    /// fader and pan) or its clean input (Bake off: before its sync offset, trim and effects),
+    /// buses' and mixes' as heard. Returns the files, whose sound each is, what that is
+    /// ("track", "bus", "mix" or "master"), and for an unbaked file its strip's settings, to
+    /// apply later ([`strip_settings`]).
+    #[allow(clippy::type_complexity)]
     pub fn start_multitrack(
         &mut self,
         workspace: &Workspace,
@@ -834,39 +838,32 @@ impl Host {
         base: &str,
         raw: bool,
         master: bool,
-    ) -> Result<Vec<(std::path::PathBuf, String, &'static str)>, String> {
+    ) -> Result<Vec<(std::path::PathBuf, String, &'static str, Option<serde_json::Value>)>, String> {
         let settings = &workspace.outputs.recording;
         let host = self.audio.as_mut().ok_or("the audio engine isn't running")?;
-        let tap = match settings.multitrack_point {
-            lightair_model::MultitrackPoint::Input => lightair_audio::Tap::Input,
-            lightair_model::MultitrackPoint::PreFader => lightair_audio::Tap::PreFader,
-            lightair_model::MultitrackPoint::PostFader => lightair_audio::Tap::PostFader,
-        };
         let float = settings.multitrack_format == lightair_model::MultitrackFormat::Float32;
         let lit = |record: bool, record_raw: bool| if raw { record_raw } else { record };
-        let mut strips: Vec<(lightair_audio::NodeId, String, u16, &'static str)> = workspace
-            .tracks
-            .iter()
-            .filter(|t| lit(t.record, t.record_raw))
-            .map(|t| {
-                // a mono channel records as mono (before the pan it's the same on both sides)
-                let ch = if matches!(t.channels, lightair_model::TrackChannels::Mono(_))
-                    && tap != lightair_audio::Tap::PostFader
-                {
-                    1
-                } else {
-                    2
-                };
-                (crate::audio::node(t.id), t.name.clone(), ch, "track")
-            })
-            .collect();
+        let heard = lightair_audio::Tap::PostFader;
+        #[allow(clippy::type_complexity)]
+        let mut strips: Vec<(lightair_audio::NodeId, String, u16, &'static str, lightair_audio::Tap, Option<serde_json::Value>)> =
+            workspace
+                .tracks
+                .iter()
+                .filter(|t| lit(t.record, t.record_raw))
+                .map(|t| {
+                    let tap = if t.bake { heard } else { lightair_audio::Tap::Source };
+                    // a mono channel's clean input records as mono (it's the same on both sides)
+                    let ch = if matches!(t.channels, lightair_model::TrackChannels::Mono(_)) && !t.bake { 1 } else { 2 };
+                    (crate::audio::node(t.id), t.name.clone(), ch, "track", tap, (!t.bake).then(|| strip_settings(t)))
+                })
+                .collect();
         strips.extend(
             workspace
                 .audio
                 .buses
                 .iter()
                 .filter(|b| lit(b.record, b.record_raw))
-                .map(|b| (crate::audio::node(b.id), b.name.clone(), 2, "bus")),
+                .map(|b| (crate::audio::node(b.id), b.name.clone(), 2, "bus", heard, None)),
         );
         // (a mix as it goes out: after its fader)
         strips.extend(
@@ -875,10 +872,10 @@ impl Host {
                 .mixes
                 .iter()
                 .filter(|m| lit(m.record, m.record_raw))
-                .map(|m| (crate::audio::node(m.id), m.name.clone(), 2, "mix")),
+                .map(|m| (crate::audio::node(m.id), m.name.clone(), 2, "mix", heard, None)),
         );
         if master {
-            strips.push((lightair_audio::PROGRAM, "Master".into(), 2, "master"));
+            strips.push((lightair_audio::PROGRAM, "Master".into(), 2, "master", heard, None));
         }
         if strips.is_empty() {
             return Err("no strip has REC lit".into());
@@ -889,7 +886,7 @@ impl Host {
         let mut files = Vec::new();
         let specs = strips
             .into_iter()
-            .map(|(id, name, channels, role)| {
+            .map(|(id, name, channels, role, tap, strip)| {
                 let mut file = format!("{base} - {}.wav", clean(&name));
                 let mut n = 2;
                 while !used.insert(file.clone()) {
@@ -897,7 +894,7 @@ impl Host {
                     n += 1;
                 }
                 // the file, and whose sound it is (its name as it was, not read back from the file's)
-                files.push((folder.join(&file), name, role));
+                files.push((folder.join(&file), name, role, strip));
                 crate::audio_host::TrackFileSpec { id, path: folder.join(file), channels, tap, float }
             })
             .collect::<Vec<_>>();
@@ -1330,6 +1327,29 @@ impl Host {
         }
         out
     }
+}
+
+/// A track's strip settings as an unbaked file carries them (raw recordings' take.json, normal
+/// recordings' .multitrack.json): its trim, polarity, mono, sync offset, fader and pan, and its
+/// effects in order with their settings (a plugin's state as the workspace has it: the app
+/// brings it up to date from the running instance on the main thread,
+/// [`crate::plugins::take_state`]), so the Editor's track can play the clean file the way the
+/// strip did.
+pub fn strip_settings(t: &lightair_model::Track) -> serde_json::Value {
+    let effects: Vec<serde_json::Value> = t
+        .effects
+        .iter()
+        .map(|e| serde_json::json!({ "id": e.id, "kind": e.kind, "name": e.name, "enabled": e.enabled, "settings": e.settings }))
+        .collect();
+    serde_json::json!({
+        "trim_db": t.trim_db,
+        "invert": t.invert,
+        "mono": t.mono,
+        "sync_ms": t.sync_ms,
+        "volume_db": t.volume_db,
+        "pan": t.pan,
+        "effects": effects,
+    })
 }
 
 #[cfg(test)]

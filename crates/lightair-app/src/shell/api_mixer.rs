@@ -597,6 +597,10 @@ impl StudioWindow {
         if let Some(v) = p.get("record_raw").and_then(Value::as_bool) {
             t.record_raw = v;
         }
+        // Bake: its file as heard, or its clean input with its settings carried to the Editor
+        if let Some(v) = p.get("bake").and_then(Value::as_bool) {
+            t.bake = v;
+        }
         let mut cmds = vec![];
         if t != **old {
             cmds.push(Command::UpdateTrack { track: t });
