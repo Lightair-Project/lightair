@@ -290,6 +290,8 @@ pub fn run() {
                 // (the crash log has the panic itself)
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     on_quit.update(cx, |s, _| s.save_and_wait());
+                    // the Editor's projects, written on a thread of their own
+                    lightair_render::sequence::flush_saves();
                 }))
                 .is_err()
                 {

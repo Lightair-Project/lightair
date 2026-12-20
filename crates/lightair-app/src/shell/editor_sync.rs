@@ -367,6 +367,7 @@ impl EditorSync {
         let ws = self.workspace()?;
         let since = p.get("since").and_then(Value::as_i64).unwrap_or(0);
         let checkouts = self.checkouts(&ws);
+        lightair_render::sequence::flush_saves(); // (the Editor's newest edits on disk first)
         let dir = lightair_render::sequence::Project::dir(&ws);
         let mut projects: Vec<(i64, Value)> = std::fs::read_dir(&dir)
             .into_iter()
@@ -474,6 +475,7 @@ impl EditorSync {
     fn fetch_project(&self, device: &str, p: &Value) -> Reply {
         let ws = self.workspace()?;
         let key = need(p, "project")?;
+        lightair_render::sequence::flush_saves(); // (the Editor's newest edits on disk first)
         let path = lightair_render::sequence::Project::dir(&ws).join(format!("{key}.json"));
         let bytes = std::fs::read(&path).map_err(|_| ApiError::not_found(format!("no project {key}")))?;
         let project: lightair_render::sequence::Project = serde_json::from_slice(&bytes).map_err(failed)?;
@@ -655,6 +657,7 @@ impl EditorSync {
         let mut doc = doc.clone();
         point_media(&mut doc, &media_dir(&ws, project.id));
         let doc = &doc;
+        lightair_render::sequence::flush_saves(); // (the Editor's newest edits on disk first)
         let dir = lightair_render::sequence::Project::dir(&ws);
         let path = dir.join(format!("{}.json", project.id));
         let current = revision(&path);
@@ -800,6 +803,7 @@ impl EditorSync {
         let media = media_dir(ws, project.id);
         move_media(f, &media)?;
         point_media(&mut doc, &media);
+        lightair_render::sequence::flush_saves(); // (the Editor's newest edits on disk first)
         let dir = lightair_render::sequence::Project::dir(ws);
         let mut id = project.id;
         if dir.join(format!("{id}.json")).exists() {

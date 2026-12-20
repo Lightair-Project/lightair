@@ -298,8 +298,9 @@ impl Model {
             if let Some(mut s) = p.seq_mut(canvas) {
                 s.absorb_take_zooms();
             }
+            // written off this thread (the newest copy only); quitting waits for it
             if let Some(ws) = &self.workspace {
-                let _ = p.save(ws);
+                let _ = p.save_soon(ws);
             }
         }
         self.revision += 1;
