@@ -3310,12 +3310,14 @@ pub fn start_stream(cfg: &StreamConfig, canvas: Id) -> Result<(), String> {
                     let _ = socket.set_multicast_ttl_v4(16);
                 }
                 let ts = if matches!(codec, VideoCodec::Hevc { .. }) { TsCodec::Hevc } else { TsCodec::H264 };
-                let mux = Muxer::new(ts, Some(AudioConfig { sample_rate: sound_rate(acodec), channels: CHANNELS as u8 }));
+                let mux =
+                    Muxer::new(ts, Some(AudioConfig { sample_rate: sound_rate(acodec), channels: CHANNELS as u8 }));
                 Out::Udp(Mutex::new(UdpOut { mux, socket, to, sent: 0, dropped: 0, warned: false }))
             }
             Some(StreamProtocol::MpegTs) => {
                 let ts = if matches!(codec, VideoCodec::Hevc { .. }) { TsCodec::Hevc } else { TsCodec::H264 };
-                let mux = Muxer::new(ts, Some(AudioConfig { sample_rate: sound_rate(acodec), channels: CHANNELS as u8 }));
+                let mux =
+                    Muxer::new(ts, Some(AudioConfig { sample_rate: sound_rate(acodec), channels: CHANNELS as u8 }));
                 // a listener waits for players on its port
                 if let Some(l) = &cfg.net.srt_listen {
                     let target = lightair_feed::SrtListenTarget {
@@ -4011,7 +4013,11 @@ pub fn start_multitrack_stream(cfg: &StreamConfig, plan: &outputs::Multitrack, c
         let audio_kbps = audio.iter().map(|a| a.key.kbps).sum::<u32>();
         let sounds: Vec<RtmpAudioTrack> = audio
             .iter()
-            .map(|a| RtmpAudioTrack { kbps: a.key.kbps, sample_rate: sound_rate(a.key.codec), channels: CHANNELS as u8 })
+            .map(|a| RtmpAudioTrack {
+                kbps: a.key.kbps,
+                sample_rate: sound_rate(a.key.codec),
+                channels: CHANNELS as u8,
+            })
             .collect();
         let info = RtmpTracks { video: tracks, audio: sounds };
         let sender = match RtmpSender::start_multitrack(RtmpTarget { url: server, key: cfg.key.clone(), bind }, info) {

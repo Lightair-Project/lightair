@@ -75,8 +75,8 @@ mod slow;
 mod starter;
 mod storage;
 mod stream_panel;
-mod studio;
 mod rec_watch;
+mod studio;
 #[cfg(target_os = "macos")]
 mod system_effects;
 #[cfg(windows)]

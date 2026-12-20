@@ -925,7 +925,7 @@ impl StudioWindow {
         static REPAINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let mut g = group_tip(
             "Voice isolation",
-            "A neural model that keeps only the voice: fans, music, other people and the room's echo go. \
+            "Inworld Voice Isolator, a neural model on the Mac's GPU that keeps only the voice: fans, music, other people and the room's echo go. \
              Live, choose it in Noise suppression's Model (about 93 ms of delay; best on a Pro or Max chip). \
              For recordings, switch it on in the Editor's voice clean-up. Each model is a one-time download \
              (Apache-2.0).",
@@ -1742,12 +1742,6 @@ impl StudioWindow {
                 )
             })
             .collect();
-        let bitrate = |kbps: u32| Command::SetRecordingSettings {
-            settings: RecordingSettings { bitrate_kbps: kbps.clamp(2_000, 150_000), ..rec.clone() },
-        };
-        // Windows: which interface drives the graphics card's encoder
-        let mf = self.prefs.media_foundation_encoders;
-        let mut interfaces = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
         let size_splits: Vec<(String, bool, bool, Command)> = [None, Some(2.), Some(4.), Some(8.), Some(16.)]
             .into_iter()
             .map(|g: Option<f32>| {
@@ -1769,6 +1763,12 @@ impl StudioWindow {
             })
             .collect();
         let stop_when_full = RecordingSettings { stop_when_full: !rec.stop_when_full, ..rec.clone() };
+        let bitrate = |kbps: u32| Command::SetRecordingSettings {
+            settings: RecordingSettings { bitrate_kbps: kbps.clamp(2_000, 150_000), ..rec.clone() },
+        };
+        // Windows: which interface drives the graphics card's encoder
+        let mf = self.prefs.media_foundation_encoders;
+        let mut interfaces = div().flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tok::bg_panel());
         for (i, (on, label)) in [(false, "Graphics card's own"), (true, "Media Foundation")].into_iter().enumerate() {
             interfaces = interfaces.child(
                 pref_chip(("rec-gpu-interface", i), label.into(), mf == on)

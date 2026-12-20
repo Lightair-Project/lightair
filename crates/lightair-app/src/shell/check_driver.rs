@@ -626,6 +626,11 @@ impl StudioWindow {
                 let what = rest.trim().to_string();
                 self.editor.update(cx, |e, cx| e.check_scenes(&what, cx));
             }
+            // the Media panel and player (`editor-media <list|grid|pick n|rate n|reject|min n|quality q|drops n|chip|play|stop>`, `proxies|collect|versions …`)
+            "editor-media" => {
+                let what = rest.trim().to_string();
+                self.editor.update(cx, |e, cx| e.check_media(&what, cx));
+            }
             // the Transcript panel: `editor-transcript <search text|fillers|pauses|mark|cut-marked>`
             "editor-transcript" => {
                 let what = rest.trim().to_string();
@@ -684,11 +689,6 @@ impl StudioWindow {
                     .unwrap_or_default();
                 let item = lightair_store::recordings::Item::new(lightair_store::recordings::Kind::StudioTake, "Check take", files, 0);
                 self.library.update(cx, |l, cx| l.play_take(item, None, cx));
-            }
-            // the Media panel and player (`editor-media <list|grid|pick n|rate n|reject|min n|quality q|drops n|chip|play|stop>`, `proxies|collect|versions …`)
-            "editor-media" => {
-                let what = rest.trim().to_string();
-                self.editor.update(cx, |e, cx| e.check_media(&what, cx));
             }
             "library" => {
                 let source = selected_source();

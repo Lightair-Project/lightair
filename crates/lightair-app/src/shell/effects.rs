@@ -1713,6 +1713,11 @@ fn choice_hint(key: &str, chosen: usize) -> Option<&'static str> {
             "Lighter on the GPU; rougher edges and hair",
             "macOS's own camera effect: the best edges, no cost to Lightair. Cameras only",
         ],
+        // Noise suppression's models
+        "model" => &[
+            "RNNoise, a small neural network that runs on the CPU with almost no delay: takes out steady noise such as fans, hum, keyboards and the room, and keeps everything else",
+            "Inworld Voice Isolator, a larger neural model that runs on the Mac's GPU (about 93 ms of delay; best on a Pro or Max chip): keeps only the voice, so music, other people and the room's echo go too",
+        ],
         "bg_quality" => &[
             "Lowest cost; coarse edges",
             "Made for video: fine edges that stay steady",

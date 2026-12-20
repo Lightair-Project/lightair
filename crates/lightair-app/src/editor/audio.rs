@@ -229,16 +229,29 @@ impl EditSession {
                 }, cx))
             })
             .when(m.is_some() && voice >= 0 && crate::isolation::supported(), |d| {
-                d.child(self.chips("ed-isolate", &[("Voice Clarity", false), ("Voice isolation", true)], isolate, move |this, v, cx| {
-                    this.change(
-                        |s| {
-                            if let Some(w) = s.clip_mut(cid).and_then(|c| c.voice.as_mut()) {
-                                w.isolate = v;
-                            }
-                        },
-                        cx,
-                    )
-                }, cx))
+                // what the chosen one is: its model and what it does
+                let hint = if isolate {
+                    "Inworld Voice Isolator, a neural model on the Mac's GPU: keeps only the voice, so music, other people and the room's echo go too. Then the voice chain as Voice Clarity does it."
+                } else {
+                    "Voice Clarity: RNNoise, a small neural network, takes out steady noise (fans, hum, keyboards); then a gentle expander, a de-esser, EQ, a compressor and a limiter."
+                };
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(self.chips("ed-isolate", &[("Voice Clarity", false), ("Voice isolation", true)], isolate, move |this, v, cx| {
+                            this.change(
+                                |s| {
+                                    if let Some(w) = s.clip_mut(cid).and_then(|c| c.voice.as_mut()) {
+                                        w.isolate = v;
+                                    }
+                                },
+                                cx,
+                            )
+                        }, cx))
+                        .child(ui::info("ed-isolate-hint", hint)),
+                )
                 .when(isolate && !crate::isolation::present(1), |d| {
                     d.child(line("Voice isolation's model for recordings isn't downloaded: Settings › Audio › Voice isolation."))
                 })
