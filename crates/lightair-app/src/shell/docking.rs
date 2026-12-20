@@ -231,12 +231,11 @@ pub(super) struct ShellPanel {
 }
 
 impl ShellPanel {
-    fn new(shell: Entity<StudioWindow>, region: Region, cx: &mut Context<Self>) -> Self {
+    fn new(shell: Entity<StudioWindow>, studio: Entity<crate::studio::Studio>, region: Region, cx: &mut Context<Self>) -> Self {
         cx.observe(&shell, |_, _, cx| cx.notify()).detach();
         // the workspace changed without the window being asked to redraw (an API call, a
         // remote, an agent): the Inspector follows at once, in a window of its own too
         if region == Region::Inspector {
-            let studio = shell.read(cx).studio.clone();
             let mut seen = studio.read(cx).workspace_changes();
             cx.observe(&studio, move |_, studio, cx| {
                 let now = studio.read(cx).workspace_changes();
@@ -430,8 +429,8 @@ impl StudioWindow {
     /// A canvas panel of its own for the canvas's window (the dock's stays in the dock, drawn
     /// only in this window: a view drawn in two windows is redrawn only in the last one).
     pub(super) fn new_canvas_panel(&self, cx: &mut Context<Self>) -> Arc<dyn gpui_kit::component::dock::BasePanelView> {
-        let me = cx.entity();
-        panel_handle(cx.new(|cx| ShellPanel::new(me, Region::Canvas, cx)))
+        let (me, studio) = (cx.entity(), self.studio.clone());
+        panel_handle(cx.new(|cx| ShellPanel::new(me, studio, Region::Canvas, cx)))
     }
 
     /// Builds the dock on first render (panels need this window's entity).
@@ -439,8 +438,9 @@ impl StudioWindow {
         if self.dock.is_some() {
             return;
         }
-        let me = cx.entity();
-        let panel = |region: Region, cx: &mut Context<Self>| cx.new(|cx| ShellPanel::new(me.clone(), region, cx));
+        let (me, studio) = (cx.entity(), self.studio.clone());
+        let panel =
+            |region: Region, cx: &mut Context<Self>| cx.new(|cx| ShellPanel::new(me.clone(), studio.clone(), region, cx));
         let panels = DockPanels {
             objects: panel(Region::Hierarchy, cx),
             scenes: panel(Region::Scenes, cx),
