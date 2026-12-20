@@ -4324,6 +4324,7 @@ impl StudioWindow {
                 TransitionKind::Dip => "Fades through black",
                 TransitionKind::Stinger => "A video plays over the switch",
                 TransitionKind::Scene => "A scene plays over the switch (an animated graphic); the scenes swap halfway",
+                TransitionKind::Look(_) => "One of the shared catalogue's",
             };
             // hovered: it plays (A, the switch, B, again); otherwise it shows the switch midway
             let playing = self
@@ -4421,6 +4422,44 @@ impl StudioWindow {
             );
         }
         body = body.child(grid);
+        use gpui_kit::component::menu::DropdownMenu;
+        // the rest of the shared catalogue (the Editor's transitions), by kind, in a menu; what's
+        // picked from it names the button
+        type Kinds = Vec<(&'static str, TransitionKind, Command)>;
+        let looks: Vec<(&'static str, Kinds)> = lightair_model::TransitionLook::SECTIONS
+            .iter()
+            .map(|section| {
+                let kinds = TransitionKind::looks()
+                    .filter(|k| matches!(k, TransitionKind::Look(l) if l.section() == *section))
+                    .map(|k| (k.label(), k, set(TransitionSettings { kind: k, ..current })))
+                    .collect::<Vec<_>>();
+                (*section, kinds)
+            })
+            .filter(|(_, kinds)| !kinds.is_empty())
+            .collect();
+        let picked_look = matches!(current.kind, TransitionKind::Look(_));
+        let me = cx.entity().downgrade();
+        let more = Button::new("tr-looks")
+            .label(if picked_look { current.kind.label() } else { "More transitions" })
+            .icon(ui::icon("blend"))
+            .small()
+            .when(picked_look, |b| b.primary())
+            .when(!picked_look, |b| b.outline())
+            .dropdown_caret(true)
+            .w_full()
+            .dropdown_menu(move |mut menu, _, _| {
+                for (section, kinds) in &looks {
+                    menu = menu.label(*section);
+                    for (name, kind, cmd) in kinds {
+                        let (me, cmd) = (me.clone(), cmd.clone());
+                        menu = menu.item(PopupMenuItem::new(*name).checked(*kind == current.kind).on_click(move |_, _, cx| {
+                            let _ = me.update(cx, |this, cx| this.exec(cmd.clone(), cx));
+                        }));
+                    }
+                }
+                menu
+            });
+        body = body.child(more);
         // duration (a cut has none)
         if current.kind != TransitionKind::Cut {
             let durations: Vec<(&'static str, Command, bool)> = [(300u32, "0.3 s"), (500, "0.5 s"), (800, "0.8 s"), (1200, "1.2 s")]
@@ -6250,6 +6289,8 @@ fn transition_preview(kind: TransitionKind, direction: Direction, t: Option<f32>
                     .bg(rgb(0xF5A524)),
             )
         }
+        // one of the catalogue's (picked from its menu, not a tile): shown as a crossfade
+        TransitionKind::Look(_) => frame.child(scene(false, 0.0, 0.0)).child(scene(true, 0.0, 0.0).opacity(e)),
     }
 }
 

@@ -622,6 +622,7 @@ fn transition_name(k: lightair_model::TransitionKind) -> &'static str {
         T::Dip => "dip",
         T::Stinger => "stinger",
         T::Scene => "scene",
+        T::Look(l) => l.name(),
     }
 }
 
@@ -636,7 +637,7 @@ fn transition_kind(s: &str) -> Option<lightair_model::TransitionKind> {
         "dip" => T::Dip,
         "stinger" => T::Stinger,
         "scene" => T::Scene,
-        _ => return None,
+        other => return T::looks().find(|k| k.label().eq_ignore_ascii_case(other)),
     })
 }
 

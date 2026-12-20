@@ -321,7 +321,7 @@ impl StudioWindow {
         let pick = Rc::new(pick);
         Button::new(id).label(current.label()).small().outline().dropdown_caret(true).w_full().dropdown_menu(
             move |mut menu, _, _| {
-                for kind in TransitionKind::ALL {
+                for kind in TransitionKind::ALL.into_iter().chain(TransitionKind::looks()) {
                     let (me, pick) = (me.clone(), pick.clone());
                     menu = menu.item(PopupMenuItem::new(kind.label()).checked(kind == current).on_click(move |_, _, cx| {
                         if let Some(me) = me.upgrade() {

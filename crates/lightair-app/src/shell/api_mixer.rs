@@ -160,12 +160,13 @@ fn kind_name(k: TransitionKind) -> &'static str {
         TransitionKind::Dip => "dip",
         TransitionKind::Stinger => "stinger",
         TransitionKind::Scene => "scene",
+        TransitionKind::Look(l) => l.name(),
     }
 }
 
 pub(super) fn transition_kind(s: &str) -> Result<TransitionKind, ApiError> {
-    TransitionKind::ALL.into_iter().find(|k| kind_name(*k).eq_ignore_ascii_case(s)).ok_or_else(|| {
-        ApiError::invalid(format!("no transition {s} (cut, fade, move, slide, wipe, dip, stinger, scene)"))
+    TransitionKind::ALL.into_iter().chain(TransitionKind::looks()).find(|k| kind_name(*k).eq_ignore_ascii_case(s)).ok_or_else(|| {
+        ApiError::invalid(format!("no transition {s} (cut, fade, move, slide, wipe, dip, stinger, scene, or one of the catalogue's by name)"))
     })
 }
 
