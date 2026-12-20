@@ -122,6 +122,8 @@ pub struct EditorDefaults {
     pub export_preset: usize,
     /// Where exports go; `None`: the recordings folder.
     pub export_folder: Option<PathBuf>,
+    /// Put each finished export on the clipboard as a file.
+    pub copy_export: bool,
     /// The last LUTs picked for a clip, newest first.
     pub recent_luts: Vec<PathBuf>,
     /// The folder the LUT picker lists `.cube` files from.
@@ -173,7 +175,7 @@ impl Default for ScopesPrefs {
 
 impl Default for EditorDefaults {
     fn default() -> Self {
-        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, recent_luts: Vec::new(), lut_folder: None, scopes: ScopesPrefs::default(), magnet: true }
+        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, copy_export: false, recent_luts: Vec::new(), lut_folder: None, scopes: ScopesPrefs::default(), magnet: true }
     }
 }
 

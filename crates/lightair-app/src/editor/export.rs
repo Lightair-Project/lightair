@@ -120,6 +120,12 @@ pub(super) struct ExportPanel {
     result: Option<Result<PathBuf, String>>,
     /// Every canvas, not only the one shown.
     pub(super) all: bool,
+    /// Put the finished file on the clipboard as it ends (kept for the next export).
+    copy_when_done: bool,
+    /// When the file was last copied (its button says Copied for two seconds).
+    copied_at: Option<Instant>,
+    /// A repaint is waiting for the Copied to wear off.
+    copied_tick: std::cell::Cell<bool>,
 }
 
 /// The text fields, made once (they need the window), and keystrokes counted so only the last
@@ -335,6 +341,9 @@ impl EditSession {
             stop: None,
             result: None,
             all: false,
+            copy_when_done: crate::prefs::load_from(&crate::prefs::path()).editor.copy_export,
+            copied_at: None,
+            copied_tick: std::cell::Cell::new(false),
         });
         cx.notify();
     }
@@ -518,6 +527,13 @@ impl EditSession {
             Some(p) => {
                 p.started = None;
                 p.stop = None;
+                // copied the moment it ends, when asked: the footer opens already showing Copied
+                if p.copy_when_done
+                    && let Ok(file) = &result
+                    && lightair_platform::clipboard::copy_file(file)
+                {
+                    p.copied_at = Some(Instant::now());
+                }
                 p.result = Some(result);
             }
             None => {
@@ -638,6 +654,29 @@ impl EditSession {
                                 .detach();
                             })),
                     ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .min_h(px(28.))
+                    .child(
+                        super::looks::with_hint(
+                            div().text_size(px(12.)).text_color(tok::text_secondary()).child("Copy when done"),
+                            "Puts the finished file on the clipboard, ready to paste into Messages, Mail, Slack or a Finder window. Kept for the next export.",
+                        )
+                        .flex_1(),
+                    )
+                    .child(ui::switch_small("exp-copy-when-done", panel.copy_when_done).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(p) = &mut this.export_panel {
+                            p.copy_when_done = !p.copy_when_done;
+                            let mut prefs = crate::prefs::load_from(&crate::prefs::path());
+                            prefs.editor.copy_export = p.copy_when_done;
+                            let _ = crate::prefs::save_to(&crate::prefs::path(), &prefs);
+                        }
+                        cx.notify();
+                    }))),
             );
 
         // the format: what kind of file, by name (a preset's codecs, keeping the size and rate)
@@ -917,12 +956,61 @@ impl EditSession {
                     })))
             }
             (Some(Ok(path)), false) => {
-                let (shown, opened) = (path.clone(), path.clone());
+                let (shown, opened, copying) = (path.clone(), path.clone(), path.clone());
+                let copied = panel.copied_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                // Copy turns green and back, easing (120 ms): frames only while it moves
+                let now = Instant::now();
+                let ease = ui::motion::remembered(&gpui::ElementId::from("exp-copy"), if copied { 1.0 } else { 0.0 }, now);
+                let k = ease.value(now);
+                let edge = ui::motion::mix_color(gpui::transparent_black(), tok::ok(), k);
+                let ink = ui::motion::mix_color(tok::text_secondary(), tok::ok(), k);
+                if copied && !panel.copied_tick.replace(true) {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(Duration::from_millis(2050)).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(p) = &this.export_panel {
+                                p.copied_tick.set(false);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
                 footer
                     .child(ui::icon("circle-check").size(px(15.)).text_color(tok::ok()))
                     .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).child("Exported"))
                     .child(Button::new("exp-reveal").label("Show in Finder").small().ghost().on_click(move |_, _, cx| cx.reveal_path(&shown)))
                     .child(Button::new("exp-open").label("Open").small().ghost().on_click(move |_, _, cx| cx.open_with_system(&opened)))
+                    .child(
+                        div()
+                            .id("exp-copy")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .h(px(26.))
+                            .px_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(edge)
+                            .text_size(px(12.))
+                            .text_color(ink)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(tok::bg_raised()))
+                            .tooltip(ui::tip("Copies the file, not its picture or its path."))
+                            .child(ui::icon(if copied { "check" } else { "copy" }).size(px(13.)))
+                            .child(if copied { "Copied" } else { "Copy" })
+                            .child(ui::motion::ticking(ease.moving(now)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if lightair_platform::clipboard::copy_file(&copying)
+                                    && let Some(p) = &mut this.export_panel
+                                {
+                                    p.copied_at = Some(Instant::now());
+                                    p.copied_tick.set(false);
+                                }
+                                cx.notify();
+                            })),
+                    )
                     .child(Button::new("exp-done").label("Done").small().primary().on_click(cx.listener(|this, _, _, cx| this.close_export(cx))))
             }
             (Some(Err(e)), false) => {

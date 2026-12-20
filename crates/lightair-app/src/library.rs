@@ -520,6 +520,18 @@ impl Library {
         cx.notify();
     }
 
+    /// The item's file on the clipboard, as a file (pastes into Messages, Mail, Slack, Finder).
+    fn copy_file(&mut self, workspace: &Path, id: Id, cx: &mut Context<Self>) {
+        let Some(item) = self.indexes.get(workspace).and_then(|i| i.get(id)) else { return };
+        let target = item.files.iter().map(|f| f.path.clone()).find(|p| p.is_file());
+        self.note = Some(match target {
+            Some(p) if lightair_platform::clipboard::copy_file(&p) => "Copied the file.".into(),
+            Some(_) => "Couldn't copy the file.".into(),
+            None => "Its files aren't where they were. Locate them first.".into(),
+        });
+        cx.notify();
+    }
+
     fn start_rename(&mut self, workspace: PathBuf, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         let Some(title) = self.indexes.get(&workspace).and_then(|i| i.get(id)).map(|i| i.title.clone()) else { return };
         let input = cx.new(|cx| InputState::new(window, cx));
@@ -954,6 +966,7 @@ impl Library {
                             .icon(ui::icon("folder-open"))
                             .on_click(act(|t, d, i, _, cx| t.reveal(&d, i, cx))),
                     )
+                    .item(PopupMenuItem::new("Copy file").icon(ui::icon("copy")).on_click(act(|t, d, i, _, cx| t.copy_file(&d, i, cx))))
                     .separator()
                     .item(PopupMenuItem::new("Rename…").icon(ui::icon("pencil")).on_click(act(|t, d, i, w, cx| t.start_rename(d, i, w, cx))))
                     .item(PopupMenuItem::new("Duplicate").icon(ui::icon("copy")).on_click(act(|t, d, i, _, cx| t.duplicate(d, i, cx))));
