@@ -20,9 +20,10 @@
 //! HDR canvases (a canvas colour's dynamic range HDR10 or HLG): the renderers draw linear light
 //! into 16-bit float targets (1.0 is SDR white; brighter pictures and colours outside BT.709 are
 //! kept), and each frame goes twice: tone-mapped (a knee, then a roll-off to the canvas's peak)
-//! and sRGB-encoded into the BGRA buffer everything SDR takes, and as drawn into a 16-bit float
-//! IOSurface from a ring of its own (`program_source::publish_hdr`), for HDR outputs and
-//! previews. An SDR canvas draws exactly as before (8-bit, no float buffers made). Windows has no
+//! and sRGB-encoded into the BGRA buffer everything SDR takes, and as its HDR output signal
+//! (PQ or HLG in BT.2020, tagged so: encoders only make it Y'CbCr) into a 16-bit float
+//! IOSurface from a ring of its own
+//! (`program_source::publish_hdr`), for HDR outputs and previews. An SDR canvas draws exactly as before (8-bit, no float buffers made). Windows has no
 //! float buffers yet: an HDR canvas's outputs there take the SDR copy.
 //!
 //! Windows: the ring's buffers are Lightair's own pictures there (`lightair_host::buffers`: BGRA
@@ -1160,7 +1161,7 @@ fn draw_program(
     }
     // the show's overlays, over whatever is on air
     if overlays.is_some() && drawer.over.is_none() {
-        drawer.over = overlay_renderer(drawer.size, drawer.hdr.is_some());
+        drawer.over = overlay_renderer(drawer.size, drawer.hdr.as_ref().map(|h| h.tone));
     }
     let over = match (overlays, drawer.over.as_mut()) {
         (Some(scene), Some(r)) => {
@@ -1231,8 +1232,9 @@ impl Handover {
                     #[cfg(windows)]
                     preview.feed(&h.frame);
                 }
+                // (the float frame first, so the outputs find it with the SDR one)
+                program_source::publish_hdr(h.canvas, &h.frame, h.hdr.as_ref());
                 program_source::publish(h.canvas, &h.frame);
-                program_source::publish_hdr(h.canvas, h.hdr.as_ref());
                 if let Some(stamps) = h.stamps {
                     latency::shown(stamps);
                 }
@@ -1773,6 +1775,14 @@ fn mask_pictures(
 
 fn shot_of(native: Option<&mut Native>, source: &Source, picture: &bridge::Picture) -> Option<Shot> {
     let steps = keying::steps(source);
+    // an HDR picture (a float screen capture, an HDR video as decoded): drawn as it is, without
+    // its looks and keys (they take BGRA)
+    if !buffer_gpu::is_bgra(&picture.buffer) {
+        if !steps.is_empty() || looks::has_looks(source) {
+            skipped_effects(source);
+        }
+        return buffer_gpu::shot(&picture.buffer, true);
+    }
     if looks::has_looks(source) {
         // its looks (then its keys) drawn by the engine
         native?.looked(source, picture)
@@ -2277,6 +2287,11 @@ impl Native {
 pub(crate) struct HdrTone {
     /// The peak over SDR white (1000 nits over 203: about 4.9).
     pub(crate) peak: f32,
+    /// SDR white and the peak in nits (what HDR pictures are converted for).
+    pub(crate) nits: (f32, f32),
+    /// HLG rather than PQ: the float buffers hold HLG's scene light (on its 1000-nit reference
+    /// display; SDR white at 203 nits is 75 % of HLG's signal, BT.2408), not light in nits.
+    pub(crate) hlg: bool,
 }
 
 impl HdrTone {
@@ -2285,7 +2300,11 @@ impl HdrTone {
         let colour = ws.canvas_colour(canvas);
         colour.is_hdr().then(|| {
             let (white, peak) = colour.nits();
-            HdrTone { peak: peak / white }
+            HdrTone {
+                peak: peak / white,
+                nits: (white, peak),
+                hlg: colour.dynamic_range == lightair_model::DynamicRange::Hlg,
+            }
         })
     }
 }
@@ -2334,6 +2353,9 @@ impl Drawer {
         };
         let mut renderer = made.map_err(|e| tracing::error!(%e, "compositor: SceneRenderer")).ok()?;
         renderer.keep_on_gpu(true);
+        if let Some(t) = hdr {
+            renderer.compositor().set_hdr_levels(t.nits.0, t.nits.1);
+        }
         let blit = match hdr {
             Some(tone) => Blit::new(&gpu.device, BlitMode::Hdr(tone)),
             None if renderer.target().format().is_srgb() => Blit::new(&gpu.device, BlitMode::Encode),
@@ -2342,17 +2364,19 @@ impl Drawer {
         let mut ring = Ring::new(size);
         // one to start with: none means this device can't draw into Lightair's pictures
         ring.free(&gpu.device)?;
-        let hdr = hdr.map(|tone| HdrOut { tone, ring: Ring::new_float(size) });
+        let hdr = hdr.map(|tone| HdrOut { tone, ring: Ring::new_float(size, tone.hlg) });
         Some(Drawer { size, hdr, renderer, over: None, ring, blit, scope: None })
     }
 }
 
 /// A renderer for the show's overlays at `size` (an HDR canvas's in float): frames start
 /// see-through, so only what the overlays cover is laid over the program.
-fn overlay_renderer(size: (u32, u32), hdr: bool) -> Option<SceneRenderer> {
-    let made = if hdr { SceneRenderer::new_hdr(size) } else { SceneRenderer::new(size) };
-    let mut renderer =
-        made.map_err(|e| tracing::error!(%e, "compositor: SceneRenderer for the overlays")).ok()?;
+fn overlay_renderer(size: (u32, u32), hdr: Option<HdrTone>) -> Option<SceneRenderer> {
+    let made = if hdr.is_some() { SceneRenderer::new_hdr(size) } else { SceneRenderer::new(size) };
+    let mut renderer = made.map_err(|e| tracing::error!(%e, "compositor: SceneRenderer for the overlays")).ok()?;
+    if let Some(t) = hdr {
+        renderer.compositor().set_hdr_levels(t.nits.0, t.nits.1);
+    }
     renderer.keep_on_gpu(true);
     renderer.compositor().set_transparent(true);
     Some(renderer)
@@ -2374,23 +2398,26 @@ impl Out {
 
     /// Windows: no float buffers yet (an HDR canvas's outputs and previews take its SDR copy).
     #[cfg(windows)]
-    pub(crate) fn new_float(_device: &wgpu::Device, _size: (u32, u32)) -> Option<Out> {
+    pub(crate) fn new_float(_device: &wgpu::Device, _size: (u32, u32), _hlg: bool) -> Option<Out> {
         None
     }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn new(device: &wgpu::Device, size: (u32, u32)) -> Option<Out> {
-        Self::new_mac(device, size, false)
+        Self::new_mac(device, size, None)
     }
 
-    /// An HDR canvas's buffer: 16-bit float RGBA (`kCVPixelFormatType_64RGBAHalf`), linear light.
+    /// An HDR canvas's buffer: 16-bit float RGBA (`kCVPixelFormatType_64RGBAHalf`) holding its
+    /// output signal in BT.2020, PQ or (`hlg`) HLG, tagged so.
     #[cfg(target_os = "macos")]
-    pub(crate) fn new_float(device: &wgpu::Device, size: (u32, u32)) -> Option<Out> {
-        Self::new_mac(device, size, true)
+    pub(crate) fn new_float(device: &wgpu::Device, size: (u32, u32), hlg: bool) -> Option<Out> {
+        Self::new_mac(device, size, Some(hlg))
     }
 
+    /// A BGRA buffer, or (`hdr`: HLG or not) an HDR canvas's float one.
     #[cfg(target_os = "macos")]
-    fn new_mac(device: &wgpu::Device, size: (u32, u32), float: bool) -> Option<Out> {
+    fn new_mac(device: &wgpu::Device, size: (u32, u32), hdr: Option<bool>) -> Option<Out> {
+        let float = hdr.is_some();
         use objc2::rc::Retained;
         use objc2::runtime::ProtocolObject;
         use objc2_core_video::{CVPixelBufferGetIOSurface, kCVPixelFormatType_32BGRA, kCVPixelFormatType_64RGBAHalf};
@@ -2405,6 +2432,33 @@ impl Out {
             (kCVPixelFormatType_32BGRA, MTLPixelFormat::BGRA8Unorm, wgpu::TextureFormat::Bgra8Unorm)
         };
         let buffer = crate::mac::pixel_buffer(w, h, cv)?;
+        if float {
+            // what an HDR canvas's frames hold, for whatever converts them (the encoders' pixel
+            // transfer, the preview's layer)
+            use objc2_core_video::{
+                CVAttachmentMode, kCVImageBufferColorPrimaries_ITU_R_2020, kCVImageBufferColorPrimariesKey,
+                kCVImageBufferTransferFunction_ITU_R_2100_HLG, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+                kCVImageBufferTransferFunctionKey,
+            };
+            // SAFETY: CoreVideo's constants, on a buffer made here
+            unsafe {
+                let transfer = if hdr == Some(true) {
+                    kCVImageBufferTransferFunction_ITU_R_2100_HLG
+                } else {
+                    kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
+                };
+                buffer.set_attachment(
+                    kCVImageBufferTransferFunctionKey,
+                    transfer.as_ref(),
+                    CVAttachmentMode::ShouldPropagate,
+                );
+                buffer.set_attachment(
+                    kCVImageBufferColorPrimariesKey,
+                    kCVImageBufferColorPrimaries_ITU_R_2020.as_ref(),
+                    CVAttachmentMode::ShouldPropagate,
+                );
+            }
+        }
         let iosurface = CVPixelBufferGetIOSurface(Some(&buffer))?;
         let raw: Retained<ProtocolObject<dyn MTLTexture>> = {
             // SAFETY: the raw Metal device is only used to make a texture here.
@@ -2412,10 +2466,7 @@ impl Out {
             // SAFETY: a plain 2D BGRA (or RGBA half float) descriptor.
             let desc = unsafe {
                 MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-                    mtl,
-                    w as usize,
-                    h as usize,
-                    false,
+                    mtl, w as usize, h as usize, false,
                 )
             };
             desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
@@ -2461,19 +2512,20 @@ pub(crate) struct Ring {
     pub(crate) slots: Vec<Out>,
     /// The ones handed on last, newest first.
     recent: VecDeque<usize>,
-    /// 16-bit float buffers ([`Out::new_float`]), not BGRA.
-    float: bool,
+    /// 16-bit float buffers ([`Out::new_float`]) for a PQ (`Some(false)`) or HLG (`Some(true)`)
+    /// canvas, not BGRA.
+    float: Option<bool>,
 }
 
 impl Ring {
     /// No buffers yet, for pictures of `size`.
     pub(crate) fn new(size: (u32, u32)) -> Ring {
-        Ring { size, slots: Vec::new(), recent: VecDeque::new(), float: false }
+        Ring { size, slots: Vec::new(), recent: VecDeque::new(), float: None }
     }
 
     /// No buffers yet, for an HDR canvas's float pictures of `size`.
-    fn new_float(size: (u32, u32)) -> Ring {
-        Ring { float: true, ..Ring::new(size) }
+    fn new_float(size: (u32, u32), hlg: bool) -> Ring {
+        Ring { float: Some(hlg), ..Ring::new(size) }
     }
 
     /// A buffer nothing else holds and not handed on lately; a new one while there are fewer
@@ -2484,7 +2536,10 @@ impl Ring {
         match free {
             Some(i) => Some(i),
             None if self.slots.len() < MOST => {
-                let made = if self.float { Out::new_float(device, self.size) } else { Out::new(device, self.size) };
+                let made = match self.float {
+                    Some(hlg) => Out::new_float(device, self.size, hlg),
+                    None => Out::new(device, self.size),
+                };
                 self.slots.push(made?);
                 Some(self.slots.len() - 1)
             }
@@ -2527,6 +2582,7 @@ struct Blit {
 /// canvas's peak, rolls off smoothly to SDR white (SDR white itself lands at about 0.93, 246 of
 /// 255 encoded).
 const TONE_KNEE: f32 = 0.85;
+
 
 const BLIT: &str = r#"
 @group(0) @binding(0) var frame: texture_2d<f32>;
@@ -2590,6 +2646,63 @@ fn fs_over_copy(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return overlaid(at);
 }
 
+// an HDR canvas's frame for its float buffers: its output signal in BT.2020's primaries, PQ
+// (the canvas's light in nits, SDR white at `white_nits`) or HLG (its scene light on HLG's
+// 1000-nit reference display, BT.2100's OOTF undone, SDR white at 75 %), tagged so: encoders
+// only change it to Y'CbCr, and Core Animation shows it as HDR. The canvas's colours outside
+// BT.709, negative there, come out positive.
+override white_nits: f32 = 203.0;
+// HLG: 1, else 0
+override hlg: f32 = 0.0;
+
+fn pq_oetf(nits: vec3<f32>) -> vec3<f32> {
+    let m1 = 2610.0 / 16384.0;
+    let m2 = 2523.0 / 4096.0 * 128.0;
+    let c1 = 3424.0 / 4096.0;
+    let c2 = 2413.0 / 4096.0 * 32.0;
+    let c3 = 2392.0 / 4096.0 * 32.0;
+    let y = pow(clamp(nits / 10000.0, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(m1));
+    return pow((c1 + c2 * y) / (1.0 + c3 * y), vec3<f32>(m2));
+}
+
+fn hlg_oetf(e: vec3<f32>) -> vec3<f32> {
+    let a = 0.17883277;
+    let b = 1.0 - 4.0 * a;
+    let c = 0.5 - a * log(4.0 * a);
+    let x = clamp(e, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(a * log(max(12.0 * x - b, vec3<f32>(1e-6))) + c, sqrt(3.0 * x), x <= vec3<f32>(1.0 / 12.0));
+}
+
+fn to_bt2020(c: vec3<f32>) -> vec3<f32> {
+    let w = max(
+        vec3<f32>(
+            dot(vec3<f32>(0.627404, 0.329283, 0.043313), c),
+            dot(vec3<f32>(0.069097, 0.919540, 0.011362), c),
+            dot(vec3<f32>(0.016391, 0.088013, 0.895595), c),
+        ),
+        vec3<f32>(0.0),
+    );
+    if (hlg > 0.5) {
+        // display light on HLG's reference display back to scene light (system gamma 1.2)
+        let d = w * (white_nits / 1000.0);
+        let y = max(dot(d, vec3<f32>(0.2627, 0.6780, 0.0593)), 1e-6);
+        return hlg_oetf(d * pow(y, (1.0 - 1.2) / 1.2));
+    }
+    return pq_oetf(w * white_nits);
+}
+
+@fragment
+fn fs_wide(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = textureLoad(frame, vec2<i32>(at.xy), 0);
+    return vec4<f32>(to_bt2020(c.rgb), c.a);
+}
+
+@fragment
+fn fs_over_wide(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = overlaid(at);
+    return vec4<f32>(to_bt2020(c.rgb), c.a);
+}
+
 @fragment
 fn fs_tone(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let c = textureLoad(frame, vec2<i32>(at.xy), 0);
@@ -2630,7 +2743,14 @@ impl Blit {
         let constants: Vec<(&str, f64)> = match mode {
             BlitMode::Hdr(t) => {
                 let span = ((t.peak - TONE_KNEE) / (1.0 - TONE_KNEE)).max(1.0);
-                vec![("knee", TONE_KNEE as f64), ("span", span as f64)]
+                // the float buffers: PQ's light, 1.0 at 100 nits; HLG's scene light, SDR white at
+                // 0.2647 (HLG's 75 %)
+                vec![
+                    ("knee", TONE_KNEE as f64),
+                    ("span", span as f64),
+                    ("white_nits", t.nits.0 as f64),
+                    ("hlg", if t.hlg { 1.0 } else { 0.0 }),
+                ]
             }
             _ => Vec::new(),
         };
@@ -2652,7 +2772,11 @@ impl Blit {
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(entry),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &constants,
                         ..Default::default()
@@ -2673,7 +2797,7 @@ impl Blit {
         let bgra = wgpu::TextureFormat::Bgra8Unorm;
         let float = matches!(mode, BlitMode::Hdr(_)).then(|| {
             let f = wgpu::TextureFormat::Rgba16Float;
-            (pipeline(&layout, "fs_copy", f), pipeline(&over_layout, "fs_over_copy", f))
+            (pipeline(&layout, "fs_wide", f), pipeline(&over_layout, "fs_over_wide", f))
         });
         Blit {
             pipeline: pipeline(&layout, entry, bgra),
@@ -2743,7 +2867,10 @@ impl Blit {
                     view: &target,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,

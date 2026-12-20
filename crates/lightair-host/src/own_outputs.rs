@@ -223,7 +223,9 @@ pub fn encoded_colour(colour: lightair_model::CanvasColour, carry: Carry, gamut:
         (ColourSpace::DisplayP3, true) if gamut => (12, 13),
         (ColourSpace::DisplayP3, true) => (1, 13),
     };
-    let matrix = match (file, colour.matrix()) {
+    // (an HDR canvas's SDR copy: BT.709's matrix whatever the canvas's)
+    let chosen = if colour.is_hdr() { ColourMatrix::Bt709 } else { colour.matrix() };
+    let matrix = match (file, chosen) {
         (None, _) | (_, ColourMatrix::Bt709) => 1,
         (_, ColourMatrix::Bt601) => 6,
         (_, ColourMatrix::Bt2020) => 9,
@@ -259,10 +261,53 @@ fn recording_range() -> Option<lightair_model::ColourRange> {
     crate::show::snapshot().and_then(|s| s.workspace.outputs.recording.range)
 }
 
-/// The colour of `canvas`'s outputs carried as `carry`, from the workspace as it is now.
+/// The colour of `canvas`'s outputs carried as `carry`, from the workspace as it is now: an HDR
+/// canvas's own HDR where the output keeps it ([`keeps_hdr`]), else as [`encoded_colour`] says.
 fn colour_of(canvas: Id, carry: Carry, codec: VideoCodec) -> Color {
-    let colour = crate::show::snapshot().map(|s| s.workspace.canvas_colour(canvas)).unwrap_or_default();
-    encoded_colour(colour, carry, converts_gamut(codec))
+    let ws = crate::show::snapshot();
+    let colour = ws.as_ref().map(|s| s.workspace.canvas_colour(canvas)).unwrap_or_default();
+    let sdr_copy = ws.as_ref().is_some_and(|s| s.workspace.outputs.recording.sdr_copy);
+    match hdr_colour(colour, carry, codec, sdr_copy) {
+        Some(c) => c,
+        None => encoded_colour(colour, carry, converts_gamut(codec)),
+    }
+}
+
+/// Whether an output of an HDR canvas keeps its HDR: recordings and clips (unless Recording's
+/// Dynamic range says "SDR copy") encoded where it can be carried: HEVC Main 10 or ProRes through
+/// VideoToolbox (macOS: the canvas's float frames converted by its pixel transfer). Streams,
+/// H.264, AV1 (a software encoder fed 8-bit pictures here) and Windows take the SDR copy.
+fn keeps_hdr(carry: Carry, codec: VideoCodec, sdr_copy: bool) -> bool {
+    cfg!(target_os = "macos")
+        && matches!(carry, Carry::File { .. })
+        && !sdr_copy
+        && matches!(codec, VideoCodec::Hevc { main10: true } | VideoCodec::ProRes(_))
+}
+
+/// An HDR canvas's colour as an output that keeps it carries it: BT.2020's primaries and matrix
+/// (or the canvas's chosen matrix), PQ (16) or HLG (18), the canvas's range (or the
+/// recording's); `None` for an SDR canvas or an output that takes the SDR copy.
+fn hdr_colour(colour: lightair_model::CanvasColour, carry: Carry, codec: VideoCodec, sdr_copy: bool) -> Option<Color> {
+    use lightair_model::{ColourMatrix, ColourRange, DynamicRange};
+    if !colour.is_hdr() || !keeps_hdr(carry, codec, sdr_copy) {
+        return None;
+    }
+    let range = match carry {
+        Carry::File { range } => range.unwrap_or(colour.range),
+        Carry::Stream => ColourRange::Limited,
+    };
+    let matrix = match colour.matrix() {
+        ColourMatrix::Bt709 => 1,
+        ColourMatrix::Bt601 => 6,
+        ColourMatrix::Bt2020 => 9,
+    };
+    let transfer = if colour.dynamic_range == DynamicRange::Hlg { 18 } else { 16 };
+    Some(Color { primaries: 9, transfer, matrix, full_range: range == ColourRange::Full })
+}
+
+/// Whether `color` is HDR (PQ or HLG): its encoder takes the canvas's float frames.
+fn is_hdr_color(color: &Color) -> bool {
+    matches!(color.transfer, 16 | 18)
 }
 
 /// What VideoToolbox is given: the compositor's BGRA as it is when the encoder's own conversion
@@ -760,6 +805,16 @@ impl VideoPipe {
         if slot.rem_euclid(self.key.divisor as i64) != 0 {
             return;
         }
+        // an HDR encoder: the canvas's float frame drawn with this one (none, as under a privacy
+        // cut: the SDR picture, converted up)
+        let hdr = if is_hdr_color(&self.key.color) { frame.and_then(crate::program::hdr_of) } else { None };
+        if is_hdr_color(&self.key.color) && frame.is_some() && hdr.is_none() {
+            static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                tracing::info!("own outputs: an HDR encoder was given no float frame; the SDR picture is encoded");
+            }
+        }
+        let frame = hdr.as_ref().or(frame);
         // a multitrack stream's track: its keyframes where the stream's other tracks have theirs
         let key = match &self.gop {
             Some((gop, canvas)) => match gop.beat(*canvas, slot, pts) {
@@ -2648,10 +2703,16 @@ impl State {
         let (cw, ch, num, den) = canvas_shape(canvas).ok_or_else(|| "The canvas isn't ready yet.".to_string())?;
         let (w, h) = enc.scaled.unwrap_or((cw, ch));
         let adv = enc.advanced;
+        // an HDR canvas's recording on HEVC: Main 10 (8 bits can't carry HDR)
+        let hdr_file = matches!(carry, Carry::File { .. })
+            && crate::show::snapshot().is_some_and(|s| {
+                s.workspace.canvas_colour(canvas).is_hdr() && !s.workspace.outputs.recording.sdr_copy
+            });
         let codec = match (video_codec(&enc.video_encoder), &track) {
             (VideoCodec::Hevc { .. }, Some(t)) => VideoCodec::Hevc { main10: t.tune.main10 },
             (VideoCodec::Hevc { .. }, None) => VideoCodec::Hevc {
-                main10: adv.profile == Some(VideoProfile::Main10)
+                main10: hdr_file
+                    || adv.profile == Some(VideoProfile::Main10)
                     || (enc.ten_bit && adv.profile != Some(VideoProfile::Main)),
             },
             (VideoCodec::ProRes(_), _) => VideoCodec::ProRes(prores_of(enc.prores)),
@@ -2736,6 +2797,11 @@ impl State {
             spatial_aq: key.spatial_aq,
             alpha: None,
             alpha_quality: None,
+            // HDR10's metadata: mastered for the canvas's peak
+            hdr: (key.color.transfer == 16).then(|| {
+                let peak = crate::show::snapshot().map_or(1000.0, |s| s.workspace.canvas_colour(canvas).nits().1);
+                lightair_encode::HdrMetadata::mastered_for(peak.round() as u32)
+            }),
         };
         let pipe = VideoPipe::open(key, canvas, settings, track.map(|t| (t.gop, t.place)))?;
         self.videos.push(pipe.clone());
@@ -4491,6 +4557,10 @@ mod pictures {
     /// The colour the compositor's frames are in: sRGB-encoded, BT.709's primaries (attached to
     /// a frame before a conversion that changes primaries, so the transfer knows what it reads).
     fn tag_source(src: &CVPixelBuffer) {
+        // (an HDR canvas's float frame says its own: PQ or HLG, BT.2020's primaries)
+        if objc2_core_video::CVPixelBufferGetPixelFormatType(src) == objc2_core_video::kCVPixelFormatType_64RGBAHalf {
+            return;
+        }
         use objc2_core_video::{
             CVAttachmentMode, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimariesKey,
             kCVImageBufferTransferFunction_sRGB, kCVImageBufferTransferFunctionKey,

@@ -212,7 +212,7 @@ pub mod privacy {
 // ------------------------------------------------------------------ each canvas's program
 
 #[cfg(any(target_os = "macos", windows))]
-pub use frames::{newest, newest_hdr, publish, publish_hdr, withdraw};
+pub use frames::{hdr_of, newest, newest_hdr, publish, publish_hdr, withdraw};
 
 #[cfg(any(target_os = "macos", windows))]
 mod frames {
@@ -246,16 +246,42 @@ mod frames {
     /// The newest frame of each HDR canvas as drawn (beside its SDR picture in [`PROGRAMS`]).
     static HDR: Mutex<Programs> = Mutex::new(Programs(None));
 
-    /// An HDR canvas's newest frame as drawn (16-bit float RGBA, linear light with BT.709's
-    /// primaries, 1.0 being SDR white; complete on the GPU), handed over beside its SDR picture
-    /// ([`publish`]); `None`: the canvas isn't HDR, or had no float buffer free. Any thread.
-    pub fn publish_hdr(canvas: Id, frame: Option<&Buffer>) {
+    /// The float frames handed over lately, by the SDR picture drawn with each (its address).
+    static PAIRS: Mutex<Pairs> = Mutex::new(Pairs(Vec::new()));
+
+    struct Pairs(Vec<(usize, Buffer)>);
+
+    // SAFETY: as `Programs`
+    unsafe impl Send for Pairs {}
+
+    /// How many pairs are kept: more than the frames an encoder's queue holds.
+    const PAIRS_KEPT: usize = 16;
+
+    /// A buffer's address (what tells two buffers apart while both are held).
+    fn address(b: &Buffer) -> usize {
+        #[cfg(target_os = "macos")]
+        let p = objc2_core_foundation::CFRetained::as_ptr(b).as_ptr() as usize;
+        #[cfg(windows)]
+        let p = std::sync::Arc::as_ptr(b) as *const () as usize;
+        p
+    }
+
+    /// An HDR canvas's newest frame (16-bit float RGBA, its output signal: PQ or HLG in BT.2020,
+    /// tagged so; complete on the GPU), handed over with the SDR picture drawn from it (`sdr`, handed over next with [`publish`]); `None`: the canvas isn't HDR,
+    /// or had no float buffer free. Any thread.
+    pub fn publish_hdr(canvas: Id, sdr: &Buffer, frame: Option<&Buffer>) {
         let mut hdr = HDR.lock();
         match frame {
             Some(f) => {
                 hdr.0
                     .get_or_insert_with(HashMap::new)
                     .insert(canvas, Published { buffer: f.clone(), at: Instant::now() });
+                let mut pairs = PAIRS.lock();
+                pairs.0.retain(|(a, _)| *a != address(sdr));
+                pairs.0.push((address(sdr), f.clone()));
+                if pairs.0.len() > PAIRS_KEPT {
+                    pairs.0.remove(0);
+                }
             }
             None => {
                 if let Some(m) = hdr.0.as_mut() {
@@ -263,6 +289,12 @@ mod frames {
                 }
             }
         }
+    }
+
+    /// The float frame drawn with the SDR picture `sdr` (an HDR canvas's, handed over lately).
+    pub fn hdr_of(sdr: &Buffer) -> Option<Buffer> {
+        let a = address(sdr);
+        PAIRS.lock().0.iter().rev().find(|(k, _)| *k == a).map(|(_, b)| b.clone())
     }
 
     /// `canvas`'s newest HDR frame ([`publish_hdr`]) handed over in the last half second.
