@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::Id;
 use lightair_render::keys::Ease;
-use lightair_render::sequence::{BlendMode, Clip, Keyer, Mask, MaskMode, MaskShape};
+use lightair_render::sequence::{BlendMode, Clip, KeyView, Keyer, Mask, MaskMode, MaskShape};
 
 use super::EditSession;
 use super::looks::label;
@@ -79,7 +79,7 @@ impl EditSession {
             cx,
         ));
         match c.key {
-            Some(Keyer::Chroma { color, .. }) => {
+            Some(Keyer::Chroma { color, view, .. }) => {
                 let mut swatches = div().flex().gap_1p5();
                 for (n, (rgb_, name)) in KEY_COLOURS.into_iter().enumerate() {
                     swatches = swatches.child(
@@ -111,7 +111,7 @@ impl EditSession {
                     .child(self.keyed(
                         c,
                         "key.similarity",
-                        "Similarity",
+                        "Tolerance",
                         Rc::new(|v| format!("{:.0}%", v * 100.0)),
                         0.02,
                         (0.0, 1.0),
@@ -120,7 +120,7 @@ impl EditSession {
                     .child(self.keyed(
                         c,
                         "key.smoothness",
-                        "Smoothness",
+                        "Softness",
                         Rc::new(|v| format!("{:.0}%", v * 100.0)),
                         0.01,
                         (0.0, 1.0),
@@ -134,7 +134,53 @@ impl EditSession {
                         0.01,
                         (0.0, 1.0),
                         cx,
-                    ));
+                    ))
+                    .child(self.keyed(
+                        c,
+                        "key.despill",
+                        "Despill",
+                        Rc::new(|v| format!("{:.0}%", v * 100.0)),
+                        0.02,
+                        (0.0, 1.0),
+                        cx,
+                    ))
+                    .child(self.keyed(
+                        c,
+                        "key.wrap",
+                        "Light wrap",
+                        Rc::new(|v| format!("{:.0}%", v * 100.0)),
+                        0.02,
+                        (0.0, 1.0),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .h(px(28.))
+                            .child(div().w(px(84.)).flex_none().text_size(px(12.)).text_color(tok::text_secondary()).child("View"))
+                            .child(div().flex_1().child(self.segmented(
+                                "ed-key-view".into(),
+                                &[("Result", KeyView::Result), ("Matte", KeyView::Matte), ("Source", KeyView::Source)],
+                                view,
+                                move |this, v, cx| {
+                                    this.change(
+                                        |s| {
+                                            if let Some(Some(Keyer::Chroma { view, .. })) = s.clip_mut(cid).map(|c| c.key.as_mut()) {
+                                                *view = v
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                },
+                                cx,
+                            )))
+                            .child(ui::info(
+                                "hint-key-view",
+                                "What the stage shows while you work: the keyed picture, the matte (white is kept), or the picture as it was. Never saved or exported.",
+                            )),
+                    );
             }
             Some(Keyer::Luma { .. }) => {
                 body = body
