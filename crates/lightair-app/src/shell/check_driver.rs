@@ -515,11 +515,11 @@ impl StudioWindow {
             "editor-fx-add" => self.editor.update(cx, |e, cx| e.check_fx_add(rest, cx)),
             // a plugin effect's own window: `editor-plugin-window <track> <n>`
             "editor-plugin-window" => self.editor.update(cx, |e, cx| e.check_plugin_window(rest, cx)),
-            // the Export sheet open, on a preset by its number when one is given (editor/publish)
+            // an effect's card in the Editor's mixer: `editor-fx-card <track> <n>`
+            "editor-fx-card" => self.editor.update(cx, |e, cx| e.check_fx_card(rest, cx)),
             "editor-export" => {
                 self.show_place(super::Place::Editor, cx);
-                let preset = rest.trim().parse().ok();
-                self.editor.update(cx, |e, cx| e.hook_export(preset, cx));
+                self.editor.update(cx, |e, cx| e.hook_export(None, cx));
             }
             // every sheet over the Editor closed
             "editor-close-sheets" => self.editor.update(cx, |e, cx| e.check_close_sheets(cx)),
@@ -527,14 +527,6 @@ impl StudioWindow {
             "editor-voice" => self.editor.update(cx, |e, cx| e.check_voice_text(rest.trim(), window, cx)),
             // the Transcript panel's engine: local, elevenlabs, groq or openai (editor/connections)
             "editor-engine" => self.editor.update(cx, |e, cx| e.check_engine(rest.trim(), cx)),
-            // the Dub sheet: `open es id`, `go`, `language es|original` (editor/dubbing)
-            "editor-dub" => self.editor.update(cx, |e, cx| e.check_dub(rest.trim(), cx)),
-            // a speaker marked as you, a word retyped: `me 0`, `word <clip> <n> <text>` (editor/fix_word)
-            "editor-fix" => self.editor.update(cx, |e, cx| e.check_fix(rest.trim(), cx)),
-            // a speaker renamed, the Connect… entry: `rename 0 Bregas`, `connect` (editor/connections)
-            "editor-speaker" => self.editor.update(cx, |e, cx| e.check_speaker(rest.trim(), window, cx)),
-            // the YouTube thumbnail a file, as the File… tile's picker gives it (editor/publish)
-            "editor-yt-thumb" => self.editor.update(cx, |e, cx| e.check_youtube_thumb(rest.trim(), cx)),
             "settings-editor" => self.open_settings(super::settings::Page::Editor, cx),
             "settings-general" => self.open_settings(super::settings::Page::General, cx),
             "settings-recording" => self.open_settings(super::settings::Page::Recording, cx),

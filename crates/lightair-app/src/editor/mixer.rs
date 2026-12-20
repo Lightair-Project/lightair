@@ -283,6 +283,18 @@ impl EditSession {
         }
     }
 
+    /// The check driver's `editor-fx-card <track> <n>`: the card of the nth sound effect of the
+    /// track with that index (as clicking it in the mixer opens it).
+    pub fn check_fx_card(&mut self, line: &str, cx: &mut Context<Self>) {
+        let mut w = line.split_whitespace().filter_map(|x| x.parse::<usize>().ok());
+        let (Some(track), Some(n)) = (w.next(), w.next()) else { return };
+        if let Some(e) = self.seq().and_then(|s| s.tracks.get(track)).and_then(|t| t.audio_effects.get(n)).map(|e| e.id) {
+            self.open_fx = Some(e);
+            self.mixer_adding = None;
+            cx.notify();
+        }
+    }
+
     /// The check driver's `editor-fx-add <n> [plugins]`: the add card for the mixer's nth strip
     /// (scrolled to its plugins).
     pub fn check_fx_add(&mut self, line: &str, cx: &mut Context<Self>) {
@@ -295,7 +307,7 @@ impl EditSession {
             if words.next() == Some("plugins") {
                 // (the heading after the sound effects)
                 let at = lightair_render::sound::SOUND_EFFECTS.len();
-                ADD_LIST.with(|h| h.scroll_to_item(at));
+                ADD_LIST.with(|h| h.scroll_to_top_of_item(at));
             }
             cx.notify();
         }
@@ -381,10 +393,9 @@ impl EditSession {
                     .items_center()
                     .rounded(px(5.))
                     .text_size(px(12.))
-                    .truncate()
                     .cursor_pointer()
                     .hover(|d| d.bg(tok::bg_selected()))
-                    .child(label)
+                    .child(div().min_w_0().truncate().child(label))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let mut effect = lightair_model::catalog::plugin_effect(&info.format, &info.id, &info.name, &info.vendor);
                         if !info.path.is_empty() {
