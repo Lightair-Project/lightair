@@ -6,6 +6,7 @@
 //! (`grade.<wheel>.<r|g|b|master>`); a drag is one undo step.
 
 mod detail_fx;
+mod limit;
 pub(super) use detail_fx::apply_detail_fx;
 
 use std::cell::Cell;
@@ -203,7 +204,7 @@ impl EditSession {
         let sign = Rc::new(|v: f32| format!("{:+.0}", v * 100.0));
         let graded =
             c.grade.as_ref().is_some_and(|g| !g.is_none()) || GRADE_KEYS.iter().any(|k| c.anim.contains_key(*k));
-        let graded_body = body.child(self.keyed_title_hint(
+        let graded_body = self.limit_section(c, body, cx).child(self.keyed_title_hint(
             c,
             "COLOUR WHEELS",
             &GRADE_KEYS,
