@@ -287,6 +287,10 @@ pub(super) fn media_menu(menu: PopupMenu, ed: &Ed, source: MediaSource, cx: &mut
             menu = menu.item(entry(ed, "Out of Its Bin", "folder-output", "", false, move |e, _, cx| e.set_bin(id, None, cx)));
         }
         menu = menu.item(entry(ed, "Tags…", "tag", "", false, move |e, w, cx| e.start_media_naming(id, true, w, cx)));
+        menu = menu.item(entry(ed, "Proxies…", "film", "", false, move |e, _, cx| {
+            e.media_list.picked = vec![id];
+            e.open_proxies(cx)
+        }));
         let used = used_anywhere(id);
         menu = menu.item(entry(ed, "Remove from project", "trash", "", used, move |e, _, cx| e.change(|s| s.media.retain(|m| m.id != id), cx)));
     }

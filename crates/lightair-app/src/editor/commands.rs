@@ -13,16 +13,18 @@ pub enum Menu {
     Clip,
     Timeline,
     Playback,
+    Media,
 }
 
 impl Menu {
-    pub const ALL: [Menu; 3] = [Menu::Clip, Menu::Timeline, Menu::Playback];
+    pub const ALL: [Menu; 4] = [Menu::Clip, Menu::Timeline, Menu::Playback, Menu::Media];
 
     pub fn title(self) -> &'static str {
         match self {
             Menu::Clip => "Clip",
             Menu::Timeline => "Timeline",
             Menu::Playback => "Playback",
+            Menu::Media => "Media",
         }
     }
 }
@@ -102,6 +104,11 @@ pub enum Cmd {
     Angle7,
     Angle8,
     Angle9,
+    RateClear,
+    RejectMedia,
+    Proxies,
+    CollectFiles,
+    Versions,
 }
 
 /// Each command: its id (kept with its keys in the preferences), name, menu and default keys
@@ -179,6 +186,11 @@ pub const COMMANDS: &[(Cmd, &str, &str, Menu, &str)] = &[
     (Cmd::Angle7, "angle-7", "Cut to Angle 7", Menu::Playback, "7"),
     (Cmd::Angle8, "angle-8", "Cut to Angle 8", Menu::Playback, "8"),
     (Cmd::Angle9, "angle-9", "Cut to Angle 9", Menu::Playback, "9"),
+    (Cmd::Proxies, "proxies", "Proxies…", Menu::Media, ""),
+    (Cmd::CollectFiles, "collect-files", "Collect Files…", Menu::Media, ""),
+    (Cmd::Versions, "versions", "Versions…", Menu::Media, ""),
+    (Cmd::RateClear, "rate-clear", "Clear the Rating", Menu::Media, "0"),
+    (Cmd::RejectMedia, "reject-media", "Reject the Clip", Menu::Media, "x"),
 ];
 
 fn entry(cmd: Cmd) -> &'static (Cmd, &'static str, &'static str, Menu, &'static str) {
@@ -456,6 +468,11 @@ menu_actions!(
     Angle7 => EditorAngle7,
     Angle8 => EditorAngle8,
     Angle9 => EditorAngle9,
+    RateClear => EditorRateClear,
+    Proxies => EditorProxies,
+    CollectFiles => EditorCollectFiles,
+    Versions => EditorVersions,
+    RejectMedia => EditorRejectMedia,
 );
 
 /// The Clip, Timeline and Playback menus' items (with a line between kinds).
@@ -619,6 +636,15 @@ impl EditSession {
             Cmd::Angle7 => self.cut_to_angle(6, cx),
             Cmd::Angle8 => self.cut_to_angle(7, cx),
             Cmd::Angle9 => self.cut_to_angle(8, cx),
+            Cmd::Proxies => self.open_proxies(cx),
+            Cmd::CollectFiles => self.open_collect(cx),
+            Cmd::Versions => self.open_versions(cx),
+            Cmd::RateClear => {
+                self.rate_keys(Some(0), cx);
+            }
+            Cmd::RejectMedia => {
+                self.rate_keys(None, cx);
+            }
         }
     }
 

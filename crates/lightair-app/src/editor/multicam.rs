@@ -196,6 +196,10 @@ impl EditSession {
         if angle >= count || c.angle.is_some_and(|a| a.angle == angle) {
             return;
         }
+        // 1–5 are stars when clips are picked in the Media panel and no multicam is under the playhead
+        if angle < 5 && self.multicam_here().is_none() && self.rate_keys(Some(angle as u8 + 1), cx) {
+            return;
+        }
         // within a frame of its start: the whole cut
         let frame = self.seq().map_or(33, |s| (1000.0 / s.fps.max(1.0)) as u64);
         let t = if self.playhead < c.start_ms + frame { c.start_ms } else { self.playhead };

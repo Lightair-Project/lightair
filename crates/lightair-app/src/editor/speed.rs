@@ -6,7 +6,7 @@ use super::*;
 impl EditSession {
     /// The next proxy the project wants, made on a thread (one at a time).
     pub(super) fn make_proxies(&mut self, cx: &mut Context<Self>) {
-        if self.proxying.is_some() {
+        if self.proxying.is_some() || self.proxy_q.halted {
             return;
         }
         let Some(m) = self.project.as_ref().and_then(|p| p.proxies_missing().into_iter().next()) else { return };
@@ -15,9 +15,16 @@ impl EditSession {
         }
         self.proxying = Some((m.name.clone().into(), 0.0));
         let tx = self.tx.clone();
+        let stop = self.proxy_q.stop.clone();
         std::thread::spawn(move || {
             let progress = tx.clone();
-            let r = lightair_render::proxy::make_proxy(&m.path, &m.proxy_path(), m.duration_ms, |f| progress.send(Done::ProxyProgress(f)).is_ok()).map_err(|e| e.to_string());
+            let ok = |f: f32| progress.send(Done::ProxyProgress(f)).is_ok() && !stop.load(std::sync::atomic::Ordering::Relaxed);
+            let r = match m.proxy_choice() {
+                // one asked for in Media › Proxies…: its size and format
+                Some(c) => lightair_render::proxy::make_proxy_as(&m.path, &m.proxy_path(), m.duration_ms, c, ok),
+                None => lightair_render::proxy::make_proxy(&m.path, &m.proxy_path(), m.duration_ms, ok),
+            }
+            .map_err(|e| e.to_string());
             let _ = tx.send(Done::Proxied(m.path.clone(), r));
         });
         cx.notify();
@@ -26,7 +33,10 @@ impl EditSession {
     pub(super) fn take_proxy(&mut self, file: PathBuf, r: Result<(), String>, cx: &mut Context<Self>) {
         self.proxies_made.set(None);
         let name = self.proxying.take().map(|p| p.0).unwrap_or_default();
+        self.proxy_counted();
         match r {
+            // stopped from the strip: not a failure
+            Err(_) if self.proxy_q.halted => {}
             Ok(()) => {
                 // the player reads it from the next frame
                 self.pending.lock().unwrap().seq = self.owned();

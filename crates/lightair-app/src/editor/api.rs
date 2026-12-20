@@ -322,6 +322,16 @@ impl EditSession {
                 Ok(json!({"started": true}))
             }
             "editor.scenes.status" => Ok(self.scenes_status()),
+            // proxies on demand, Collect files, versions and the playback quality (editor/api_media)
+            "editor.proxies.make"
+            | "editor.proxies.status"
+            | "editor.collect.start"
+            | "editor.collect.status"
+            | "editor.versions.list"
+            | "editor.versions.save"
+            | "editor.versions.restore"
+            | "editor.playback.quality"
+            | "editor.playback.status" => self.media_api(method, p, cx),
             "editor.multicam.make" => {
                 // the clips' media lined up by their sound, into one multicam clip (in the background)
                 self.with_canvas(p, cx)?;
@@ -780,8 +790,17 @@ impl Model {
                         if let Some(b) = bin {
                             m.bin = b;
                         }
+                // stars (0 clears) and the rejection, kept in the project
+                let rating = p.get("rating").and_then(Value::as_u64).map(|r| r.min(5) as u8);
+                let rejected = p.get("rejected").and_then(Value::as_bool);
                         if let Some(t) = tags {
                             m.tags = t;
+                        if let Some(r) = rating {
+                            m.set_rating(Some(r));
+                        }
+                        if let Some(r) = rejected {
+                            m.set_rejected(r);
+                        }
                         }
                         if let Some(n) = name {
                             m.name = n;
@@ -1354,6 +1373,16 @@ impl Model {
 }
 
 /// A size as asked: [width, height], or a shape's name.
+            "rating": m.rating(),
+            "rejected": m.rejected(),
+            "facts": m.facts().map(|f| json!({
+                "frame_rate": f.rate_label(),
+                "codec": f.codec,
+                "timecode": f.timecode_label(),
+                "reel": f.reel,
+                "created": f.created,
+            })),
+            "proxy": m.proxy(),
 fn size_of(p: &Value) -> Option<(u32, u32)> {
     match p.get("size")? {
         Value::Array(a) if a.len() == 2 => {

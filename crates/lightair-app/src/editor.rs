@@ -81,6 +81,12 @@ mod speaker;
 mod speed;
 mod playback;
 mod reframe;
+mod media_list;
+mod sheets;
+mod proxies;
+mod collect;
+mod versions;
+mod api_media;
 mod stabilise;
 mod select;
 mod source;
@@ -108,6 +114,11 @@ enum Done {
     Dropped,
     Progress(f32),
     Exported(Result<PathBuf, String>),
+    /// A file's frame rate, codec, timecode and reel, read.
+    Facts(Id, Option<lightair_render::media_facts::Facts>),
+    /// Collect files: how far the copy is, and its end.
+    CollectProgress(collect::Progress),
+    Collected(Box<collect::Collected>),
     /// One of several canvases exported (the export goes on).
     ExportedOne(Result<PathBuf, String>),
     /// While playing: each track's level and the master's (peaks, left and right).
@@ -568,6 +579,14 @@ pub struct EditSession {
     /// The meters: each track's level and the master's while playing.
     levels: std::collections::HashMap<Id, (f32, f32)>,
     master_level: (f32, f32),
+    /// The Media panel's picks and the facts asked for (editor/media_list).
+    media_list: media_list::MediaList,
+    /// Media › Proxies…: its sheet and the queue's state (editor/proxies).
+    proxy_q: proxies::Queue,
+    /// File › Collect Files…: its sheet (editor/collect).
+    collect: Option<collect::Collect>,
+    /// File › Versions… and the automatic backups (editor/versions).
+    versions: versions::Versions,
     /// The loudness measured (of a revision), and being measured.
     measured: Option<mixer::Measured>,
     measuring: bool,
@@ -995,6 +1014,10 @@ impl EditSession {
             fader_drag: None,
             open_fx: None,
             looping: false,
+            media_list: Default::default(),
+            proxy_q: Default::default(),
+            collect: None,
+            versions: Default::default(),
             shuttle: None,
             k_held: false,
             shuttle_gen: 0,
@@ -1147,6 +1170,9 @@ impl EditSession {
                                 this.measuring = false;
                                 this.measured = Some(mixer::Measured { revision: rev, loudness: l });
                             }
+                            Done::Facts(id, f) => this.take_facts(id, f, cx),
+                            Done::CollectProgress(p) => this.take_collect_progress(p, cx),
+                            Done::Collected(r) => this.take_collected(*r, cx),
                             Done::Exported(r) => {
                                 this.exporting = None;
                                 this.export_ended(r);
@@ -1283,6 +1309,7 @@ impl EditSession {
         self.want_project_fonts();
         cx.notify();
     }
+        self.proxy_q.halted = false;
 
     /// The texts drawn again from the start (fonts came after they were drawn with a fallback).
     pub(super) fn restart_renderer(&mut self, cx: &mut Context<Self>) {
@@ -1290,6 +1317,7 @@ impl EditSession {
         cx.notify();
     }
 
+        self.want_facts();
     /// A renderer made anew for the open sequence, its first frame the one at `at`.
     fn start_renderer(&mut self, at: u64) {
         let Some(seq) = self.owned() else { return };
@@ -1459,6 +1487,7 @@ impl EditSession {
             pending.seq = self.owned_shown();
             pending.proxies = proxies;
         }
+        self.maybe_backup();
         self.seq_stale = false;
         self.request(self.playhead);
         self.clean_voices(cx);
@@ -2433,7 +2462,12 @@ impl EditSession {
                 || m.bin.as_ref().is_some_and(|b| b.to_lowercase().contains(&query))
                 || m.tags.iter().any(|t| t.to_lowercase().contains(&query))
         };
-        let imported: Vec<Media> = self.view().map(|s| s.media.iter().filter(|m| m.item.is_none() && self.media_kind.medium(m.kind) && matches(m)).cloned().collect()).unwrap_or_default();
+        let view = self.media_view();
+        let mut imported: Vec<Media> = self.view().map(|s| s.media.iter().filter(|m| m.item.is_none() && self.media_kind.medium(m.kind) && matches(m) && self.media_visible(m, &view)).cloned().collect()).unwrap_or_default();
+        self.media_sorted(&mut imported, &view);
+        // the list view: every medium of the project, with its facts
+        let mut everything: Vec<Media> = if view.list { self.view().map(|s| s.media.iter().filter(|m| self.media_kind.medium(m.kind) && matches(m) && self.media_visible(m, &view)).cloned().collect()).unwrap_or_default() } else { Vec::new() };
+        self.media_sorted(&mut everything, &view);
         // the project's own media, by bin (those in none first)
         let mut bins: Vec<Option<String>> = imported.iter().map(|m| m.bin.clone()).collect();
         bins.sort();
@@ -2489,7 +2523,7 @@ impl EditSession {
                     }))
                     .child(heading("THIS WORKSPACE"))
                     .child(if self.library.is_empty() { line("Recordings, takes and clips appear here.") } else { grid })
-                    .when(!imported.is_empty(), |d| d.child(heading("IMPORTED")).child(own)),
+                    .when(!imported.is_empty() && !view.list, |d| d.child(heading("IMPORTED")).child(own)),
         };
         div()
             .flex()
@@ -2509,9 +2543,11 @@ impl EditSession {
             .child(self.cant_read_note(cx))
     }
 
+                    .child(self.media_toolbar(cx))
     /// The Effects panel: what changes a clip, one kind at a time (Video: the colour looks and
     /// the effects; Frames; Transitions); a search over the kind's cards; for Video, chips that
     /// jump to each section; and what a click changes. (Text has its panel; sound is media.)
+                    .when(view.list, |d| d.child(heading("IN THIS PROJECT")).child(if everything.is_empty() { div().child(line("Nothing matches.")) } else { self.media_rows(&everything, cx) }))
     fn looks_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let rows: [&[(&'static str, LeftTab)]; 1] =
             [&[("Video", LeftTab::Effects), ("Frames", LeftTab::Frames), ("Transitions", LeftTab::Transitions)]];
@@ -2532,6 +2568,7 @@ impl EditSession {
                         .min_w_0()
                         .h(px(24.))
                         .flex()
+            .children(self.proxy_strip(cx))
                         .items_center()
                         .justify_center()
                         .rounded(px(6.))
