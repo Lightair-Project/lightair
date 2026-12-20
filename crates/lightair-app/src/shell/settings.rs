@@ -250,7 +250,7 @@ impl StudioWindow {
         self.settings_results = searching;
         FOUND.with(|f| f.borrow_mut().take());
         if started {
-            for p in [Page::Streaming, Page::CoHost, Page::Audio] {
+            for p in [Page::Streaming, Page::CoHost, Page::Audio, Page::Remote] {
                 self.prepare_settings_page(p, window, cx);
             }
         }

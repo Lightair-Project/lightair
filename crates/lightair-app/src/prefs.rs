@@ -184,6 +184,10 @@ pub const PREVIEW_RATES: [u32; 2] = [30, 15];
 pub struct ControlSurfaces {
     pub osc: bool,
     pub osc_port: u16,
+    /// The network OSC listens on, by the system's name ("en0"); none: this Mac only.
+    pub osc_interface: Option<String>,
+    /// Who may send OSC, addresses as the person typed them; empty: anyone who can reach it.
+    pub osc_allow: String,
     /// Tell displays which scenes and sources are on air and cued (TSL UMD 5.0).
     pub tsl: bool,
     pub tsl_tcp: bool,
@@ -202,6 +206,8 @@ impl Default for ControlSurfaces {
         Self {
             osc: false,
             osc_port: lightair_remote::osc::DEFAULT_PORT,
+            osc_interface: None,
+            osc_allow: String::new(),
             tsl: false,
             tsl_tcp: false,
             tsl_host: String::new(),

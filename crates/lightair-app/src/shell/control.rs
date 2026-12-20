@@ -5,6 +5,7 @@
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::Id;
@@ -39,23 +40,45 @@ impl StudioWindow {
         if !c.osc {
             self.remote.osc = None;
             self.remote.osc_error = None;
-        } else if self.remote.osc.as_ref().is_none_or(|o| o.port() != c.osc_port) {
-            // the old one lets go of the port first
-            self.remote.osc = None;
-            match lightair_remote::Osc::start(c.osc_port, self.api_handler(cx)) {
-                Ok(o) => {
-                    self.remote.osc = Some(o);
-                    self.remote.osc_error = None;
+        } else {
+            let allow = lightair_remote::osc::parse_allow(&c.osc_allow);
+            // a chosen network is looked up by name each time: its address can change
+            let bind = match &c.osc_interface {
+                None => Ok(lightair_remote::osc::bind_address("")),
+                Some(name) => {
+                    lightair_platform::net::address_of(&lightair_platform::net::interfaces(), name, Some(false))
+                        .ok_or_else(|| format!("{} isn't connected", lightair_platform::net::interface_label(name)))
                 }
+            };
+            match bind {
                 Err(e) => {
-                    tracing::warn!(%e, port = c.osc_port, "OSC couldn't start");
-                    self.remote.osc_error = Some(if e.kind() == std::io::ErrorKind::AddrInUse {
-                        format!("Port {} is in use by another app", c.osc_port)
-                    } else {
-                        e.to_string()
-                    });
+                    self.remote.osc = None;
+                    self.remote.osc_error = Some(e);
+                }
+                Ok(bind) => {
+                    if self.remote.osc.as_ref().is_none_or(|o| o.port() != c.osc_port || o.bound() != bind) {
+                        // the old one lets go of the port first
+                        self.remote.osc = None;
+                        match lightair_remote::Osc::start(c.osc_port, bind, allow.clone(), self.api_handler(cx)) {
+                            Ok(o) => {
+                                self.remote.osc = Some(o);
+                                self.remote.osc_error = None;
+                            }
+                            Err(e) => {
+                                tracing::warn!(%e, port = c.osc_port, "OSC couldn't start");
+                                self.remote.osc_error = Some(if e.kind() == std::io::ErrorKind::AddrInUse {
+                                    format!("Port {} is in use by another app", c.osc_port)
+                                } else {
+                                    e.to_string()
+                                });
+                            }
+                        }
+                    } else if let Some(o) = &self.remote.osc {
+                        o.set_allow(allow);
+                    }
                 }
             }
+            self.remote.osc_blocked = self.remote.osc.as_ref().map_or(0, |o| o.dropped());
         }
         if !c.tsl || c.tsl_host.trim().is_empty() {
             self.remote.tsl = None;
@@ -85,6 +108,19 @@ impl StudioWindow {
         if self.remote.tsl_host.is_some() {
             return;
         }
+        let allow = cx.new(|cx| InputState::new(window, cx).placeholder("any sender"));
+        let text = self.prefs.control.osc_allow.clone();
+        allow.update(cx, |i, cx| i.set_value(text, window, cx));
+        cx.subscribe(&allow, |this, input, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let text = input.read(cx).value().trim().to_string();
+                if text != this.prefs.control.osc_allow {
+                    this.set_control(|c| c.osc_allow = text, cx);
+                }
+            }
+        })
+        .detach();
+        self.remote.osc_allow = Some(allow);
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("192.168.1.50"));
         let host = self.prefs.control.tsl_host.clone();
         input.update(cx, |i, cx| i.set_value(host, window, cx));
@@ -98,6 +134,15 @@ impl StudioWindow {
         })
         .detach();
         self.remote.tsl_host = Some(input);
+    }
+
+    /// Draws the Allowed senders line again when its blocked count has changed.
+    pub(super) fn note_osc_blocked(&mut self, cx: &mut Context<Self>) {
+        let n = self.remote.osc.as_ref().map_or(0, |o| o.dropped());
+        if n != self.remote.osc_blocked {
+            self.remote.osc_blocked = n;
+            cx.notify();
+        }
     }
 
     /// Program and preview tally for each scene and source, sent when it changes.
@@ -168,6 +213,12 @@ impl StudioWindow {
             lightair_remote::osc::ADDRESSES.iter().map(|(a, d)| format!("{a} — {d}")).collect::<Vec<_>>().join("\n");
         let copy_list = lightair_remote::osc::address_list();
         let error = self.remote.osc_error.clone();
+        let (error_line, error) = match error {
+            Some(e) if e.ends_with("isn't connected") => (Some(e), None),
+            other => (None, other),
+        };
+        let allow_field = self.remote.osc_allow.clone();
+        let blocked = self.remote.osc.as_ref().map_or(0, |o| o.dropped());
         group_tip("OSC", "Lightair answers OSC for lighting desks, TouchOSC and show-control software.")
             .child(row_status(
                 "Listen for OSC",
@@ -193,6 +244,7 @@ impl StudioWindow {
                                 this.set_control(|c| c.osc_port = c.osc_port.saturating_add_signed(d).max(1024), cx)
                             })),
                     ))
+                    .child(listen_row(&c, error_line, allow_field, blocked, cx))
                     .child(row_status(
                         "Addresses",
                         &format!("{} addresses", lightair_remote::osc::ADDRESSES.len()),
@@ -396,4 +448,121 @@ fn chip_box(id: &'static str, label: String, on: bool) -> Stateful<Div> {
         .when(!on, |d| d.hover(|d| d.bg(tok::bg_raised())))
         .child(label)
         .child(ui::motion::ticking(moving))
+}
+
+/// OSC's "Listen on" and "Allowed senders" rows: who can reach it at all, and who may send.
+fn listen_row(
+    c: &ControlSurfaces,
+    error: Option<String>,
+    allow_field: Option<Entity<InputState>>,
+    blocked: u64,
+    cx: &mut Context<StudioWindow>,
+) -> Div {
+    let connected: Vec<_> = lightair_platform::net::interfaces().into_iter().filter(|i| i.address.is_ipv4()).collect();
+    let mut names: Vec<String> = Vec::new();
+    for i in &connected {
+        if !names.contains(&i.name) {
+            names.push(i.name.clone());
+        }
+    }
+    let chosen = c.osc_interface.clone();
+    let label = match &chosen {
+        None => "This Mac only".to_string(),
+        Some(n) if names.contains(n) => lightair_platform::net::interface_label(n),
+        Some(n) => format!("{} (not connected)", lightair_platform::net::interface_label(n)),
+    };
+    let sub = match &chosen {
+        None => "127.0.0.1 · only apps on this Mac".to_string(),
+        Some(n) => match lightair_platform::net::address_of(&connected, n, Some(false)) {
+            Some(a) => format!("{a} · this network"),
+            None => String::new(),
+        },
+    };
+    let me = cx.entity().downgrade();
+    let menu = Button::new("osc-listen").label(label).xsmall().outline().dropdown_caret(true).dropdown_menu({
+        let chosen = chosen.clone();
+        move |mut menu, _, _| {
+            let mut all = names.clone();
+            // a saved network that is out stays listed, so it can be seen and changed
+            if let Some(c) = &chosen
+                && !all.contains(c)
+            {
+                all.push(c.clone());
+            }
+            let pick = |value: Option<String>| {
+                let me = me.clone();
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    if let Some(me) = me.upgrade() {
+                        let value = value.clone();
+                        me.update(cx, |this, cx| this.set_control(|c| c.osc_interface = value, cx));
+                    }
+                }
+            };
+            menu = menu.item(PopupMenuItem::new("This Mac only").checked(chosen.is_none()).on_click(pick(None)));
+            for n in all {
+                menu = menu.item(
+                    PopupMenuItem::new(lightair_platform::net::interface_label(&n))
+                        .checked(chosen.as_ref() == Some(&n))
+                        .on_click(pick(Some(n.clone()))),
+                );
+            }
+            menu
+        }
+    });
+    let allowed = lightair_remote::osc::parse_allow(&c.osc_allow);
+    let (allow_sub, amber) = if c.osc_allow.trim().is_empty() {
+        ("Anyone who can reach it".to_string(), false)
+    } else if blocked > 0 {
+        (format!("{} allowed · {blocked} blocked", allowed.len()), true)
+    } else {
+        (format!("{} allowed", allowed.len()), false)
+    };
+    let tip = "Listen on chooses who can reach OSC at all: this Mac only, or the devices on one network. Allowed senders narrows it to the addresses you list (separated by commas). Anyone allowed can switch scenes and stop recordings, and there is no password, so list your control devices when Lightair is on a network you share.";
+    let listen = row_status("Listen on", &sub, tip, menu);
+    let listen = match error {
+        // the row's one red line stands where its sub line would be
+        Some(e) => row_status(
+            "Listen on",
+            "",
+            tip,
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().text_size(px(11.)).text_color(tok::error()).child(e))
+                .child(
+                    Button::new("osc-listen-err")
+                        .label(match &chosen {
+                            Some(n) => format!("{} (not connected)", lightair_platform::net::interface_label(n)),
+                            None => String::new(),
+                        })
+                        .xsmall()
+                        .outline()
+                        .dropdown_caret(true)
+                        .dropdown_menu({
+                            let me = cx.entity().downgrade();
+                            move |menu, _, _| {
+                                let me = me.clone();
+                                menu.item(PopupMenuItem::new("This Mac only").on_click(move |_, _, cx| {
+                                    if let Some(me) = me.upgrade() {
+                                        me.update(cx, |this, cx| this.set_control(|c| c.osc_interface = None, cx));
+                                    }
+                                }))
+                            }
+                        }),
+                ),
+        ),
+        _ => listen,
+    };
+    div().flex().flex_col().gap_1p5().child(listen).child(row_status(
+        "Allowed senders",
+        &allow_sub,
+        tip,
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .children(amber.then(|| div().size(px(6.)).rounded_full().bg(tok::warn())))
+            .children(allow_field.map(|f| div().w(px(210.)).child(Input::new(&f).small()))),
+    ))
 }

@@ -53,6 +53,10 @@ pub(crate) struct Remote {
     /// OSC (control.rs), off unless switched on in Settings.
     pub(super) osc: Option<lightair_remote::Osc>,
     pub(super) osc_error: Option<String>,
+    /// OSC packets thrown away for their sender, as last drawn.
+    pub(super) osc_blocked: u64,
+    /// The field of Allowed senders.
+    pub(super) osc_allow: Option<Entity<gpui_kit::component::input::InputState>>,
     /// TSL tally to displays, and the words of its status line.
     pub(super) tsl: Option<lightair_remote::Tsl>,
     pub(super) tsl_note: String,
@@ -319,7 +323,7 @@ impl StudioWindow {
         let cpu = Some((Instant::now(), process_usage().0));
         let phones = Self::new_phones(window, cx);
         let guard = super::agent_guard::AgentGuard::new(crate::prefs::load_from(&crate::prefs::path()).remote.agents_on_air, window, cx);
-        Remote { server: None, error: None, jobs, told: None, shot: None, cpu, show_password: false, password: None, reading_password: false, phones, guard, osc: None, osc_error: None, tsl: None, tsl_note: String::new(), tsl_host: None }
+        Remote { server: None, error: None, jobs, told: None, shot: None, cpu, show_password: false, password: None, reading_password: false, phones, guard, osc: None, osc_error: None, osc_blocked: 0, osc_allow: None, tsl: None, tsl_note: String::new(), tsl_host: None }
     }
 
     /// Starts, restarts or stops the server to match the preferences.
@@ -467,6 +471,7 @@ impl StudioWindow {
         // mDNS says whether this desktop is live
         self.sync_phones(cx);
         self.tell_tally(cx);
+        self.note_osc_blocked(cx);
         let osc = self.remote.osc.as_ref().filter(|o| o.has_peers());
         let server = self.remote.server.as_ref();
         if server.is_none_or(|s| s.clients().is_empty()) && osc.is_none() {
