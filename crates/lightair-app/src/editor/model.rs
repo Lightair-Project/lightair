@@ -15,8 +15,9 @@ use super::{Owned, Version};
 pub struct Model {
     pub(super) workspace: Option<PathBuf>,
     pub(super) project: Option<Project>,
-    pub(super) undo: Vec<Version>,
-    pub(super) redo: Vec<Version>,
+    /// The steps back and forward, kept with shared parts (editor/steps.rs).
+    pub(super) undo: super::steps::Steps,
+    pub(super) redo: super::steps::Steps,
     /// The canvas shown (its tab), or a compound clip's sequence being edited.
     pub(super) canvas: Id,
     /// Inside a compound clip: the canvases (and compounds) it was opened from, outermost first.
@@ -44,8 +45,8 @@ impl Default for Model {
         Model {
             workspace: None,
             project: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            undo: Default::default(),
+            redo: Default::default(),
             canvas: Id::nil(),
             compound_trail: Vec::new(),
             picked: Vec::new(),
@@ -139,6 +140,20 @@ impl Model {
             canvas: self.canvas,
             files: Vec::new(),
         })
+    }
+
+    /// Whether the project is as `v` has it (compared in place, nothing copied).
+    fn same_as(&self, v: &Version) -> bool {
+        let Some(p) = self.project.as_ref() else { return false };
+        p.proxies == v.proxies
+            && self.canvas == v.canvas
+            && v.media == p.media
+            && v.canvases == p.canvases
+            && v.compounds == p.compounds
+            && v.multicams == p.multicams
+            && v.variables == p.variables
+            && v.values == p.values
+            && v.files.is_empty()
     }
 
     /// Puts the project back as `v` had it, showing the canvas the change was on.
@@ -241,7 +256,7 @@ impl Model {
 
     /// The undo step for a change from `before`, if something changed.
     fn step(&mut self, before: Version) -> bool {
-        if self.version().as_ref() == Some(&before) {
+        if self.same_as(&before) {
             return false;
         }
         if self.field_before.is_none() {

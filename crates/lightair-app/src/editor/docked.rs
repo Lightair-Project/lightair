@@ -11,7 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::Id;
-use lightair_render::sequence::{Clip, SeqRef, Sequence, TrackKind};
+use lightair_render::sequence::{Clip, Media, SeqRef, Sequence, TrackKind};
 
 use super::looks::{self, line};
 use super::{EditSession, Pane, Version};
@@ -41,9 +41,40 @@ pub(super) fn clip_name(s: &SeqRef, c: &Clip) -> String {
     }
 }
 
+/// A project state as the step names read it: borrowed from a [`Version`] or from a history
+/// step (editor/steps.rs), so naming the history copies nothing.
+pub(super) struct View<'a> {
+    media: &'a [Media],
+    proxies: bool,
+    canvases: Vec<&'a lightair_render::sequence::Canvas>,
+    canvas: Id,
+    files: &'a [super::FileEdit],
+}
+
+impl<'a> View<'a> {
+    pub(super) fn of(v: &'a Version) -> View<'a> {
+        View { media: &v.media, proxies: v.proxies, canvases: v.canvases.iter().collect(), canvas: v.canvas, files: &v.files }
+    }
+
+    pub(super) fn of_step(s: &'a super::steps::Step) -> View<'a> {
+        View {
+            media: &s.media,
+            proxies: s.proxies,
+            canvases: s.canvases.iter().map(|c| &**c).collect(),
+            canvas: s.canvas,
+            files: &s.files,
+        }
+    }
+}
+
 /// What changed from `before` to `after`, in a few words ("Split “Intro”", "Moved 3 clips",
 /// "New canvas").
 pub(super) fn change_name(before: &Version, after: &Version) -> String {
+    name_between(&View::of(before), &View::of(after))
+}
+
+/// [`change_name`] of two borrowed states.
+pub(super) fn name_between(before: &View, after: &View) -> String {
     // a file the step changed (a composition's page): its own name
     if let Some(f) = before.files.first() {
         return f.name.clone();
@@ -52,7 +83,7 @@ pub(super) fn change_name(before: &Version, after: &Version) -> String {
     if a.len() > b.len() {
         // a copy goes just after the canvas it came from, with that canvas's tracks
         let new = a.iter().position(|c| !b.iter().any(|o| o.id == c.id));
-        let from = new.filter(|&i| i > 0).map(|i| (&a[i], &a[i - 1]));
+        let from = new.filter(|&i| i > 0).map(|i| (a[i], a[i - 1]));
         if let Some((made, source)) = from {
             let clips =
                 |c: &lightair_render::sequence::Canvas| c.sequence.tracks.iter().map(|t| t.clips.len()).sum::<usize>();
@@ -82,8 +113,8 @@ pub(super) fn change_name(before: &Version, after: &Version) -> String {
     let canvas = Some(after.canvas)
         .filter(|id| a.iter().zip(b).any(|(x, y)| x.id == *id && x.sequence != y.sequence))
         .or_else(|| a.iter().zip(b).find(|(x, y)| x.sequence != y.sequence).map(|(x, _)| x.id));
-    fn seq_of(v: &Version, id: Id) -> Option<SeqRef<'_>> {
-        v.canvases.iter().find(|c| c.id == id).map(|c| SeqRef::new(&v.media, &c.sequence))
+    fn seq_of<'v>(v: &View<'v>, id: Id) -> Option<SeqRef<'v>> {
+        v.canvases.iter().find(|c| c.id == id).map(|c| SeqRef::new(v.media, &c.sequence))
     }
     match canvas.and_then(|id| seq_of(before, id).zip(seq_of(after, id))) {
         Some((b, a)) => sequence_change(b, a),
@@ -356,11 +387,11 @@ impl EditSession {
         if self.history_names.as_ref().is_none_or(|(k, _)| *k != key) {
             let Some(current) = self.version() else { return empty("No project open") };
             // the states in order: the undo stack, now, then the redo stack (its top is next)
-            let mut states: Vec<&Version> = self.undo.iter().collect();
-            states.push(&current);
-            states.extend(self.redo.iter().rev());
+            let mut states: Vec<View> = self.undo.iter().map(View::of_step).collect();
+            states.push(View::of(&current));
+            states.extend(self.redo.iter().rev().map(View::of_step));
             let names = std::iter::once(SharedString::from("Opened"))
-                .chain(states.windows(2).map(|w| change_name(w[0], w[1]).into()))
+                .chain(states.windows(2).map(|w| name_between(&w[0], &w[1]).into()))
                 .collect();
             self.history_names = Some((key, names));
         }

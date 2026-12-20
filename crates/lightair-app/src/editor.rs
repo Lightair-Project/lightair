@@ -91,6 +91,7 @@ mod api_media;
 mod reframe;
 mod recorded_rate;
 mod stabilise;
+mod steps;
 mod camera_bg;
 mod select;
 mod source;
@@ -697,7 +698,8 @@ impl Owned {
 }
 
 /// The project as it was at one undo step: its media and every canvas (and which canvas the
-/// change was on, shown again when it's undone).
+/// change was on, shown again when it's undone). The history keeps it as a [`steps::Step`],
+/// whose parts are shared with the step before it where they're the same.
 #[derive(Clone, PartialEq)]
 struct Version {
     media: Vec<Media>,
