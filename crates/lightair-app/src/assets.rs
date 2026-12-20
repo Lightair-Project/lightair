@@ -10,6 +10,8 @@ const OWN: &[(&str, &[u8])] = &[
     ("icons/lightair-safe-areas.svg", include_bytes!("../assets/icons/lightair-safe-areas.svg")),
     ("icons/lightair-virtual-camera.svg", include_bytes!("../assets/icons/lightair-virtual-camera.svg")),
     ("icons/lightair-insert.svg", include_bytes!("../assets/icons/lightair-insert.svg")),
+    ("icons/lightair-mark-in.svg", include_bytes!("../assets/icons/lightair-mark-in.svg")),
+    ("icons/lightair-mark-out.svg", include_bytes!("../assets/icons/lightair-mark-out.svg")),
     ("icons/lightair-overwrite.svg", include_bytes!("../assets/icons/lightair-overwrite.svg")),
     ("icons/lightair-lift.svg", include_bytes!("../assets/icons/lightair-lift.svg")),
     ("icons/lightair-extract.svg", include_bytes!("../assets/icons/lightair-extract.svg")),

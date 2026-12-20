@@ -4,7 +4,6 @@
 //! Markers, Mixer and Exports.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -20,9 +19,6 @@ use crate::ui::ScrollY;
 
 /// A finished export, for the Exports panel: the file, or why it stopped.
 pub(super) type ExportDone = Result<PathBuf, String>;
-
-/// The shell's way to put the canvas in a window of its own (its panel's header button).
-pub type CanvasOut = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A clip as a person names it: its words, or its medium's name.
 pub(super) fn clip_name(s: &SeqRef, c: &Clip) -> String {
@@ -212,13 +208,6 @@ impl EditSession {
                 Some(vec![button("ed-import-files", "plus", "Import files…").on_click(move |_, window, cx| {
                     let _ = me.update(cx, |s, cx| s.import(window, cx));
                 })])
-            }
-            Pane::Canvas => {
-                let out = self.canvas_out.clone()?;
-                Some(vec![
-                    button("ed-canvas-out", "external-link", "In a window of its own")
-                        .on_click(move |_, window, cx| out(window, cx)),
-                ])
             }
             Pane::Markers => Some(vec![
                 button("ed-add-marker", "plus", crate::ui::keys_static("Marker at the playhead (M)")).on_click(

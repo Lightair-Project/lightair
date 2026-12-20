@@ -249,13 +249,8 @@ impl StudioWindow {
         area.update(cx, |a, cx| populate(&dock, EditorLayout::Edit, a, window, cx));
         self.editor_view.update(cx, |v, cx| v.set_dock(area.clone().into(), cx));
         self.editor_dock = Some(dock);
-        // its panel's header button: the canvas in a window of its own
-        let me = cx.entity().downgrade();
-        let shows = me.clone();
+        let shows = cx.entity().downgrade();
         session.update(cx, |s, _| {
-            s.canvas_out = Some(std::rc::Rc::new(move |_, cx| {
-                let _ = me.update(cx, |this, cx| this.editor_canvas_out(None, cx));
-            }));
             // the Editor brings one of its panels forward (the Blocks panel for Add Block…)
             s.set_show_pane(std::rc::Rc::new(move |name, cx| {
                 let _ = shows.update(cx, |this, cx| this.show_panel(name, cx));

@@ -606,9 +606,9 @@ pub struct EditSession {
     versions: versions::Versions,
     naming: Option<(Option<Id>, Entity<InputState>)>,
     watching: bool,
-    /// The canvas is in a window of its own, and the shell's way to put it there.
+    /// The canvas is in a window of its own (its tab's menu or the Window menu put it there, as
+    /// Live's).
     pub canvas_away: bool,
-    pub canvas_out: Option<docked::CanvasOut>,
     /// The meters: each track's level and the master's while playing.
     levels: std::collections::HashMap<Id, (f32, f32)>,
     master_level: (f32, f32),
@@ -1044,7 +1044,6 @@ impl EditSession {
             naming: None,
             watching: false,
             canvas_away: false,
-            canvas_out: None,
             levels: Default::default(),
             master_level: (0.0, 0.0),
             measured: None,
@@ -2907,17 +2906,37 @@ impl EditSession {
                     )
                     .when(side && self.src.swapped, |d| d.child(self.source_viewer(true, cx))),
             )
-            .child(
+            // the transport bar: one 44 px row, the timecode left, the transport centred on the
+            // bar, viewing right (docs/plans/transport-bar.md)
+            .child({
+                let width = self.player_bounds.borrow().map_or(1200.0, |b| f32::from(b.size.width));
+                let narrow = width < 700.0;
+                // tight: the marked length takes the whole length's place
+                let marked = self.marked_length();
+                let whole = (marked.is_none() || width >= 1000.0).then_some(duration);
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
+                    .h(px(44.))
                     .px_3()
-                    .pb_2()
-                    .child(self.timecode_readout(duration))
-                    .child(self.transport(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .flex_basis(px(0.))
+                            .min_w_0()
+                            .items_center()
+                            .overflow_hidden()
+                            .child(self.timecode_readout(whole))
+                            .children(marked),
+                    )
+                    .child(self.transport(narrow, cx))
                     .child(
                         div()
                             .flex_1()
+                            .flex_basis(px(0.))
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .justify_end()
@@ -2925,9 +2944,9 @@ impl EditSession {
                             .text_size(px(11.))
                             .text_color(tok::text_tertiary())
                             .child(self.playback_controls(cx))
-                            .child(format!("{}×{}", size.0, size.1)),
-                    ),
-            )
+                            .when(!narrow, |d| d.child(format!("{}×{}", size.0, size.1))),
+                    )
+            })
     }
 
     fn inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -63,18 +63,16 @@ impl EditSession {
 
     /// The player's timecode: the playhead, the canvas's length, DF for drop frame, and the
     /// shuttle's speed while shuttling.
-    pub(super) fn timecode_readout(&self, duration: u64) -> Div {
+    pub(super) fn timecode_readout(&self, duration: Option<u64>) -> Div {
         let drop = self.seq().is_some_and(|s| s.drop_frame());
         div()
-            .flex_1()
-            .min_w_0()
+            .flex_none()
             .flex()
-            .items_center()
-            .gap_1p5()
-            .text_size(px(12.))
+            .items_baseline()
+            .gap_2()
             .font_family(crate::ui::MONO)
-            .child(div().text_color(tok::accent_primary()).child(self.tc(self.playhead)))
-            .child(div().text_color(tok::text_tertiary()).child(format!("/ {}", self.tc(duration))))
+            .child(div().flex_none().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text()).child(self.tc(self.playhead)))
+            .children(duration.map(|d| div().flex_none().text_size(px(11.5)).text_color(tok::text_tertiary()).child(self.tc(d))))
             .when(drop, |d| d.child(pill("DF", tok::warn()).id("ed-df").tooltip(ui::tip("Drop frame: two frame numbers a minute are skipped (not in every tenth minute), so the timecode keeps to the clock"))))
             .children(self.shuttle_chip())
     }
