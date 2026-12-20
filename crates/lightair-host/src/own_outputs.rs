@@ -4230,20 +4230,20 @@ pub fn sample() {
             let bytes = r.bytes.load(Ordering::Relaxed);
             let frames = r.frames.load(Ordering::Relaxed);
             let stopping = r.stopping;
-            runtime().update(OutputKey::Recording(*canvas), |s| {
-                if !stopping {
-                    s.bytes = bytes;
-                }
-                s.total_frames = frames.min(i32::MAX as u64) as i32;
-                s.encoder_skipped = skipped;
             // packets waiting for the disk: a few seconds' worth means it can't keep up
             let queued = r.tx.len();
-            });
+            runtime().update(OutputKey::Recording(*canvas), |s| {
                 if queued > 600 {
                     s.write_behind = true;
                 } else if queued < 100 {
                     s.write_behind = false;
                 }
+                if !stopping {
+                    s.bytes = bytes;
+                }
+                s.total_frames = frames.min(i32::MAX as u64) as i32;
+                s.encoder_skipped = skipped;
+            });
         }
         for (id, s) in &st.streams {
             let skipped = (dropped_of(*s.video.canvas.lock()) + s.video.skipped.load(Ordering::Relaxed))
