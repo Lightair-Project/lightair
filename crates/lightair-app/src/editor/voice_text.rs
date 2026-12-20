@@ -142,12 +142,23 @@ impl EditSession {
         self.vt.made = Some((key, file.clone()));
         let text = self.vt.script.as_ref().map(|s| s.read(cx).value().trim().to_string()).unwrap_or_default();
         let from = json!({"text": text, "voice": self.vt.profile.clone().unwrap_or_else(|| "system".into()), "speed": self.vt.speed.unwrap_or(1.0)});
+        // named ✦ and its words: the clip says it was made from text
+        let words: String = text.chars().take(48).collect();
+        let name = format!("✦ {words}{}", if text.chars().count() > 48 { "…" } else { "" });
         match then {
-            Then::Listen => crate::piair::voices::play(&file),
+            Then::Listen => {
+                // (a check run says what it would play rather than playing it aloud)
+                if std::env::var("LIGHTAIR_OPEN").as_deref() == Ok("check-driver") {
+                    tracing::info!(file = %file.display(), "voice-over listen");
+                } else {
+                    crate::piair::voices::play(&file);
+                }
+            }
             Then::Add(at) => {
                 let tx = self.tx.clone();
                 std::thread::spawn(move || {
                     if let Ok(mut m) = Media::from_file(&file) {
+                        m.name = name;
                         m.extra.insert(KEY.into(), from);
                         let _ = tx.send(Done::Media(vec![Part::of(m)], Put::At(at), None));
                     }
@@ -164,6 +175,7 @@ impl EditSession {
                             m.path = made.path.clone();
                             m.audio = made.audio.clone();
                             m.duration_ms = len;
+                            m.name = name;
                             m.extra.insert(KEY.into(), from);
                         }
                         // its clips play the new words whole
@@ -338,6 +350,22 @@ impl EditSession {
             "add" => {
                 let at = self.playhead;
                 self.make_voice(Then::Add(at), cx);
+            }
+            "listen" => self.make_voice(Then::Listen, cx),
+            // the clip `rest` picked, the sheet opened on its words, `again <clip> <new words>`
+            "again" => {
+                let (clip, words) = rest.split_once(' ').unwrap_or((rest, ""));
+                self.selected = serde_json::from_value(json!(clip)).ok();
+                self.open_voice_sheet(window, cx);
+                if !words.is_empty()
+                    && let Some(s) = self.vt.script.clone()
+                {
+                    let words = words.to_string();
+                    s.update(cx, |s, cx| s.set_value(words, window, cx));
+                }
+                if let Some(m) = self.picked_voice_media() {
+                    self.make_voice(Then::Replace(m), cx);
+                }
             }
             _ => {}
         }

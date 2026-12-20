@@ -292,7 +292,11 @@ impl EditSession {
                     return Err(Refusal::State(format!("already listening to {busy}: see editor.words.status")));
                 }
                 self.transcribe_medium(&m, cx);
-                Ok(json!({"started": true, "media": m.id}))
+                // (sending its sound to a service waits for the person's yes: editor/connections)
+                match &self.conn.asking {
+                    Some(ask) => Ok(json!({"started": false, "waiting_for": "consent", "service": ask.service(), "media": m.id})),
+                    None => Ok(json!({"started": true, "media": m.id})),
+                }
             }
             "editor.words.status" => {
                 let words = self

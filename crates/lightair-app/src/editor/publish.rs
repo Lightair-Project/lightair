@@ -24,6 +24,12 @@ use super::api::Refusal;
 use super::{Done, EditSession};
 use crate::ui::{self, tok};
 
+/// What the thumbnail tiles' frames are drawn for: their times and the project's revision.
+pub(super) type ThumbKey = (Vec<u64>, u64);
+
+/// The thumbnail tiles' frames: each tile's time and its picture.
+pub(super) type Frames = Vec<(u64, Arc<RenderImage>)>;
+
 /// What the upload thread says.
 pub(super) enum Event {
     /// The channel's playlists, read (or why not).
@@ -32,6 +38,8 @@ pub(super) enum Event {
     Sent(f32),
     /// Done: (title, link, privacy), or why not.
     Uploaded(Result<(String, String, String), String>),
+    /// The thumbnail tiles' frames, drawn (for the times and revision asked).
+    Thumbs(ThumbKey, Frames),
 }
 
 /// The upload's place in the Editor: its text fields, the playlists, and the upload running and
@@ -46,6 +54,9 @@ pub(super) struct YouTubeUi {
     /// The upload running: its title, how far, and its stop.
     pub(super) running: Option<(String, f32, Arc<AtomicBool>)>,
     pub(super) done: Vec<Result<(String, String, String), String>>,
+    /// The thumbnail tiles' frames: what they were drawn for (the times, the revision), and them.
+    thumbs: Option<(ThumbKey, Frames)>,
+    thumbs_asked: Option<ThumbKey>,
 }
 
 /// A check run's stand-in for YouTube (the check driver with `LIGHTAIR_CHECK_YOUTUBE`, a local
@@ -162,6 +173,23 @@ impl EditSession {
         {
             d.update(cx, |s, cx| s.set_value(y.description.clone(), window, cx));
         }
+        // the thumbnail tiles' frames, drawn small on a thread (again after a change)
+        if y.on {
+            let key = (self.thumb_times(), self.revision);
+            if self.yt.thumbs_asked.as_ref() != Some(&key)
+                && let Some(o) = self.owned()
+            {
+                self.yt.thumbs_asked = Some(key.clone());
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let (w, h) = o.seq.size;
+                    let size = (144, (144 * h / w.max(1)).max(2) & !1);
+                    let Ok(mut r) = lightair_render::seqrender::SequenceRenderer::new_with(o.view(), Some(size)) else { return };
+                    let frames = key.0.iter().filter_map(|t| super::image_of(r.frame(*t), r.out_size()).map(|i| (*t, i))).collect();
+                    let _ = tx.send(Done::YouTube(Event::Thumbs(key, frames)));
+                });
+            }
+        }
         // the playlists, read once the section shows
         if y.on && !self.yt.asked && channel().is_some() {
             self.yt.asked = true;
@@ -177,6 +205,7 @@ impl EditSession {
     pub(super) fn take_youtube(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
             Event::Playlists(r) => self.yt.playlists = Some(r),
+            Event::Thumbs(key, frames) => self.yt.thumbs = Some((key, frames)),
             Event::Sent(f) => {
                 if let Some(run) = &mut self.yt.running {
                     run.1 = f;
@@ -265,6 +294,7 @@ impl EditSession {
         let row = |name: &'static str, control: AnyElement| {
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap_3()
                 .min_h(px(30.))
@@ -274,6 +304,7 @@ impl EditSession {
         let top_row = |name: &'static str, control: AnyElement| {
             div()
                 .flex()
+                .flex_none()
                 .items_start()
                 .gap_3()
                 .min_h(px(30.))
@@ -317,6 +348,7 @@ impl EditSession {
             });
         let mut section = div()
             .flex()
+            .flex_none()
             .flex_col()
             .gap_2()
             .mt_2()
@@ -370,37 +402,32 @@ impl EditSession {
                 .into_any_element(),
         ));
         // the thumbnail: a frame at a chapter (or along the timeline), a picture, or YouTube's
-        let (from, to) = self.export_range_pub();
-        let mut at: Vec<u64> = self
-            .seq()
-            .map(|s| chapters(s, (from, to), ChapterMode::On).into_iter().map(|(t, _)| from + t).filter(|t| *t > from).collect())
-            .unwrap_or_default();
-        if at.is_empty() {
-            let len = to.saturating_sub(from);
-            at = vec![from + len / 4, from + len / 2, from + len * 3 / 4];
-        }
-        at.truncate(3);
+        let from = self.export_range_pub().0;
         let mut tiles = div().flex().gap_1p5();
-        for (i, t) in at.into_iter().enumerate() {
+        for (i, t) in self.thumb_times().into_iter().enumerate() {
             let sel = y.thumbnail == Thumbnail::Frame(t);
+            let picture = self.yt.thumbs.as_ref().and_then(|(_, f)| f.iter().find(|(at, _)| *at == t)).map(|(_, p)| p.clone());
             tiles = tiles.child(
                 div()
                     .id(("exp-yt-thumb", i))
+                    .relative()
                     .w(px(72.))
                     .h(px(40.))
                     .flex()
                     .items_end()
                     .justify_end()
                     .p_1()
+                    .overflow_hidden()
                     .rounded(px(5.))
                     .bg(tok::bg_raised())
+                    .children(picture.map(|p| img(p).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)))
                     .border(px(if sel { 2. } else { 1. }))
                     .border_color(if sel { tok::live() } else { tok::border_strong() })
                     .cursor_pointer()
                     .text_size(px(10.))
                     .font_family(ui::MONO)
-                    .text_color(tok::text())
-                    .child(clock(t.saturating_sub(from)))
+                    .text_color(gpui_kit::white())
+                    .child(div().relative().px_0p5().rounded(px(2.)).bg(hsla(0., 0., 0., 0.55)).child(clock(t.saturating_sub(from))))
                     .tooltip(ui::tip("This frame as the thumbnail (click again for YouTube’s own pick)"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_youtube(|y| y.thumbnail = if sel { Thumbnail::Auto } else { Thumbnail::Frame(t) }, cx)
@@ -497,6 +524,27 @@ impl EditSession {
             section = section.child(row("", div().text_size(px(11.)).text_color(tok::text_tertiary()).child(format!("Playlists couldn’t be read: {e}")).into_any_element()));
         }
         section
+    }
+
+    /// The thumbnail tiles' times: the chapters' (after the first), else along the export.
+    fn thumb_times(&self) -> Vec<u64> {
+        let (from, to) = self.export_range_pub();
+        let mut at: Vec<u64> = self
+            .seq()
+            .map(|s| chapters(s, (from, to), ChapterMode::On).into_iter().map(|(t, _)| from + t).filter(|t| *t > from).collect())
+            .unwrap_or_default();
+        if at.is_empty() {
+            let len = to.saturating_sub(from);
+            at = vec![from + len / 4, from + len / 2, from + len * 3 / 4];
+        }
+        at.truncate(3);
+        at
+    }
+
+    /// For the check driver: the thumbnail a picture file, as the File… tile's picker gives it.
+    pub fn check_youtube_thumb(&mut self, file: &str, cx: &mut Context<Self>) {
+        let file = PathBuf::from(file);
+        self.set_youtube(|y| y.thumbnail = Thumbnail::File(file), cx);
     }
 
     /// The Exports panel's upload rows: the one running, then those done (newest first).
