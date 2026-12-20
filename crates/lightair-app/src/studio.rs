@@ -197,6 +197,7 @@ pub fn seed_take_look(looks: &Path, item: Id, folder: &Path, duration_ms: u64, w
     edit.zooms = take_zooms(screen_look, log.as_ref(), &[], duration_ms);
     if let Some(l) = screen_look {
         edit.keys = l.keys;
+        edit.click_sound = l.click_sound;
     }
     let _ = edit.save(&look);
 }
@@ -1529,6 +1530,7 @@ impl Studio {
         // the keys as its screen showed them live, so the Editor starts from them
         if let Some(look) = t.zoom {
             edit.keys = look.keys;
+            edit.click_sound = look.click_sound;
         }
         let edit_json = t.folder.join("edit.json");
         let edit_saved = edit.save(&edit_json).is_ok();

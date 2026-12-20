@@ -350,6 +350,7 @@ impl StudioWindow {
         }
         let keep = look.camera_background;
         body.child(self.keys_part(look, set, cx))
+            .child(self.click_sound_part(look, set, cx))
             // ---- camera
             .child(heading("CAMERA", "How a take records its camera."))
             .child(tip_row(
@@ -361,6 +362,40 @@ impl StudioWindow {
                     })),
                 ),
             ))
+    }
+
+    /// CLICK SOUNDS: a soft sound at each click, kept with the take (docs/plans/screen-studio-leftovers.md).
+    fn click_sound_part(&self, look: ScreenZoomPointer, set: impl Fn(ScreenZoomPointer) -> Command + Copy + 'static, cx: &mut Context<Self>) -> Div {
+        use lightair_model::{ClickKind, ClickSound};
+        let c = look.click_sound;
+        let with = move |click_sound: ClickSound| set(ScreenZoomPointer { click_sound, ..look });
+        let on = super::settings::switch("screen-click-sound-on", c.on)
+            .on_click(cx.listener(move |this, _, _, cx| this.exec(with(ClickSound { on: !c.on, ..c }), cx)));
+        let part = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(heading("CLICK SOUNDS", "A sound at each mouse click, mixed in when the take plays or exports. It is not written into the take's files."))
+            .child(tip_row("Play on click", "Plays a soft click sound at each mouse click in the take. Hide the pointer for a stretch (Pointer lane) to silence it there.", div().flex().child(on)));
+        if !c.on {
+            return part;
+        }
+        let kinds = self.segmented(
+            "screen-click-sound-kind",
+            ClickKind::ALL.iter().map(|k| (k.name(), with(ClickSound { kind: *k, ..c }), c.kind == *k)).collect(),
+            cx,
+        );
+        let kind = c.kind;
+        let volume = c.volume;
+        let play = Button::new("screen-click-sound-play")
+            .icon(ui::icon("play"))
+            .ghost()
+            .xsmall()
+            .tooltip("Play this sound")
+            .on_click(cx.listener(move |_, _, _, _| lightair_render::clicks::preview(kind, volume)));
+        let vol = self.slider("screen-click-sound-volume".to_string(), (0.0, 1.0, 0.05), c.volume, move |v| with(ClickSound { volume: v, ..c }), cx);
+        part.child(tip_row("Sound", "Soft is a low thump, Tick is short and dry, Key is a press and its release, Pop is a bubble.", div().flex().items_center().gap_1().child(div().flex_1().child(kinds)).child(play)))
+            .child(slider_row("Volume", vol, format!("{:.0}%", c.volume * 100.0)))
     }
 
     /// KEYS: the keys pressed, drawn over the screen (docs/plans/keycaps.md).
