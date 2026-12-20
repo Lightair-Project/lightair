@@ -11,7 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::Id;
-use lightair_render::sequence::{Clip, MediaKind, SeqRef, Sequence, TrackKind};
+use lightair_render::sequence::{Clip, SeqRef, Sequence, TrackKind};
 
 use super::looks::{self, line};
 use super::{EditSession, Pane, Version};

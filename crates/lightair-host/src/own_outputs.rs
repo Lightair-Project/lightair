@@ -4021,8 +4021,8 @@ pub fn start_multitrack_stream(cfg: &StreamConfig, plan: &outputs::Multitrack, c
                 return fail(e);
             }
         };
-        for track in 0..audio.len() {
-            sender.track_audio_config(track, sound_rate(audio[track].key.codec), CHANNELS as u8);
+        for (track, a) in audio.iter().enumerate() {
+            sender.track_audio_config(track, sound_rate(a.key.codec), CHANNELS as u8);
         }
         sender.set_bitrate(video_kbps + audio_kbps);
         // adaptive bitrate: the plan's table when it has one for every track (else in
