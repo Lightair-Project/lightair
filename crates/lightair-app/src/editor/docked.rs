@@ -344,8 +344,7 @@ impl EditSession {
             .flex()
             .flex_col()
             .size_full()
-            // insert, overwrite, lift, extract… (editor/source)
-            .child(self.edit_strip(cx))
+            // one bar: tools, edits (insert, overwrite… from editor/source) and the view
             .child(self.tools(cx))
             .child(
                 div()

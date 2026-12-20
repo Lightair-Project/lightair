@@ -73,6 +73,11 @@ fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
     move |w, cx| gpui_kit::component::tooltip::Tooltip::new(text).build(w, cx)
 }
 
+
+/// Below this width (the timeline's, px) the bar folds Freeze, Reverse, Mirror, Rotate and Crop
+/// into a ⋯ menu.
+const NARROW_BAR: f32 = 1240.0;
+
 impl EditSession {
     /// The clips the tools work on: what's picked, else what's under the playhead.
     fn targets(&self) -> Vec<Id> {
@@ -570,6 +575,8 @@ impl EditSession {
             ui::icon_button(id, icon, if on { tok::accent_primary() } else { tok::text_tertiary() }).tooltip(tip(label)).when(on, |d| d.bg(tok::bg_selected()))
         };
         let slider = self.zoom_slider(ZoomBar::Time, 110.0, cx);
+        // narrower than the whole bar: the clip edits used least fold into ⋯
+        let narrow = self.timeline_bounds.borrow().is_some_and(|b| f32::from(b.size.width) < NARROW_BAR);
         // the tracks' height: a slider only
         let rows = div()
             .id("ed-rows")
@@ -584,7 +591,7 @@ impl EditSession {
             .items_center()
             .gap_0p5()
             .px_2()
-            .h(px(36.))
+            .h(px(40.))
             .border_t_1()
             .border_b_1()
             .border_color(tok::border())
@@ -594,21 +601,24 @@ impl EditSession {
             .child(button("ed-t-undo", "undo-2", "Undo").on_click(cx.listener(|this, _, _, cx| this.undo(true, cx))))
             .child(button("ed-t-redo", "redo-2", "Redo").on_click(cx.listener(|this, _, _, cx| this.undo(false, cx))))
             .child(sep())
-            .child(command("ed-split", "scissors", Cmd::Split).on_click(cx.listener(|this, _, _, cx| this.split(cx))))
-            .child(command("ed-t-dl", "arrow-left-to-line", Cmd::DeleteLeft).on_click(cx.listener(|this, _, _, cx| this.delete_side(true, cx))))
-            .child(command("ed-t-dr", "arrow-right-to-line", Cmd::DeleteRight).on_click(cx.listener(|this, _, _, cx| this.delete_side(false, cx))))
+            .child(command("ed-split", "lightair-split", Cmd::Split).on_click(cx.listener(|this, _, _, cx| this.split(cx))))
+            .child(command("ed-t-dl", "lightair-trim-start", Cmd::DeleteLeft).on_click(cx.listener(|this, _, _, cx| this.delete_side(true, cx))))
+            .child(command("ed-t-dr", "lightair-trim-end", Cmd::DeleteRight).on_click(cx.listener(|this, _, _, cx| this.delete_side(false, cx))))
             .child(button("ed-del", "trash", "Delete (⌫)").on_click(cx.listener(|this, _, _, cx| this.delete_selected(cx))))
             .child(sep())
+            // insert, overwrite, lift, extract, ripple delete (editor/source)
+            .child(self.edit_buttons(cx))
+            .child(sep())
             .child(command("ed-t-mark", "flag", Cmd::Marker).on_click(cx.listener(|this, _, _, cx| this.add_marker_here(false, cx))))
-            .child(button("ed-t-freeze", "snowflake", "Freeze frame: 3 s of the frame at the playhead").on_click(cx.listener(|this, _, _, cx| this.freeze(cx))))
-            .child(button("ed-t-rev", "rewind", "Reverse").on_click(cx.listener(|this, _, _, cx| this.reverse(cx))))
-            .child(button("ed-t-mirror", "flip-horizontal-2", "Mirror").on_click(cx.listener(|this, _, _, cx| this.mirror(cx))))
-            .child(button("ed-t-rotate", "rotate-cw", "Rotate 90°").on_click(cx.listener(|this, _, _, cx| this.rotate(cx))))
-            .child(button("ed-t-crop", "crop", "Crop (in the inspector)").on_click(cx.listener(|this, _, _, cx| {
-                this.tab = InspectorTab::Video;
-                this.note = Some("Crop: in the inspector, under the transform.".into());
-                cx.notify();
-            })))
+            // the clip edits used least: in a ⋯ menu when the timeline is narrow
+            .when(!narrow, |d| {
+                d.child(button("ed-t-freeze", "snowflake", "Freeze frame: 3 s of the frame at the playhead").on_click(cx.listener(|this, _, _, cx| this.freeze(cx))))
+                    .child(button("ed-t-rev", "rewind", "Reverse").on_click(cx.listener(|this, _, _, cx| this.reverse(cx))))
+                    .child(button("ed-t-mirror", "flip-horizontal-2", "Mirror").on_click(cx.listener(|this, _, _, cx| this.mirror(cx))))
+                    .child(button("ed-t-rotate", "rotate-cw", "Rotate 90°").on_click(cx.listener(|this, _, _, cx| this.rotate(cx))))
+                    .child(button("ed-t-crop", "crop", "Crop (in the inspector)").on_click(cx.listener(|this, _, _, cx| this.crop_in_inspector(cx))))
+            })
+            .when(narrow, |d| d.child(self.more_edits_menu(cx)))
             .child(sep())
             .child(
                 ui::icon_button("ed-vo", if self.recorder.is_some() { "square" } else { "mic" }, if self.recorder.is_some() { rgb(0xEF4444).into() } else { tok::text_secondary() })
@@ -619,6 +629,8 @@ impl EditSession {
                 let s = r.began.elapsed().as_secs();
                 d.child(div().text_size(px(12.)).text_color(rgb(0xEF4444)).child(format!("● {}:{:02}", s / 60, s % 60)))
             })
+            .child(sep())
+            .child(self.match_frame_button(cx))
             .child(div().flex_1())
             .when_some(self.note.clone(), |d, n| d.child(div().min_w_0().text_size(px(12.)).text_color(tok::text_secondary()).overflow_hidden().text_ellipsis().whitespace_nowrap().child(n)))
             .when_some(self.proxying.clone(), |d, (name, f)| {
@@ -660,6 +672,33 @@ impl EditSession {
                 cx.notify();
             })))
             .child(command("ed-zfit", "maximize-2", Cmd::ZoomFit).on_click(cx.listener(|this, _, _, cx| this.zoom_to_fit(cx))))
+    }
+
+    /// Freeze, Reverse, Mirror, Rotate and Crop in one ⋯ menu (a narrow timeline's bar).
+    fn more_edits_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = cx.entity().downgrade();
+        Button::new("ed-t-more").icon(ui::icon("ellipsis")).xsmall().ghost().tooltip("More clip edits").dropdown_menu(move |menu, _, _| {
+            let item = |label: &'static str, icon: &'static str, f: fn(&mut EditSession, &mut Context<EditSession>)| {
+                let me = me.clone();
+                PopupMenuItem::new(label).icon(ui::icon(icon)).on_click(move |_, _, cx| {
+                    if let Some(me) = me.upgrade() {
+                        me.update(cx, f);
+                    }
+                })
+            };
+            menu.item(item("Freeze frame", "snowflake", |this, cx| this.freeze(cx)))
+                .item(item("Reverse", "rewind", |this, cx| this.reverse(cx)))
+                .item(item("Mirror", "flip-horizontal-2", |this, cx| this.mirror(cx)))
+                .item(item("Rotate 90°", "rotate-cw", |this, cx| this.rotate(cx)))
+                .item(item("Crop", "crop", |this, cx| this.crop_in_inspector(cx)))
+        })
+    }
+
+    /// Crop is in the inspector: its tab shown, with a word where.
+    fn crop_in_inspector(&mut self, cx: &mut Context<Self>) {
+        self.tab = InspectorTab::Video;
+        self.note = Some("Crop: in the inspector, under the transform.".into());
+        cx.notify();
     }
 
     /// The chevron beside Snapping: Snap to, four checkboxes (what a drag snaps to), kept with

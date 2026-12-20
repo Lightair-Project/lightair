@@ -13,7 +13,7 @@ use lightair_render::seqrender::SequenceRenderer;
 use lightair_render::sequence::{Clip, Media, MediaKind, SeqRef, Sequence, TrackKind};
 use lightair_render::splice::{Patch, SourceRange, ThreePoint, three_point};
 
-use super::commands::{Cmd, display};
+use super::commands::Cmd;
 use super::{Done, EditSession, MediaSource, Picture, speaker};
 use crate::ui::{self, tok};
 
@@ -938,73 +938,56 @@ impl EditSession {
             )
     }
 
-    /// The edit strip: insert, overwrite, lift, extract, ripple delete and match frame, each
-    /// with its keys; the three-point case at its end.
-    pub(super) fn edit_strip(&self, cx: &mut Context<Self>) -> Div {
+    /// The timeline bar's edit buttons (editor/tools.rs): insert, overwrite, lift, extract and
+    /// ripple delete, icons of Lightair's own, each with its name and keys in its tooltip; dimmed
+    /// when it can't run. Insert and overwrite show where they'd go while the pointer is on them.
+    pub(super) fn edit_buttons(&self, cx: &mut Context<Self>) -> Div {
         let source = self.src.open.is_some();
         let marks = self.mark_in().is_some() || self.mark_out().is_some();
         let picked = !self.picked.is_empty();
-        let button = |id: &'static str,
-                      icon: &'static str,
-                      label: &'static str,
-                      cmd: Cmd,
-                      enabled: bool,
-                      hover: Option<bool>,
-                      cx: &mut Context<Self>| {
-            let keys = display(&cmd.keys());
-            div()
-                .id(id)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_1p5()
-                .h(px(26.))
-                .px_2()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(tok::border())
-                .bg(tok::bg_raised())
-                .text_size(px(12.))
-                .when(enabled, |d| d.cursor_pointer().text_color(tok::text()).hover(|d| d.border_color(tok::info())))
-                .when(!enabled, |d| d.text_color(tok::text_tertiary()).opacity(0.6))
-                .child(ui::icon(icon).size(px(14.)).text_color(tok::text_secondary()))
-                .child(label)
-                .when(keys != "—", |d| d.child(keycap(keys)))
-                .tooltip(ui::tip(Self::tip_for(cmd)))
-                .when_some(hover.filter(|_| enabled), |d, insert| {
-                    d.on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                        let next = over.then_some(insert);
-                        if this.src.hover_edit != next {
-                            this.src.hover_edit = next;
-                            cx.notify();
-                        }
-                    }))
-                })
-                .when(enabled, |d| d.on_click(cx.listener(move |this, _, _, cx| this.run(cmd, cx))))
-        };
+        let mut row = div().flex().items_center().gap_0p5();
+        for (id, icon, cmd, enabled, hover) in [
+            ("ed-edit-insert", "lightair-insert", Cmd::Insert, source, Some(true)),
+            ("ed-edit-overwrite", "lightair-overwrite", Cmd::Overwrite, source, Some(false)),
+            ("ed-edit-lift", "lightair-lift", Cmd::Lift, marks || picked, None),
+            ("ed-edit-extract", "lightair-extract", Cmd::Extract, marks || picked, None),
+            ("ed-edit-ripple", "lightair-ripple-delete", Cmd::RippleDelete, marks || picked, None),
+        ] {
+            row = row.child(self.edit_button(id, icon, cmd, enabled, hover, cx));
+        }
+        row
+    }
+
+    /// Match frame's button, and the three-point case while marks make one.
+    pub(super) fn match_frame_button(&self, cx: &mut Context<Self>) -> Div {
         let case = self.three_point_edit().map(|(_, _, c)| c);
         div()
             .flex()
-            .flex_none()
             .items_center()
             .gap_1p5()
-            .h(px(40.))
-            .px_3()
-            .border_b_1()
-            .border_color(tok::border())
-            .child(button("ed-edit-insert", "layers", "Insert", Cmd::Insert, source, Some(true), cx))
-            .child(button("ed-edit-overwrite", "arrow-down-to-line", "Overwrite", Cmd::Overwrite, source, Some(false), cx))
-            .child(button("ed-edit-lift", "scissors", "Lift", Cmd::Lift, marks || picked, None, cx))
-            .child(button("ed-edit-extract", "scissors-line-dashed", "Extract", Cmd::Extract, marks || picked, None, cx))
-            .child(button("ed-edit-ripple", "trash", "Ripple delete", Cmd::RippleDelete, marks || picked, None, cx))
-            .child(button("ed-edit-match", "search", "Match frame", Cmd::MatchFrame, self.project.is_some(), None, cx))
-            .child(div().flex_1())
+            .child(self.edit_button("ed-edit-match", "lightair-match-frame", Cmd::MatchFrame, self.project.is_some(), None, cx))
             .when_some(case, |d, c| {
                 d.child(super::frame_time::pill(c.label(), tok::info())).child(ui::info(
                     "ed-three-point-hint",
                     "Set any three of the four marks (source in and out, timeline in and out); the fourth is worked out. With only two, the playhead is the timeline in.",
                 ))
             })
+    }
+
+    fn edit_button(&self, id: &'static str, icon: &'static str, cmd: Cmd, enabled: bool, hover: Option<bool>, cx: &mut Context<Self>) -> Stateful<Div> {
+        ui::icon_button(id, icon, if enabled { tok::text_secondary() } else { tok::text_tertiary() })
+            .tooltip(ui::tip(Self::tip_for(cmd)))
+            .when(!enabled, |d| d.opacity(0.5).cursor_default().hover(|s| s))
+            .when_some(hover.filter(|_| enabled), |d, insert| {
+                d.on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    let next = over.then_some(insert);
+                    if this.src.hover_edit != next {
+                        this.src.hover_edit = next;
+                        cx.notify();
+                    }
+                }))
+            })
+            .when(enabled, |d| d.on_click(cx.listener(move |this, _, _, cx| this.run(cmd, cx))))
     }
 
     /// The dashed clip an insert or overwrite would put on track `ti` (while its button is under
