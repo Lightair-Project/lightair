@@ -171,7 +171,7 @@ pub fn format_left(left: Duration) -> String {
         0 => "under a minute".into(),
         1 => "1 min".into(),
         2..60 => format!("{m} min"),
-        _ if m % 60 == 0 => format!("{} h", m / 60),
+        _ if m.is_multiple_of(60) => format!("{} h", m / 60),
         _ => format!("{} h {} min", m / 60, m % 60),
     }
 }

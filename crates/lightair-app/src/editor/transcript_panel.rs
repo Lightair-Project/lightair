@@ -28,11 +28,14 @@ struct W {
     filler: bool,
 }
 
+/// What the panel's data was worked out for: the project's version, whole timeline or not, the clips.
+type DataKey = (u64, bool, Vec<Id>);
+
 enum Body {
     Words(Vec<W>),
     /// Transcribed, and nothing was said.
     Silent,
-    Untranscribed(Media),
+    Untranscribed(Box<Media>),
 }
 
 struct Group {
@@ -79,7 +82,7 @@ pub(super) struct Ui {
     anchor: Option<(usize, usize)>,
     /// The search hit shown ("3 of 5").
     hit: usize,
-    cache: std::cell::RefCell<Option<((u64, bool, Vec<Id>), Rc<Data>)>>,
+    cache: std::cell::RefCell<Option<(DataKey, Rc<Data>)>>,
 }
 
 impl Default for Ui {
@@ -130,7 +133,7 @@ impl EditSession {
             let name = clip_name(&view, c);
             let (start, end) = (c.start_ms, c.end_ms());
             let Some(t) = &m.transcript else {
-                groups.push(Group { clip: c.id, name, start, end, body: Body::Untranscribed(m.clone()), fillers: Vec::new(), pauses: Vec::new() });
+                groups.push(Group { clip: c.id, name, start, end, body: Body::Untranscribed(Box::new(m.clone())), fillers: Vec::new(), pauses: Vec::new() });
                 continue;
             };
             let at = |s: u64| c.start_ms + c.rel_of(s.clamp(c.in_ms, c.out_ms).saturating_sub(c.in_ms) as f64).round() as u64;
@@ -273,7 +276,7 @@ impl EditSession {
                     let me = me.clone();
                     PopupMenuItem::new(label).on_click(move |_, _, cx| {
                         if let Some(me) = me.upgrade() {
-                            me.update(cx, |this, cx| f(this, cx));
+                            me.update(cx, f);
                         }
                     })
                 };

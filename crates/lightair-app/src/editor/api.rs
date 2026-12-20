@@ -442,7 +442,7 @@ impl EditSession {
                 // caption lines given (each [start_ms, end_ms, "words", [[word start, word end], …]?]), on the
                 // captions track; `highlight` ({colour, box_colour, scale, lead_ms}) draws the spoken word
                 self.with_canvas(p, cx)?;
-                let lines: Vec<(u64, u64, String, Vec<(u64, u64)>)> = p
+                let lines: Vec<super::CaptionLine> = p
                     .get("lines")
                     .and_then(Value::as_array)
                     .ok_or_else(|| Refusal::Invalid("`lines` is needed: [[start_ms, end_ms, \"words\"], …]".into()))?
@@ -1183,16 +1183,16 @@ impl Model {
                     }
                     (None, false) => s.markers.retain(|m| m.at_ms.abs_diff(at) > 40),
                     (Some(id), true) => {
-                        if let Some(c) = s.clip_mut(id) {
-                            if let Some(src) = c.source_at(at) {
-                                let mut m = lightair_render::sequence::ClipMarker::at(src);
-                                m.name = name;
-                                m.note = note;
-                                m.len_ms = len;
-                                m.colour = colour;
-                                c.markers.push(m);
-                                c.markers.sort_by_key(|m| m.at_ms);
-                            }
+                        if let Some(c) = s.clip_mut(id)
+                            && let Some(src) = c.source_at(at)
+                        {
+                            let mut m = lightair_render::sequence::ClipMarker::at(src);
+                            m.name = name;
+                            m.note = note;
+                            m.len_ms = len;
+                            m.colour = colour;
+                            c.markers.push(m);
+                            c.markers.sort_by_key(|m| m.at_ms);
                         }
                     }
                     (Some(id), false) => {

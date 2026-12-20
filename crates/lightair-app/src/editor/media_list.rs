@@ -19,6 +19,9 @@ pub(super) struct MediaList {
     pub picked: Vec<Id>,
 }
 
+
+/// A "Show on each clip" row: its label, its ⓘ, whether it's on, and the setting it turns.
+type ShowRow = (&'static str, &'static str, bool, fn(&mut PanelView) -> &mut bool);
 impl EditSession {
     pub(super) fn media_view(&self) -> PanelView {
         self.project.as_ref().map_or_else(PanelView::default, |p| p.panel_view())
@@ -186,7 +189,7 @@ impl EditSession {
                     }));
                 }
                 menu = menu.separator().item(PopupMenuItem::label("Show on each clip"));
-                let rows: [(&'static str, &'static str, bool, fn(&mut PanelView) -> &mut bool); 6] = [
+                let rows: [ShowRow; 6] = [
                     ("Size and frame rate", "Frame rates are shown exactly: 23.976, not 24.", v.show_size_rate, |v| &mut v.show_size_rate),
                     ("Codec", "The video's codec, with its bit depth when that matters.", v.show_codec, |v| &mut v.show_codec),
                     ("Timecode and reel", "Where the clip starts on the camera's clock, and the card or reel it came from.", v.show_timecode, |v| &mut v.show_timecode),
@@ -251,14 +254,11 @@ impl EditSession {
             // line 2: start timecode · reel · length
             let mut two: Vec<String> = Vec::new();
             if v.show_timecode && m.kind != MediaKind::Image {
-                match &facts {
-                    Some(f) => {
-                        two.push(f.timecode_label().unwrap_or_else(|| "No timecode".into()));
-                        if let Some(r) = &f.reel {
-                            two.push(format!("Reel {r}"));
-                        }
+                if let Some(f) = &facts {
+                    two.push(f.timecode_label().unwrap_or_else(|| "No timecode".into()));
+                    if let Some(r) = &f.reel {
+                        two.push(format!("Reel {r}"));
                     }
-                    None => {}
                 }
             }
             if v.show_duration && m.kind != MediaKind::Image {
@@ -343,7 +343,7 @@ impl EditSession {
                                     .items_center()
                                     .gap_2()
                                     .child(div().flex_1().min_w_0().text_size(px(12.5)).truncate().child(m.name.clone()))
-                                    .children((v.show_rating && !rejected).then(|| stars))
+                                    .children((v.show_rating && !rejected).then_some(stars))
                                     .children(rejected.then(|| div().flex_none().text_size(px(11.)).text_color(tok::error()).child("✕ Rejected"))),
                             )
                             .children((!one.is_empty()).then(|| div().text_size(px(11.)).font_family(ui::MONO).text_color(tok::text_tertiary()).truncate().child(one.join(" · "))))

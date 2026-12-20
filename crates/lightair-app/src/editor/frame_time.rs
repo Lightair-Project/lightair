@@ -87,8 +87,8 @@ impl EditSession {
         }
         let n = |v: f32| if v == 0.5 { "½".to_string() } else { format!("{}", v as u32) };
         let (label, color) = match s.speed {
-            v if v == 0.5 => ("K+L  ½×".to_string(), tok::warn()),
-            v if v == -0.5 => ("K+J  ½×".to_string(), tok::warn()),
+            0.5 => ("K+L  ½×".to_string(), tok::warn()),
+            -0.5 => ("K+J  ½×".to_string(), tok::warn()),
             v if v < 0.0 => (format!("{} {}×", if v == -1.0 { "◀" } else { "◀◀" }, n(-v)), tok::info()),
             v => (format!("{} {}×", if v == 1.0 { "▶" } else { "▶▶" }, n(v)), tok::ok()),
         };

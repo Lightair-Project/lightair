@@ -399,10 +399,10 @@ impl EditSession {
                             this.markers_ui.sel = Some(r);
                             if ev.click_count() == 2 {
                                 this.open_marker(r, ev.position(), window, cx);
-                            } else if let Some(c) = this.seq().and_then(|s| s.clip(cid)).cloned() {
-                                if let Some(t) = c.marker_time(&ClipMarker::at(src)) {
-                                    this.seek(t, cx);
-                                }
+                            } else if let Some(c) = this.seq().and_then(|s| s.clip(cid)).cloned()
+                                && let Some(t) = c.marker_time(&ClipMarker::at(src))
+                            {
+                                this.seek(t, cx);
                             }
                         }))
                         .into_any_element(),

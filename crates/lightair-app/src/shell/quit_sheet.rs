@@ -480,7 +480,7 @@ mod mac {
             let added = objc2::ffi::class_addMethod(
                 cls as *const AnyClass as *mut _,
                 sel!(applicationShouldTerminate:),
-                std::mem::transmute::<_, unsafe extern "C-unwind" fn()>(imp),
+                std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel, *mut AnyObject) -> usize, unsafe extern "C-unwind" fn()>(imp),
                 c"Q@:@".as_ptr(),
             );
             if !added.as_bool() {

@@ -107,6 +107,9 @@ use looks::{heading, label, label_hint, line};
 use crate::ui::ScrollY;
 pub use panels::{EditorPane, EditorView, Pane, Tick};
 
+/// A caption line: start and end (ms), its words, and each word's timing (may be empty).
+pub(crate) type CaptionLine = (u64, u64, String, Vec<(u64, u64)>);
+
 /// What the background work sends back.
 enum Done {
     /// A frame for the player (made into an image off the window's thread).
@@ -132,7 +135,7 @@ enum Done {
     /// a track, if given).
     Media(Vec<Part>, Put, Option<usize>),
     /// Caption lines heard in the project's sound.
-    Captions(Result<Vec<(u64, u64, String, Vec<(u64, u64)>)>, String>),
+    Captions(Result<Vec<CaptionLine>, String>),
     Downloaded(Result<(), String>),
     /// Files an import couldn't read, and why (cant_read.rs).
     Rejected(Vec<(String, lightair_render::unreadable::Cause)>),

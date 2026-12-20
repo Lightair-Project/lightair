@@ -2628,7 +2628,7 @@ impl OutputsPanel {
                 )
                 .child(Button::new("edit-port-up").icon(ui::icon("plus")).xsmall().ghost().on_click(set_opts(Box::new(|o| {
                     if let Some(l) = &mut o.srt_listen {
-                        l.port = l.port.saturating_add(1).min(65535)
+                        l.port = l.port.saturating_add(1)
                     }
                 }))));
             let mut latency = seg();

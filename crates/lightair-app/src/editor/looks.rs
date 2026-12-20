@@ -488,7 +488,7 @@ impl EditSession {
     }
 
     /// The captions heard with their words' timings (the highlight they had is kept).
-    pub(super) fn take_captions_timed(&mut self, r: Result<Vec<(u64, u64, String, Vec<(u64, u64)>)>, String>, cx: &mut Context<Self>) {
+    pub(super) fn take_captions_timed(&mut self, r: Result<Vec<super::CaptionLine>, String>, cx: &mut Context<Self>) {
         self.captioning = false;
         match r {
             Ok(lines) if lines.is_empty() => self.note = Some("No words were heard.".into()),
@@ -934,7 +934,7 @@ impl EditSession {
 /// `start --> end` (`,` or `.` before the milliseconds, `mm:ss.mmm` allowed) opens each cue, its
 /// text is the lines under it with basic tags (`<i>`, `<v Name>`) and the common entities taken
 /// out; WEBVTT headers, NOTE, STYLE and REGION blocks are skipped.
-pub(super) fn read_caption_file(path: &std::path::Path) -> Result<Vec<(u64, u64, String, Vec<(u64, u64)>)>, String> {
+pub(super) fn read_caption_file(path: &std::path::Path) -> Result<Vec<super::CaptionLine>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let cues = lightair_render::subtitles::parse(&text);
     if cues.is_empty() {

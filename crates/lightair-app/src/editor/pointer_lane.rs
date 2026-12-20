@@ -19,10 +19,13 @@ const LEAST: u64 = 80;
 
 /// The lane's own state: the stretch picked (timeline ms) and the takes' own-rule hidden
 /// stretches, worked out once per take and setting.
+/// Worked-out stretches by (clip, its options), kept until the project changes.
+type AutoStretches = HashMap<(Id, bool, bool), Rc<Vec<(u64, u64)>>>;
+
 #[derive(Default)]
 pub(super) struct PointerLane {
     pub sel: Option<(u64, u64)>,
-    auto: std::cell::RefCell<(u64, HashMap<(Id, bool, bool), Rc<Vec<(u64, u64)>>>)>,
+    auto: std::cell::RefCell<(u64, AutoStretches)>,
 }
 
 /// Adds `a..b` to sorted, merged stretches.

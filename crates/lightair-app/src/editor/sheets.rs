@@ -27,6 +27,7 @@ pub(super) fn sheet_row(name: &'static str, hint: Option<&'static str>, control:
 
 impl EditSession {
     /// `body` and `footer` in a card titled `title`, closed by `close`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn sheet(&self, id: &'static str, title: &'static str, width: f32, body: impl IntoElement, footer: impl IntoElement, close: fn(&mut EditSession, &mut Context<EditSession>), cx: &mut Context<Self>) -> AnyElement {
         div()
             .absolute()
