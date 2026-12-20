@@ -345,6 +345,19 @@ pub(super) fn open(what: What, display: Option<DisplayId>, cx: &mut App) -> Opti
     open_at(what, Place { display: uuid, bounds: None, on_top: false }, cx)
 }
 
+/// The projector of `what` full screen on `display`, if one is open there.
+pub(super) fn full_on(what: What, display: Option<DisplayId>, cx: &mut App) -> Option<u32> {
+    let uuid = display
+        .and_then(|d| cx.displays().into_iter().find(|x| x.id() == d))
+        .and_then(|d| d.uuid().ok())
+        .map(|u| u.to_string())?;
+    cx.default_global::<Projectors>()
+        .open
+        .iter()
+        .find(|o| o.what == what && o.place.display.as_deref() == Some(uuid.as_str()))
+        .map(|o| o.id)
+}
+
 /// Opens a projector of `what` at `place` once the current update is over (it may be asked from
 /// inside the main window's); its id.
 fn open_at(what: What, place: Place, cx: &mut App) -> Option<u32> {
@@ -859,7 +872,10 @@ impl Render for ProjectorView {
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" && this.full {
+                // Esc, or ⇧⌘F (the canvas full screen's own key), leaves full screen
+                let k = &ev.keystroke;
+                let shift_cmd_f = k.key == "f" && k.modifiers.shift && (k.modifiers.platform || k.modifiers.control);
+                if this.full && (k.key == "escape" || shift_cmd_f) {
                     close(this.id, cx);
                 }
             }))

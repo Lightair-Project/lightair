@@ -672,8 +672,6 @@ pub struct StudioWindow {
     canvas_out: bool,
     canvas_native: crate::native_preview::Shared,
     layers_out: bool,
-    /// The canvas full screen: its window (only the picture, on black).
-    canvas_full: Option<AnyWindowHandle>,
     /// The virtual camera's panel (its ⌄) and its window.
     vcam: vcam_panel::VcamUi,
     /// The privacy cut's popover (the cut itself is `lightair_host::program::privacy`).
@@ -1266,7 +1264,6 @@ impl StudioWindow {
             canvas_out: false,
             canvas_native: Default::default(),
             layers_out: false,
-            canvas_full: None,
             vcam: Default::default(),
             privacy_ui: Default::default(),
             studio_ui: Default::default(),
@@ -4911,7 +4908,7 @@ impl StudioWindow {
         let safe = if vertical { self.safe_vertical } else { self.safe_landscape };
         // the whole screen (its own window: the tab's right-click menu)
         let away = ui::icon_button("canvas-fullscreen", "fullscreen", tok::text_secondary())
-            .tooltip(|w, cx| Tooltip::new(crate::ui::keys_label("Full screen: just the picture (⇧⌘F, Esc to leave)").into_owned()).build(w, cx))
+            .tooltip(|w, cx| Tooltip::new(crate::ui::keys_label("Full screen: just the picture, as a projector on this display (⇧⌘F, Esc to leave)").into_owned()).build(w, cx))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_canvas_fullscreen(window, cx)));
         bar = bar.child(away).child(divider()).child(zoom).child(divider()).child(
             div()
