@@ -126,6 +126,8 @@ pub fn run() {
     lightair_web::preload();
     // `lightair render …`: a project or a composition rendered with no window (lightair-compose)
     if std::env::args().nth(1).as_deref() == Some("render") {
+        // (its mix runs plugin effects as the app's does)
+        lightair_render::plugin_host::set_loader(lightair_host::plugins::load_for_editor);
         std::process::exit(lightair_compose::render_main(std::env::args().skip(2).collect()));
     }
     // A copy started by a test or screenshot hook stays in the background: it must never take
