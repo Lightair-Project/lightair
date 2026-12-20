@@ -243,7 +243,8 @@ fn names_match_by_case_and_unique_start_and_an_ambiguous_start_is_refused() {
     let Setup { mut m, b, .. } = setup();
 
     ok(call(&mut m, "editor.looks.transition", json!({"clip": id(b), "kind": "DIP-TO-BLACK"})));
-    ok(call(&mut m, "editor.looks.transition", json!({"clip": id(b), "kind": "cross"})));
+    // (a start only one name has: "cross" alone is Crossfade's and Cross zoom's)
+    ok(call(&mut m, "editor.looks.transition", json!({"clip": id(b), "kind": "crossf"})));
     let crossfade = clip(m.seq().unwrap(), b).transition.unwrap().kind;
     ok(call(&mut m, "editor.canvas.set", json!({"safe_area": "social"})));
     let dip = call(&mut m, "editor.looks.transition", json!({"clip": id(b), "kind": "dip"}));
