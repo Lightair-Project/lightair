@@ -271,7 +271,7 @@ impl EditSession {
             let source = MediaSource::Media(id);
             let drag = DraggedMedia::new(m.name.clone(), source.clone(), thumb.clone(), icon, &hidden);
             let (menu_ed, menu_source, open_source) = (ed.clone(), source.clone(), source.clone());
-            let stars = div().flex().items_center().children((1..=5u8).map(|s| {
+            let stars = div().flex_none().flex().items_center().children((1..=5u8).map(|s| {
                 div()
                     .id(SharedString::from(format!("ed-star-{n}-{s}")))
                     .cursor_pointer()
@@ -337,21 +337,25 @@ impl EditSession {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_size(px(12.5)).truncate().child(m.name.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().flex_1().min_w_0().text_size(px(12.5)).truncate().child(m.name.clone()))
+                                    .children((v.show_rating && !rejected).then(|| stars))
+                                    .children(rejected.then(|| div().flex_none().text_size(px(11.)).text_color(tok::error()).child("✕ Rejected"))),
+                            )
                             .children((!one.is_empty()).then(|| div().text_size(px(11.)).font_family(ui::MONO).text_color(tok::text_tertiary()).truncate().child(one.join(" · "))))
-                            .children((!two.is_empty()).then(|| div().text_size(px(11.)).font_family(ui::MONO).text_color(tok::text_tertiary()).truncate().child(two.join(" · "))))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().flex_1().min_w_0().text_size(px(11.)).font_family(ui::MONO).text_color(tok::text_tertiary()).truncate().child(two.join(" · ")))
+                                    .children(proxy.then(|| div().flex_none().h(px(16.)).px_1().flex().items_center().rounded(px(3.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::info()).bg(tok::info().opacity(0.14)).child("Proxy"))),
+                            )
                             .children(camera.map(|c| div().text_size(px(11.)).text_color(tok::text_tertiary()).truncate().child(c))),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .items_end()
-                            .gap_0p5()
-                            .children((v.show_rating && !rejected).then(|| stars))
-                            .children(rejected.then(|| div().text_size(px(11.)).text_color(tok::error()).child("✕ Rejected")))
-                            .children(proxy.then(|| div().h(px(16.)).px_1().flex().items_center().rounded(px(3.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::info()).bg(tok::info().opacity(0.14)).child("Proxy"))),
                     )
                     .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
                     .context_menu(move |menu, _, cx| menus::media_menu(menu, &menu_ed, menu_source.clone(), cx)),
