@@ -13,8 +13,8 @@ fn calls_still_answer_after_the_engine_thread_panics() {
 
     engine.post(|_| panic!("a job that fails on the engine thread"));
     // whether this call was queued before the panic or sent after, it's answered
-    let answer = engine.call(|s| (s.outputs.stream_encoder_count(), s.studio_take.is_none()));
-    assert_eq!(answer, (0, true), "an empty stand-in answers");
+    let answer = engine.call(|s| s.outputs.stream_encoder_count());
+    assert_eq!(answer, 0, "an empty stand-in answers");
     assert!(engine::stopped(), "the engine says it stopped");
 
     // and again, now that the stop is known

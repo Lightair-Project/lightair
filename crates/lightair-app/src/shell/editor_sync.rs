@@ -903,10 +903,10 @@ fn aspects_read_as_ratios() {
 #[cfg(test)]
 fn safe_folder_names() -> bool {
     let n = in_folder(
-        Path::new("/w/recordings/Studio take 10.32.lightair-take"),
-        Path::new("/w/recordings/Studio take 10.32.lightair-take/screen.mp4"),
+        Path::new("/w/recordings/Raw 10.32.lightair-raw"),
+        Path::new("/w/recordings/Raw 10.32.lightair-raw/screen.mp4"),
     );
-    lightair_remote::transfer::safe_name(&n) && n == "Studio take 10.32.lightair-take/screen.mp4"
+    lightair_remote::transfer::safe_name(&n) && n == "Raw 10.32.lightair-raw/screen.mp4"
 }
 
 #[cfg(test)]
@@ -952,7 +952,7 @@ mod round_trip {
     /// A workspace with a studio take (its edit), a clip and a project using a video.
     fn workspace() -> (PathBuf, Id, Id, Id) {
         let ws = std::env::temp_dir().join(format!("lightair-editor-sync-{}-{}", std::process::id(), Id::new()));
-        let take = ws.join("recordings/Studio take 10.32.lightair-take");
+        let take = ws.join("recordings/Raw 10.32.lightair-raw");
         std::fs::create_dir_all(&take).unwrap();
         std::fs::write(take.join("take.json"), json!({"video": [{"name": "Screen", "file": "screen.mp4", "width": 2560, "height": 1440}], "audio": ["mic.wav"], "started_ms": 1000, "duration_ms": 5000}).to_string()).unwrap();
         std::fs::write(take.join("screen.mp4"), vec![1u8; 4096]).unwrap();
@@ -1020,7 +1020,7 @@ mod round_trip {
     #[test]
     fn a_take_copied_in_gets_a_thumbnail() {
         let (ws, take, _, _) = workspace();
-        let screen = ws.join("recordings/Studio take 10.32.lightair-take/screen.mp4");
+        let screen = ws.join("recordings/Raw 10.32.lightair-raw/screen.mp4");
         if !blue_screen(&screen) {
             eprintln!("no VP9 encoder in this build; skipping");
             let _ = std::fs::remove_dir_all(&ws);
@@ -1040,7 +1040,7 @@ mod round_trip {
     fn a_takes_proxy_says_what_it_stands_in_for() {
         let (ws, take, _, _) = workspace();
         let (sync, _) = sync_for(&ws);
-        let screen = ws.join("recordings").join("Studio take 10.32.lightair-take").join("screen.mp4");
+        let screen = ws.join("recordings").join("Raw 10.32.lightair-raw").join("screen.mp4");
         // (unique content: this test's own proxy in the shared cache)
         std::fs::write(&screen, format!("screen {}", Id::new()).repeat(200)).unwrap();
         let name = lightair_render::sequence::content_name(&screen).unwrap();
@@ -1051,10 +1051,10 @@ mod round_trip {
         let _ = std::fs::remove_file(&proxy);
         let manifest = f["transfer"]["manifest"].as_array().unwrap();
         let p = manifest.iter().find(|e| e["name"] == format!("proxy-{name}.mp4")).expect("the proxy");
-        assert_eq!(p["proxy_for"], "Studio take 10.32.lightair-take/screen.mp4");
+        assert_eq!(p["proxy_for"], "Raw 10.32.lightair-raw/screen.mp4");
         // (a path on this computer: compared as a path, so either separator matches on Windows)
         assert_eq!(p["proxy_for_path"].as_str().map(Path::new), Some(screen.as_path()));
-        assert!(!manifest.iter().any(|e| e["name"] == "Studio take 10.32.lightair-take/screen.mp4"), "proxies only");
+        assert!(!manifest.iter().any(|e| e["name"] == "Raw 10.32.lightair-raw/screen.mp4"), "proxies only");
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -1107,13 +1107,13 @@ mod round_trip {
         let items = list["items"].as_array().unwrap();
         assert_eq!(items.len(), 1, "takes, recordings and exports only: {list}");
         let t = &items[0];
-        assert_eq!((t["kind"].as_str(), t["name"].as_str()), (Some("take"), Some("Studio take 10.32")));
+        assert_eq!((t["kind"].as_str(), t["name"].as_str()), (Some("take"), Some("Raw 10.32")));
         assert_eq!(
             (t["width"].as_u64(), t["height"].as_u64(), t["has_camera"].as_bool()),
             (Some(2560), Some(1440), Some(false))
         );
         assert_eq!(t["proxy_bytes"], 0);
-        let edit = ws.join("recordings/Studio take 10.32.lightair-take/edit.json");
+        let edit = ws.join("recordings/Raw 10.32.lightair-raw/edit.json");
         assert_eq!(t["revision"].as_str().unwrap(), revision(&edit));
         assert!(list["cursor"].as_i64().unwrap() > 0);
         let clips = call(&sync, "clips.list", json!({})).unwrap();
@@ -1130,10 +1130,10 @@ mod round_trip {
         assert_eq!(
             names,
             [
-                "Studio take 10.32.lightair-take/edit.json",
-                "Studio take 10.32.lightair-take/mic.wav",
-                "Studio take 10.32.lightair-take/screen.mp4",
-                "Studio take 10.32.lightair-take/take.json"
+                "Raw 10.32.lightair-raw/edit.json",
+                "Raw 10.32.lightair-raw/mic.wav",
+                "Raw 10.32.lightair-raw/screen.mp4",
+                "Raw 10.32.lightair-raw/take.json"
             ]
         );
         assert_eq!(f["transfer"]["token"].as_str().unwrap().len(), 22);
@@ -1141,10 +1141,10 @@ mod round_trip {
             .as_array()
             .unwrap()
             .iter()
-            .find(|m| m["name"] == "Studio take 10.32.lightair-take/screen.mp4")
+            .find(|m| m["name"] == "Raw 10.32.lightair-raw/screen.mp4")
             .unwrap();
         let path = Path::new(screen["path"].as_str().unwrap());
-        assert!(path.ends_with(Path::new("Studio take 10.32.lightair-take").join("screen.mp4")), "{path:?}");
+        assert!(path.ends_with(Path::new("Raw 10.32.lightair-raw").join("screen.mp4")), "{path:?}");
         // the same names and SHA when fetched again (a new token resumes the same .partial files)
         let again = call(&sync, "takes.fetch", json!({"take": take})).unwrap();
         assert_eq!(again["transfer"]["manifest"], f["transfer"]["manifest"]);
@@ -1160,7 +1160,7 @@ mod round_trip {
         let r = call(&sync, "takes.put_edit", json!({"take": take, "edit": changed, "base_revision": base})).unwrap();
         assert_eq!(r["conflict"], true);
         let copy = r["copy"].as_str().unwrap();
-        assert!(ws.join("recordings/Studio take 10.32.lightair-take").join(copy).is_file());
+        assert!(ws.join("recordings/Raw 10.32.lightair-raw").join(copy).is_file());
         // not an edit at all
         assert!(
             call(&sync, "takes.put_edit", json!({"take": take, "edit": {"nonsense": 1}, "base_revision": ""})).is_err()
