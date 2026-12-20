@@ -311,7 +311,7 @@ impl EditSession {
                 if let Some(m) = music {
                     let id = s.add_media(m);
                     if let Some(c) = s.place(id, 2_000, None).and_then(|c| s.clip_mut(c)) {
-                        c.volume_keys = vec![VolumeKey { at_ms: 2_000, volume: 1.0 }, VolumeKey { at_ms: 5_000, volume: 0.25 }, VolumeKey { at_ms: 12_000, volume: 0.25 }, VolumeKey { at_ms: 15_000, volume: 1.0 }];
+                        c.volume_keys = [(2_000, 1.0), (5_000, 0.25), (12_000, 0.25), (15_000, 1.0)].map(|(at_ms, volume)| VolumeKey { at_ms, volume, bend: 0.0 }).to_vec();
                     }
                 }
             },

@@ -420,7 +420,7 @@ pub(super) fn toggle_prop(c: &mut Clip, p: &str, t: u64) {
             }
         } else {
             let volume = c.volume_at(t);
-            c.volume_keys.push(lightair_render::sequence::VolumeKey { at_ms: rel, volume });
+            c.volume_keys.push(lightair_render::sequence::VolumeKey { at_ms: rel, volume, bend: 0.0 });
             c.volume_keys.sort_by_key(|k| k.at_ms);
         }
         return;

@@ -221,6 +221,15 @@ impl EditSession {
             }
             return;
         }
+        // ("key:<ms>": the nth clip picked and its key at <ms> from its start picked, as a click
+        // on its diamond does)
+        if let Some(ms) = tab.strip_prefix("key:").and_then(|m| m.parse::<u64>().ok()) {
+            self.check_pick(n, "", cx);
+            if let Some(clip) = self.selected {
+                self.pick_key(clip, ms, false, cx);
+            }
+            return;
+        }
         // ("source": the nth medium opened in Source, as a double-click in Media does)
         if tab == "source" {
             if let Some(id) = self.project.as_ref().and_then(|p| p.media.get(n)).map(|m| m.id) {

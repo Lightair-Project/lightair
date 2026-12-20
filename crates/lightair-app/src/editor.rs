@@ -78,6 +78,7 @@ mod ducking;
 mod menus;
 mod mixer;
 mod mix_doc;
+mod clip_keys;
 mod publish;
 mod connections;
 mod voice_text;
@@ -338,6 +339,13 @@ enum Drag {
     FadeOut(Id),
     /// The volume line, dragged up and down (from a window y, at a volume).
     Volume { clip: Id, y: f32, from: f32 },
+    /// A clip's picked keys dragged along (from a window x).
+    PickedKeys { clip: Id, x: f32 },
+    /// A volume key's dot, dragged (from a window point, its time and level then, and the px a
+    /// doubling is in that clip).
+    VolumeKey { clip: Id, index: usize, x: f32, y: f32, at: u64, from: f32, half: f32 },
+    /// A segment's bend handle (from a window y, its bend then; `rising`: the segment goes up).
+    Bend { clip: Id, index: usize, y: f32, from: f32, rising: bool },
     /// A track's bottom edge: its height (from a window y, at a height).
     TrackHeight { track: usize, y: f32, from: f32 },
     /// A zoom block on the zoom track (its studio_take, its place in the studio_take's zooms, the clip it's
@@ -636,6 +644,12 @@ pub struct EditSession {
     mix_cache: std::cell::RefCell<mix_doc::MixCache>,
     /// The track whose + in the mixer asked for an effect (the picker shows beside the strips).
     mixer_adding: Option<Id>,
+    /// Picked keys on the timeline: a clip's, ms from its start (editor/clip_keys).
+    key_pick: Option<(Id, Vec<u64>)>,
+    /// The clip as it was when its picked keys began to be dragged.
+    key_drag_from: Option<lightair_render::sequence::Clip>,
+    /// Where the pointer last was in a drag (window x).
+    last_drag_x: Option<f32>,
     /// The export's YouTube upload (editor/publish).
     yt: publish::YouTubeUi,
     /// Services: their keys, the ask before sound is sent, speakers (editor/connections).
@@ -1070,6 +1084,9 @@ impl EditSession {
             mixer: None,
             mix_cache: Default::default(),
             mixer_adding: None,
+            key_pick: None,
+            key_drag_from: None,
+            last_drag_x: None,
             yt: Default::default(),
             conn: Default::default(),
             vt: Default::default(),
@@ -2052,6 +2069,7 @@ impl EditSession {
 
     fn drag_to(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(drag) = self.drag else { return };
+        self.last_drag_x = Some(f32::from(pos.x));
         *self.snap_hit.borrow_mut() = None;
         let Some(t) = self.time_at(pos.x) else { return };
         match drag {
@@ -2117,6 +2135,34 @@ impl EditSession {
                         c.volume_keys.iter_mut().for_each(|k| k.volume = (k.volume + d).clamp(0.0, 4.0));
                     }
                     self.note = Some(format!("Volume {:.0}%", v * 100.0).into());
+                }
+                self.after_drag_change();
+            }
+            Drag::PickedKeys { clip, x } => {
+                let delta = ((f32::from(pos.x) - x) / self.pps() * 1000.0).round() as i64;
+                self.drag_picked_keys(clip, delta);
+            }
+            Drag::VolumeKey { clip, index, x, y, at, from, half } => {
+                let v = (from + (y - f32::from(pos.y)) / half.max(4.0)).clamp(0.0, 2.0);
+                let v = (v * 100.0).round() / 100.0;
+                let moved = (at as i64 + ((f32::from(pos.x) - x) / self.pps() * 1000.0).round() as i64).max(0) as u64;
+                if let Some(c) = self.sequence_mut().and_then(|s| s.clip_mut(clip)) {
+                    // along, between its neighbours
+                    let lo = if index == 0 { 0 } else { c.volume_keys[index - 1].at_ms + 1 };
+                    let hi = c.volume_keys.get(index + 1).map_or(c.len_ms(), |k| k.at_ms.saturating_sub(1));
+                    if let Some(k) = c.volume_keys.get_mut(index) {
+                        k.volume = v;
+                        k.at_ms = moved.clamp(lo, hi.max(lo));
+                    }
+                    self.note = Some(format!("Volume {:.0}%", v * 100.0).into());
+                }
+                self.after_drag_change();
+            }
+            Drag::Bend { clip, index, y, from, rising } => {
+                let up = (y - f32::from(pos.y)) / 40.0;
+                let b = (from + if rising { -up } else { up }).clamp(-1.0, 1.0);
+                if let Some(k) = self.sequence_mut().and_then(|s| s.clip_mut(clip)).and_then(|c| c.volume_keys.get_mut(index)) {
+                    k.bend = (b * 100.0).round() / 100.0;
                 }
                 self.after_drag_change();
             }
@@ -2238,6 +2284,10 @@ impl EditSession {
         if matches!(drag, Drag::Keys { .. }) {
             self.drag_before = None;
             return;
+        }
+        if let Drag::PickedKeys { clip, x } = drag {
+            let delta = self.last_drag_x.map_or(0, |lx| ((lx - x) / self.pps() * 1000.0).round() as i64);
+            self.end_key_drag(clip, delta);
         }
         if let Some(before) = self.drag_before.take() {
             // (a ripple keeps its gaps: it moves the clips after it itself)
@@ -3336,9 +3386,16 @@ impl EditSession {
                     },
                 };
                 let pps_ = pps;
-                // every property's keys (not the volume's, drawn apart)
-                let diamonds: Vec<f32> = c.key_times().into_iter().map(|k| k as f32 / 1000.0 * pps_).collect();
-                let volume_marks: Vec<f32> = c.volume_keys.iter().map(|k| k.at_ms as f32 / 1000.0 * pps_).collect();
+                // a picture's keys, white across the middle of its frames, picked ones red (a
+                // sound clip's volume keys are its envelope's dots)
+                let picked_keys = self.picked_keys(c.id).to_vec();
+                let diamonds: Vec<(f32, bool)> = if track.kind == TrackKind::Audio {
+                    Vec::new()
+                } else {
+                    c.key_times().into_iter().map(|k| (k as f32 / 1000.0 * pps_, picked_keys.iter().any(|p| p.abs_diff(k) < 40))).collect()
+                };
+                // what its keys move, and how many there are (after its name, at the header's right)
+                let summary = clip_keys::keys_summary(c, track.kind == TrackKind::Audio);
                 let colour: Hsla = if broken { tok::bg_raised() } else { colour.into() };
                 // under the header: what grows with the track
                 let body_h = (base_h - 10.0 - CLIP_HEAD).max(4.0);
@@ -3368,7 +3425,6 @@ impl EditSession {
                 // fades: shaded ends; the selected clip's handles and, for sound, its volume line
                 let (fin, fout) = (c.fade_in_ms as f32 / 1000.0 * pps, c.fade_out_ms as f32 / 1000.0 * pps);
                 let is_audio = track.kind == TrackKind::Audio;
-                let volume_y = CLIP_HEAD + (1.0 - c.volume_at(self.playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1))).min(2.0) / 2.0) * body_h;
                 let mut extras: Vec<AnyElement> = Vec::new();
                 extras.extend(self.clip_flags(c, cx));
                 extras.extend(self.scene_ticks(c));
@@ -3380,16 +3436,18 @@ impl EditSession {
                 }
                 // fades: what each takes away, shaded dark above its curve (an S from the clip's foot
                 // up to its level: the volume line for sound, the header's foot for pictures)
-                let level = if is_audio { volume_y } else { CLIP_HEAD };
+                // (each fade's curve ends on the volume line where it ends, or under the header)
+                let line_at = |ms: u64| clip_keys::level_y(c.volume_at((c.start_ms + ms).min(c.end_ms().saturating_sub(1))), CLIP_HEAD, body_h);
+                let (level_in, level_out) = if is_audio { (line_at(c.fade_in_ms), line_at(c.len_ms().saturating_sub(c.fade_out_ms))) } else { (CLIP_HEAD, CLIP_HEAD) };
                 if fin > 0.5 || fout > 0.5 {
                     extras.push(
                         canvas(
                             |_, _, _| {},
                             move |b, _, window, _| {
                                 let (x0, foot) = (b.origin.x, b.origin.y + b.size.height);
-                                let top = b.origin.y + px(level);
                                 // from `start` at the foot to `end` at the level (end < start: a fade out)
-                                let fade = |window: &mut Window, start: Pixels, end: Pixels| {
+                                let fade = |window: &mut Window, start: Pixels, end: Pixels, level: f32| {
+                                    let top = b.origin.y + px(level);
                                     let (c1, c2) = (point(start + (end - start) * 0.45, foot), point(start + (end - start) * 0.55, top));
                                     let mut shade = PathBuilder::fill();
                                     shade.move_to(point(start, foot));
@@ -3401,11 +3459,11 @@ impl EditSession {
                                     }
                                 };
                                 if fin > 0.5 {
-                                    fade(window, x0, x0 + px(fin));
+                                    fade(window, x0, x0 + px(fin), level_in);
                                 }
                                 if fout > 0.5 {
                                     let end = x0 + b.size.width;
-                                    fade(window, end, end - px(fout));
+                                    fade(window, end, end - px(fout), level_out);
                                 }
                             },
                         )
@@ -3416,10 +3474,15 @@ impl EditSession {
                         .into_any_element(),
                     );
                 }
+                // a sound clip's volume envelope: its line, and on the picked clip its dots and
+                // bend handles
+                if is_audio && !broken {
+                    extras.push(clip_keys::envelope_canvas(clip_keys::envelope(c, width, pps, CLIP_HEAD, body_h), selected && !locked, colour));
+                }
                 if selected && !locked {
                     // (kept clear of the edges, which trim)
                     // the fade's dot, where its curve ends
-                    let knob = |x: f32| {
+                    let knob = |x: f32, level: f32| {
                         div()
                             .absolute()
                             .top(px(level - 5.0))
@@ -3432,24 +3495,8 @@ impl EditSession {
                             .cursor(CursorStyle::ResizeLeftRight)
                             .into_any_element()
                     };
-                    extras.push(knob(fin.max(FADE_KNOB)));
-                    extras.push(knob((width - fout.max(FADE_KNOB)).max(fin.max(FADE_KNOB) + 10.0)));
-                    if is_audio {
-                        // the volume line, in a band that's easy to catch
-                        extras.push(
-                            div()
-                                .absolute()
-                                .left(px(EDGE))
-                                .right(px(EDGE))
-                                .top(px(volume_y - 4.0))
-                                .h(px(9.))
-                                .flex()
-                                .items_center()
-                                .cursor(CursorStyle::ResizeUpDown)
-                                .child(div().w_full().h(px(1.5)).bg(rgba(0xFFFFFFE0)))
-                                .into_any_element(),
-                        );
-                    }
+                    extras.push(knob(fin.max(FADE_KNOB), level_in));
+                    extras.push(knob((width - fout.max(FADE_KNOB)).max(fin.max(FADE_KNOB) + 10.0), level_out));
                 }
                 // the edges trim (with the select tool, on tracks that aren't locked)
                 if !locked && self.tool == tools::Tool::Select {
@@ -3524,6 +3571,7 @@ impl EditSession {
                                 .when(comp_start.is_some(), |d| d.items_center().gap_1())
                                 .children(comp_start.into_iter().flatten())
                                 .child(div().min_w_0().truncate().child(title))
+                                .children(summary.as_ref().filter(|(names, _)| !names.is_empty()).map(|(names, _)| div().flex_none().ml(px(-4.)).opacity(0.7).child(format!("· {names}"))))
                                 .children(changed)
                                 .when_some(slip, |d, ms| {
                                     d.child(
@@ -3539,16 +3587,14 @@ impl EditSession {
                                 // (a video whose sound is apart is muted as a matter of course)
                                 .when(c.muted && !(linked && track.kind == TrackKind::Video), |d| d.child(ui::icon("volume-x").size(px(11.))))
                                 // a composition's bake pending, at the strip's right
-                                .children(comp_end),
+                                .children(comp_end)
+                                // at the header's right: how many keys, its fades and voice clean-up
+                                .child(div().flex_1())
+                                .children(summary.map(|(_, n)| div().flex_none().text_size(px(10.5)).opacity(0.85).child(format!("◆ {n}"))))
+                                .when(c.fade_in_ms > 0 || c.fade_out_ms > 0, |d| d.child(ui::icon("audio-waveform").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFA0))))
+                                .when(c.voice.is_some(), |d| d.child(ui::icon("mic-vocal").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFA0)))),
                         )
-                        .children(diamonds.into_iter().map(|x| {
-                            div().absolute().bottom(px(2.)).left(px(x - 5.0)).child(ui::icon("diamond").size(px(10.)).text_color(rgb(0xFDE68A)))
-                        }))
-                        .children(volume_marks.into_iter().map(|x| {
-                            div().absolute().top(px(CLIP_HEAD + 1.0)).left(px(x - 5.0)).child(ui::icon("diamond").size(px(10.)).text_color(rgb(0x93C5FD)))
-                        }))
-                        .when(c.fade_in_ms > 0 || c.fade_out_ms > 0, |d| d.child(div().absolute().right(px(4.)).top(px(2.)).child(ui::icon("audio-waveform").size(px(10.)).text_color(rgba(0xFFFFFFA0)))))
-                        .when(c.voice.is_some(), |d| d.child(div().absolute().right(px(16.)).top(px(2.)).child(ui::icon("mic-vocal").size(px(10.)).text_color(rgba(0xFFFFFFA0)))))
+                        .when(!diamonds.is_empty(), |d| d.child(clip_keys::diamonds(diamonds, CLIP_HEAD + body_h / 2.0, selected)))
                         .children(extras)
                         .on_mouse_down(
                             MouseButton::Left,
@@ -3589,16 +3635,67 @@ impl EditSession {
                                 let width = this.seq().and_then(|s| s.clip(cid)).map_or(0.0, |c| c.len_ms() as f32 / 1000.0 * this.pps());
                                 // the selected clip's fade handles (top corners) and volume line
                                 let top = this.track_top(ti).map_or(0.0, |y| f32::from(ev.position.y) - y - 5.0);
-                                let (fin, fout, vol) = this.seq().and_then(|s| s.clip(cid)).map_or((0.0, 0.0, 1.0), |c| {
-                                    (c.fade_in_ms as f32 / 1000.0 * this.pps(), c.fade_out_ms as f32 / 1000.0 * this.pps(), c.volume_at(this.playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1))))
-                                });
+                                let Some(clip) = this.seq().and_then(|s| s.clip(cid)).cloned() else { return };
+                                let pps = this.pps();
+                                let (fin, fout) = (clip.fade_in_ms as f32 / 1000.0 * pps, clip.fade_out_ms as f32 / 1000.0 * pps);
                                 let local = x - left;
-                                let line_y = CLIP_HEAD + (1.0 - vol.min(2.0) / 2.0) * body_h;
+                                // (inside the clip's 2 px edge, where its keys are drawn)
+                                let inside = local - 2.0;
+                                let line_at = |ms: f32| clip_keys::level_y(clip.volume_at((clip.start_ms + ms.max(0.0) as u64).min(clip.end_ms().saturating_sub(1))), CLIP_HEAD, body_h);
+                                let line_y = line_at(inside / pps * 1000.0);
+                                let vol = clip.volume_at(this.playhead.clamp(clip.start_ms, clip.end_ms().saturating_sub(1)));
                                 let near_line = is_audio && (top - line_y).abs() < 5.0;
                                 // the fade dots sit where their curves end: on the volume line for sound
-                                let knob_y = if is_audio { line_y } else { CLIP_HEAD };
+                                let (knob_in, knob_out) = if is_audio {
+                                    (line_at(clip.fade_in_ms as f32), line_at(clip.len_ms().saturating_sub(clip.fade_out_ms) as f32))
+                                } else {
+                                    (CLIP_HEAD, CLIP_HEAD)
+                                };
                                 let tool = this.tool;
                                 let edge = local < EDGE || width - local < EDGE;
+                                // keys: a picture's diamonds, a sound's envelope (editor/clip_keys)
+                                if tool == tools::Tool::Select && !edge {
+                                    let reach = clip_keys::KEY_REACH;
+                                    if !is_audio {
+                                        let mid = CLIP_HEAD + body_h / 2.0;
+                                        let hit = clip.key_times().into_iter().find(|&k| (k as f32 / 1000.0 * pps - inside).abs() < reach && (top - mid).abs() < reach + 2.0);
+                                        if let Some(k) = hit {
+                                            this.pick_key(cid, k, ev.modifiers.shift, cx);
+                                            this.key_drag_from = Some(clip.clone());
+                                            this.begin_drag(Drag::PickedKeys { clip: cid, x: f32::from(ev.position.x) });
+                                            return;
+                                        }
+                                    } else if was {
+                                        let env = clip_keys::envelope(&clip, width, pps, CLIP_HEAD, body_h);
+                                        if let Some(i) = env.dots.iter().position(|(dx, dy)| (dx - inside).abs() < reach && (dy - top).abs() < reach) {
+                                            if ev.click_count >= 2 {
+                                                this.remove_volume_key(cid, i, cx);
+                                            } else {
+                                                let k = clip.volume_keys[i];
+                                                this.begin_drag(Drag::VolumeKey { clip: cid, index: i, x: f32::from(ev.position.x), y: f32::from(ev.position.y), at: k.at_ms, from: k.volume, half: body_h / 2.0 });
+                                            }
+                                            cx.notify();
+                                            return;
+                                        }
+                                        if let Some((i, _, _)) = env.handles.iter().find(|(_, hx, hy)| (hx - inside).abs() < reach && (hy - top).abs() < reach) {
+                                            let i = *i;
+                                            if ev.click_count >= 2 {
+                                                this.straighten(cid, i, cx);
+                                            } else {
+                                                let (a, b) = (clip.volume_keys[i], clip.volume_keys[i + 1]);
+                                                this.begin_drag(Drag::Bend { clip: cid, index: i, y: f32::from(ev.position.y), from: a.bend, rising: b.volume > a.volume });
+                                            }
+                                            cx.notify();
+                                            return;
+                                        }
+                                        if ev.click_count >= 2 && near_line {
+                                            this.add_volume_key(cid, (inside.max(0.0) / pps * 1000.0) as u64, cx);
+                                            return;
+                                        }
+                                    }
+                                }
+                                // a press anywhere else on a clip lets its picked keys go
+                                this.key_pick = None;
                                 // the cut before it: the clip that ends where it starts
                                 let before_it = this.seq().and_then(|s| s.tracks.get(ti)).and_then(|tr| tr.clips.iter().find(|x| x.id != cid && x.end_ms().abs_diff(start) <= 2)).map(|x| x.id);
                                 let d = if tool == tools::Tool::Ripple && edge {
@@ -3617,9 +3714,9 @@ impl EditSession {
                                     Drag::TrimStart(cid)
                                 } else if width - local < EDGE {
                                     Drag::TrimEnd(cid)
-                                } else if was && (top - knob_y).abs() < 7.0 && (local - fin.max(FADE_KNOB)).abs() < 7.0 {
+                                } else if was && (top - knob_in).abs() < 7.0 && (local - fin.max(FADE_KNOB)).abs() < 7.0 {
                                     Drag::FadeIn(cid)
-                                } else if was && (top - knob_y).abs() < 7.0 && (local - (width - fout.max(FADE_KNOB))).abs() < 7.0 {
+                                } else if was && (top - knob_out).abs() < 7.0 && (local - (width - fout.max(FADE_KNOB))).abs() < 7.0 {
                                     Drag::FadeOut(cid)
                                 } else if was && near_line {
                                     Drag::Volume { clip: cid, y: f32::from(ev.position.y), from: vol }

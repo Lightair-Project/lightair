@@ -517,6 +517,11 @@ impl EditSession {
     /// A key pressed (`held`: repeating while held down): true if the Editor took it. J, K
     /// and L shuttle (they need to know a key is held).
     pub fn key_down(&mut self, k: &Keystroke, held: bool, cx: &mut Context<Self>) -> bool {
+        // ⌫ with keys picked on a clip: those keys go (editor/clip_keys)
+        let plain = !(k.modifiers.shift || k.modifiers.platform || k.modifiers.control || k.modifiers.alt);
+        if plain && (k.key == "backspace" || k.key == "delete") && self.delete_picked_keys(cx) {
+            return true;
+        }
         match super::commands::command_for(k) {
             Some(cmd) if Self::is_shuttle(cmd) => {
                 self.shuttle_key(cmd, held, cx);
