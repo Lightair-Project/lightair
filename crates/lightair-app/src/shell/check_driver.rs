@@ -30,7 +30,7 @@
 //! the keyboard, so it draws for a capture; then back behind), `add-vertical` (a vertical canvas beside the first, side by side), `library-play <path>` (the Library playing a file), `library-take <folder>` (a Studio take, composed), `mixer-effect <n>` (the first track with one's nth effect, as a click on
 //! its mixer row opens it), `resize [main] <w>x<h>` (the panels in
 //! windows of their own, or the main window, as dragging their edge does), `appearance <system|dark|light>`
-//! (this run only), `settings-general`, `settings-recording`, `settings-streaming`, `settings-permissions`, `settings-search <text>`, `settings-page <name>` (a search left in place), `dns <system|cloudflare|google|quad9|mullvad|custom>`
+//! (this run only), `language <system|tag>` (this run only; the Help menu logged in it), `settings-general`, `settings-recording`, `settings-streaming`, `settings-permissions`, `settings-search <text>`, `settings-page <name>` (a search left in place), `dns <system|cloudflare|google|quad9|mullvad|custom>`
 //! (Settings › Streaming's DNS choice), `vcam-panel`, `vcam-shows`, `vcam-window` (the virtual camera's
 //! panel, its list of scenes, its window), `soak-dest <rtmp address> <key>` / `soak-record-folder <dir>` / `soak-sample <file>` (`cargo xtask soak`), `settings-camera`, `canvas-edit [n]` (Settings › Canvases,
 //! the nth canvas's editor open), `studio-mode [off]`, `scopes [preview]` (the Studio's Scopes panel open on the Program or the Preview).
@@ -507,6 +507,24 @@ impl StudioWindow {
                     _ => lightair_model::Dns::System,
                 };
                 self.set_dns(dns, window, cx);
+            }
+            // the app's language for this run (the preferences keep their choice): `language
+            // <system|tag>`; the Help menu's items logged in it
+            "language" => {
+                let language = super::app_menu::set_language(rest.trim(), cx);
+                // after the menus are made again (deferred too)
+                cx.defer(move |cx| {
+                    let help = cx.get_menus().unwrap_or_default().into_iter().find(|m| m.name.as_ref() == "Help");
+                    let items: Vec<String> = help
+                        .into_iter()
+                        .flat_map(|m| m.items)
+                        .filter_map(|i| match i {
+                            gpui_kit::OwnedMenuItem::Action { name, .. } => Some(name.to_string()),
+                            _ => None,
+                        })
+                        .collect();
+                    tracing::info!(%language, help = %items.join(" | "), "CHECK language");
+                });
             }
             // for this run only: the preferences keep their choice
             "appearance" => {

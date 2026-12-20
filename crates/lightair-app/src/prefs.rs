@@ -102,6 +102,9 @@ pub struct Preferences {
     /// How streams, sign-ins and chat look a platform's servers up: the system's DNS, or
     /// encrypted DNS at a provider (Settings › Streaming). A destination may choose its own.
     pub dns: lightair_model::Dns,
+    /// The app's language: "system" (the system's preferred languages, in order) or a language
+    /// tag ("id", "pt-BR"); the closest one built in, else English (`l10n`).
+    pub language: String,
 }
 
 /// What a new Editor project starts with, and where exports go.
@@ -328,6 +331,7 @@ impl Default for Preferences {
             menu_row: false,
             media_foundation_encoders: false,
             dns: lightair_model::Dns::System,
+            language: "system".into(),
         }
     }
 }

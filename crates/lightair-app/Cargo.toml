@@ -89,6 +89,15 @@ crash-handler = "0.8"
 crash-context = "0.8"
 minidump-writer = "0.13"
 minidump = "0.26"
+# The app's words in the person's language (l10n/): Fluent messages, the language matched from
+# the system's preferred ones, and numbers and dates as the language writes them (CLDR data)
+fluent-bundle = "0.16"
+fluent-langneg = "0.13"
+unic-langid = "0.9"
+sys-locale = "0.3"
+icu_locale_core = "2"
+icu_decimal = "2"
+icu_datetime = "2"
 
 # Plugin editor windows, the macOS camera effects panel.
 [target.'cfg(target_os = "macos")'.dependencies]

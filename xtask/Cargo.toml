@@ -13,3 +13,5 @@ lightair-fonts.workspace = true
 base64 = "0.22"
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 sha2 = "0.10"
+# the app's message files, read by `cargo xtask l10n-check`
+fluent-syntax = "0.12"

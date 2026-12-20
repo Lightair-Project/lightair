@@ -45,6 +45,7 @@ mod camera;
 #[cfg(target_os = "macos")]
 mod dist;
 mod fonts;
+mod l10n;
 mod licences;
 mod rules;
 mod soak;
@@ -751,6 +752,7 @@ fn main() -> anyhow::Result<()> {
         Some("test") => test(std::env::args().skip(2).collect()),
         Some("check") => check(std::env::args().any(|a| a == "--changed")),
         Some("precommit") => precommit(),
+        Some("l10n-check") => l10n::check(&root()),
         Some("soak") => soak::run(&args),
         #[cfg(target_os = "macos")]
         Some("dist") => dist::dist(),
@@ -774,7 +776,7 @@ fn main() -> anyhow::Result<()> {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask (modules | fonts | bundle | dist | dev | virtual-camera [--uninstall] | test [--machine] [filter] | check [--changed] | precommit | soak [--hours N] [--record] [--stream stream-check] | prune [--all] | tidy [--dry-run] [--budget] [--all] | rules-key | rules-sign <file> | update-key | update-manifest <version> <folder> [notes] | ci-secrets)"
+                "usage: cargo xtask (modules | fonts | bundle | dist | dev | virtual-camera [--uninstall] | test [--machine] [filter] | check [--changed] | l10n-check | precommit | soak [--hours N] [--record] [--stream stream-check] | prune [--all] | tidy [--dry-run] [--budget] [--all] | rules-key | rules-sign <file> | update-key | update-manifest <version> <folder> [notes] | ci-secrets)"
             );
             Ok(())
         }
@@ -984,6 +986,7 @@ fn check(changed: bool) -> anyhow::Result<()> {
         eprintln!("note: lightair-core is linked to a local checkout, so this checks against it, not the pin");
     }
     effects_in_sync()?;
+    l10n::check(&root())?;
     let mut cmd = cargo();
     cmd.args(["check", "--all-targets"]);
     match if changed { changed_packages()? } else { None } {

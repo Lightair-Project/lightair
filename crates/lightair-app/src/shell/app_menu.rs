@@ -364,7 +364,7 @@ pub(super) fn place_menus(
                 act("Keyboard Shortcuts", KeyboardShortcuts),
                 MenuItem::separator(),
                 act("Show Logs", ShowLogs),
-                act("Copy System Info", CopySystemInfo),
+                act(&crate::l10n::t!("help-copy-system-info"), CopySystemInfo),
                 MenuItem::separator(),
                 // safe mode (safe_mode.rs): plugins off until the next launch
                 if crate::safe_mode::on() {
@@ -385,6 +385,21 @@ pub(super) fn place_menus(
         }
     }
     menus
+}
+
+/// Switches the app's language (`prefs.language`'s values): the menus are made again in it and
+/// every window draws again, so whatever is drawn with `t!` follows at once.
+pub fn set_language(choice: &str, cx: &mut App) -> String {
+    let language = crate::l10n::set_language(choice);
+    // later: Settings and the check driver call this while the main window is being updated
+    cx.defer(|cx| {
+        match super::dock_windows::shell(cx) {
+            Some(shell) => shell.update(cx, |s, cx| s.refresh_window_menu(cx)),
+            None => set_menus(cx, menus(&|_| false)),
+        }
+        cx.refresh_windows();
+    });
+    language
 }
 
 /// What the app does whatever window is in front.

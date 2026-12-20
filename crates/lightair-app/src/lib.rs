@@ -67,6 +67,7 @@ mod widget_feeds;
 mod midi_map;
 mod ptz;
 mod keys;
+mod l10n;
 mod secrets;
 mod shell;
 mod sign_in;
@@ -167,6 +168,8 @@ pub fn run() {
     // This machine's preferences: the sample rate is fixed once the engine starts.
     let prefs = prefs::load_from(&prefs::path());
     let appearance = prefs.appearance;
+    // the words in the language chosen (or the system's), before any are drawn
+    l10n::set_language(&prefs.language);
     // the remote API's password, read while the engine starts (the API answers with the window)
     if prefs.remote.enabled && (prefs.remote.require_password || prefs.remote.lan) && std::env::var_os("LIGHTAIR_REMOTE_OFF").is_none() {
         secrets::read_remote_password_early();
