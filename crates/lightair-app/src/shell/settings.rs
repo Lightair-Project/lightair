@@ -10,6 +10,7 @@ use gpui_kit::*;
 use lightair_model::{ClipSettings, Command, Canvas, Reconnect, RecordingSettings, VideoEncoder};
 
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 
 use super::StudioWindow;
 use crate::ui::{self, tok};
@@ -53,6 +54,9 @@ pub(crate) struct CanvasEdit {
     fps: (u32, u32),
     /// The colour space, range and matrix picked.
     colour: lightair_model::CanvasColour,
+    /// HDR's SDR white and peak sliders (nits), and what follows them.
+    nits: (Entity<SliderState>, Entity<SliderState>),
+    _nits_events: Vec<Subscription>,
     error: Option<String>,
 }
 
@@ -363,7 +367,39 @@ impl StudioWindow {
         let height = field(f.height.to_string(), window, cx);
         let fps = (f.fps_num, f.fps_den.max(1));
         let colour = self.studio.read(cx).workspace().canvas_colour(id);
-        self.canvas_edit = Some(CanvasEdit { id, name, width, height, fps, colour, error: None });
+        // HDR's SDR white and peak, in nits
+        let (w0, w1) = lightair_model::CanvasColour::SDR_WHITE_RANGE;
+        let (p0, p1) = lightair_model::CanvasColour::PEAK_RANGE;
+        let white = cx.new(|_| {
+            SliderState::new().min(w0 as f32).max(w1 as f32).step(1.).default_value(colour.sdr_white_nits as f32)
+        });
+        let peak = cx.new(|_| {
+            SliderState::new().min(p0 as f32).max(p1 as f32).step(50.).default_value(colour.peak_nits as f32)
+        });
+        let follow = |peak: bool| {
+            move |this: &mut Self, _: Entity<SliderState>, ev: &SliderEvent, cx: &mut Context<Self>| {
+                let v = match ev {
+                    SliderEvent::Change(v) | SliderEvent::Release(v) => v.end(),
+                };
+                if let Some(e) = &mut this.canvas_edit {
+                    let n = v.round().max(0.) as u16;
+                    if peak { e.colour.peak_nits = n } else { e.colour.sdr_white_nits = n }
+                }
+                cx.notify();
+            }
+        };
+        let events = vec![cx.subscribe(&white, follow(false)), cx.subscribe(&peak, follow(true))];
+        self.canvas_edit = Some(CanvasEdit {
+            id,
+            name,
+            width,
+            height,
+            fps,
+            colour,
+            nits: (white, peak),
+            _nits_events: events,
+            error: None,
+        });
         cx.notify();
     }
 
@@ -2284,8 +2320,15 @@ impl StudioWindow {
 
     /// A canvas's Colour section in its editor: colour space, range and matrix (applied with the
     /// rest of the edit; held while anything records or streams).
-    fn canvas_colour_rows(&self, colour: lightair_model::CanvasColour, busy: bool, cx: &mut Context<Self>) -> Div {
-        use lightair_model::{ColourMatrix, ColourRange, ColourSpace};
+    fn canvas_colour_rows(
+        &self,
+        colour: lightair_model::CanvasColour,
+        nits: &(Entity<SliderState>, Entity<SliderState>),
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        use lightair_model::{ColourMatrix, ColourRange, ColourSpace, DynamicRange};
+        let hdr = colour.is_hdr();
         let me = cx.entity().downgrade();
         let set = move |f: Box<dyn Fn(&mut lightair_model::CanvasColour)>| {
             let me = me.clone();
@@ -2308,14 +2351,61 @@ impl StudioWindow {
                 .child(control)
                 .child(ui::info(name, tip))
         };
+        // the dynamic range: SDR, or HDR with PQ or HLG (which sets the space and the matrix)
+        let mut dynamic = div().flex().gap_0p5().p_0p5().w(px(220.)).rounded(px(7.)).bg(tok::bg_panel());
+        for (i, d) in DynamicRange::ALL.into_iter().enumerate() {
+            let on = colour.dynamic_range == d;
+            let eid = ElementId::from(("canvas-colour-dynamic", i));
+            let (lit, moving) = chip_lit(&eid, on);
+            dynamic = dynamic.child(
+                div()
+                    .id(eid)
+                    .flex_1()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .text_size(px(11.))
+                    .bg(tok::bg_selected().opacity(lit))
+                    .text_color(ui::motion::mix_color(tok::text_secondary(), tok::text(), lit))
+                    .when(!on && !busy, |d| d.cursor_pointer().hover(|d| d.bg(tok::bg_raised())))
+                    .when(busy, |d| d.opacity(0.5))
+                    .child(d.label())
+                    .child(ui::motion::ticking(moving))
+                    .when(!busy && !on, |el| el.on_click(set(Box::new(move |c| c.dynamic_range = d)))),
+            );
+        }
+        // HDR's SDR white and peak: a slider and the number in nits
+        let nits_control = |state: &Entity<SliderState>, value: u16| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w(px(220.))
+                .when(busy, |d| d.opacity(0.5))
+                .child(div().flex_1().child(Slider::new(state).disabled(busy)))
+                .child(
+                    div()
+                        .w(px(64.))
+                        .text_right()
+                        .text_size(px(11.))
+                        .font_family(crate::ui::MONO)
+                        .text_color(tok::text_secondary())
+                        .child(format!("{value} nits")),
+                )
+                .into_any_element()
+        };
+        let white = nits_control(&nits.0, colour.sdr_white_nits);
+        let peak = nits_control(&nits.1, colour.peak_nits);
         let s = set.clone();
         let space = Button::new("canvas-colour-space")
-            .label(colour.space.label())
+            .label(colour.space_label())
             .w(px(220.))
             .small()
             .outline()
             .dropdown_caret(true)
-            .disabled(busy)
+            .disabled(busy || hdr)
             .dropdown_menu(move |mut menu, _, _| {
                 for sp in ColourSpace::ALL {
                     menu = menu.item(
@@ -2350,7 +2440,7 @@ impl StudioWindow {
                     .when(!busy && !on, |d| d.on_click(set(Box::new(move |c| c.range = r)))),
             );
         }
-        let auto = colour.space.matrix().label();
+        let auto = lightair_model::CanvasColour { matrix: None, ..colour }.matrix().label();
         let s = set.clone();
         let matrix = Button::new("canvas-colour-matrix")
             .label(match colour.matrix {
@@ -2390,12 +2480,42 @@ impl StudioWindow {
                     .child("COLOUR"),
             )
             .child(line(
+                "Dynamic range",
+                dynamic.into_any_element(),
+                "SDR is what screens and platforms expect today. HDR10 (PQ) and HLG carry brighter \
+                 highlights and more colour for HDR displays and platforms that take HDR; everything \
+                 else gets a tone-mapped SDR copy.",
+            ))
+            .child(ui::motion::reveal("canvas-sdr-white", 8., hdr, || {
+                line(
+                    "SDR white",
+                    white,
+                    "How bright an SDR source (a webcam, a window, an image) shows inside this HDR \
+                     canvas. 203 nits is the broadcast standard; raise it if SDR sources look dim \
+                     next to HDR ones.",
+                )
+            }))
+            .child(ui::motion::reveal("canvas-peak", 8., hdr, || {
+                line(
+                    "Peak",
+                    peak,
+                    "The brightest highlight this canvas is mastered for, written to recordings and \
+                     streams as HDR metadata. HDR sources brighter than this are tone-mapped down to \
+                     it; 1,000 nits suits most displays and platforms.",
+                )
+            }))
+            .child(line(
                 "Colour space",
                 space.into_any_element(),
-                "The colours this canvas's outputs carry. sRGB (the default) is how Lightair draws: \
-                 players show recordings as you see them here. Rec.709 is the broadcast standard \
-                 editing apps expect. Display P3 tags recordings for Apple's wide-colour displays. \
-                 Streams and the virtual camera always go out as Rec.709.",
+                if hdr {
+                    "HDR canvases are mixed in Rec.2020 with the curve of their mode. Change the mode \
+                     to change it."
+                } else {
+                    "The colours this canvas's outputs carry. sRGB (the default) is how Lightair draws: \
+                     players show recordings as you see them here. Rec.709 is the broadcast standard \
+                     editing apps expect. Display P3 tags recordings for Apple's wide-colour displays. \
+                     Streams and the virtual camera always go out as Rec.709."
+                },
             ))
             .child(line(
                 "Range",
@@ -2518,7 +2638,7 @@ impl StudioWindow {
                     )
                     .child(rates),
             )
-            .child(self.canvas_colour_rows(edit.colour, busy, cx))
+            .child(self.canvas_colour_rows(edit.colour, &edit.nits, busy, cx))
             .when(busy, |d| {
                 d.child(
                     div()
