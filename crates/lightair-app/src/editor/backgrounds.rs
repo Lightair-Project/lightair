@@ -27,6 +27,8 @@ fn saved_file() -> PathBuf {
 enum Job {
     Gradient(Gradient),
     Frame(Frame),
+    /// A picture file, covering the swatch.
+    Picture(String),
 }
 
 /// A swatch asked for: its key, what it shows, its size in pixels.
@@ -140,6 +142,25 @@ impl Backgrounds {
         None
     }
 
+    /// A swatch's picture of `bg` at `size` pixels (a gradient, or a picture file), if it's made
+    /// (else asked for).
+    fn face(&self, bg: &Background, size: (u32, u32)) -> Option<PathBuf> {
+        if let Background::Picture { path } = bg {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            ("picture", path, size).hash(&mut h);
+            let key = h.finish();
+            let file = self.dir.join(format!("{key:016x}.png"));
+            if self.ready.contains(&key) {
+                return Some(file);
+            }
+            if self.making.borrow_mut().insert(key) {
+                self.wanted.borrow_mut().push((key, Job::Picture(path.clone()), size));
+            }
+            return None;
+        }
+        self.picture(&bg.gradient()?, size)
+    }
+
     /// A Frames card's picture of `frame` (around a sample picture) at `size` pixels, if it's
     /// made (else asked for).
     pub(super) fn frame_picture(&self, frame: &Frame, size: (u32, u32)) -> Option<PathBuf> {
@@ -204,6 +225,7 @@ fn make_swatches(dir: PathBuf, wanted: Vec<Wanted>) -> Vec<u64> {
                         let sample = Background::preset("Aurora").unwrap_or_else(|| Gradient::two(0x4D5BF0, 0xA040F0));
                         lightair_render::frames::preview(f, card_aspect(f.kind), &sample, w, h)?
                     }
+                    Job::Picture(path) => Background::Picture { path: path.clone() }.raster(w, h)?,
                 };
                 let img = image::RgbaImage::from_raw(w, h, px)?;
                 let tmp = path.with_extension("tmp.png");
@@ -242,6 +264,9 @@ fn name_of(bg: &Option<Background>, mine: &[Saved]) -> String {
             c => hex_text(c),
         },
         Background::Blur { .. } => "Blurred picture".into(),
+        Background::Picture { path } => std::path::Path::new(path)
+            .file_stem()
+            .map_or_else(|| "Picture".into(), |n| n.to_string_lossy().into_owned()),
         _ => b.preset_name().map_or("Custom".into(), str::to_string),
     }
 }
@@ -294,10 +319,37 @@ impl EditSession {
         cx.notify();
     }
 
-    /// The canvas's background set (one undo step, unless the editor holds it open).
+    /// What the picker is for: a take's backdrop while its Screen tab is shown, else the
+    /// canvas's background.
+    fn bg_take(&self) -> Option<Id> {
+        if self.tab != InspectorTab::Screen {
+            return None;
+        }
+        let picked = self.picked_clips();
+        let [id] = picked.as_slice() else { return None };
+        let c = self.seq()?.clip(*id)?;
+        self.medium(c.media).filter(|m| m.studio_take.is_some()).map(|m| m.id)
+    }
+
+    /// What it shows now: the take's backdrop, or the canvas's background.
+    pub(super) fn bg_current(&self) -> Option<Background> {
+        match self.bg_take() {
+            Some(mid) => self.medium(mid).and_then(|m| self.look_of(m).backdrop_now()),
+            None => self.seq().and_then(|s| s.background.clone()),
+        }
+    }
+
+    /// The background set (one undo step, unless the editor holds it open): a take's backdrop
+    /// (a picture copied into the take first), or the canvas's.
     pub(super) fn set_background(&mut self, bg: Option<Background>, cx: &mut Context<Self>) {
         self.backgrounds.used(&bg);
-        self.change(|s| s.background = bg, cx);
+        match self.bg_take() {
+            Some(mid) => match bg {
+                Some(Background::Picture { path }) => self.set_picture(mid, Some(path.into()), cx),
+                bg => self.change_look(mid, |e| e.set_backdrop(bg), cx),
+            },
+            None => self.change(|s| s.background = bg, cx),
+        }
     }
 
     /// A swatch: `bg`'s picture (or a glyph), its name on hover, the ring when it's on.
@@ -309,8 +361,8 @@ impl EditSession {
         size: f32,
     ) -> Stateful<Div> {
         let id: ElementId = id.into();
-        let current = self.seq().and_then(|s| s.background.clone());
-        let on = glyph != Some("ellipsis") && glyph != Some("plus") && same(&bg, &current);
+        let current = self.bg_current();
+        let on = !matches!(glyph, Some("ellipsis" | "plus" | "image-plus")) && same(&bg, &current);
         let (ring_colour, moving) = ring(&id, on);
         let px_size = (size * 2.0).round() as u32;
         let face = match (&bg, glyph) {
@@ -322,7 +374,7 @@ impl EditSession {
                 .bg(if matches!(bg, Some(Background::Blur { .. })) { rgb(0x3A3550).into() } else { tok::bg_raised() })
                 .child(ui::icon(g).size(px(13.)).text_color(tok::text_secondary())),
             (Some(Background::Color { color }), None) => div().size_full().bg(rgb_of(*color)),
-            (Some(b), None) => match b.gradient().and_then(|g| self.backgrounds.picture(&g, (px_size, px_size))) {
+            (Some(b), None) => match self.backgrounds.face(b, (px_size, px_size)) {
                 Some(p) => div().size_full().child(img(p).size_full()),
                 None => div().size_full().bg(tok::bg_raised()),
             },
@@ -351,14 +403,17 @@ impl EditSession {
     /// With nothing picked, the inspector's "Behind the pictures": the current one (with
     /// Edit…), a row of swatches and More…, and the popover open beside it.
     pub(super) fn background_section(&self, cx: &mut Context<Self>) -> Div {
-        let Some(seq) = self.seq() else { return div() };
-        let current = seq.background.clone();
+        if self.seq().is_none() {
+            return div();
+        }
+        let take = self.bg_take().is_some();
+        let current = self.bg_current();
         let mine = &self.backgrounds.mine;
         // the current one: a slim tile with its name and Edit…
         let tile_face = match &current {
             Some(Background::Color { color }) => div().size_full().bg(rgb_of(*color)),
-            Some(b @ (Background::Backdrop { .. } | Background::Gradient { .. })) => {
-                match b.gradient().and_then(|g| self.backgrounds.picture(&g, (560, 80))) {
+            Some(b @ (Background::Backdrop { .. } | Background::Gradient { .. } | Background::Picture { .. })) => {
+                match self.backgrounds.face(b, (560, 80)) {
                     Some(p) => div().size_full().child(img(p).size_full()),
                     None => div().size_full().bg(tok::bg_raised()),
                 }
@@ -429,20 +484,26 @@ impl EditSession {
                         )
                     }),
             );
-        // the row: none, blur, black, white, the last three used, More…
-        let basics: [(Option<Background>, Option<&'static str>); 4] = [
+        // the row: none, blur (a canvas's: it's made of the picture under it), black, white, the
+        // last three used, More…
+        let basics: Vec<(Option<Background>, Option<&'static str>)> = [
             (None, Some("ban")),
             (Some(Background::Blur { amount: 0.6, dim: 0.3 }), Some("droplet")),
             (Some(Background::Color { color: 0x000000 }), None),
             (Some(Background::Color { color: 0xFFFFFF }), None),
-        ];
+        ]
+        .into_iter()
+        .filter(|(b, _)| !(take && matches!(b, Some(Background::Blur { .. }))))
+        .collect();
         let mut recent: Vec<Background> = Vec::new();
         if let Some(c) = current.clone().filter(|c| c.gradient().is_some()) {
             recent.push(canonical(c));
         }
-        let defaults = ["Dusk", "Ocean", "Studio"].iter().filter_map(|n| Background::of_preset(n));
+        let defaults = if take { ["Twilight", "Tide", "Slate"] } else { ["Dusk", "Ocean", "Studio"] };
+        let defaults = defaults.iter().filter_map(|n| Background::of_preset(n));
+        let wanted = if take { 4 } else { 3 };
         for b in self.backgrounds.recent.iter().cloned().chain(defaults) {
-            if recent.len() >= 3 {
+            if recent.len() >= wanted {
                 break;
             }
             if !recent.contains(&b) {
@@ -498,10 +559,14 @@ impl EditSession {
             .flex()
             .flex_col()
             .gap_2()
-            .child(label_hint(
-                "BEHIND THE PICTURES",
-                "What fills the frame where the pictures don't cover it. Each swatch is what the canvas shows.",
-            ))
+            .child(if take {
+                label_hint("BACKDROP", "What's behind the take, around its rounded, shadowed edge.")
+            } else {
+                label_hint(
+                    "BEHIND THE PICTURES",
+                    "What fills the frame where the pictures don't cover it. Each swatch is what the canvas shows.",
+                )
+            })
             .child(tile)
             .child(row)
             .children(popover)
@@ -530,10 +595,13 @@ impl EditSession {
         };
         let grid = || div().grid().grid_cols(7).gap(px(6.));
         let mut card = Self::popover_card(300.);
-        // basic
+        // basic (the blur is a canvas's: it's made of the picture under it)
+        let take = self.bg_take().is_some();
         let mut g = grid();
-        for (n, (bg, glyph)) in
-            [(None, "ban"), (Some(Background::Blur { amount: 0.6, dim: 0.3 }), "droplet")].into_iter().enumerate()
+        for (n, (bg, glyph)) in [(None, "ban"), (Some(Background::Blur { amount: 0.6, dim: 0.3 }), "droplet")]
+            .into_iter()
+            .filter(|(b, _)| !(take && b.is_some()))
+            .enumerate()
         {
             g = g.child(self.bg_swatch(("ed-bgp-basic", n), bg.clone(), Some(glyph), 34.).on_click(pick(bg, cx)));
         }
@@ -546,7 +614,7 @@ impl EditSession {
         }
         g = g.child(self.bg_swatch("ed-bgp-solid-new", None, Some("plus"), 34.).on_click(cx.listener(
             |this, _, window, cx| {
-                let c = match this.seq().and_then(|s| s.background.clone()) {
+                let c = match this.bg_current() {
                     Some(Background::Color { color }) => color,
                     _ => 0x3A3A3C,
                 };
@@ -577,8 +645,7 @@ impl EditSession {
         g = g.child(self.bg_swatch("ed-bgp-mine-new", None, Some("plus"), 34.).on_click(cx.listener(
             |this, _, window, cx| {
                 let start = this
-                    .seq()
-                    .and_then(|s| s.background.clone())
+                    .bg_current()
                     .filter(|b| b.gradient().is_some())
                     .or_else(|| Background::of_preset("Aurora"));
                 this.open_background_editor(start, window, cx)
@@ -598,6 +665,37 @@ impl EditSession {
             }
             card = card.child(div().flex().flex_col().gap_1p5().child(group(gname)).child(g));
         }
+        // pictures (last: the wallpapers take longest to draw): one of one's own, and the computer's wallpapers
+        let mut g = grid();
+        let pictures: Vec<Background> = super::take_look::wallpapers()
+            .into_iter()
+            .map(|p| Background::Picture { path: p.to_string_lossy().into_owned() })
+            .collect();
+        for (n, bg) in pictures.into_iter().enumerate() {
+            let bg = Some(bg);
+            g = g.child(self.bg_swatch(("ed-bgp-picture", n), bg.clone(), None, 34.).on_click(pick(bg, cx)));
+        }
+        g = g.child(self.bg_swatch("ed-bgp-picture-new", None, Some("image-plus"), 34.).on_click(cx.listener(
+            |this, _, window, cx| {
+                this.close_background_popover(cx);
+                let picked = cx.prompt_for_paths(PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Choose".into()),
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Ok(Ok(Some(paths))) = picked.await
+                        && let Some(p) = paths.into_iter().next()
+                    {
+                        let bg = Some(Background::Picture { path: p.to_string_lossy().into_owned() });
+                        let _ = this.update_in(cx, |this, _, cx| this.set_background(bg, cx));
+                    }
+                })
+                .detach();
+            },
+        )));
+        card = card.child(div().flex().flex_col().gap_1p5().child(group("Pictures")).child(g));
         div()
             .id("ed-bg-picker")
             .max_h(px(560.))
@@ -616,8 +714,7 @@ impl EditSession {
         cx: &mut Context<Self>,
     ) {
         self.close_background_popover(cx);
-        let bg =
-            start.or_else(|| self.seq().and_then(|s| s.background.clone())).or_else(|| Background::of_preset("Aurora"));
+        let bg = start.or_else(|| self.bg_current()).or_else(|| Background::of_preset("Aurora"));
         let (solid_, gradient) = match &bg {
             Some(Background::Color { color }) => {
                 (true, Gradient { kind: GradientKind::Linear, angle: 135.0, stops: vec![(0.0, *color), (1.0, *color)] })
@@ -653,7 +750,7 @@ impl EditSession {
     /// Closes the popover (the editor's changes become one undo step).
     pub(super) fn close_background_popover(&mut self, cx: &mut Context<Self>) {
         if self.backgrounds.open.take() == Some(Open::Edit) {
-            let bg = self.seq().and_then(|s| s.background.clone());
+            let bg = self.bg_current();
             self.backgrounds.used(&bg);
             <Self as crate::number_field::Host>::end_gesture(self, cx);
         }
@@ -670,7 +767,10 @@ impl EditSession {
         } else {
             Background::Gradient { gradient: e.gradient.tidy() }
         };
-        self.change(|s| s.background = Some(bg), cx);
+        match self.bg_take() {
+            Some(mid) => self.change_look(mid, |e| e.set_backdrop(Some(bg)), cx),
+            None => self.change(|s| s.background = Some(bg), cx),
+        }
     }
 
     /// A change to the gradient being made, shown on the canvas at once.

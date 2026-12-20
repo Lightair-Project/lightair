@@ -51,7 +51,7 @@ fn saved_looks() -> Vec<(std::path::PathBuf, SavedLook)> {
 }
 
 /// The computer's wallpapers: picture files in the system's folder, by name.
-fn wallpapers() -> Vec<std::path::PathBuf> {
+pub(super) fn wallpapers() -> Vec<std::path::PathBuf> {
     let mut v: Vec<_> = std::fs::read_dir("/System/Library/Desktop Pictures")
         .into_iter()
         .flatten()
@@ -69,7 +69,7 @@ fn wallpapers() -> Vec<std::path::PathBuf> {
 impl EditSession {
     /// A picture put behind the take (copied into the take's own folder first, so it stays with
     /// it), or taken away (`None`).
-    fn set_picture(&mut self, media: Id, from: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+    pub(super) fn set_picture(&mut self, media: Id, from: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
         let Some(m) = self.medium(media).cloned() else { return };
         let dir = m
             .look
@@ -173,46 +173,6 @@ impl EditSession {
         let look = self.look_of(m);
         let mid = m.id;
         let l = look.look;
-        let backdrop = look.backdrop_now();
-        let none = backdrop.is_none();
-        // the screen backdrops are the canvases' gradients (one set: `Background::SCREEN`)
-        let shown = backdrop.as_ref().and_then(|b| b.preset_name());
-        let mut sw = div().flex().flex_wrap().gap_1p5().child(
-            div()
-                .id("ed-bd-none")
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(26.))
-                .rounded(px(6.))
-                .border_2()
-                .border_color(if none { tok::accent_primary() } else { tok::border() })
-                .bg(tok::bg_app())
-                .cursor_pointer()
-                .child(ui::icon("ban").size(px(13.)).text_color(tok::text_tertiary()))
-                .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("No backdrop").build(w, cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.change_look(mid, |e| e.set_backdrop(None), cx))),
-        );
-        for (n, name) in lightair_render::sequence::Background::SCREEN.iter().enumerate() {
-            let on = shown == Some(*name);
-            let middle = lightair_render::sequence::Background::preset(name)
-                .and_then(|g| g.stops.get(g.stops.len() / 2).map(|s| s.1))
-                .unwrap_or(0x333333);
-            sw = sw.child(
-                div()
-                    .id(("ed-bd", n))
-                    .size(px(26.))
-                    .rounded(px(6.))
-                    .border_2()
-                    .border_color(if on { tok::accent_primary() } else { tok::bg_panel() })
-                    .bg(rgb(middle))
-                    .cursor_pointer()
-                    .tooltip(ui::tip(*name))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.change_look(mid, |e| e.set_backdrop(lightair_render::sequence::Background::of_screen_backdrop(n as i64)), cx)
-                    })),
-            );
-        }
         let p = look.pointer;
         let f = look.zoom_feel;
         let pointer_summary = if p.hidden {
@@ -327,74 +287,6 @@ impl EditSession {
                     move |this, v, cx| this.change_look(mid, |e| e.pointer.clicks = v, cx),
                     cx,
                 ))
-        };
-        let picture_name = match &backdrop {
-            Some(lightair_render::sequence::Background::Picture { path }) => {
-                std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned())
-            }
-            _ => None,
-        };
-        let picture_summary = picture_name.clone().unwrap_or_else(|| "None".into());
-        let picture_body = {
-            let mut list = div().flex().flex_col().gap_1().max_h(px(160.)).overflow_y_hidden();
-            for (n, path) in wallpapers().into_iter().enumerate() {
-                let name = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-                list = list.child(
-                    div()
-                        .id(("ed-wall", n))
-                        .h(px(24.))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .flex_none()
-                        .rounded(px(6.))
-                        .text_size(px(12.))
-                        .text_color(tok::text_secondary())
-                        .cursor_pointer()
-                        .hover(|d| d.bg(tok::bg_panel()).text_color(tok::text()))
-                        .child(name)
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_picture(mid, Some(path.clone()), cx))),
-                );
-            }
-            div()
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .child(
-                    div()
-                        .flex()
-                        .gap_1p5()
-                        .child(Button::new("ed-pic-choose").label("Choose a picture…").xsmall().outline().on_click(
-                            cx.listener(move |_, _, window, cx| {
-                                let picked = cx.prompt_for_paths(PathPromptOptions {
-                                    files: true,
-                                    directories: false,
-                                    multiple: false,
-                                    prompt: Some("Choose".into()),
-                                });
-                                cx.spawn_in(window, async move |this_weak, cx| {
-                                    if let Ok(Ok(Some(paths))) = picked.await
-                                        && let Some(p) = paths.into_iter().next()
-                                    {
-                                        let _ =
-                                            this_weak.update_in(cx, |this, _, cx| this.set_picture(mid, Some(p), cx));
-                                    }
-                                })
-                                .detach();
-                            }),
-                        ))
-                        .when(picture_name.is_some(), |d| {
-                            d.child(
-                                Button::new("ed-pic-none")
-                                    .label("Remove")
-                                    .xsmall()
-                                    .outline()
-                                    .on_click(cx.listener(move |this, _, _, cx| this.set_picture(mid, None, cx))),
-                            )
-                        }),
-                )
-                .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child("Wallpapers"))
-                .child(list)
         };
         let shutter_row = div().child(with_hint(
             self.number(
@@ -609,15 +501,12 @@ impl EditSession {
         body = body
             .child(label("LOOKS"))
             .child(saved_rows)
-            .child(label("BACKDROP"))
-            .child(sw)
+            .child(self.background_section(cx))
             .child(label("FRAME"))
             .child(self.percent("ed-padn", "Padding", l.padding, (0.0, 0.25), 0.1, "Space around the take, as a share of the picture's height.", |e, v| e.look.padding = v, mid, cx))
             .child(self.percent("ed-inset", "Inset", l.inset, (0.0, 0.1), 0.05, "Space between the take and its frame edge. The background shows through.", |e, v| e.look.inset = v, mid, cx))
             .child(self.percent("ed-corners", "Corners", l.radius, (0.0, 0.1), 0.05, "How round the take's corners are, as a share of its short side. Needs space around it (padding or inset).", |e, v| e.look.radius = v, mid, cx))
             .child(self.percent("ed-shadow", "Shadow", l.shadow, (0.0, 1.0), 0.5, "The shadow under the take. Shows over a backdrop.", |e, v| e.look.shadow = v, mid, cx))
-            .child(self.fold("picture", "Wallpaper and picture", picture_summary, cx))
-            .child(ui::motion::reveal("ed-look-picture", 8., self.look_open.contains("picture"), move || picture_body))
             .child(self.fold("pointer", "Pointer", pointer_summary, cx))
             .child(ui::motion::reveal("ed-look-pointer", 8., self.look_open.contains("pointer"), move || pointer_body))
             .child(self.fold("zoom", "Zoom", zoom_summary, cx))
