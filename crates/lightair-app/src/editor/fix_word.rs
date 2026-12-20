@@ -177,6 +177,61 @@ impl EditSession {
         cx.notify();
     }
 
+    /// The mark on a clip whose words were changed ("✎ 1 word changed", after its name; a click
+    /// goes to the first): each change belongs to the longer of the original's pieces beside its
+    /// muted word.
+    pub(super) fn words_changed_chip(&self, c: &lightair_render::sequence::Clip, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if c.muted || c.content.is_some() {
+            return None;
+        }
+        let seq = self.seq()?;
+        let track = seq.tracks.iter().find(|t| t.clips.iter().any(|x| x.id == c.id))?;
+        let of_m = |x: &&lightair_render::sequence::Clip| x.media == c.media && x.content.is_none();
+        // where each of this medium's words was changed (the new word's place)
+        let mut at: Vec<u64> = seq
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter(|x| {
+                self.medium(x.media)
+                    .and_then(|m| m.extra.get("changed_word"))
+                    .is_some_and(|w| serde_json::from_value::<Id>(w["media"].clone()).ok() == Some(c.media))
+            })
+            .map(|x| x.start_ms)
+            .filter(|t| {
+                // the muted piece there, and whose it is
+                let Some(piece) = track.clips.iter().filter(of_m).find(|x| x.muted && x.start_ms == *t) else { return false };
+                let before = track.clips.iter().filter(of_m).find(|x| !x.muted && x.end_ms() == piece.start_ms);
+                let after = track.clips.iter().filter(of_m).find(|x| !x.muted && x.start_ms == piece.end_ms());
+                // (the longer, where the mark has room)
+                [before, after].into_iter().flatten().max_by_key(|o| o.len_ms()).is_some_and(|o| o.id == c.id)
+            })
+            .collect();
+        if at.is_empty() {
+            return None;
+        }
+        at.sort_unstable();
+        let (n, first) = (at.len(), at[0]);
+        Some(
+            div()
+                .id(SharedString::from(format!("ed-words-changed-{}", c.id)))
+                .flex()
+                .flex_none()
+                .items_center()
+                .px(px(6.))
+                .rounded(px(4.))
+                .bg(rgb(0x1E2E4A))
+                .text_size(px(11.))
+                .text_color(rgb(0xF0F0F2))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .child(if n == 1 { "✎ 1 word changed".to_string() } else { format!("✎ {n} words changed") })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| this.seek(first, cx)))
+                .into_any_element(),
+        )
+    }
+
     /// The speaker chip's menu: whether the speaker is the person themselves.
     pub(super) fn set_me(&mut self, media: Id, speaker: u8, me: bool, cx: &mut Context<Self>) {
         self.change(

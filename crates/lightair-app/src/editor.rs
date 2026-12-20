@@ -3364,6 +3364,8 @@ impl EditSession {
                 let mut extras: Vec<AnyElement> = Vec::new();
                 extras.extend(self.clip_flags(c, cx));
                 extras.extend(self.scene_ticks(c));
+                // a clip whose words were changed: its mark after its name (editor/fix_word)
+                let changed = self.words_changed_chip(c, cx);
                 // a composition clip's frames ready in the preview cache: a bar along its foot
                 if Self::is_comp(m) && !broken {
                     extras.extend(self.comp_ready_bar(c.id));
@@ -3501,6 +3503,7 @@ impl EditSession {
                                 .children(comp_start.into_iter().flatten())
                                 .child(div().min_w_0().truncate().when(linked, |d| d.underline()).child(title))
                                 .child(div().flex_none().opacity(0.7).child(short(c.len_ms())))
+                                .children(changed)
                                 .when_some(slip, |d, ms| {
                                     d.child(
                                         div()
