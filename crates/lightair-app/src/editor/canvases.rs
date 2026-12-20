@@ -221,6 +221,13 @@ impl EditSession {
             }
             return;
         }
+        // ("zoom": the nth zoom on the zoom track picked, its inspector shown)
+        if tab == "zoom" {
+            self.pick_only(None);
+            self.zoom_sel = Some((Id::nil(), n));
+            cx.notify();
+            return;
+        }
         // ("video": its Video tab)
         if tab == "video" {
             self.tab = super::InspectorTab::Video;
