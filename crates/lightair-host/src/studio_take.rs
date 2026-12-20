@@ -33,6 +33,8 @@ pub struct Track {
     pub file: PathBuf,
     pub width: u32,
     pub height: u32,
+    /// The rate it's recorded at (numerator, denominator).
+    pub fps: (u32, u32),
 }
 
 /// A take's per-source recordings, let go once they've all stopped.
@@ -82,17 +84,20 @@ fn size_of(buffer: &crate::buffers::Buffer) -> (u32, u32) {
 }
 
 impl StudioTake {
-    /// Starts recording `sources` (each with its id) into `folder`.
+    /// Starts recording `sources` (each with its id) into `folder`: cameras at `fps` (the
+    /// canvas's), screens at `screen_fps` when it's set (Live › Screen recording options ›
+    /// Frame rate; their captures already run at it), else at `fps`.
     pub fn start(
         sources: Vec<(Source, Id)>,
         folder: &Path,
         fps: (u32, u32),
+        screen_fps: Option<u32>,
         outputs: &mut crate::outputs_host::Outputs,
         encoders: &[String],
     ) -> Result<StudioTake, String> {
         #[cfg(not(any(target_os = "macos", windows)))]
         {
-            let _ = (sources, folder, fps, outputs, encoders);
+            let _ = (sources, folder, fps, screen_fps, outputs, encoders);
             Err("Studio takes are recorded on macOS and Windows only.".into())
         }
         #[cfg(any(target_os = "macos", windows))]
@@ -110,6 +115,10 @@ impl StudioTake {
                     .filter(|(w, h)| *w > 0 && *h > 0)
                     .map_or((1920, 1080), |(w, h)| (even(w), even(h)));
                 let key = Id::new();
+                let fps = match screen_fps.filter(|f| screen && *f > 0) {
+                    Some(f) => (f, 1),
+                    None => fps,
+                };
                 crate::program::set_feed_shape(key, Some((w, h, fps.0.max(1), fps.1.max(1))));
                 let name = if screen {
                     screens += 1;
@@ -140,7 +149,7 @@ impl StudioTake {
                     return Err(e);
                 }
                 take.keys.push(key);
-                take.tracks.push(Track { name, screen, source: id, file, width: w, height: h });
+                take.tracks.push(Track { name, screen, source: id, file, width: w, height: h, fps });
             }
             if take.tracks.is_empty() {
                 return Err("The program has no screen or camera to record.".into());

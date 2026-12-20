@@ -219,7 +219,9 @@ impl Plan {
                 Some(Plan::Screen {
                     aim,
                     exclude_own: s["hide_obs"].as_bool().unwrap_or(false),
-                    fps: fps.ceil() as u32,
+                    // a take's rate, when its scene's look asks for more (Live › Screen
+                    // recording options › Frame rate), so a take starts at it
+                    fps: (fps.ceil() as u32).max(take_fps(ws, source)),
                     cursor: s["cursor"].as_bool().unwrap_or(true) && !pointer_hidden(ws, source),
                     buffering,
                     hide_icons: display && s["hide_icons"].as_bool().unwrap_or(false),
@@ -383,6 +385,18 @@ fn pointer_hidden(ws: &Workspace, source: &Source) -> bool {
         .filter_map(|scene| scene.screen.map(|look| (scene, look)))
         .find(|(scene, _)| scene.objects.iter().any(|o| o.source == Some(source.id)))
         .is_some_and(|(_, look)| look.pointer_drawn || look.pointer_hidden)
+}
+
+/// The rate a take records `source` at, from the look of the scene that shows it (the program's
+/// first): 0 when it follows the canvas.
+pub fn take_fps(ws: &Workspace, source: &Source) -> u32 {
+    let on_air = ws.program.and_then(|p| ws.scene(p));
+    on_air
+        .into_iter()
+        .chain(ws.scenes.iter())
+        .filter_map(|scene| scene.screen.map(|look| (scene, look)))
+        .find(|(scene, _)| scene.objects.iter().any(|o| o.source == Some(source.id)))
+        .map_or(0, |(_, look)| look.record_fps.min(240))
 }
 
 /// The screen capture's settings for `plan` at `size` (`None`: the target's own).

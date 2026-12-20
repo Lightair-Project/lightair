@@ -89,6 +89,7 @@ mod collect;
 mod versions;
 mod api_media;
 mod reframe;
+mod recorded_rate;
 mod stabilise;
 mod camera_bg;
 mod select;
@@ -3011,7 +3012,7 @@ impl EditSession {
                             body = div();
                         }
                     }
-                    InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.stabilise_section(&c, self.hidden_section(&c, self.camera_bg_section(&c, self.camera_role_section(&c, self.transform_section(&c, self.angle_section(&c, body, cx), cx), cx), cx), cx), cx), cx),
+                    InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.stabilise_section(&c, self.hidden_section(&c, self.camera_bg_section(&c, self.camera_role_section(&c, self.transform_section(&c, self.angle_section(&c, self.recorded_rate_section(&c, body, cx), cx), cx), cx), cx), cx), cx), cx),
                     InspectorTab::Filter => body = self.grade_section(&c, self.filter_section(&c, body, cx), cx),
                     InspectorTab::Compose => body = self.compose_section(&c, self.reframe_section(&c, body, cx), cx),
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),

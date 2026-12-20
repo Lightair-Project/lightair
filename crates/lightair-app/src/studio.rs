@@ -1366,11 +1366,15 @@ impl Studio {
         let stamp = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
         let folder = self.recording_folder().join(format!("Studio take {stamp}.lightair-take"));
         let fps = (workspace.primary_canvas().fps_num, workspace.primary_canvas().fps_den);
+        // the screens at the program scene's take rate (Live › Screen recording options), if set
+        let screen_fps =
+            workspace.program.and_then(|p| workspace.scene(p)).and_then(|s| s.screen).map(|l| l.record_fps).filter(|f| *f > 0);
         self.flush();
         let (f, p, caps) = (folder.clone(), workspace.clone(), self.engine.capabilities.encoders.clone());
         let started = self.engine.call(move |s| {
             let sources = s.reconciler.studio_take_sources(&p);
-            let studio_take = lightair_host::studio_take::StudioTake::start(sources, &f, fps, &mut s.outputs, &caps)?;
+            let studio_take =
+                lightair_host::studio_take::StudioTake::start(sources, &f, fps, screen_fps, &mut s.outputs, &caps)?;
             let tracks = studio_take.tracks.clone();
             s.studio_take = Some(studio_take);
             Ok::<_, String>(tracks)
@@ -1497,6 +1501,8 @@ impl Studio {
                 "input": k.source,
                 "width": k.width,
                 "height": k.height,
+                // the rate it was recorded at (a screen's may be above the canvas's)
+                "fps": k.fps.0 as f64 / k.fps.1.max(1) as f64,
                 // the camera's background blur or removal, kept beside its file (not baked)
                 "background": if k.screen || !t.zoom.is_none_or(|z| z.camera_background) {
                     None

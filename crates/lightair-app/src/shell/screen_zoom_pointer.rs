@@ -56,6 +56,21 @@ static CAN_LISTEN: crate::slow::Slow<bool> =
 static TEXT_FOCUS_ALLOWED: crate::slow::Slow<bool> =
     crate::slow::Slow::new(std::time::Duration::from_secs(1), |_| lightair_host::text_focus::allowed());
 
+/// The fastest refresh rate of the displays (Hz; 0 when none is known), looked at again at most
+/// every 10 s (a display plugged in or its rate changed).
+fn fastest_display_hz() -> f64 {
+    static SEEN: std::sync::Mutex<Option<(std::time::Instant, f64)>> = std::sync::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, hz)) = *seen
+        && at.elapsed() < std::time::Duration::from_secs(10)
+    {
+        return hz;
+    }
+    let hz = crate::setup::displays().iter().filter_map(|d| d.hz).fold(0.0, f64::max);
+    *seen = Some((std::time::Instant::now(), hz));
+    hz
+}
+
 fn note(text: &'static str) -> Div {
     // (min_w_0: in a row, it wraps instead of running past the edge)
     div().min_w_0().text_size(px(11.)).text_color(tok::text_tertiary()).child(text)
@@ -349,8 +364,10 @@ impl StudioWindow {
                 ));
         }
         let keep = look.camera_background;
+        let canvas_fps = workspace.primary_canvas().fps();
         body.child(self.keys_part(look, set, cx))
             .child(self.click_sound_part(look, set, cx))
+            .child(self.frame_rate_part(look, canvas_fps, set, cx))
             // ---- camera
             .child(heading("CAMERA", "How a take records its camera."))
             .child(tip_row(
@@ -362,6 +379,51 @@ impl StudioWindow {
                     })),
                 ),
             ))
+    }
+
+    /// FRAME RATE: how often a take records the screen (docs/plans/screen-studio-leftovers.md, SS3-2):
+    /// the canvas's rate, or 30, 60 or 120 (120 only where a display shows 120).
+    fn frame_rate_part(&self, look: ScreenZoomPointer, canvas_fps: f64, set: impl Fn(ScreenZoomPointer) -> Command + Copy + 'static, cx: &mut Context<Self>) -> Div {
+        let r = look.record_fps;
+        let canvas: &'static str = match canvas_fps.round() as u32 {
+            24 => "Canvas · 24",
+            25 => "Canvas · 25",
+            30 => "Canvas · 30",
+            50 => "Canvas · 50",
+            60 => "Canvas · 60",
+            100 => "Canvas · 100",
+            120 => "Canvas · 120",
+            _ => "Canvas",
+        };
+        let fastest = fastest_display_hz();
+        let can_120 = fastest >= 119.0 || r == 120;
+        let mut options = vec![
+            (canvas, set(ScreenZoomPointer { record_fps: 0, ..look }), r == 0),
+            ("30", set(ScreenZoomPointer { record_fps: 30, ..look }), r == 30),
+            ("60", set(ScreenZoomPointer { record_fps: 60, ..look }), r == 60),
+        ];
+        if can_120 {
+            options.push(("120", set(ScreenZoomPointer { record_fps: 120, ..look }), r == 120));
+        }
+        let mut part = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(heading(
+                "FRAME RATE",
+                "How often the screen is recorded. Canvas follows the canvas's rate. 120 needs a 120 Hz display and makes bigger files and more work for the Mac. Cameras record at their own rate.",
+            ))
+            .child(self.segmented("screen-record-fps", options, cx));
+        if !can_120 && fastest > 0.0 {
+            part = part.child(
+                div()
+                    .min_w_0()
+                    .text_size(px(11.))
+                    .text_color(tok::warn())
+                    .child(format!("This display runs at {:.0} Hz, so 120 isn't offered.", fastest)),
+            );
+        }
+        part
     }
 
     /// CLICK SOUNDS: a soft sound at each click, kept with the take (docs/plans/screen-studio-leftovers.md).

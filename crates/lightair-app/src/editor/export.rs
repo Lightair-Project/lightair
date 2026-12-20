@@ -39,7 +39,18 @@ const SIZES: &[(&str, (u32, u32))] = &[
 ];
 
 /// Frame rates: (name, rate).
-const RATES: &[(&str, f64)] = &[("23.976", 23.976), ("24", 24.0), ("25", 25.0), ("29.97", 29.97), ("30", 30.0), ("50", 50.0), ("59.94", 59.94), ("60", 60.0)];
+const RATES: &[(&str, f64)] = &[
+    ("23.976", 23.976),
+    ("24", 24.0),
+    ("25", 25.0),
+    ("29.97", 29.97),
+    ("30", 30.0),
+    ("50", 50.0),
+    ("59.94", 59.94),
+    ("60", 60.0),
+    ("100", 100.0),
+    ("120", 120.0),
+];
 
 /// The formats offered first: (name, the preset that makes it).
 const FORMATS: &[(&str, usize)] = &[
@@ -304,9 +315,9 @@ impl EditSession {
             .child(dims)
             .child(line(format!("{}×{} · {}", size.0, size.1, aspect(size))))
             .child(label("FRAME RATE"))
-            // in two even rows: film and PAL rates, then NTSC and high
-            .child(self.segmented("ed-fps".into(), &RATES[..4], rate, |this, v, cx| this.change(|s| s.fps = v, cx), cx))
-            .child(self.segmented("ed-fps2".into(), &RATES[4..], rate, |this, v, cx| this.change(|s| s.fps = v, cx), cx))
+            // in two even rows: film, PAL and NTSC 30; then high rates
+            .child(self.segmented("ed-fps".into(), &RATES[..5], rate, |this, v, cx| this.change(|s| s.fps = v, cx), cx))
+            .child(self.segmented("ed-fps2".into(), &RATES[5..], rate, |this, v, cx| this.change(|s| s.fps = v, cx), cx))
             .child(
                 div()
                     .flex()
@@ -762,8 +773,13 @@ impl EditSession {
 
             // the rate
             let mut rates: Vec<(String, Option<f64>)> = vec![(format!("{} fps  (canvas)", fps_label(project_fps)), None)];
-            let list: &[f64] = if s.video == VideoCodec::Gif { &[10.0, 15.0, 20.0, 24.0, 30.0] } else { &[23.976, 24.0, 25.0, 29.97, 30.0, 48.0, 50.0, 59.94, 60.0, 120.0] };
-            rates.extend(list.iter().filter(|r| (**r - project_fps).abs() > 0.001 || s.video == VideoCodec::Gif).map(|r| (format!("{} fps", fps_label(*r)), Some(*r))));
+            let list: &[f64] = if s.video == VideoCodec::Gif { &[10.0, 15.0, 20.0, 24.0, 30.0] } else { &[23.976, 24.0, 25.0, 29.97, 30.0, 48.0, 50.0, 59.94, 60.0, 100.0, 120.0] };
+            // every rate up to the canvas's (an export can't make frames the canvas doesn't have)
+            rates.extend(
+                list.iter()
+                    .filter(|r| s.video == VideoCodec::Gif || ((**r - project_fps).abs() > 0.001 && **r < project_fps + 0.001))
+                    .map(|r| (format!("{} fps", fps_label(*r)), Some(*r))),
+            );
             let fps = s.fps.filter(|f| (f - project_fps).abs() > 0.001 || s.video == VideoCodec::Gif);
             body = body.child(row("Frame rate", self.menu_button("exp-fps", rates, fps, |this, v, cx| this.set_export(|x| x.fps = v, cx), cx).into_any_element()));
 
