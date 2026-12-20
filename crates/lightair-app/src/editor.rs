@@ -406,10 +406,6 @@ type PeaksSource = (PathBuf, Option<u32>);
 /// What the History panel's step names were worked out for: project, canvas, revision, undo and
 /// redo steps.
 type HistoryFor = (Id, Id, u64, usize, usize);
-/// What the Words panel's lists were worked out for: a medium, its clip range and a revision.
-type WordsFor = (Id, u64, u64, u64);
-/// The Words panel's cuts to tighten (start and end) and, by word, whether each is a filler.
-type WordsMade = (Vec<(u64, u64)>, Vec<bool>);
 /// What a dragged medium's ghost was worked out for: revision, canvas, time, track, what's dragged.
 type GhostFor = (u64, Id, Option<u64>, Option<usize>, SharedString);
 
@@ -642,9 +638,6 @@ pub struct EditSession {
     seq_stale: bool,
     /// What the renderer was last told of the zooms (hidden while a zoom's region is set).
     player_zooms_hidden: bool,
-    /// The Words panel's cuts to tighten and fillers (by word), for a medium's clip range at a
-    /// revision.
-    words_made: std::cell::RefCell<Option<(WordsFor, std::rc::Rc<WordsMade>)>>,
     /// What the timeline's clips want read (waveforms, filmstrips, checks) was asked for this
     /// (project, canvas, revision).
     wants_for: Option<(Id, Id, u64)>,
@@ -1043,7 +1036,6 @@ impl EditSession {
             proxies_made: Default::default(),
             seq_stale: false,
             player_zooms_hidden: false,
-            words_made: Default::default(),
             wants_for: None,
             combined_peaks: Default::default(),
             ghost_key: None,

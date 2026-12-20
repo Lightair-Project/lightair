@@ -50,12 +50,14 @@ impl EditSession {
     /// The picked clips and their media, the cameras first; why not, when they can't be one.
     pub(super) fn multicam_inputs(&self) -> Result<(Vec<Id>, Vec<Id>), String> {
         let Some(seq) = self.seq() else { return Err("no project is open".into()) };
-        let picked: Vec<Clip> = self
+        let mut picked: Vec<Clip> = self
             .picked
             .iter()
             .filter_map(|id| seq.clip(*id).cloned())
             .filter(|c| c.content.is_none() && !c.adjustment && c.compound.is_none() && c.angle.is_none())
             .collect();
+        // (in the order they are on the timeline: by where they start, then the track, the lowest first)
+        picked.sort_by_key(|c| (c.start_ms, std::cmp::Reverse(seq.find(c.id).map_or(0, |(t, _)| t))));
         // each medium once, the cameras first (the first is shown first)
         let mut media: Vec<(Id, bool)> = Vec::new();
         for c in &picked {
@@ -186,7 +188,7 @@ impl EditSession {
         );
         self.pick_only(placed);
         self.note = Some(format!(
-            "Multicam made: {angles} angles lined up by their sound. Cut between them in the Angles panel, or with 1–{} as it plays.",
+            "Multicam made: {angles} angles lined up. Cut between them in the Angles panel, or with 1–{} as it plays.",
             angles.min(9)
         )
         .into());

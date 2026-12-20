@@ -26,7 +26,6 @@ pub enum Pane {
     History,
     Timeline,
     Mixer,
-    Words,
     Markers,
     Captions,
     Exports,
@@ -44,7 +43,7 @@ pub enum Pane {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 18] = [
+    pub const ALL: [Pane; 17] = [
         Pane::Media,
         Pane::Text,
         Pane::Looks,
@@ -53,7 +52,6 @@ impl Pane {
         Pane::History,
         Pane::Timeline,
         Pane::Mixer,
-        Pane::Words,
         Pane::Markers,
         Pane::Captions,
         Pane::Exports,
@@ -76,7 +74,6 @@ impl Pane {
             Pane::History => "editor-history",
             Pane::Timeline => "editor-timeline",
             Pane::Mixer => "editor-mixer",
-            Pane::Words => "editor-words",
             Pane::Markers => "editor-markers",
             Pane::Captions => "editor-captions",
             Pane::Exports => "editor-exports",
@@ -99,7 +96,6 @@ impl Pane {
             Pane::History => "History",
             Pane::Timeline => "Timeline",
             Pane::Mixer => "Mixer",
-            Pane::Words => "Words",
             Pane::Markers => "Markers",
             Pane::Captions => "Captions",
             Pane::Exports => "Exports",
@@ -122,7 +118,6 @@ impl Pane {
             Pane::History => "rotate-ccw",
             Pane::Timeline => "chart-gantt",
             Pane::Mixer => "sliders-vertical",
-            Pane::Words => "text-quote",
             Pane::Markers => "flag",
             Pane::Captions => "captions",
             Pane::Exports => "upload",
@@ -150,7 +145,6 @@ impl Pane {
                     | Pane::Timeline
                     | Pane::Mixer
                     | Pane::Inspector
-                    | Pane::Words
                     | Pane::Transcript
                     | Pane::Markers
                     | Pane::Angles
@@ -187,7 +181,7 @@ pub struct EditorPane {
     /// The canvas in a window of its own (the dock's canvas then shows where it went).
     own_window: bool,
     focus: FocusHandle,
-    /// The Words panel: the word it marks as playing (it draws again on a tick only when that
+    /// The Transcript panel: the word it marks as playing (it draws again on a tick only when that
     /// changes).
     word: Option<usize>,
 }
@@ -195,10 +189,7 @@ pub struct EditorPane {
 impl EditorPane {
     pub fn new(session: Entity<EditSession>, pane: Pane, own_window: bool, cx: &mut Context<Self>) -> Self {
         cx.observe(&session, |this: &mut Self, session, cx| {
-            // (the Words pane draws the playing word: what it drew now is the one it compares)
-            if this.pane == Pane::Words {
-                this.word = session.read(cx).playing_word();
-            }
+            // (the Transcript pane draws the playing word: what it drew now is the one it compares)
             if this.pane == Pane::Transcript {
                 this.word = session.read(cx).transcript_now();
             }
@@ -206,7 +197,7 @@ impl EditorPane {
         })
         .detach();
         // (whether the speech model, or voice isolation's, is there is a slow answer: crate::slow)
-        if matches!(pane, Pane::Captions | Pane::Words | Pane::Transcript | Pane::Inspector) {
+        if matches!(pane, Pane::Captions | Pane::Transcript | Pane::Inspector) {
             crate::slow::watch(cx);
         }
         cx.subscribe(&session, |this: &mut Self, session, tick: &Tick, cx| {
@@ -216,13 +207,6 @@ impl EditorPane {
             let s = session.read(cx);
             match this.pane {
                 Pane::Canvas if !this.own_window && s.canvas_away => {}
-                Pane::Words => {
-                    let word = s.playing_word();
-                    if word != this.word {
-                        this.word = word;
-                        cx.notify();
-                    }
-                }
                 Pane::Transcript => {
                     let word = s.transcript_now();
                     if word != this.word {
@@ -251,7 +235,6 @@ impl Render for EditorPane {
             Pane::History => s.history_pane(cx),
             Pane::Timeline => s.timeline_pane(cx),
             Pane::Mixer => s.mixer_pane(cx),
-            Pane::Words => s.words_pane(cx),
             Pane::Markers => s.markers_pane(window, cx),
             Pane::Captions => s.captions_pane(cx),
             Pane::Exports => s.exports_pane(cx),

@@ -257,7 +257,7 @@ impl EditSession {
 
         let scope = self.segmented(
             SharedString::from("ed-tr-scope"),
-            &[("Whole timeline", true), ("Selected clips", false)],
+            &[("Whole timeline", true), ("This clip", false)],
             self.transcript_ui.whole,
             |this, v, cx| {
                 this.transcript_ui.whole = v;
@@ -443,7 +443,7 @@ impl EditSession {
                 .flex()
                 .flex_col()
                 .child(header)
-                .child(div().flex_1().child(empty(if self.transcript_ui.whole { "No sound on the timeline" } else { "Pick clips with sound" })))
+                .child(div().flex_1().child(empty(if self.transcript_ui.whole { "No sound on the timeline" } else { "Pick a clip with sound" })))
                 .into_any_element();
         }
         div().size_full().flex().flex_col().child(header).child(div().flex_1().min_h_0().child(scroll("ed-transcript", body))).into_any_element()

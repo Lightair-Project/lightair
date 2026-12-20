@@ -428,7 +428,6 @@ actions!(
         WindowEditorInspector,
         WindowEditorTimeline,
         WindowEditorMixer,
-        WindowEditorWords,
         WindowEditorCaptions,
         WindowEditorMarkers,
         WindowEditorHistory,
@@ -470,7 +469,6 @@ fn panel_item(name: &str, title: &str, checked: bool) -> MenuItem {
         "editor-inspector" => MenuItem::action(title.to_string(), WindowEditorInspector),
         "editor-timeline" => MenuItem::action(title.to_string(), WindowEditorTimeline),
         "editor-mixer" => MenuItem::action(title.to_string(), WindowEditorMixer),
-        "editor-words" => MenuItem::action(title.to_string(), WindowEditorWords),
         "editor-captions" => MenuItem::action(title.to_string(), WindowEditorCaptions),
         "editor-markers" => MenuItem::action(title.to_string(), WindowEditorMarkers),
         "editor-history" => MenuItem::action(title.to_string(), WindowEditorHistory),
@@ -532,7 +530,6 @@ pub(super) fn bind(cx: &mut App) {
     show!(WindowEditorInspector, "editor-inspector");
     show!(WindowEditorTimeline, "editor-timeline");
     show!(WindowEditorMixer, "editor-mixer");
-    show!(WindowEditorWords, "editor-words");
     show!(WindowEditorCaptions, "editor-captions");
     show!(WindowEditorMarkers, "editor-markers");
     show!(WindowEditorHistory, "editor-history");

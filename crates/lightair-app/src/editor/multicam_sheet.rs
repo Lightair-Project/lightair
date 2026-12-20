@@ -319,9 +319,22 @@ use lightair_render::sequence::Project;
 
 impl EditSession {
     /// For the check driver: every clip picked and the sheet open.
-    pub fn check_multicam(&mut self, cx: &mut Context<Self>) {
+    pub fn check_multicam(&mut self, what: &str, cx: &mut Context<Self>) {
         let all: Vec<Id> = self.seq().map(|s| s.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| t.clips.iter().map(|c| c.id)).collect()).unwrap_or_default();
         self.picked = all.into_iter().collect();
-        self.make_multicam(cx);
+        if what == "close" {
+            self.multicam_sheet = None;
+        } else if self.multicam_sheet.is_none() {
+            self.make_multicam(cx);
+        }
+        if let Some(s) = &mut self.multicam_sheet
+            && what == "timecode"
+        {
+            s.by_timecode = true;
+        }
+        if what == "make" {
+            self.make_from_sheet(cx);
+        }
+        cx.notify();
     }
 }

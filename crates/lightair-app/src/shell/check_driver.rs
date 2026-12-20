@@ -632,7 +632,10 @@ impl StudioWindow {
                 self.editor.update(cx, |e, cx| e.check_transcript(&what, window, cx));
             }
             // Make Multicam Clip's sheet over every video clip
-            "editor-multicam" => self.editor.update(cx, |e, cx| e.check_multicam(cx)),
+            "editor-multicam" => {
+                let what = rest.trim().to_string();
+                self.editor.update(cx, |e, cx| e.check_multicam(&what, cx));
+            }
             "editor-pick" => {
                 let (n, tab) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
                 self.editor.update(cx, |e, cx| e.check_pick(n.parse().unwrap_or(0), tab, cx));

@@ -348,22 +348,6 @@ impl EditSession {
         scroll("ed-captions", div().px_3().py_2().child(self.captions_tab(cx)))
     }
 
-    /// The picked clip's words: cut by its transcript.
-    pub(super) fn words_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let picked = self.selected.and_then(|id| {
-            let s = self.view()?;
-            let c = s.clip(id)?.clone();
-            let m = s.media(c.media)?.clone();
-            (m.kind == MediaKind::Audio || !m.audio.is_empty()).then_some((c, m))
-        });
-        match picked {
-            Some((c, m)) => {
-                scroll("ed-words", self.words_section(&c, &m, div().flex().flex_col().gap_2().px_3().py_2(), cx))
-            }
-            None => empty("Pick a clip with sound to see its words."),
-        }
-    }
-
     /// Every change since the project opened, by name: one picked goes back (or forward) to it.
     pub(super) fn history_pane(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(project) = self.project.as_ref().map(|p| p.id) else { return empty("No project open") };
