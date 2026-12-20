@@ -273,12 +273,20 @@ impl EditSession {
         .detach();
     }
 
-    /// The check driver's `editor-fx-add <n>`: the add card for the mixer's nth strip.
-    pub fn check_fx_add(&mut self, n: usize, cx: &mut Context<Self>) {
+    /// The check driver's `editor-fx-add <n> [plugins]`: the add card for the mixer's nth strip
+    /// (scrolled to its plugins).
+    pub fn check_fx_add(&mut self, line: &str, cx: &mut Context<Self>) {
+        let mut words = line.split_whitespace();
+        let n = words.next().and_then(|w| w.parse::<usize>().ok()).unwrap_or(0);
         let ws = self.mixer_workspace();
         if let Some(t) = ws.tracks.get(n) {
             self.mixer_adding = Some(t.id);
             self.open_fx = None;
+            if words.next() == Some("plugins") {
+                // (the heading after the sound effects)
+                let at = lightair_render::sound::SOUND_EFFECTS.len();
+                ADD_LIST.with(|h| h.scroll_to_item(at));
+            }
             cx.notify();
         }
     }
@@ -286,7 +294,16 @@ impl EditSession {
     /// The effects to add to the track whose + was clicked.
     fn add_effect_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let track = self.mixer_adding?;
-        let mut list = div().id("ed-fx-add-list").flex().flex_col().gap_0p5().p_1().flex_1().min_h_0().overflow_y_scroll();
+        let mut list = div()
+            .id("ed-fx-add-list")
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .p_1()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&ADD_LIST.with(|h| h.clone()));
         for (n, kind) in lightair_render::sound::SOUND_EFFECTS.iter().enumerate() {
             let Some(def) = lightair_model::catalog::def(kind) else { continue };
             list = list.child(
@@ -563,6 +580,8 @@ pub(super) fn level_bar(peak: (f32, f32), w: f32) -> Div {
 pub(super) type Levels = Vec<(Id, (f32, f32))>;
 
 thread_local! {
+    /// Where the add card's list is scrolled to.
+    static ADD_LIST: ScrollHandle = ScrollHandle::new();
     /// The Editor's plugin windows by effect (main thread).
     static PLUGIN_WINDOWS: std::cell::RefCell<std::collections::HashMap<Id, crate::plugin_editor::Editor>> =
         Default::default();
