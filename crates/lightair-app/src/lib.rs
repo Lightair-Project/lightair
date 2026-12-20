@@ -281,7 +281,17 @@ pub fn run() {
             let on_quit = studio.clone();
             cx.on_app_quit(move |cx| {
                 // (saved before quitting: the package writes on a thread of its own)
-                on_quit.update(cx, |s, _| s.save_and_wait());
+                // This runs inside macOS's quit Apple Event (`osascript … to quit`, Shortcuts,
+                // Stream Deck): a panic here would unwind through AppKit's handler and abort
+                // the app with no message, so it's logged and the quit goes on.
+                // (the crash log has the panic itself)
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    on_quit.update(cx, |s, _| s.save_and_wait());
+                }))
+                .is_err()
+                {
+                    tracing::error!("saving on quit failed; quitting anyway");
+                }
                 // a clean quit: the next launch has nothing to say about this one
                 crash::quit_cleanly();
                 async {}
