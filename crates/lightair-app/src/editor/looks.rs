@@ -812,7 +812,7 @@ impl EditSession {
         let kind = c.transition.map(|t| t.kind);
         let dur = c.transition.map_or(500, |t| t.duration_ms);
         let set = move |this: &mut Self, kind: Option<TransitionKind>, dur: u64, cx: &mut Context<Self>| {
-            this.change(|s| if let Some(c) = s.clip_mut(cid) { c.transition = kind.map(|kind| Transition { kind, duration_ms: dur.min(longest) }) }, cx)
+            this.change(|s| if let Some(c) = s.clip_mut(cid) { c.transition = kind.map(|kind| Transition { kind, duration_ms: dur.min(longest), ..c.transition.unwrap_or_default() }) }, cx)
         };
         body.child(label_hint("TRANSITION FROM THE CLIP BEFORE", "Choose one in the Transitions tab on the left."))
             .child(
@@ -840,7 +840,7 @@ impl EditSession {
                             for id in cuts {
                                 let len = s.before(id).map_or(0, Clip::len_ms).min(s.clip(id).map_or(0, Clip::len_ms)).max(100);
                                 if let Some(c) = s.clip_mut(id) {
-                                    c.transition = kind.map(|kind| Transition { kind, duration_ms: dur.min(len) });
+                                    c.transition = kind.map(|kind| Transition { kind, duration_ms: dur.min(len), ..c.transition.unwrap_or_default() });
                                 }
                             }
                         },
@@ -916,7 +916,7 @@ impl EditSession {
                     first.filter = Filter::PRESETS[2].1;
                 }
                 if let Some(c) = videos.get(1).and_then(|id| s.clip_mut(*id)) {
-                    c.transition = Some(Transition { kind: TransitionKind::Crossfade, duration_ms: 1_000 });
+                    c.transition = Some(Transition::new(TransitionKind::Crossfade, 1_000));
                 }
                 made = Some(t);
             },

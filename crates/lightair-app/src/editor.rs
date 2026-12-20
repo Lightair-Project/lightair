@@ -79,6 +79,7 @@ mod menus;
 mod mixer;
 mod mix_doc;
 mod clip_keys;
+mod trans_ui;
 mod publish;
 mod connections;
 mod voice_text;
@@ -334,9 +335,9 @@ enum Drag {
     Slip { clip: Id, grab_ms: i64 },
     Slide { clip: Id, grab_ms: i64 },
     Scrub,
-    /// A fade's handle, dragged along the clip.
-    FadeIn(Id),
-    FadeOut(Id),
+    /// A picked transition's grip, dragged along (its clip, which end, from a window x, its
+    /// length then).
+    TransitionEdge { clip: Id, right: bool, x: f32, from: u64 },
     /// The volume line, dragged up and down (from a window y, at a volume).
     Volume { clip: Id, y: f32, from: f32 },
     /// A clip's picked keys dragged along (from a window x).
@@ -450,7 +451,6 @@ fn track_h(t: &lightair_render::sequence::Track) -> f32 {
 }
 const EDGE: f32 = 8.0;
 /// Where a fade's knob sits when there's no fade: clear of the clip's edge, which trims.
-const FADE_KNOB: f32 = 16.0;
 /// Where a picture clip's fade curves end (and their dots sit), from the clip's top (px).
 /// A clip's header: its name across its whole width, the same height however tall the track
 /// is; its pictures, waveform, volume line and fades are below it.
@@ -644,6 +644,12 @@ pub struct EditSession {
     mix_cache: std::cell::RefCell<mix_doc::MixCache>,
     /// The track whose + in the mixer asked for an effect (the picker shows beside the strips).
     mixer_adding: Option<Id>,
+    /// The transition picked on the timeline (the clip after its cut).
+    picked_transition: Option<Id>,
+    /// A transition held over the timeline from the Looks panel (editor/trans_ui).
+    trans_ghost: std::cell::Cell<Option<trans_ui::TransGhost>>,
+    /// The preview comes from a drag being held (not from the check driver).
+    trans_held: std::cell::Cell<bool>,
     /// Picked keys on the timeline: a clip's, ms from its start (editor/clip_keys).
     key_pick: Option<(Id, Vec<u64>)>,
     /// The clip as it was when its picked keys began to be dragged.
@@ -1084,6 +1090,9 @@ impl EditSession {
             mixer: None,
             mix_cache: Default::default(),
             mixer_adding: None,
+            picked_transition: None,
+            trans_ghost: Default::default(),
+            trans_held: Default::default(),
             key_pick: None,
             key_drag_from: None,
             last_drag_x: None,
@@ -2101,19 +2110,8 @@ impl EditSession {
                     }
                 }
             }
-            Drag::FadeIn(clip) | Drag::FadeOut(clip) => {
-                let out = matches!(drag, Drag::FadeOut(_));
-                if let Some(c) = self.sequence_mut().and_then(|s| s.clip_mut(clip)) {
-                    let len = c.len_ms();
-                    let v = if out { c.end_ms().saturating_sub(t) } else { t.saturating_sub(c.start_ms) };
-                    let v = (v / 50 * 50).min(len / 2);
-                    if out {
-                        c.fade_out_ms = v;
-                    } else {
-                        c.fade_in_ms = v;
-                    }
-                }
-                self.after_drag_change();
+            Drag::TransitionEdge { clip, right, x, from } => {
+                self.drag_transition_edge(clip, right, x, from, f32::from(pos.x));
             }
             Drag::Volume { clip, y, from } => {
                 let playhead = self.playhead;
@@ -3022,7 +3020,10 @@ impl EditSession {
         let mut head: Option<AnyElement> = None;
         let mut tab_row: Option<AnyElement> = None;
         if let Some((h, b)) =
-            self.source_inspector().or_else(|| self.zoom_inspector(cx)).or_else(|| self.layout_inspector(cx))
+            self.transition_inspector(cx)
+                .or_else(|| self.source_inspector())
+                .or_else(|| self.zoom_inspector(cx))
+                .or_else(|| self.layout_inspector(cx))
         {
             head = Some(h);
             body = b;
@@ -3271,6 +3272,11 @@ impl EditSession {
                     .child(short((s * 1000.0) as u64)),
             );
         }
+        // a transition held over a lane and let go somewhere else: its preview goes
+        if self.trans_held.get() && !cx.has_active_drag() {
+            self.trans_held.set(false);
+            self.trans_ghost.set(None);
+        }
         let mut rows = div().flex().flex_col();
         for (ti, track) in seq.tracks.iter().enumerate() {
             let h = self.row_h(track);
@@ -3404,22 +3410,10 @@ impl EditSession {
                 let duck_line = self.duck_line(c, left, width, body_h);
                 let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken { self.filmstrip(c, m, left, width, body_h) } else { None };
                 // a transition straddles the cut before the clip
-                if let Some(tn) = c.transition {
-                    let half = tn.duration_ms as f32 / 2000.0 * pps;
-                    badges.push(
-                        div()
-                            .absolute()
-                            .top(px(h / 2.0 - 9.0))
-                            .left(px(left - half.max(7.0)))
-                            .w(px((half * 2.0).max(14.0)))
-                            .h(px(18.))
-                            .rounded(px(4.))
-                            .bg(rgba(0xFFFFFFD0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(ui::icon("blend").size(px(11.)).text_color(rgb(0x111111))),
-                    );
+                // a transition over the cut before it (editor/trans_ui)
+                {
+                    let (top, height) = Self::transition_body(base_h);
+                    badges.extend(self.transition_block(c, top, height, cx));
                 }
                 let (cid, start, locked) = (c.id, c.start_ms, track.locked);
                 // fades: shaded ends; the selected clip's handles and, for sound, its volume line
@@ -3478,25 +3472,6 @@ impl EditSession {
                 // bend handles
                 if is_audio && !broken {
                     extras.push(clip_keys::envelope_canvas(clip_keys::envelope(c, width, pps, CLIP_HEAD, body_h), selected && !locked, colour));
-                }
-                if selected && !locked {
-                    // (kept clear of the edges, which trim)
-                    // the fade's dot, where its curve ends
-                    let knob = |x: f32, level: f32| {
-                        div()
-                            .absolute()
-                            .top(px(level - 5.0))
-                            .left(px(x - 5.0))
-                            .size(px(10.))
-                            .rounded_full()
-                            .bg(rgb(0xFFFFFF))
-                            .border_1()
-                            .border_color(rgb(0x111111))
-                            .cursor(CursorStyle::ResizeLeftRight)
-                            .into_any_element()
-                    };
-                    extras.push(knob(fin.max(FADE_KNOB), level_in));
-                    extras.push(knob((width - fout.max(FADE_KNOB)).max(fin.max(FADE_KNOB) + 10.0), level_out));
                 }
                 // the edges trim (with the select tool, on tracks that aren't locked)
                 if !locked && self.tool == tools::Tool::Select {
@@ -3600,6 +3575,7 @@ impl EditSession {
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
+                                this.picked_transition = None;
                                 let was = this.selected == Some(cid);
                                 // the split tool, or picking a side
                                 if let Some(t) = this.time_at(ev.position.x)
@@ -3637,7 +3613,6 @@ impl EditSession {
                                 let top = this.track_top(ti).map_or(0.0, |y| f32::from(ev.position.y) - y - 5.0);
                                 let Some(clip) = this.seq().and_then(|s| s.clip(cid)).cloned() else { return };
                                 let pps = this.pps();
-                                let (fin, fout) = (clip.fade_in_ms as f32 / 1000.0 * pps, clip.fade_out_ms as f32 / 1000.0 * pps);
                                 let local = x - left;
                                 // (inside the clip's 2 px edge, where its keys are drawn)
                                 let inside = local - 2.0;
@@ -3645,12 +3620,6 @@ impl EditSession {
                                 let line_y = line_at(inside / pps * 1000.0);
                                 let vol = clip.volume_at(this.playhead.clamp(clip.start_ms, clip.end_ms().saturating_sub(1)));
                                 let near_line = is_audio && (top - line_y).abs() < 5.0;
-                                // the fade dots sit where their curves end: on the volume line for sound
-                                let (knob_in, knob_out) = if is_audio {
-                                    (line_at(clip.fade_in_ms as f32), line_at(clip.len_ms().saturating_sub(clip.fade_out_ms) as f32))
-                                } else {
-                                    (CLIP_HEAD, CLIP_HEAD)
-                                };
                                 let tool = this.tool;
                                 let edge = local < EDGE || width - local < EDGE;
                                 // keys: a picture's diamonds, a sound's envelope (editor/clip_keys)
@@ -3714,10 +3683,6 @@ impl EditSession {
                                     Drag::TrimStart(cid)
                                 } else if width - local < EDGE {
                                     Drag::TrimEnd(cid)
-                                } else if was && (top - knob_in).abs() < 7.0 && (local - fin.max(FADE_KNOB)).abs() < 7.0 {
-                                    Drag::FadeIn(cid)
-                                } else if was && (top - knob_out).abs() < 7.0 && (local - (width - fout.max(FADE_KNOB))).abs() < 7.0 {
-                                    Drag::FadeOut(cid)
                                 } else if was && near_line {
                                     Drag::Volume { clip: cid, y: f32::from(ev.position.y), from: vol }
                                 } else {
@@ -3732,6 +3697,9 @@ impl EditSession {
                         .when(track.kind == TrackKind::Video, |d| {
                             d.drag_over::<grids::DraggedLook>(|s, _, _, _| s.border_color(tok::accent_primary()))
                                 .on_drop(cx.listener(move |this, l: &grids::DraggedLook, _, cx| {
+                                    if this.transition_drop(ti, l.look, cx) {
+                                        return;
+                                    }
                                     this.pick_only(Some(cid));
                                     this.apply_look(l.look, vec![cid], cx)
                                 }))
@@ -3743,6 +3711,31 @@ impl EditSession {
                 );
             }
             let lane = lane.children(badges).children(self.inner_lanes(ti, track, base_h, h, cx)).children(self.edit_ghost(ti));
+            // a transition held over it: its shape at the nearest cut, or where it can go
+            let lane = lane
+                .children({
+                    let (top, height) = Self::transition_body(base_h);
+                    self.transition_ghost(ti, top, height)
+                })
+                .when(track.kind == TrackKind::Video && !track.captions, |d| {
+                    d.on_drag_move(cx.listener(move |this, ev: &DragMoveEvent<grids::DraggedLook>, _, cx| {
+                        if !matches!(ev.drag(cx).look, grids::Look::Transition(Some(_))) {
+                            return;
+                        }
+                        if ev.bounds.contains(&ev.event.position) {
+                            this.trans_held.set(true);
+                            this.transition_drag_over(ti, f32::from(ev.event.position.x - ev.bounds.origin.x), cx);
+                        } else if this.trans_ghost.get().is_some_and(|g| match g {
+                            trans_ui::TransGhost::AtCut { track, .. } | trans_ui::TransGhost::Away { track, .. } => track == ti,
+                        }) {
+                            this.trans_ghost.set(None);
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, l: &grids::DraggedLook, _, cx| {
+                        this.transition_drop(ti, l.look, cx);
+                    }))
+                });
             let lane_labels = self.lane_labels(track, base_h, h);
             rows = rows.child(
                 div()
@@ -3793,7 +3786,7 @@ impl EditSession {
             .collect();
         let hover = self.hover.filter(|_| self.axis).map(|t| HEADER_W + self.x_of(t));
         let dragging_cursor = match self.drag {
-            Some(Drag::TrimStart(_) | Drag::TrimEnd(_) | Drag::FadeIn(_) | Drag::FadeOut(_) | Drag::Ripple { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorStyle::ResizeLeftRight),
+            Some(Drag::TrimStart(_) | Drag::TrimEnd(_) | Drag::TransitionEdge { .. } | Drag::Ripple { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorStyle::ResizeLeftRight),
             Some(Drag::Volume { .. }) => Some(CursorStyle::ResizeUpDown),
             Some(Drag::TrackHeight { .. }) => Some(CursorStyle::ResizeRow),
             Some(Drag::Move { .. } | Drag::Zoom { part: zooms::ZoomPart::Body { .. }, .. }) => Some(CursorStyle::ClosedHand),

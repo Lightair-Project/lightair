@@ -662,7 +662,7 @@ impl Model {
                         let longest =
                             s.before(*id).map_or(0, Clip::len_ms).min(s.clip(*id).map_or(0, Clip::len_ms)).max(100);
                         if let Some(c) = s.clip_mut(*id) {
-                            c.transition = kind.map(|kind| Transition { kind, duration_ms: dur.min(longest) });
+                            c.transition = kind.map(|kind| Transition { kind, duration_ms: dur.min(longest), ..c.transition.unwrap_or_default() });
                         }
                     }
                 });

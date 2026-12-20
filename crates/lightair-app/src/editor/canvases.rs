@@ -230,6 +230,20 @@ impl EditSession {
             }
             return;
         }
+        // ("transition": the nth clip's transition picked, as a click on its block does;
+        // "ghost:<x>": a transition held over the nth track's lane at x px, as a drag from the
+        // Looks panel shows it)
+        if tab == "transition" {
+            let id = self.seq().and_then(|s| s.tracks.iter().flat_map(|t| t.clips.iter()).nth(n)).map(|c| c.id);
+            self.pick_only(None);
+            self.picked_transition = id;
+            cx.notify();
+            return;
+        }
+        if let Some(x) = tab.strip_prefix("ghost:").and_then(|x| x.parse::<f32>().ok()) {
+            self.transition_drag_over(n, x, cx);
+            return;
+        }
         // ("source": the nth medium opened in Source, as a double-click in Media does)
         if tab == "source" {
             if let Some(id) = self.project.as_ref().and_then(|p| p.media.get(n)).map(|m| m.id) {

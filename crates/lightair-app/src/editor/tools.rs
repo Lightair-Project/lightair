@@ -522,6 +522,10 @@ impl EditSession {
         if plain && (k.key == "backspace" || k.key == "delete") && self.delete_picked_keys(cx) {
             return true;
         }
+        // ⌫ with a transition picked: it goes (editor/trans_ui)
+        if plain && (k.key == "backspace" || k.key == "delete") && self.delete_picked_transition(cx) {
+            return true;
+        }
         match super::commands::command_for(k) {
             Some(cmd) if Self::is_shuttle(cmd) => {
                 self.shuttle_key(cmd, held, cx);

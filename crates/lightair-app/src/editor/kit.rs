@@ -594,7 +594,7 @@ impl EditSession {
 }
 
 /// A row with its name at the left (a number's, a pair's).
-fn row_of(name: &'static str) -> Div {
+pub(super) fn row_of(name: &'static str) -> Div {
     div()
         .flex()
         .items_center()

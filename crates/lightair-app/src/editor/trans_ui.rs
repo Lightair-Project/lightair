@@ -1,0 +1,360 @@
+//! Transitions on the timeline (lightair-docs/lightair/docs/plans/transitions.md, step 1): a
+//! transition is a dark glass block over its cut, picked by a click (outlined in Lightair red,
+//! its free ends grips that lengthen it), deleted with ⌫, and shown in its own Inspector (its
+//! kind, length and where it sits over the cut). One dragged in from the Looks panel takes its
+//! shape at the nearest cut while it's held there, the cut drawn red; away from cuts it says
+//! where it can go.
+
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::Button;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use lightair_model::Id;
+use lightair_render::sequence::{Clip, Transition, TransitionAlign, TransitionKind, Track, TrackKind};
+
+use super::{CLIP_HEAD, Drag, EditSession, grids};
+use crate::ui::{self, tok};
+
+/// How near a cut (px) a dragged transition takes its shape there.
+const SNAP_PX: f32 = 24.0;
+/// A grip's width (px).
+const GRIP: f32 = 8.0;
+
+/// A transition being dragged in from the Looks panel: the track it's over, and the cut it's
+/// near (the clip after it), or where along the lane it is when it's near none.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum TransGhost {
+    AtCut { track: usize, clip: Id },
+    Away { track: usize, x: f32 },
+}
+
+impl EditSession {
+    /// The transition before `clip` (on its cut), if it has one and the cut is still there.
+    fn transition_at(&self, clip: Id) -> Option<(Transition, Clip, Clip)> {
+        let s = self.seq()?;
+        let c = s.clip(clip)?.clone();
+        let prev = s.before(clip)?.clone();
+        Some((c.transition?, prev, c))
+    }
+
+    /// The block drawn over `c`'s cut on its lane (`top` and `height`: the clips' body).
+    pub(super) fn transition_block(&self, c: &Clip, top: f32, height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tn = c.transition?;
+        let (s, e) = tn.window(c.start_ms);
+        let (x0, x1) = (self.x_of(s), self.x_of(e));
+        let w = (x1 - x0).max(14.0);
+        let picked = self.picked_transition == Some(c.id);
+        let cid = c.id;
+        let secs = format!("{:.1} s", tn.duration_ms as f32 / 1000.0);
+        // (the kind's name too where there's room beside the grips)
+        let room = if picked { 150.0 } else { 110.0 };
+        let label = if w >= room { format!("{} · {secs}", tn.kind.name()) } else { secs };
+        let grip = |right: bool, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(format!("ed-tn-grip-{cid}-{right}")))
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .when(right, |d| d.right_0().border_l_1())
+                .when(!right, |d| d.left_0().border_r_1())
+                .border_color(rgba(0xFFFFFF22))
+                .w(px(GRIP))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(2.))
+                .cursor(CursorStyle::ResizeLeftRight)
+                .child(div().w(px(1.5)).h(px(10.)).rounded(px(1.)).bg(rgba(0xFFFFFFB0)))
+                .child(div().w(px(1.5)).h(px(10.)).rounded(px(1.)).bg(rgba(0xFFFFFFB0)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        let from = this.seq().and_then(|s| s.clip(cid)).and_then(|c| c.transition).map_or(500, |t| t.duration_ms);
+                        this.begin_drag(Drag::TransitionEdge { clip: cid, right, x: f32::from(ev.position.x), from });
+                        cx.notify();
+                    }),
+                )
+        };
+        // the free ends: both when it's centred on the cut, the one away from it otherwise
+        let (left_grip, right_grip) = match tn.align {
+            TransitionAlign::Centred => (true, true),
+            TransitionAlign::Before => (true, false),
+            TransitionAlign::After => (false, true),
+        };
+        Some(
+            div()
+                .id(SharedString::from(format!("ed-tn-{cid}")))
+                .absolute()
+                .left(px(x0))
+                .top(px(top))
+                .w(px(w))
+                .h(px(height.max(12.0)))
+                .rounded(px(6.))
+                .overflow_hidden()
+                .bg(rgba(0x141418E0))
+                .border_1()
+                .border_color(if picked { tok::live() } else { rgba(0xFFFFFF38).into() })
+                .when(picked, |d| d.border(px(1.5)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .px(px(if picked { GRIP + 4.0 } else { 4.0 }))
+                .whitespace_nowrap()
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tok::text())
+                .cursor_pointer()
+                .child(ui::icon("blend").flex_none().size(px(11.)))
+                .when(w >= 44.0, |d| d.child(div().min_w_0().truncate().child(label)))
+                .when(picked && left_grip, |d| d.child(grip(false, cx)))
+                .when(picked && right_grip, |d| d.child(grip(true, cx)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.picked_transition = Some(cid);
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// A grip dragged to `x` (window px): the transition lengthened or shortened, never past
+    /// either clip's end.
+    pub(super) fn drag_transition_edge(&mut self, clip: Id, right: bool, x0: f32, from: u64, x: f32) {
+        let dms = ((x - x0) / self.pps() * 1000.0).round() as i64;
+        let Some((tn, prev, c)) = self.transition_at(clip) else { return };
+        let grow = match (tn.align, right) {
+            (TransitionAlign::Centred, true) => 2 * dms,
+            (TransitionAlign::Centred, false) => -2 * dms,
+            (_, true) => dms,
+            (_, false) => -dms,
+        };
+        let longest = tn.longest(prev.len_ms(), c.len_ms());
+        let d = (from as i64 + grow).clamp(100, longest as i64) as u64;
+        let d = d / 50 * 50;
+        if let Some(c) = self.sequence_mut().and_then(|s| s.clip_mut(clip))
+            && let Some(t) = c.transition.as_mut()
+        {
+            t.duration_ms = d.max(100);
+        }
+        self.note = Some(format!("Transition {:.1} s", d as f32 / 1000.0).into());
+        self.after_drag_change();
+    }
+
+    /// ⌫ with a transition picked: it goes (one step). Whether there was one.
+    pub(super) fn delete_picked_transition(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(cid) = self.picked_transition.take() else { return false };
+        self.change(
+            |s| {
+                if let Some(c) = s.clip_mut(cid) {
+                    c.transition = None;
+                }
+            },
+            cx,
+        );
+        true
+    }
+
+    fn set_transition(&mut self, cid: Id, f: impl FnOnce(&mut Transition, u64, u64), cx: &mut Context<Self>) {
+        self.change(
+            |s| {
+                let before = s.before(cid).map_or(0, Clip::len_ms);
+                if let Some(c) = s.clip_mut(cid) {
+                    let after = c.len_ms();
+                    let Some(t) = c.transition.as_mut() else { return };
+                    f(t, before, after);
+                    t.duration_ms = t.duration_ms.clamp(100, t.longest(before, after));
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The picked transition's Inspector: its kind, its length, where it sits over the cut,
+    /// and Delete.
+    pub(super) fn transition_inspector(&self, cx: &mut Context<Self>) -> Option<(AnyElement, Div)> {
+        let cid = self.picked_transition?;
+        let (tn, prev, c) = self.transition_at(cid)?;
+        let name = |m: Id, c: &Clip| {
+            self.medium(m).map(|m| m.name.clone()).or_else(|| c.content.as_ref().map(super::looks::content_name)).unwrap_or_else(|| "Clip".into())
+        };
+        let head = self.inspector_head("blend", "Transition".to_string(), format!("{} → {}", name(prev.media, &prev), name(c.media, &c)));
+        let mut kinds = div().grid().grid_cols(3).gap_1();
+        for (n, kind) in TransitionKind::ALL {
+            let on = tn.kind == kind;
+            kinds = kinds.child(
+                div()
+                    .id(SharedString::from(format!("ed-tn-kind-{n}")))
+                    .py(px(5.))
+                    .rounded(px(5.))
+                    .text_center()
+                    .text_size(px(11.))
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()).border_1().border_color(tok::live()))
+                    .when(!on, |d| d.bg(tok::bg_raised()).text_color(tok::text_secondary()).hover(|d| d.text_color(tok::text())))
+                    .child(n)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_transition(cid, |t, _, _| t.kind = kind, cx))),
+            );
+        }
+        let length = crate::number_field::Field {
+            key: SharedString::from(format!("ed-tn-len-{cid}")),
+            label: div().into_any_element(),
+            value: tn.duration_ms as f32 / 1000.0,
+            text: format!("{:.1} s", tn.duration_ms as f32 / 1000.0),
+            step: 0.05,
+            snap: 0.1,
+            reset: Some(0.5),
+            apply: std::rc::Rc::new(move |this: &mut Self, v, cx| {
+                this.set_transition(cid, |t, _, _| t.duration_ms = (v.max(0.1) * 1000.0).round() as u64, cx)
+            }),
+        };
+        let align = self.segmented(
+            "ed-tn-align".into(),
+            &[("Centred", TransitionAlign::Centred), ("Before", TransitionAlign::Before), ("After", TransitionAlign::After)],
+            tn.align,
+            move |this, v, cx| this.set_transition(cid, |t, _, _| t.align = v, cx),
+            cx,
+        );
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_3()
+            .pb_4()
+            .child(super::looks::label("KIND"))
+            .child(kinds)
+            .child(super::kit::row_of("Length").child(div().flex_1().child(crate::number_field::field(&self.number_fields, length, cx))))
+            .child(super::kit::row_of("Over the cut").child(div().flex_1().child(align)))
+            .child(
+                div().flex().justify_end().pt_2().child(
+                    Button::new("ed-tn-delete").label("Delete transition").icon(ui::icon("trash")).xsmall().outline().on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.picked_transition = Some(cid);
+                            this.delete_picked_transition(cx);
+                        },
+                    )),
+                ),
+            );
+        Some((head, body))
+    }
+
+    // ------------------------------------------------------------ dragged in
+
+    /// A look dragged over `track`'s lane at `x` (lane px): a transition takes its shape at
+    /// the nearest cut within reach.
+    pub(super) fn transition_drag_over(&mut self, track: usize, x: f32, cx: &mut Context<Self>) {
+        let Some(seq) = self.seq() else { return };
+        let Some(tr) = seq.tracks.get(track) else { return };
+        let near = cuts(tr)
+            .map(|(c, cut)| (c, (self.x_of(cut) - x).abs()))
+            .filter(|(_, d)| *d <= SNAP_PX)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(c, _)| c);
+        let ghost = match near {
+            Some(clip) => TransGhost::AtCut { track, clip },
+            None => TransGhost::Away { track, x },
+        };
+        if self.trans_ghost.get() != Some(ghost) {
+            self.trans_ghost.set(Some(ghost));
+            cx.notify();
+        }
+    }
+
+    /// A transition let go over `track`: placed on the cut it was shown at (replacing one
+    /// there), one step. Whether it was a transition.
+    pub(super) fn transition_drop(&mut self, track: usize, look: grids::Look, cx: &mut Context<Self>) -> bool {
+        let grids::Look::Transition(kind) = look else { return false };
+        let ghost = self.trans_ghost.take();
+        let Some(kind) = kind else { return true };
+        match ghost {
+            Some(TransGhost::AtCut { track: t, clip }) if t == track => {
+                self.change(
+                    |s| {
+                        let before = s.before(clip).map_or(0, Clip::len_ms);
+                        if let Some(c) = s.clip_mut(clip) {
+                            let after = c.len_ms();
+                            let mut tn = c.transition.unwrap_or(Transition::new(kind, 500));
+                            tn.kind = kind;
+                            tn.duration_ms = tn.duration_ms.clamp(100, tn.longest(before, after));
+                            c.transition = Some(tn);
+                        }
+                    },
+                    cx,
+                );
+                self.picked_transition = Some(clip);
+            }
+            _ => {
+                self.note = Some("Drop on a cut between two clips.".into());
+                cx.notify();
+            }
+        }
+        true
+    }
+
+    /// What a held transition shows on `track`'s lane: its shape at the cut with the cut red, or
+    /// where it can go.
+    pub(super) fn transition_ghost(&self, track: usize, top: f32, height: f32) -> Option<AnyElement> {
+        match self.trans_ghost.get()? {
+            TransGhost::AtCut { track: t, clip } if t == track => {
+                let s = self.seq()?;
+                let c = s.clip(clip)?;
+                let tn = c.transition.unwrap_or(Transition::new(TransitionKind::Crossfade, 500));
+                let (a, b) = tn.window(c.start_ms);
+                let cut = self.x_of(c.start_ms);
+                Some(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(div().absolute().left(px(cut - 1.0)).top_0().bottom_0().w(px(2.)).bg(tok::live()))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(self.x_of(a)))
+                                .w(px((self.x_of(b) - self.x_of(a)).max(14.0)))
+                                .top(px(top))
+                                .h(px(height.max(12.0)))
+                                .rounded(px(6.))
+                                .bg(rgba(0x14141873))
+                                .border_1()
+                                .border_dashed()
+                                .border_color(rgba(0xFFFFFFB0)),
+                        )
+                        .into_any_element(),
+                )
+            }
+            TransGhost::Away { track: t, x } if t == track => Some(
+                div()
+                    .absolute()
+                    .left(px(x + 12.0))
+                    .top(px(4.))
+                    .px_2()
+                    .py_0p5()
+                    .rounded(px(5.))
+                    .bg(tok::bg_raised())
+                    .border_1()
+                    .border_color(tok::border_strong())
+                    .text_size(px(11.))
+                    .text_color(tok::text_secondary())
+                    .whitespace_nowrap()
+                    .child("Drop on a cut between two clips")
+                    .into_any_element(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The clips' body on a lane `base_h` tall: where a transition block sits (top, height).
+    pub(super) fn transition_body(base_h: f32) -> (f32, f32) {
+        (3.0 + 2.0 + CLIP_HEAD + 3.0, base_h - 6.0 - 4.0 - CLIP_HEAD - 6.0)
+    }
+}
+
+/// The cuts on a picture track: the clip after each, and the cut's time.
+fn cuts(t: &Track) -> impl Iterator<Item = (Id, u64)> + '_ {
+    let ok = t.kind == TrackKind::Video && !t.captions && !t.locked;
+    t.clips.windows(2).filter(move |w| ok && w[0].end_ms() == w[1].start_ms).map(|w| (w[1].id, w[1].start_ms))
+}
