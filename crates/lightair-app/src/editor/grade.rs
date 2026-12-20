@@ -407,9 +407,9 @@ impl EditSession {
                     for i in 0..bars {
                         let t = i as f32 / bars as f32;
                         let c: Hsla = if hue_axis {
-                            hsla(t, 0.8, 0.5, 0.35)
+                            hsla(t, 0.8, 0.5, 0.6)
                         } else {
-                            hsla(0.0, 0.0, t, 0.35)
+                            hsla(0.0, 0.0, t, 0.6)
                         };
                         window.paint_quad(fill(
                             Bounds::new(

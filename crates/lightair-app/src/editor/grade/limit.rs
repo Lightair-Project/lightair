@@ -154,7 +154,7 @@ impl EditSession {
                     let inside = t + 0.5 / n as f32 >= lo_f && t + 0.5 / n as f32 <= hi_f;
                     window.paint_quad(fill(
                         Bounds::new(point(px(x0 + t * w), px(y0)), size(px(w / n as f32 + 0.5), px(h))),
-                        if inside { c } else { c.opacity(0.28) },
+                        if inside { c } else { c.opacity(0.45) },
                     ));
                 }
             },
