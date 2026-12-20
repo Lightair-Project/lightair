@@ -431,6 +431,8 @@ fn track_h(t: &lightair_render::sequence::Track) -> f32 {
 const EDGE: f32 = 8.0;
 /// Where a fade's knob sits when there's no fade: clear of the clip's edge, which trims.
 const FADE_KNOB: f32 = 16.0;
+/// Where a picture clip's fade curves end (and their dots sit), from the clip's top (px).
+const FADE_TOP: f32 = 6.0;
 
 pub struct EditSession {
     studio: Entity<Studio>,
@@ -3321,18 +3323,57 @@ impl EditSession {
                 if Self::is_comp(m) && !broken {
                     extras.extend(self.comp_ready_bar(c.id));
                 }
-                if fin > 0.5 {
-                    extras.push(div().absolute().top_0().bottom_0().left_0().w(px(fin)).bg(linear_gradient(90., linear_color_stop(rgba(0x000000b0), 0.), linear_color_stop(rgba(0x00000000), 1.))).into_any_element());
-                }
-                if fout > 0.5 {
-                    extras.push(div().absolute().top_0().bottom_0().right_0().w(px(fout)).bg(linear_gradient(270., linear_color_stop(rgba(0x000000b0), 0.), linear_color_stop(rgba(0x00000000), 1.))).into_any_element());
+                // fades: each the curve it is (an S from the clip's foot up to its level: the volume
+                // line for sound, the top for pictures), what it takes away shaded above it
+                let level = if is_audio { volume_y } else { FADE_TOP };
+                if fin > 0.5 || fout > 0.5 {
+                    extras.push(
+                        canvas(
+                            |_, _, _| {},
+                            move |b, _, window, _| {
+                                let (x0, foot) = (b.origin.x, b.origin.y + b.size.height);
+                                let top = b.origin.y + px(level);
+                                // from `start` at the foot to `end` at the level (end < start: a fade out)
+                                let fade = |window: &mut Window, start: Pixels, end: Pixels| {
+                                    let (c1, c2) = (point(start + (end - start) * 0.45, foot), point(start + (end - start) * 0.55, top));
+                                    let mut shade = PathBuilder::fill();
+                                    shade.move_to(point(start, foot));
+                                    shade.cubic_bezier_to(point(end, top), c1, c2);
+                                    shade.line_to(point(start, top));
+                                    shade.close();
+                                    if let Ok(path) = shade.build() {
+                                        window.paint_path(path, rgba(0x00000073));
+                                    }
+                                    let mut line = PathBuilder::stroke(px(1.5));
+                                    line.move_to(point(start, foot));
+                                    line.cubic_bezier_to(point(end, top), c1, c2);
+                                    if let Ok(path) = line.build() {
+                                        window.paint_path(path, rgba(0xFFFFFFE0));
+                                    }
+                                };
+                                if fin > 0.5 {
+                                    fade(window, x0, x0 + px(fin));
+                                }
+                                if fout > 0.5 {
+                                    let end = x0 + b.size.width;
+                                    fade(window, end, end - px(fout));
+                                }
+                            },
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .into_any_element(),
+                    );
                 }
                 if selected && !locked {
                     // (kept clear of the edges, which trim)
+                    // the fade's dot, where its curve ends
                     let knob = |x: f32| {
                         div()
                             .absolute()
-                            .top(px(1.))
+                            .top(px(level - 5.0))
                             .left(px(x - 5.0))
                             .size(px(10.))
                             .rounded_full()
@@ -3489,7 +3530,10 @@ impl EditSession {
                                     (c.fade_in_ms as f32 / 1000.0 * this.pps(), c.fade_out_ms as f32 / 1000.0 * this.pps(), c.volume_at(this.playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1))))
                                 });
                                 let local = x - left;
-                                let near_line = is_audio && (top - (1.0 - vol.min(2.0) / 2.0) * inner).abs() < 5.0;
+                                let line_y = (1.0 - vol.min(2.0) / 2.0) * inner;
+                                let near_line = is_audio && (top - line_y).abs() < 5.0;
+                                // the fade dots sit where their curves end: on the volume line for sound
+                                let knob_y = if is_audio { line_y } else { FADE_TOP };
                                 let tool = this.tool;
                                 let edge = local < EDGE || width - local < EDGE;
                                 // the cut before it: the clip that ends where it starts
@@ -3510,9 +3554,9 @@ impl EditSession {
                                     Drag::TrimStart(cid)
                                 } else if width - local < EDGE {
                                     Drag::TrimEnd(cid)
-                                } else if was && top < 13.0 && (local - fin.max(FADE_KNOB)).abs() < 7.0 {
+                                } else if was && (top - knob_y).abs() < 7.0 && (local - fin.max(FADE_KNOB)).abs() < 7.0 {
                                     Drag::FadeIn(cid)
-                                } else if was && top < 13.0 && (local - (width - fout.max(FADE_KNOB))).abs() < 7.0 {
+                                } else if was && (top - knob_y).abs() < 7.0 && (local - (width - fout.max(FADE_KNOB))).abs() < 7.0 {
                                     Drag::FadeOut(cid)
                                 } else if was && near_line {
                                     Drag::Volume { clip: cid, y: f32::from(ev.position.y), from: vol }
