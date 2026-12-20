@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use lightair_model::Id;
 use lightair_render::scopes::ScopeLink;
@@ -91,6 +91,22 @@ pub(crate) struct Shared {
     tap: Mutex<Option<crate::multiview::Tap>>,
     /// The scopes panel measuring this preview's frames (`Preview::set_scope_link`).
     scope: Mutex<Option<ScopeLink>>,
+    /// An HDR canvas's frames shown in HDR where the display can (`Preview::set_hdr`), else its
+    /// tone-mapped SDR copy.
+    hdr_wanted: AtomicBool,
+    /// What the layer shows now ([`HdrShown`] as a number).
+    hdr_shown: AtomicU8,
+}
+
+/// How a preview shows its canvas's dynamic range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HdrShown {
+    /// The canvas is SDR (or no frame yet).
+    Sdr,
+    /// An HDR canvas shown in HDR (the layer's extended dynamic range on).
+    Hdr,
+    /// An HDR canvas's tone-mapped SDR copy (an SDR display, or asked for).
+    AsSdr,
 }
 
 impl Shared {
@@ -133,7 +149,9 @@ impl Shared {
     /// while a scene is shown instead of the program.
     /// `taken_ns`: when the capture took the newest captured picture in it, drawn for the first
     /// time (the latency log).
-    pub(crate) fn feed(&self, frame: &Frame, taken_ns: Option<i64>) {
+    /// `hdr`: an HDR canvas's frame as its output signal (PQ or HLG in BT.2020, its IOSurface
+    /// tagged so), shown instead of `frame` where the display shows HDR and it's wanted.
+    pub(crate) fn feed(&self, frame: &Frame, hdr: Option<&Frame>, taken_ns: Option<i64>) {
         if self.source.lock().is_some() || !self.pace.due(self.rate.load(Ordering::Relaxed)) {
             return;
         }
@@ -141,8 +159,40 @@ impl Shared {
         frame.remove_attachment(&nv12_key());
         *self.latest.lock() = Some(frame.clone());
         self.frames.fetch_add(1, Ordering::Relaxed);
-        self.show(frame, taken_ns);
+        match hdr.filter(|_| self.hdr_wanted.load(Ordering::Relaxed) && edr_display()) {
+            Some(h) if self.presenter.lock().is_none() && self.layer.lock().is_some() => {
+                self.show_hdr(h);
+            }
+            _ => {
+                self.show(frame, taken_ns);
+                self.set_shown(if hdr.is_some() { HdrShown::AsSdr } else { HdrShown::Sdr });
+            }
+        }
         self.tell(frame);
+    }
+
+    /// An HDR canvas's frame in the layer, its extended dynamic range on (Core Animation reads
+    /// the IOSurface's PQ or HLG and shows SDR white at the display's).
+    fn show_hdr(&self, hdr: &Frame) {
+        let Some(surface) = CVPixelBufferGetIOSurface(Some(hdr)) else { return };
+        if let Some(layer) = self.layer.lock().as_ref() {
+            if self.hdr_shown.load(Ordering::Relaxed) != HdrShown::Hdr as u8 {
+                unsafe { ca::set_edr(layer.0, true) };
+            }
+            unsafe { ca::show(layer.0, CFRetained::as_ptr(&surface).as_ptr() as *mut c_void) };
+        }
+        self.hdr_shown.store(HdrShown::Hdr as u8, Ordering::Relaxed);
+    }
+
+    /// Notes what the layer shows, its extended dynamic range turned off when it leaves HDR.
+    fn set_shown(&self, shown: HdrShown) {
+        let was = self.hdr_shown.swap(shown as u8, Ordering::Relaxed);
+        if was == HdrShown::Hdr as u8
+            && shown != HdrShown::Hdr
+            && let Some(layer) = self.layer.lock().as_ref()
+        {
+            unsafe { ca::set_edr(layer.0, false) };
+        }
     }
 
     /// The tap, if any, told of `frame`.
@@ -236,6 +286,54 @@ mod ca {
         fn objc_autoreleasePoolPop(pool: *mut c_void);
     }
 
+    /// `layer.wantsExtendedDynamicRangeContent = on` (macOS 14 and later; ignored before), in a
+    /// transaction of its own.
+    pub unsafe fn set_edr(layer: *mut c_void, on: bool) {
+        unsafe {
+            let pool = objc_autoreleasePoolPush();
+            let send0: unsafe extern "C" fn(*mut c_void, *mut c_void) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let send_bool: unsafe extern "C" fn(*mut c_void, *mut c_void, bool) = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let responds: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> bool = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let sel = sel_registerName(c"setWantsExtendedDynamicRangeContent:".as_ptr());
+            if responds(layer, sel_registerName(c"respondsToSelector:".as_ptr()), sel) {
+                let tx = objc_getClass(c"CATransaction".as_ptr());
+                send0(tx, sel_registerName(c"begin".as_ptr()));
+                send_bool(tx, sel_registerName(c"setDisableActions:".as_ptr()), true);
+                send_bool(layer, sel, on);
+                send0(tx, sel_registerName(c"commit".as_ptr()));
+            }
+            objc_autoreleasePoolPop(pool);
+        }
+    }
+
+    /// The most a display connected now can show past SDR white (`NSScreen`'s
+    /// `maximumPotentialExtendedDynamicRangeColorComponentValue`, the largest; 1.0: none can).
+    pub unsafe fn edr_headroom() -> f64 {
+        unsafe {
+            let pool = objc_autoreleasePoolPush();
+            let send_id: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let send_at: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> *mut c_void = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let send_usize: unsafe extern "C" fn(*mut c_void, *mut c_void) -> usize = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let send_f64: unsafe extern "C" fn(*mut c_void, *mut c_void) -> f64 = std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+            let mut most = 1.0f64;
+            let class = objc_getClass(c"NSScreen".as_ptr());
+            if !class.is_null() {
+                let screens = send_id(class, sel_registerName(c"screens".as_ptr()));
+                let n = if screens.is_null() { 0 } else { send_usize(screens, sel_registerName(c"count".as_ptr())) };
+                for i in 0..n {
+                    let screen = send_at(screens, sel_registerName(c"objectAtIndex:".as_ptr()), i);
+                    let v = send_f64(
+                        screen,
+                        sel_registerName(c"maximumPotentialExtendedDynamicRangeColorComponentValue".as_ptr()),
+                    );
+                    most = most.max(v);
+                }
+            }
+            objc_autoreleasePoolPop(pool);
+            most
+        }
+    }
+
     /// `layer.contents = surface` in a transaction of its own, without animation (any thread).
     pub unsafe fn show(layer: *mut c_void, surface: *mut c_void) {
         unsafe {
@@ -251,6 +349,21 @@ mod ca {
             objc_autoreleasePoolPop(pool);
         }
     }
+}
+
+/// Whether a display connected shows HDR (extended dynamic range), as last asked of AppKit on
+/// the main thread ([`refresh_edr_display`]).
+static EDR_DISPLAY: AtomicBool = AtomicBool::new(false);
+
+fn edr_display() -> bool {
+    EDR_DISPLAY.load(Ordering::Relaxed)
+}
+
+/// Asks AppKit again whether a display connected shows HDR. The main thread only (AppKit's
+/// screens): when a preview's layer is set, and when the displays change.
+pub fn refresh_edr_display() {
+    // SAFETY: AppKit's screens, read through the Objective-C runtime on the main thread
+    EDR_DISPLAY.store(unsafe { ca::edr_headroom() } > 1.0, Ordering::Relaxed);
 }
 
 // SAFETY: `Shared` is used by the compositor's thread and the UI thread. Every field is either
@@ -300,6 +413,8 @@ impl Preview {
             pace: crate::pace::Pace::default(),
             tap: Mutex::new(None),
             scope: Mutex::new(None),
+            hdr_wanted: AtomicBool::new(true),
+            hdr_shown: AtomicU8::new(HdrShown::Sdr as u8),
         });
         Self(Arc::new(Handle { shared, composed: AtomicBool::new(false), scenes: AtomicBool::new(false) }))
     }
@@ -369,6 +484,8 @@ impl Preview {
     /// `None`. The window draws its preview this way, under its UI, so a new frame doesn't make
     /// the UI redraw.
     pub fn set_layer(&self, layer: Option<*mut c_void>) {
+        // (the UI's thread: whether HDR can be shown, asked here)
+        refresh_edr_display();
         let new = layer.filter(|l| !l.is_null()).map(|l| {
             unsafe { ca::CFRetain(l) };
             LayerRef(l)
@@ -410,6 +527,21 @@ impl Preview {
     /// The scene shown instead of the program, if any, and its canvas.
     pub fn source(&self) -> Option<(Id, Id)> {
         *self.0.shared.source.lock()
+    }
+
+    /// An HDR canvas shown in HDR where the display can (true, the default) or as its
+    /// tone-mapped SDR copy.
+    pub fn set_hdr(&self, show_hdr: bool) {
+        self.0.shared.hdr_wanted.store(show_hdr, Ordering::Relaxed);
+    }
+
+    /// How the preview shows its canvas's dynamic range now (for its badge).
+    pub fn hdr_shown(&self) -> HdrShown {
+        match self.0.shared.hdr_shown.load(Ordering::Relaxed) {
+            1 => HdrShown::Hdr,
+            2 => HdrShown::AsSdr,
+            _ => HdrShown::Sdr,
+        }
     }
 
     /// Pauses or resumes rendering (hidden views cost nothing).

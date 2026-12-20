@@ -1228,7 +1228,7 @@ impl Handover {
                 }
                 for preview in &h.previews {
                     #[cfg(target_os = "macos")]
-                    preview.feed(&h.frame, h.stamps.map(|s| s.taken));
+                    preview.feed(&h.frame, h.hdr.as_ref(), h.stamps.map(|s| s.taken));
                     #[cfg(windows)]
                     preview.feed(&h.frame);
                 }
@@ -2458,6 +2458,10 @@ impl Out {
                     CVAttachmentMode::ShouldPropagate,
                 );
             }
+            // and on its IOSurface, for Core Animation (a preview's layer shows it as HDR)
+            if let Some(surface) = CVPixelBufferGetIOSurface(Some(&buffer)) {
+                surface_colour_space(objc2_core_foundation::CFRetained::as_ptr(&surface).as_ptr().cast(), hdr == Some(true));
+            }
         }
         let iosurface = CVPixelBufferGetIOSurface(Some(&buffer))?;
         let raw: Retained<ProtocolObject<dyn MTLTexture>> = {
@@ -2503,6 +2507,42 @@ impl Out {
             )
         };
         Some(Out { buffer, texture })
+    }
+}
+
+/// Tags an IOSurface with BT.2100's PQ (or `hlg`: HLG) colour space, as Core Animation reads it.
+#[cfg(target_os = "macos")]
+fn surface_colour_space(surface: *mut std::ffi::c_void, hlg: bool) {
+    use std::ffi::c_void;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        static kCGColorSpaceITUR_2100_PQ: *const c_void;
+        static kCGColorSpaceITUR_2100_HLG: *const c_void;
+        fn CGColorSpaceCreateWithName(name: *const c_void) -> *mut c_void;
+        fn CGColorSpaceCopyPropertyList(space: *mut c_void) -> *const c_void;
+        fn CGColorSpaceRelease(space: *mut c_void);
+    }
+    #[link(name = "IOSurface", kind = "framework")]
+    unsafe extern "C" {
+        static kIOSurfaceColorSpace: *const c_void;
+        fn IOSurfaceSetValue(surface: *mut c_void, key: *const c_void, value: *const c_void);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+    // SAFETY: CoreGraphics' and IOSurface's constants and calls, every object made here released
+    unsafe {
+        let space = CGColorSpaceCreateWithName(if hlg { kCGColorSpaceITUR_2100_HLG } else { kCGColorSpaceITUR_2100_PQ });
+        if space.is_null() {
+            return;
+        }
+        let list = CGColorSpaceCopyPropertyList(space);
+        if !list.is_null() {
+            IOSurfaceSetValue(surface, kIOSurfaceColorSpace, list);
+            CFRelease(list);
+        }
+        CGColorSpaceRelease(space);
     }
 }
 
