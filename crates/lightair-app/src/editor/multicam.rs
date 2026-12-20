@@ -38,20 +38,18 @@ impl EditSession {
         under.or_else(|| self.selected.and_then(|id| seq.clip(id)).filter(|c| c.angle.is_some())).cloned()
     }
 
-    /// Make Multicam Clip: the picked clips' media (two or more of one moment) lined up by their
-    /// sound, on a thread; they're replaced by the multicam when it's made.
+    /// Make Multicam Clip: its sheet (editor/multicam_sheet) over the picked clips' media (two
+    /// or more of one moment); they're replaced by the multicam when it's made.
     pub(super) fn make_multicam(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = self.try_make_multicam(cx) {
+        if let Err(e) = self.open_multicam_sheet(cx) {
             self.note = Some(e.into());
             cx.notify();
         }
     }
 
-    /// As Make Multicam Clip; why not, when it can't begin.
-    pub(super) fn try_make_multicam(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
-        let (Some(seq), Some(project)) = (self.seq(), self.project.clone()) else {
-            return Err("no project is open".into());
-        };
+    /// The picked clips and their media, the cameras first; why not, when they can't be one.
+    pub(super) fn multicam_inputs(&self) -> Result<(Vec<Id>, Vec<Id>), String> {
+        let Some(seq) = self.seq() else { return Err("no project is open".into()) };
         let picked: Vec<Clip> = self
             .picked
             .iter()
@@ -71,9 +69,25 @@ impl EditSession {
         if media.len() < 2 || !media.iter().any(|(_, video)| *video) {
             return Err("Pick clips of two or more cameras (or a camera and a microphone) of the same moment.".into());
         }
+        Ok((picked.iter().map(|c| c.id).collect(), media.into_iter().map(|(id, _)| id).collect()))
+    }
+
+    /// As Make Multicam Clip without the sheet (the API's): lined up by sound on a thread, or
+    /// (`timecode`) by every angle's start timecode at once; why not, when it can't begin.
+    pub(super) fn try_make_multicam(&mut self, timecode: bool, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(project) = self.project.clone() else { return Err("no project is open".into()) };
+        let (ids, media) = self.multicam_inputs()?;
         let name = format!("Multicam {}", project.multicams.len() + 1);
-        let ids: Vec<Id> = picked.iter().map(|c| c.id).collect();
-        let media: Vec<Id> = media.into_iter().map(|(id, _)| id).collect();
+        if timecode {
+            let offsets = self.multicam_by_timecode(&media)?;
+            let angles = media
+                .iter()
+                .zip(offsets)
+                .filter_map(|(id, o)| self.medium(*id).map(|m| multicam::Angle { media: m.id, name: m.name.clone(), offset_ms: o }))
+                .collect();
+            self.take_multicam(Ok(Multicam { id: Id::new(), name, angles, sound: Some(0) }), ids, cx);
+            return Ok(());
+        }
         self.note = Some("Lining the angles up by their sound…".into());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -182,6 +196,10 @@ impl EditSession {
     /// Cuts to angle `angle` at the playhead: the multicam cut under it is split there and the
     /// part after shows that angle (all of it, at its start).
     pub(super) fn cut_to_angle(&mut self, angle: usize, cx: &mut Context<Self>) {
+        // 1–5 are stars when clips are picked in the Media panel and no multicam is under the playhead
+        if angle < 5 && self.multicam_here().is_none() && self.rate_keys(Some(angle as u8 + 1), cx) {
+            return;
+        }
         let Some(c) = self.multicam_here() else {
             self.note = Some("Put the playhead over a multicam clip to cut to an angle.".into());
             cx.notify();
@@ -194,10 +212,6 @@ impl EditSession {
             })
             .unwrap_or(0);
         if angle >= count || c.angle.is_some_and(|a| a.angle == angle) {
-            return;
-        }
-        // 1–5 are stars when clips are picked in the Media panel and no multicam is under the playhead
-        if angle < 5 && self.multicam_here().is_none() && self.rate_keys(Some(angle as u8 + 1), cx) {
             return;
         }
         // within a frame of its start: the whole cut

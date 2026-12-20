@@ -344,7 +344,12 @@ impl EditSession {
                     .map(|c| self.clip_named(c))
                     .collect::<Result<_, _>>()?;
                 self.picked = ids.into_iter().collect();
-                self.try_make_multicam(cx).map_err(Refusal::State)?;
+                let timecode = match text(p, "sync") {
+                    None | Some("sound") => false,
+                    Some("timecode") => true,
+                    Some(o) => return Err(Refusal::Invalid(format!("sync is sound or timecode, not {o}"))),
+                };
+                self.try_make_multicam(timecode, cx).map_err(Refusal::State)?;
                 Ok(json!({"started": true}))
             }
             "editor.multicam.cut" => {
