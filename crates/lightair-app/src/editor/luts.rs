@@ -19,7 +19,7 @@ const RECENT: usize = 5;
 pub(super) struct LutUi {
     /// The picker is showing.
     open: bool,
-    /// The `.cube` files of the LUT folder (read when the picker opens).
+    /// The `.cube` and `.png` looks of the LUT folder (read when the picker opens).
     folder: Vec<PathBuf>,
     /// What each file turned out to be: its table's size, or why it can't be used.
     info: RefCell<HashMap<PathBuf, Result<usize, String>>>,
@@ -28,8 +28,14 @@ pub(super) struct LutUi {
 /// A file's table size, read from its header (the first lines), or why it can't be used.
 fn read_info(path: &Path) -> Result<usize, String> {
     use std::io::Read;
-    if path.extension().and_then(|e| e.to_str()).is_none_or(|e| !e.eq_ignore_ascii_case("cube")) {
-        return Err("Not a .cube file".into());
+    if !is_cube(path) {
+        return Err("Not a .cube or .png look".into());
+    }
+    // a .png look (a Hald image or a strip of tiles): read whole, it's small
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        return lightair_render::fx::png_lut(&std::fs::read(path).map_err(|_| "The file can't be read (moved or deleted?). Pick it again.".to_string())?)
+            .map(|c| c.size)
+            .map_err(|e| format!("Not a look: {e}"));
     }
     let mut head = vec![0u8; 8192];
     let n = std::fs::File::open(path)
@@ -38,8 +44,9 @@ fn read_info(path: &Path) -> Result<usize, String> {
     let head = String::from_utf8_lossy(&head[..n]);
     for l in head.lines() {
         let l = l.trim();
+        // a 1D curve: drawn as a 3D table of the largest size
         if l.starts_with("LUT_1D_SIZE") {
-            return Err("A 1D table (only 3D ones are read)".into());
+            return Ok(lightair_render::fx::LUT_MAX);
         }
         if let Some(s) = l.strip_prefix("LUT_3D_SIZE") {
             return s.trim().parse().map_err(|_| "An unreadable size".to_string());
@@ -48,7 +55,7 @@ fn read_info(path: &Path) -> Result<usize, String> {
     Err("No LUT_3D_SIZE in the file".into())
 }
 
-/// The `.cube` files in `dir` and one level of folders below it.
+/// The `.cube` and `.png` looks in `dir` and one level of folders below it.
 fn scan(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir(dir) else { return out };
@@ -66,8 +73,9 @@ fn scan(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// A look's file: a `.cube` (3D or 1D) or a `.png` (a Hald image or a strip of tiles).
 fn is_cube(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cube"))
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cube") || e.eq_ignore_ascii_case("png"))
 }
 
 fn name_of(p: &Path) -> String {
@@ -234,14 +242,14 @@ impl EditSession {
         let cid = c.id;
         let mut body = body.child(label_hint(
             "COLOUR LOOK-UP TABLE",
-            "A .cube file that maps colours, such as a camera maker's log-to-Rec.709 look. It runs before the grade, so the wheels act on the result.",
+            "A .cube or .png look that maps colours, such as a camera maker's log-to-Rec.709 look. It runs before the grade, so the wheels act on the result.",
         ));
         let current = lut_of(c).and_then(|e| e.settings.get("file")).and_then(|f| f.as_str()).map(PathBuf::from);
         match &current {
             Some(path) => {
                 let info = self.lut_info(path);
                 let sub = match &info {
-                    Ok(n) => format!("{n}³ · .cube"),
+                    Ok(n) => format!("{n}³ · .{}", path.extension().map_or("cube".into(), |e| e.to_string_lossy().to_lowercase())),
                     Err(why) => format!("⚠ {why}"),
                 };
                 body = body.child(
@@ -331,7 +339,7 @@ impl EditSession {
                 let _ = dir;
                 list = list.child(small("In your LUT folder"));
                 if self.lut_ui.folder.is_empty() {
-                    list = list.child(line("No .cube files here"));
+                    list = list.child(line("No .cube or .png looks here"));
                 }
                 for (i, p) in self.lut_ui.folder.iter().enumerate() {
                     list = list.child(self.lut_row(("ed-lut-folder", i), cid, p, is(p), cx));
@@ -356,7 +364,7 @@ impl EditSession {
                             .label("Set LUT folder")
                             .xsmall()
                             .ghost()
-                            .tooltip("The folder Lightair lists .cube files from.")
+                            .tooltip("The folder Lightair lists .cube and .png looks from.")
                             .on_click(cx.listener(|this, _, window, cx| this.set_lut_folder(window, cx))),
                     ),
             );
