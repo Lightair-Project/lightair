@@ -75,6 +75,7 @@ mod mixer;
 mod panels;
 mod speaker;
 mod speed;
+mod reframe;
 mod stabilise;
 mod select;
 mod source;
@@ -156,6 +157,10 @@ enum Done {
     /// why not (empty: stopped).
     Stabilising(Id, f32),
     Stabilised(Id, Result<(u64, u64), String>),
+    /// A clip being studied for auto-reframe (how far it's got), then studied (the stretch), or
+    /// why not (empty: stopped).
+    Reframing(Id, f32),
+    Reframed(Id, Result<(u64, u64), String>),
     /// The typing and idle stretches found in a take (or why not).
     SpedUp(Id, Result<Vec<lightair_render::speedup::Stretch>, String>),
     /// The ducking curve, worked out for a revision.
@@ -523,6 +528,8 @@ pub struct EditSession {
     peaks: std::collections::HashMap<(PathBuf, Option<u32>), Option<Peaks>>,
     /// Clips being studied for stabilisation, and those that couldn't be (`stabilise.rs`).
     stabilising: stabilise::Stabilising,
+    /// The Copy to another shape sheet, and the clips being studied to follow their subject (`reframe.rs`).
+    reframing: reframe::Reframing,
     /// Speed up typing and idle (`speedup.rs`).
     speedup: speedup::Speedup,
     /// The Highlights panel: moments found in a stream recording (`highlights.rs`).
@@ -934,6 +941,7 @@ impl EditSession {
             downloading: false,
             peaks: Default::default(),
             stabilising: Default::default(),
+            reframing: Default::default(),
             speedup: Default::default(),
             highlights: Default::default(),
             cleaning: false,
@@ -1119,6 +1127,8 @@ impl EditSession {
                             Done::Tracked(r) => this.take_tracked(r, cx),
                             Done::Stabilising(c, f) => this.take_stabilising(c, f, cx),
                             Done::Stabilised(c, r) => this.take_stabilised(c, r, cx),
+                            Done::Reframing(c, f) => this.take_reframing(c, f, cx),
+                            Done::Reframed(c, r) => this.take_reframed(c, r, cx),
                             Done::SpedUp(c, r) => this.take_sped_up(c, r, cx),
                             Done::Ducked(rev, c) => this.take_duck_curve(rev, c, cx),
                             Done::Reversed(c, r) => this.take_reversed(c, r, cx),
@@ -2859,7 +2869,7 @@ impl EditSession {
                     }
                     InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.stabilise_section(&c, self.hidden_section(&c, self.camera_role_section(&c, self.transform_section(&c, self.angle_section(&c, body, cx), cx), cx), cx), cx), cx),
                     InspectorTab::Filter => body = self.grade_section(&c, self.filter_section(&c, body, cx), cx),
-                    InspectorTab::Compose => body = self.compose_section(&c, body, cx),
+                    InspectorTab::Compose => body = self.compose_section(&c, self.reframe_section(&c, body, cx), cx),
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
                     InspectorTab::Transition => body = self.transition_section(&c, body, cx),
                     InspectorTab::Animation => body = self.animation_section(&c, body, cx),

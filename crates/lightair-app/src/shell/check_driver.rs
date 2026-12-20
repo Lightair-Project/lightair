@@ -521,6 +521,21 @@ impl StudioWindow {
                 let y = rest.trim().parse::<f32>().unwrap_or(0.0);
                 self.editor.update(cx, |e, cx| e.check_scroll(y, cx));
             }
+            // Copy to another shape: its sheet open on the canvas shown at `WxH` (`editor-reframe
+            // 1080x1920`), Copy pressed (`editor-reframe copy`), or the nth clip picked with
+            // where its following stands logged (`editor-reframe clip 0`)
+            "editor-reframe" => {
+                let (what, n) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+                match what {
+                    "copy" => self.editor.update(cx, |e, cx| e.check_reframe_copy(cx)),
+                    "clip" => self.editor.update(cx, |e, cx| e.check_reframe_state(n.trim().parse().unwrap_or(0), cx)),
+                    size => {
+                        if let Some(size) = size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))) {
+                            self.editor.update(cx, |e, cx| e.check_reframe(size, cx));
+                        }
+                    }
+                }
+            }
             // the Looks panel showing one kind: `editor-kind <effects|transitions|filters|…>`
             "editor-kind" => self.editor.update(cx, |e, cx| e.check_kind(rest.trim(), cx)),
             // the picked text clip's words typed on the canvas, as a double-click on them starts

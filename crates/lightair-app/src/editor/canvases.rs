@@ -412,7 +412,7 @@ impl EditSession {
                         let me = me.clone();
                         menu = menu.item(PopupMenuItem::new(format!("{name}  ·  {}×{}", size.0, size.1)).on_click(
                             move |_, _, cx| {
-                                let _ = me.update(cx, |this, cx| this.copy_canvas(size, cx));
+                                let _ = me.update(cx, |this, cx| this.open_copy_sheet(size, cx));
                             },
                         ));
                     }
