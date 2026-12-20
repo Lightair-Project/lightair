@@ -1766,12 +1766,6 @@ impl StudioWindow {
                         "New file every",
                         Some("Long shows in parts, without a gap."),
                         chips("rec-split", splits, cx),
-                    )),
-            )
-            .child(
-                group("Video")
-                    .child(row(
-                        "Encoder",
                     ))
                     .child(row(
                         "New file at",
@@ -1799,6 +1793,12 @@ impl StudioWindow {
                         switch("rec-stop-when-full", rec.stop_when_full).on_click(cx.listener(move |this, _, _, cx| {
                             this.exec(Command::SetRecordingSettings { settings: stop_when_full.clone() }, cx);
                         })),
+                    )),
+            )
+            .child(
+                group("Video")
+                    .child(row(
+                        "Encoder",
                         Some(match rec.encoder {
                             VideoEncoder::H264 if cfg!(windows) => "Plays everywhere. Uses the graphics card's encoder.",
                             VideoEncoder::H264 => "Plays everywhere. Uses the Mac's media engine.",
