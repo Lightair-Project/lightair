@@ -35,9 +35,6 @@ struct Pending {
 
 /// A Studio studio_take in progress (docs/plans/screen-studio.md, 4.2): its folder, Library entry,
 /// and the source it logs.
-struct StudioTakeRun {
-    workspace: Option<PathBuf>,
-    folder: PathBuf,
 /// A status-line notice that's a warning or an error (a glyph, and for a stopped recording a
 /// "Show file" link). Shown while `issue` still says `text`.
 #[derive(Clone)]
@@ -47,6 +44,9 @@ pub struct Notice {
     pub file: Option<std::path::PathBuf>,
 }
 
+struct StudioTakeRun {
+    workspace: Option<PathBuf>,
+    folder: PathBuf,
     item: Item,
     started: std::time::Instant,
     recorder: Option<lightair_platform::input::Recorder>,
@@ -141,6 +141,7 @@ pub fn take_zooms(
         scale: look.zoom_scale,
         focus: Focus::Pointer,
         auto: true,
+        loupe: None,
     };
     let mut zooms = match look.zoom {
         Look::ZOOM_CLICKS => {
@@ -365,14 +366,14 @@ pub struct Studio {
     /// Frames the compositor lagged since the previous stats sample (health is about now, not
     /// startup).
     pub recent_lagged: u32,
-    /// What the window shows of the outputs and the studio at the last tick (`ui_changed`).
-    ui_seen: u64,
-    /// Destinations to start again once they've stopped (a restart from the Outputs panel).
     /// The recording's disk, auto-record and write-speed watch.
     rec_watch: crate::rec_watch::RecWatch,
     /// What the status line's notice (`issue`) is, when it's a warning or an error: its text,
     /// how bad, and a file to show.
     pub notice: Option<Notice>,
+    /// What the window shows of the outputs and the studio at the last tick (`ui_changed`).
+    ui_seen: u64,
+    /// Destinations to start again once they've stopped (a restart from the Outputs panel).
     restart: Vec<Id>,
     /// Going live one destination at a time, while it runs.
     pub sequence: Option<StartSequence>,
@@ -460,11 +461,11 @@ impl Studio {
             stats: Stats::default(),
             clips_seen: HashMap::new(),
             recent_lagged: 0,
+            rec_watch: Default::default(),
+            notice: None,
             ui_seen: 0,
             restart: Vec::new(),
             sequence: None,
-            rec_watch: Default::default(),
-            notice: None,
             refit: None,
             timers_asked: false,
             replays_asked: false,
@@ -1285,11 +1286,11 @@ impl Studio {
                 path: self.recording_folder().join(name),
                 label,
                 split_minutes: settings.split_minutes,
+                split_gb: settings.split_gb,
                 container,
                 encoders: crate::encoding::for_recording(&self.engine.capabilities.encoders, &settings, shape),
                 // the mixer hands its first five mixes over as 1-5, in mixer order
                 extra_mixes: settings
-                split_gb: settings.split_gb,
                     .file_mixes
                     .iter()
                     .filter_map(|m| crate::encoding::output_mix(&workspace, *m))
@@ -1572,21 +1573,6 @@ impl Studio {
 
     /// Follows the recording on its way into the Library: split files as they start, the
     /// still, and its entry once every output and the multitrack files are done.
-    fn track_recording(&mut self) {
-        let chat = self.chat.clone();
-        let Some(p) = &mut self.pending else { return };
-        if let Some(m) = &mut p.moments {
-            let status = runtime().recording();
-            let recorded = match status.state {
-                OutputState::Active { since } if !status.paused && !p.stopped => Some(status.recorded(since)),
-                _ => None,
-            };
-            m.tick(recorded, &chat);
-        }
-        for (canvas, label) in &p.canvases {
-            if let Some(path) = runtime().get(OutputKey::Recording(*canvas)).path
-                && !p.item.files.iter().any(|f| f.path == path)
-            {
     /// The disk and auto-record watch, once a second (`rec_watch`).
     fn watch_recording(&mut self, cx: &mut Context<Self>) {
         use crate::rec_watch::{Action, Inputs};
@@ -1678,6 +1664,21 @@ impl Studio {
         self.rec_watch.status
     }
 
+    fn track_recording(&mut self) {
+        let chat = self.chat.clone();
+        let Some(p) = &mut self.pending else { return };
+        if let Some(m) = &mut p.moments {
+            let status = runtime().recording();
+            let recorded = match status.state {
+                OutputState::Active { since } if !status.paused && !p.stopped => Some(status.recorded(since)),
+                _ => None,
+            };
+            m.tick(recorded, &chat);
+        }
+        for (canvas, label) in &p.canvases {
+            if let Some(path) = runtime().get(OutputKey::Recording(*canvas)).path
+                && !p.item.files.iter().any(|f| f.path == path)
+            {
                 p.item.files.push(ItemFile { canvas: label.clone(), ..ItemFile::new(path) });
             }
         }
@@ -2077,6 +2078,7 @@ impl Studio {
         self.run_restarts(cx);
         self.announce_clips();
         self.track_recording();
+        self.watch_recording(cx);
         self.track_studio_take();
         let stats = lightair_host::read_stats();
         self.recent_lagged = stats.lagged_frames.saturating_sub(self.stats.lagged_frames);
@@ -2098,7 +2100,6 @@ impl Studio {
         let seen = h.finish();
         std::mem::replace(&mut self.ui_seen, seen) != seen
     }
-        self.watch_recording(cx);
 
     /// What the outputs show now, in one number (it changes when they do): each output's state,
     /// pause, clips, markers and files, the workspace, the Studio take, a recording on its way

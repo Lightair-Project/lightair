@@ -21,6 +21,7 @@ use serde_json::json;
 pub(crate) mod app_menu;
 mod add_object;
 mod agent_guard;
+mod control;
 mod api_mixer;
 mod api_more;
 mod api_studio;
@@ -1009,6 +1010,7 @@ impl StudioWindow {
                 this.open_setup(cx);
             }
             this.sync_remote(cx);
+            this.sync_control(cx);
             // PiAir's Lightair calls: answered like MCP clients' (crate::piair)
             this.piair.set_handler(this.api_handler(cx));
             // third-party helpers' calls: answered the same way, each checked against its permissions
@@ -5981,6 +5983,7 @@ impl StudioWindow {
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let studio = self.studio.read(cx);
         let issue = studio.issue.clone();
+        let notice = studio.notice_shown().cloned();
         div()
             .flex()
             .items_center()
@@ -6053,7 +6056,6 @@ impl Render for PerformanceView {
         let recent = studio.recent_lagged;
         let dot = if stats.active_fps > 0.0 && recent == 0 { tok::ok() } else { tok::warn() };
         let compact = false;
-        let notice = studio.notice_shown().cloned();
         let window = self.window.upgrade();
         let preview =
             window.as_ref().map_or(0, |w| w.read(cx).previews.values().map(|p| p.frames()).max().unwrap_or(0));
@@ -6384,5 +6386,3 @@ mod keys {
         }
     }
 }
-mod control;
-            this.sync_control(cx);

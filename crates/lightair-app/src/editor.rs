@@ -112,13 +112,13 @@ enum Done {
     SourceFrame(Option<Picture>),
     /// A frame the player skipped to keep up while playing (the dropped-frame readout).
     Dropped,
-    Progress(f32),
-    Exported(Result<PathBuf, String>),
     /// A file's frame rate, codec, timecode and reel, read.
     Facts(Id, Option<lightair_render::media_facts::Facts>),
     /// Collect files: how far the copy is, and its end.
     CollectProgress(collect::Progress),
     Collected(Box<collect::Collected>),
+    Progress(f32),
+    Exported(Result<PathBuf, String>),
     /// One of several canvases exported (the export goes on).
     ExportedOne(Result<PathBuf, String>),
     /// While playing: each track's level and the master's (peaks, left and right).
@@ -1158,6 +1158,9 @@ impl EditSession {
                                     this.playback_dropped(cx);
                                 }
                             }
+                            Done::Facts(id, f) => this.take_facts(id, f, cx),
+                            Done::CollectProgress(p) => this.take_collect_progress(p, cx),
+                            Done::Collected(r) => this.take_collected(*r, cx),
                             Done::Progress(p) => this.exporting = Some(p),
                             Done::ExportedOne(r) => this.exports_done.push(r),
                             Done::Levels(tracks, master) => {
@@ -1170,9 +1173,6 @@ impl EditSession {
                                 this.measuring = false;
                                 this.measured = Some(mixer::Measured { revision: rev, loudness: l });
                             }
-                            Done::Facts(id, f) => this.take_facts(id, f, cx),
-                            Done::CollectProgress(p) => this.take_collect_progress(p, cx),
-                            Done::Collected(r) => this.take_collected(*r, cx),
                             Done::Exported(r) => {
                                 this.exporting = None;
                                 this.export_ended(r);
@@ -1297,6 +1297,7 @@ impl EditSession {
             pending.scale = p.playback_quality().scale();
         }
         self.playback = Default::default();
+        self.proxy_q.halted = false;
         // its compositions' folders watched: a file saved there is drawn at once
         for m in p.media.iter().filter(|m| m.kind == MediaKind::Composition) {
             compositions::watch(&m.path);
@@ -1304,12 +1305,12 @@ impl EditSession {
         self.project = Some(p);
         self.start_renderer(0);
         self.make_proxies(cx);
+        self.want_facts();
         self.want_duck_curve();
         // fonts its texts use that aren't on this computer yet
         self.want_project_fonts();
         cx.notify();
     }
-        self.proxy_q.halted = false;
 
     /// The texts drawn again from the start (fonts came after they were drawn with a fallback).
     pub(super) fn restart_renderer(&mut self, cx: &mut Context<Self>) {
@@ -1317,7 +1318,6 @@ impl EditSession {
         cx.notify();
     }
 
-        self.want_facts();
     /// A renderer made anew for the open sequence, its first frame the one at `at`.
     fn start_renderer(&mut self, at: u64) {
         let Some(seq) = self.owned() else { return };
@@ -1475,6 +1475,7 @@ impl EditSession {
             return;
         }
         self.model.commit();
+        self.maybe_backup();
         self.refresh(cx);
     }
 
@@ -1487,7 +1488,6 @@ impl EditSession {
             pending.seq = self.owned_shown();
             pending.proxies = proxies;
         }
-        self.maybe_backup();
         self.seq_stale = false;
         self.request(self.playhead);
         self.clean_voices(cx);
@@ -2518,9 +2518,11 @@ impl EditSession {
                     .child(div().pt_2().child(grid)),
                 None => div()
                     .child(self.media_filters(cx))
+                    .child(self.media_toolbar(cx))
                     .children(self.media_naming.as_ref().map(|(_, tags, input)| {
                         div().flex().flex_col().gap_1().pt_2().child(label(if *tags { "TAGS" } else { "NEW BIN" })).child(TextInput::new(input).small())
                     }))
+                    .when(view.list, |d| d.child(heading("IN THIS PROJECT")).child(if everything.is_empty() { div().child(line("Nothing matches.")) } else { self.media_rows(&everything, cx) }))
                     .child(heading("THIS WORKSPACE"))
                     .child(if self.library.is_empty() { line("Recordings, takes and clips appear here.") } else { grid })
                     .when(!imported.is_empty() && !view.list, |d| d.child(heading("IMPORTED")).child(own)),
@@ -2541,13 +2543,12 @@ impl EditSession {
             .children(self.offline_banner(cx))
             .child(div().id("ed-media").flex_1().min_h_0().scroll_y("ed-media").px_3().pb_3().pt_1().child(body))
             .child(self.cant_read_note(cx))
+            .children(self.proxy_strip(cx))
     }
 
-                    .child(self.media_toolbar(cx))
     /// The Effects panel: what changes a clip, one kind at a time (Video: the colour looks and
     /// the effects; Frames; Transitions); a search over the kind's cards; for Video, chips that
     /// jump to each section; and what a click changes. (Text has its panel; sound is media.)
-                    .when(view.list, |d| d.child(heading("IN THIS PROJECT")).child(if everything.is_empty() { div().child(line("Nothing matches.")) } else { self.media_rows(&everything, cx) }))
     fn looks_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let rows: [&[(&'static str, LeftTab)]; 1] =
             [&[("Video", LeftTab::Effects), ("Frames", LeftTab::Frames), ("Transitions", LeftTab::Transitions)]];
@@ -2568,7 +2569,6 @@ impl EditSession {
                         .min_w_0()
                         .h(px(24.))
                         .flex()
-            .children(self.proxy_strip(cx))
                         .items_center()
                         .justify_center()
                         .rounded(px(6.))

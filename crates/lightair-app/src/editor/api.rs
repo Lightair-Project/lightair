@@ -785,22 +785,22 @@ impl Model {
                     .and_then(Value::as_array)
                     .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
                 let name = text(p, "name").map(str::to_string);
-                self.edit_project(|pr| {
-                    if let Some(m) = pr.media.iter_mut().find(|m| m.id == id) {
-                        if let Some(b) = bin {
-                            m.bin = b;
-                        }
                 // stars (0 clears) and the rejection, kept in the project
                 let rating = p.get("rating").and_then(Value::as_u64).map(|r| r.min(5) as u8);
                 let rejected = p.get("rejected").and_then(Value::as_bool);
-                        if let Some(t) = tags {
-                            m.tags = t;
+                self.edit_project(|pr| {
+                    if let Some(m) = pr.media.iter_mut().find(|m| m.id == id) {
                         if let Some(r) = rating {
                             m.set_rating(Some(r));
                         }
                         if let Some(r) = rejected {
                             m.set_rejected(r);
                         }
+                        if let Some(b) = bin {
+                            m.bin = b;
+                        }
+                        if let Some(t) = tags {
+                            m.tags = t;
                         }
                         if let Some(n) = name {
                             m.name = n;
@@ -1368,11 +1368,6 @@ impl Model {
             "used": p.media_used(m.id),
             "bin": m.bin,
             "tags": m.tags,
-        })).collect::<Vec<_>>()}))
-    }
-}
-
-/// A size as asked: [width, height], or a shape's name.
             "rating": m.rating(),
             "rejected": m.rejected(),
             "facts": m.facts().map(|f| json!({
@@ -1383,6 +1378,11 @@ impl Model {
                 "created": f.created,
             })),
             "proxy": m.proxy(),
+        })).collect::<Vec<_>>()}))
+    }
+}
+
+/// A size as asked: [width, height], or a shape's name.
 fn size_of(p: &Value) -> Option<(u32, u32)> {
     match p.get("size")? {
         Value::Array(a) if a.len() == 2 => {
