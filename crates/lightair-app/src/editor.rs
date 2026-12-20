@@ -845,7 +845,7 @@ fn short(ms: u64) -> String {
 /// The media a Library item gives (probing its files): one per video or sound.
 /// A studio_take item's folder.
 fn studio_take_folder(item: &Item) -> Option<PathBuf> {
-    item.files.iter().find_map(|f| f.path.parent().filter(|p| p.extension().is_some_and(|e| e == "lightair-take")).map(Path::to_path_buf))
+    item.files.iter().find_map(|f| f.path.parent().filter(|p| lightair_store::recordings::is_raw_folder(p)).map(Path::to_path_buf))
 }
 
 /// A Library item as what goes on the timeline: a studio_take as its layers (the screen with its

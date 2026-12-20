@@ -7,7 +7,7 @@ use lightair_render::sequence::{Media, Part};
 
 /// A studio_take item's folder.
 pub(super) fn studio_take_folder(item: &Item) -> Option<PathBuf> {
-    item.files.iter().find_map(|f| f.path.parent().filter(|p| p.extension().is_some_and(|e| e == "lightair-take")).map(Path::to_path_buf))
+    item.files.iter().find_map(|f| f.path.parent().filter(|p| lightair_store::recordings::is_raw_folder(p)).map(Path::to_path_buf))
 }
 
 /// A part's icon.
