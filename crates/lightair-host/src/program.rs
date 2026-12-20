@@ -212,7 +212,7 @@ pub mod privacy {
 // ------------------------------------------------------------------ each canvas's program
 
 #[cfg(any(target_os = "macos", windows))]
-pub use frames::{newest, publish, withdraw};
+pub use frames::{newest, newest_hdr, publish, publish_hdr, withdraw};
 
 #[cfg(any(target_os = "macos", windows))]
 mod frames {
@@ -243,6 +243,35 @@ mod frames {
 
     static PROGRAMS: Mutex<Programs> = Mutex::new(Programs(None));
 
+    /// The newest frame of each HDR canvas as drawn (beside its SDR picture in [`PROGRAMS`]).
+    static HDR: Mutex<Programs> = Mutex::new(Programs(None));
+
+    /// An HDR canvas's newest frame as drawn (16-bit float RGBA, linear light with BT.709's
+    /// primaries, 1.0 being SDR white; complete on the GPU), handed over beside its SDR picture
+    /// ([`publish`]); `None`: the canvas isn't HDR, or had no float buffer free. Any thread.
+    pub fn publish_hdr(canvas: Id, frame: Option<&Buffer>) {
+        let mut hdr = HDR.lock();
+        match frame {
+            Some(f) => {
+                hdr.0
+                    .get_or_insert_with(HashMap::new)
+                    .insert(canvas, Published { buffer: f.clone(), at: Instant::now() });
+            }
+            None => {
+                if let Some(m) = hdr.0.as_mut() {
+                    m.remove(&canvas);
+                }
+            }
+        }
+    }
+
+    /// `canvas`'s newest HDR frame ([`publish_hdr`]) handed over in the last half second.
+    pub fn newest_hdr(canvas: Id) -> Option<Buffer> {
+        let hdr = HDR.lock();
+        let p = hdr.0.as_ref()?.get(&canvas)?;
+        (p.at.elapsed() < STALE).then(|| p.buffer.clone())
+    }
+
     /// Hands `frame` (BGRA, complete on the GPU) over as `canvas`'s newest program picture, to
     /// Lightair's outputs and anything drawing it. Any thread.
     pub fn publish(canvas: Id, frame: &Buffer) {
@@ -266,6 +295,9 @@ mod frames {
     /// Forgets `canvas`'s picture (its compositor stopped).
     pub fn withdraw(canvas: Id) {
         if let Some(p) = PROGRAMS.lock().0.as_mut() {
+            p.remove(&canvas);
+        }
+        if let Some(p) = HDR.lock().0.as_mut() {
             p.remove(&canvas);
         }
     }

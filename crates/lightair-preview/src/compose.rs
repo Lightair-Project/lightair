@@ -17,6 +17,14 @@
 //! window's layer takes it as it is, GPUI's `surface()` an NV12 copy), and Lightair's outputs
 //! take it (`program_source::publish`).
 //!
+//! HDR canvases (a canvas colour's dynamic range HDR10 or HLG): the renderers draw linear light
+//! into 16-bit float targets (1.0 is SDR white; brighter pictures and colours outside BT.709 are
+//! kept), and each frame goes twice: tone-mapped (a knee, then a roll-off to the canvas's peak)
+//! and sRGB-encoded into the BGRA buffer everything SDR takes, and as drawn into a 16-bit float
+//! IOSurface from a ring of its own (`program_source::publish_hdr`), for HDR outputs and
+//! previews. An SDR canvas draws exactly as before (8-bit, no float buffers made). Windows has no
+//! float buffers yet: an HDR canvas's outputs there take the SDR copy.
+//!
 //! Windows: the ring's buffers are Lightair's own pictures there (`lightair_host::buffers`: BGRA
 //! Direct3D 11 textures with NT shared handles), opened on the compositor's Direct3D 12 device
 //! (`crate::win_gpu`); the window's preview copies each into its swap chain
@@ -632,10 +640,11 @@ impl State {
             }
         }
         let size = (canvas.width.max(2) & !1, canvas.height.max(2) & !1);
-        if program && self.drawer.as_ref().is_none_or(|d| d.size != size) {
+        let hdr = HdrTone::of(&snapshot.workspace, canvas.id);
+        if program && self.drawer.as_ref().is_none_or(|d| d.size != size || d.hdr.as_ref().map(|h| h.tone) != hdr) {
             self.drawer = None;
             if self.failed != Some(size) {
-                self.drawer = Drawer::new(&self.gpu, size);
+                self.drawer = Drawer::new(&self.gpu, size, hdr);
                 if self.drawer.is_none() {
                     tracing::error!(?size, "compositor: no renderer at this size; the program isn't drawn");
                     self.failed = Some(size);
@@ -798,7 +807,7 @@ impl State {
             let scopes = showing.iter().find_map(|p| p.scope_link());
             let drawn =
                 draw_program(&self.gpu, drawer, &ws, switch.as_ref(), overlays, canvas.id, &mut pictures, time, scopes);
-            if let Some((frame, submitted)) = drawn {
+            if let Some((frame, hdr_frame, submitted)) = drawn {
                 for preview in &showing {
                     if !self.fed.iter().any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(preview))) {
                         self.fed.push(Arc::downgrade(preview));
@@ -808,7 +817,7 @@ impl State {
                 lightair_host::program::count_frame(canvas.id, started.elapsed(), period);
                 let previews: Vec<Arc<Shared>> = showing.iter().map(|p| Arc::clone(p)).collect();
                 let handover = self.handover.get_or_insert_with(|| Handover::start(&self.gpu));
-                handover.send(Handed { frame, submitted, previews, canvas: canvas.id, stamps: oldest });
+                handover.send(Handed { frame, hdr: hdr_frame, submitted, previews, canvas: canvas.id, stamps: oldest });
             }
         }
         // the scenes shown in the program's place that are due, from the same pictures
@@ -826,7 +835,7 @@ impl State {
                 if view.failed == Some(view.size) {
                     continue;
                 }
-                view.drawer = Drawer::new(&self.gpu, view.size);
+                view.drawer = Drawer::new(&self.gpu, view.size, None);
                 if view.drawer.is_none() {
                     tracing::error!(size = ?view.size, "compositor: no renderer for a scene's view; it isn't drawn");
                     view.failed = Some(view.size);
@@ -846,7 +855,7 @@ impl State {
             }
             let Some(i) = drawer.ring.free(&self.gpu.device) else { continue };
             let tap = scope_tap(&mut drawer.scope, preview.as_ref().and_then(|p| p.scope_link()));
-            if !drawer.blit.copy(&self.gpu, drawer.renderer.target(), None, &drawer.ring.slots[i].texture, tap) {
+            if !drawer.blit.copy(&self.gpu, drawer.renderer.target(), None, &drawer.ring.slots[i].texture, None, tap) {
                 continue;
             }
             drawer.ring.handed(i);
@@ -1124,9 +1133,10 @@ impl State {
 }
 
 /// Draws the program into `drawer`: the switch under way (`switch`) or the scene on air, the
-/// show's overlays (`overlays`) over it, and copies it into a free output buffer, which it
-/// returns once the GPU has finished it; `None` when every buffer is still in use (the frame is
-/// dropped rather than waited for) or the GPU didn't finish in time.
+/// show's overlays (`overlays`) over it, and copies it into a free output buffer (an HDR
+/// canvas's: its SDR copy, and the frame as drawn into a float buffer too), which it returns with
+/// the GPU's submission; `None` when every buffer is still in use (the frame is dropped rather
+/// than waited for).
 #[allow(clippy::too_many_arguments)]
 fn draw_program(
     gpu: &SharedGpu,
@@ -1138,7 +1148,7 @@ fn draw_program(
     pictures: &mut Ready,
     time: f32,
     scopes: Option<ScopeLink>,
-) -> Option<(Frame, wgpu::SubmissionIndex)> {
+) -> Option<(Frame, Option<Frame>, wgpu::SubmissionIndex)> {
     match switch {
         Some(p) => {
             let _ = drawer.renderer.transition(ws, p.from, p.to, canvas, &p.settings, p.progress, pictures, time);
@@ -1150,7 +1160,7 @@ fn draw_program(
     }
     // the show's overlays, over whatever is on air
     if overlays.is_some() && drawer.over.is_none() {
-        drawer.over = overlay_renderer(drawer.size);
+        drawer.over = overlay_renderer(drawer.size, drawer.hdr.is_some());
     }
     let over = match (overlays, drawer.over.as_mut()) {
         (Some(scene), Some(r)) => {
@@ -1160,21 +1170,30 @@ fn draw_program(
         _ => None,
     };
     let i = drawer.ring.free(&gpu.device)?;
+    // an HDR canvas's frame as drawn, when a float buffer is free (none: only the SDR copy)
+    let hdr = drawer.hdr.as_mut().and_then(|h| Some((h.ring.free(&gpu.device)?, h)));
     let tap = scope_tap(&mut drawer.scope, scopes);
     let submitted = drawer.blit.submit(
         gpu,
         drawer.renderer.target(),
         over.map(|r| r.target()),
         &drawer.ring.slots[i].texture,
+        hdr.as_ref().map(|(j, h)| &h.ring.slots[*j].texture),
         tap,
     );
     drawer.ring.handed(i);
-    Some((drawer.ring.slots[i].buffer.clone(), submitted))
+    let hdr = hdr.map(|(j, h)| {
+        h.ring.handed(j);
+        h.ring.slots[j].buffer.clone()
+    });
+    Some((drawer.ring.slots[i].buffer.clone(), hdr, submitted))
 }
 
 /// A program frame handed on once the GPU has finished it.
 struct Handed {
     frame: Frame,
+    /// An HDR canvas's frame as drawn (linear light, 16-bit float), beside its SDR copy.
+    hdr: Option<Frame>,
     submitted: wgpu::SubmissionIndex,
     /// The previews showing the program.
     previews: Vec<Arc<Shared>>,
@@ -1213,6 +1232,7 @@ impl Handover {
                     preview.feed(&h.frame);
                 }
                 program_source::publish(h.canvas, &h.frame);
+                program_source::publish_hdr(h.canvas, h.hdr.as_ref());
                 if let Some(stamps) = h.stamps {
                     latency::shown(stamps);
                 }
@@ -2251,9 +2271,37 @@ impl Native {
 
 // ---------------------------------------------------------------- drawing
 
+/// How an HDR canvas is drawn: SDR white and the peak it's mastered for, as multiples of SDR
+/// white (for the tone-mapped SDR copy its SDR outputs and previews take).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct HdrTone {
+    /// The peak over SDR white (1000 nits over 203: about 4.9).
+    pub(crate) peak: f32,
+}
+
+impl HdrTone {
+    /// `canvas`'s, when it's HDR.
+    fn of(ws: &Workspace, canvas: Id) -> Option<HdrTone> {
+        let colour = ws.canvas_colour(canvas);
+        colour.is_hdr().then(|| {
+            let (white, peak) = colour.nits();
+            HdrTone { peak: peak / white }
+        })
+    }
+}
+
+/// An HDR canvas's float buffers (its frames as drawn) and how its SDR copy is tone-mapped.
+struct HdrOut {
+    tone: HdrTone,
+    ring: Ring,
+}
+
 /// The renderers and output buffers for one canvas size.
 struct Drawer {
     size: (u32, u32),
+    /// HDR: the renderers draw linear light in 16-bit float; the frames go to `ring` tone-mapped
+    /// (SDR copy) and to these float buffers as drawn.
+    hdr: Option<HdrOut>,
     renderer: SceneRenderer,
     /// The show's overlays, drawn on transparent black (made when there are some).
     over: Option<SceneRenderer>,
@@ -2277,23 +2325,34 @@ fn scope_tap(slot: &mut Option<(ScopeLink, ScopeTap)>, link: Option<ScopeLink>) 
 }
 
 impl Drawer {
-    fn new(gpu: &SharedGpu, size: (u32, u32)) -> Option<Drawer> {
-        let mut renderer =
-            SceneRenderer::new(size).map_err(|e| tracing::error!(%e, "compositor: SceneRenderer")).ok()?;
+    /// SDR (`hdr` none): today's 8-bit renderer and buffers. HDR: 16-bit float renderers, and
+    /// float buffers beside the SDR ones (made only for an HDR canvas).
+    fn new(gpu: &SharedGpu, size: (u32, u32), hdr: Option<HdrTone>) -> Option<Drawer> {
+        let made = match hdr {
+            Some(_) => SceneRenderer::new_hdr(size),
+            None => SceneRenderer::new(size),
+        };
+        let mut renderer = made.map_err(|e| tracing::error!(%e, "compositor: SceneRenderer")).ok()?;
         renderer.keep_on_gpu(true);
-        let blit = Blit::new(&gpu.device, renderer.target().format().is_srgb());
-        let mut ring = Ring { size, slots: Vec::new(), recent: VecDeque::new() };
+        let blit = match hdr {
+            Some(tone) => Blit::new(&gpu.device, BlitMode::Hdr(tone)),
+            None if renderer.target().format().is_srgb() => Blit::new(&gpu.device, BlitMode::Encode),
+            None => Blit::new(&gpu.device, BlitMode::Copy),
+        };
+        let mut ring = Ring::new(size);
         // one to start with: none means this device can't draw into Lightair's pictures
         ring.free(&gpu.device)?;
-        Some(Drawer { size, renderer, over: None, ring, blit, scope: None })
+        let hdr = hdr.map(|tone| HdrOut { tone, ring: Ring::new_float(size) });
+        Some(Drawer { size, hdr, renderer, over: None, ring, blit, scope: None })
     }
 }
 
-/// A renderer for the show's overlays at `size`: frames start see-through, so only what the
-/// overlays cover is laid over the program.
-fn overlay_renderer(size: (u32, u32)) -> Option<SceneRenderer> {
+/// A renderer for the show's overlays at `size` (an HDR canvas's in float): frames start
+/// see-through, so only what the overlays cover is laid over the program.
+fn overlay_renderer(size: (u32, u32), hdr: bool) -> Option<SceneRenderer> {
+    let made = if hdr { SceneRenderer::new_hdr(size) } else { SceneRenderer::new(size) };
     let mut renderer =
-        SceneRenderer::new(size).map_err(|e| tracing::error!(%e, "compositor: SceneRenderer for the overlays")).ok()?;
+        made.map_err(|e| tracing::error!(%e, "compositor: SceneRenderer for the overlays")).ok()?;
     renderer.keep_on_gpu(true);
     renderer.compositor().set_transparent(true);
     Some(renderer)
@@ -2313,25 +2372,47 @@ impl Out {
         Some(Out { buffer, texture })
     }
 
+    /// Windows: no float buffers yet (an HDR canvas's outputs and previews take its SDR copy).
+    #[cfg(windows)]
+    pub(crate) fn new_float(_device: &wgpu::Device, _size: (u32, u32)) -> Option<Out> {
+        None
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn new(device: &wgpu::Device, size: (u32, u32)) -> Option<Out> {
+        Self::new_mac(device, size, false)
+    }
+
+    /// An HDR canvas's buffer: 16-bit float RGBA (`kCVPixelFormatType_64RGBAHalf`), linear light.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn new_float(device: &wgpu::Device, size: (u32, u32)) -> Option<Out> {
+        Self::new_mac(device, size, true)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn new_mac(device: &wgpu::Device, size: (u32, u32), float: bool) -> Option<Out> {
         use objc2::rc::Retained;
         use objc2::runtime::ProtocolObject;
-        use objc2_core_video::{CVPixelBufferGetIOSurface, kCVPixelFormatType_32BGRA};
+        use objc2_core_video::{CVPixelBufferGetIOSurface, kCVPixelFormatType_32BGRA, kCVPixelFormatType_64RGBAHalf};
         use objc2_metal::{
             MTLDevice, MTLPixelFormat, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
         };
 
         let (w, h) = size;
-        let buffer = crate::mac::pixel_buffer(w, h, kCVPixelFormatType_32BGRA)?;
+        let (cv, mtl, format) = if float {
+            (kCVPixelFormatType_64RGBAHalf, MTLPixelFormat::RGBA16Float, wgpu::TextureFormat::Rgba16Float)
+        } else {
+            (kCVPixelFormatType_32BGRA, MTLPixelFormat::BGRA8Unorm, wgpu::TextureFormat::Bgra8Unorm)
+        };
+        let buffer = crate::mac::pixel_buffer(w, h, cv)?;
         let iosurface = CVPixelBufferGetIOSurface(Some(&buffer))?;
         let raw: Retained<ProtocolObject<dyn MTLTexture>> = {
             // SAFETY: the raw Metal device is only used to make a texture here.
             let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }?;
-            // SAFETY: a plain 2D BGRA descriptor.
+            // SAFETY: a plain 2D BGRA (or RGBA half float) descriptor.
             let desc = unsafe {
                 MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-                    MTLPixelFormat::BGRA8Unorm,
+                    mtl,
                     w as usize,
                     h as usize,
                     false,
@@ -2340,12 +2421,12 @@ impl Out {
             desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
             hal.raw_device().newTextureWithDescriptor_iosurface_plane(&desc, &iosurface, 0)?
         };
-        // SAFETY: `raw` is a BGRA8Unorm 2D texture of `size` on this device; the pixel buffer that
-        // owns its memory lives as long as the texture (both in `Out`).
+        // SAFETY: `raw` is a 2D texture of `size` in `format` on this device; the pixel buffer
+        // that owns its memory lives as long as the texture (both in `Out`).
         let hal_texture = unsafe {
             wgpu::hal::metal::Device::texture_from_raw(
                 raw,
-                wgpu::TextureFormat::Bgra8Unorm,
+                format,
                 MTLTextureType::Type2D,
                 1,
                 1,
@@ -2363,7 +2444,7 @@ impl Out {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Bgra8Unorm,
+                    format,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 },
@@ -2380,12 +2461,19 @@ pub(crate) struct Ring {
     pub(crate) slots: Vec<Out>,
     /// The ones handed on last, newest first.
     recent: VecDeque<usize>,
+    /// 16-bit float buffers ([`Out::new_float`]), not BGRA.
+    float: bool,
 }
 
 impl Ring {
     /// No buffers yet, for pictures of `size`.
     pub(crate) fn new(size: (u32, u32)) -> Ring {
-        Ring { size, slots: Vec::new(), recent: VecDeque::new() }
+        Ring { size, slots: Vec::new(), recent: VecDeque::new(), float: false }
+    }
+
+    /// No buffers yet, for an HDR canvas's float pictures of `size`.
+    fn new_float(size: (u32, u32)) -> Ring {
+        Ring { float: true, ..Ring::new(size) }
     }
 
     /// A buffer nothing else holds and not handed on lately; a new one while there are fewer
@@ -2396,7 +2484,8 @@ impl Ring {
         match free {
             Some(i) => Some(i),
             None if self.slots.len() < MOST => {
-                self.slots.push(Out::new(device, self.size)?);
+                let made = if self.float { Out::new_float(device, self.size) } else { Out::new(device, self.size) };
+                self.slots.push(made?);
                 Some(self.slots.len() - 1)
             }
             None => None,
@@ -2409,15 +2498,35 @@ impl Ring {
     }
 }
 
+/// What a [`Blit`] does to the renderer's frame on its way into a BGRA buffer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BlitMode {
+    /// Copied as it is (sRGB-encoded already).
+    Copy,
+    /// Linear light sRGB-encoded.
+    Encode,
+    /// An HDR canvas's linear light: tone-mapped to SDR and sRGB-encoded; and copied as it is
+    /// into a float buffer.
+    Hdr(HdrTone),
+}
+
 /// Copies the renderer's frame into an output buffer, with the overlays' frame laid over it
 /// when there is one (both premultiplied), sRGB-encoding it on the way when the renderers'
-/// targets hold linear light.
+/// targets hold linear light; an HDR canvas's tone-mapped for its SDR buffer, and as drawn into
+/// its float buffer.
 struct Blit {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     over_pipeline: wgpu::RenderPipeline,
     over_layout: wgpu::BindGroupLayout,
+    /// HDR: the copies into the float buffer (alone, and with the overlays).
+    float: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
 }
+
+/// The SDR copy of an HDR canvas: linear light up to this is kept as it is; above it, up to the
+/// canvas's peak, rolls off smoothly to SDR white (SDR white itself lands at about 0.93, 246 of
+/// 255 encoded).
+const TONE_KNEE: f32 = 0.85;
 
 const BLIT: &str = r#"
 @group(0) @binding(0) var frame: texture_2d<f32>;
@@ -2428,6 +2537,22 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     // one triangle over the whole target
     let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
     return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// an HDR canvas's SDR copy: kept to the knee, then extended Reinhard on the brightest channel
+// (hue kept), the canvas's peak landing on white; colours outside BT.709 clipped
+override knee: f32 = 0.85;
+override span: f32 = 27.6;
+
+fn tone(c: vec3<f32>) -> vec3<f32> {
+    let l = max(c, vec3<f32>(0.0));
+    let m = max(l.r, max(l.g, l.b));
+    if (m <= knee) {
+        return l;
+    }
+    let x = (m - knee) / (1.0 - knee);
+    let r = x * (1.0 + x / (span * span)) / (1.0 + x);
+    return l * ((knee + (1.0 - knee) * min(r, 1.0)) / m);
 }
 
 fn encode(c: vec3<f32>) -> vec3<f32> {
@@ -2464,10 +2589,22 @@ fn fs_over_encode(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_over_copy(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return overlaid(at);
 }
+
+@fragment
+fn fs_tone(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = textureLoad(frame, vec2<i32>(at.xy), 0);
+    return vec4<f32>(encode(tone(c.rgb)), c.a);
+}
+
+@fragment
+fn fs_over_tone(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = overlaid(at);
+    return vec4<f32>(encode(tone(c.rgb)), c.a);
+}
 "#;
 
 impl Blit {
-    fn new(device: &wgpu::Device, encode: bool) -> Blit {
+    fn new(device: &wgpu::Device, mode: BlitMode) -> Blit {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lightair-compose-blit"),
             source: wgpu::ShaderSource::Wgsl(BLIT.into()),
@@ -2488,7 +2625,16 @@ impl Blit {
             label: None,
             entries: &[texture(0), texture(1)],
         });
-        let pipeline = |layout: &wgpu::BindGroupLayout, entry: &str| {
+        // the tone map's constants: the knee, and the peak past it in units of what's left above
+        // the knee (a peak at or below the knee: the least that works)
+        let constants: Vec<(&str, f64)> = match mode {
+            BlitMode::Hdr(t) => {
+                let span = ((t.peak - TONE_KNEE) / (1.0 - TONE_KNEE)).max(1.0);
+                vec![("knee", TONE_KNEE as f64), ("span", span as f64)]
+            }
+            _ => Vec::new(),
+        };
+        let pipeline = |layout: &wgpu::BindGroupLayout, entry: &str, format: wgpu::TextureFormat| {
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
                 bind_group_layouts: &[Some(layout)],
@@ -2506,12 +2652,11 @@ impl Blit {
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
                     entry_point: Some(entry),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Bgra8Unorm,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &constants,
+                        ..Default::default()
+                    },
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
@@ -2520,21 +2665,34 @@ impl Blit {
                 cache: None,
             })
         };
+        let (entry, over_entry) = match mode {
+            BlitMode::Copy => ("fs_copy", "fs_over_copy"),
+            BlitMode::Encode => ("fs_encode", "fs_over_encode"),
+            BlitMode::Hdr(_) => ("fs_tone", "fs_over_tone"),
+        };
+        let bgra = wgpu::TextureFormat::Bgra8Unorm;
+        let float = matches!(mode, BlitMode::Hdr(_)).then(|| {
+            let f = wgpu::TextureFormat::Rgba16Float;
+            (pipeline(&layout, "fs_copy", f), pipeline(&over_layout, "fs_over_copy", f))
+        });
         Blit {
-            pipeline: pipeline(&layout, if encode { "fs_encode" } else { "fs_copy" }),
-            over_pipeline: pipeline(&over_layout, if encode { "fs_over_encode" } else { "fs_over_copy" }),
+            pipeline: pipeline(&layout, entry, bgra),
+            over_pipeline: pipeline(&over_layout, over_entry, bgra),
             layout,
             over_layout,
+            float,
         }
     }
 
-    /// Draws `frame`, with `over` laid over it if given, into `out`: submitted, not waited for.
+    /// Draws `frame`, with `over` laid over it if given, into `out` (and, for an HDR canvas, as
+    /// drawn into the float buffer `float_out`): submitted, not waited for.
     fn submit(
         &self,
         gpu: &SharedGpu,
         frame: &wgpu::Texture,
         over: Option<&wgpu::Texture>,
         out: &wgpu::Texture,
+        float_out: Option<&wgpu::Texture>,
         scope: Option<&mut ScopeTap>,
     ) -> wgpu::SubmissionIndex {
         let source = frame.create_view(&Default::default());
@@ -2577,6 +2735,25 @@ impl Blit {
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
+        if let (Some(float_out), Some((alone, with_over))) = (float_out, &self.float) {
+            let target = float_out.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(if over.is_some() { with_over } else { alone });
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
         // a scopes panel is open on this preview (and one is due): the scopes' passes read the
         // frame just drawn, in the same submission, and only their small pictures come back
         let mut scope = scope;
@@ -2596,9 +2773,10 @@ impl Blit {
         frame: &wgpu::Texture,
         over: Option<&wgpu::Texture>,
         out: &wgpu::Texture,
+        float_out: Option<&wgpu::Texture>,
         scope: Option<&mut ScopeTap>,
     ) -> bool {
-        let submitted = self.submit(gpu, frame, over, out, scope);
+        let submitted = self.submit(gpu, frame, over, out, float_out, scope);
         gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(submitted), timeout: Some(GPU_WAIT) }).is_ok()
     }
 }
