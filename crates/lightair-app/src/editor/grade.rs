@@ -13,15 +13,16 @@ use std::rc::Rc;
 
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_model::Id;
-use lightair_render::grade::{Curves, Grade};
+use lightair_render::grade::{CurveKey, Curves, Grade};
 use lightair_render::sequence::Clip;
 
 use super::EditSession;
 use super::kit::{prop_value, set_prop};
-use super::looks::label;
+use super::looks::label_hint;
 use crate::ui::{self, tok};
 
 /// The wheels: their property name and what they're called.
@@ -64,7 +65,22 @@ const PUSH: f32 = 0.6;
 const ANGLES: [f32; 3] = [105.0, 225.0, 345.0];
 
 /// The curves' channels: what they're called, and the colour each is drawn in.
-const CHANNELS: [(&str, u32); 4] = [("Master", 0xE5E7EB), ("Red", 0xF87171), ("Green", 0x4ADE80), ("Blue", 0x60A5FA)];
+/// Then the three colour curves (hue against hue, hue against saturation, brightness against
+/// saturation), which `ch` 4, 5 and 6 are.
+const CHANNELS: [(&str, u32); 7] = [
+    ("Master", 0xE5E7EB),
+    ("Red", 0xF87171),
+    ("Green", 0x4ADE80),
+    ("Blue", 0x60A5FA),
+    ("Hue vs hue", 0xFACC15),
+    ("Hue vs saturation", 0xF472B6),
+    ("Brightness vs saturation", 0x67D3EE),
+];
+
+/// Whether curve `ch` is one of the colour curves (flat in the middle, no black and white ends).
+fn is_colour(ch: usize) -> bool {
+    ch >= 4
+}
 
 /// A wheel's puck being dragged.
 pub(super) struct WheelDrag {
@@ -96,6 +112,9 @@ fn channel(curves: &Curves, ch: usize) -> &Vec<(f32, f32)> {
         1 => &curves.red,
         2 => &curves.green,
         3 => &curves.blue,
+        4 => &curves.hue_hue,
+        5 => &curves.hue_sat,
+        6 => &curves.lum_sat,
         _ => &curves.master,
     }
 }
@@ -105,15 +124,26 @@ fn channel_mut(curves: &mut Curves, ch: usize) -> &mut Vec<(f32, f32)> {
         1 => &mut curves.red,
         2 => &mut curves.green,
         3 => &mut curves.blue,
+        4 => &mut curves.hue_hue,
+        5 => &mut curves.hue_sat,
+        6 => &mut curves.lum_sat,
         _ => &mut curves.master,
     }
 }
 
+/// A clip's curves as they are at `t`: its keyed sets blended, or its one set.
+fn curves_now(c: &Clip, t: u64) -> Curves {
+    c.grade.as_ref().map(|g| g.at(t.saturating_sub(c.start_ms)).curves).unwrap_or_default()
+}
+
 /// A channel's points as drawn and grabbed: black and white included where the curve has none
 /// there (it runs from them).
-fn shown_points(points: &[(f32, f32)]) -> Vec<(f32, f32)> {
+fn shown_points(points: &[(f32, f32)], ch: usize) -> Vec<(f32, f32)> {
     let mut p = points.to_vec();
     p.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if is_colour(ch) {
+        return p;
+    }
     if p.first().is_none_or(|f| f.0 > 1e-4) {
         p.insert(0, (0.0, 0.0));
     }
@@ -128,8 +158,11 @@ fn curve_steps(points: &[(f32, f32)], ch: usize) -> Vec<f32> {
     let mut only = Curves::default();
     *channel_mut(&mut only, ch) = points.to_vec();
     match lightair_render::grade::table(&only) {
+        // the colour curves are the table's second row
+        Some(t) if is_colour(ch) => (0..256).map(|i| t.rgba[(256 + i) * 4 + (ch - 4)] as f32 / 255.0).collect(),
         // the master is in every channel; a colour's own in its place
         Some(t) => (0..256).map(|i| t.rgba[i * 4 + ch.saturating_sub(1)] as f32 / 255.0).collect(),
+        None if is_colour(ch) => vec![0.5; 256],
         None => (0..256).map(|i| i as f32 / 255.0).collect(),
     }
 }
@@ -332,15 +365,17 @@ impl EditSession {
     fn curves(&self, c: &Clip, cx: &mut Context<Self>) -> Div {
         let cid = c.id;
         let ch = self.grade_ui.channel;
-        let curves = c.grade.as_ref().map(|g| g.curves.clone()).unwrap_or_default();
+        let curves = curves_now(c, self.playhead);
         let own = channel(&curves, ch).clone();
-        let shown = shown_points(&own);
-        // the others faintly, the one shown bright
+        let shown = shown_points(&own, ch);
+        // the others faintly, the one shown bright (the colour curves alone)
         let lines: Vec<(Vec<f32>, u32, bool)> = (0..4)
-            .filter(|k| *k == ch || !channel(&curves, *k).is_empty())
+            .chain(4..7)
+            .filter(|k| *k == ch || (!is_colour(ch) && *k < 4 && !channel(&curves, *k).is_empty()))
             .map(|k| (curve_steps(channel(&curves, k), k), CHANNELS[k].1, k == ch))
             .collect();
         let colour = CHANNELS[ch].1;
+        let hue_axis = matches!(ch, 4 | 5);
         let bx = self.grade_ui.curve_box.clone();
         let drawn = canvas(
             move |b, _, _| bx.set(b),
@@ -358,9 +393,28 @@ impl EditSession {
                         tok::wash(),
                     ));
                 }
+                // the axis colours: the spectrum for a hue, a grey ramp for brightness
+                if is_colour(ch) {
+                    let bars = 36;
+                    for i in 0..bars {
+                        let t = i as f32 / bars as f32;
+                        let c: Hsla = if hue_axis {
+                            hsla(t, 0.8, 0.5, 0.35)
+                        } else {
+                            hsla(0.0, 0.0, t, 0.35)
+                        };
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(x0 + t * w), px(y0 + h - 6.0)),
+                                size(px(w / bars as f32 + 0.5), px(6.)),
+                            ),
+                            c,
+                        ));
+                    }
+                }
                 let mut diag = gpui_kit::PathBuilder::stroke(px(1.));
-                diag.move_to(at(0.0, 0.0));
-                diag.line_to(at(1.0, 1.0));
+                diag.move_to(at(0.0, if is_colour(ch) { 0.5 } else { 0.0 }));
+                diag.line_to(at(1.0, if is_colour(ch) { 0.5 } else { 1.0 }));
                 if let Ok(p) = diag.build() {
                     window.paint_path(p, tok::wash_strong());
                 }
@@ -389,41 +443,93 @@ impl EditSession {
             },
         )
         .size_full();
-        let options: [(&'static str, usize); 4] = [("Master", 0), ("Red", 1), ("Green", 2), ("Blue", 3)];
+        let keyed = c.grade.as_ref().is_some_and(|g| !g.curve_keys.is_empty());
+        let rel = self.playhead.saturating_sub(c.start_ms);
+        let here = c.grade.as_ref().is_some_and(|g| g.curve_keys.iter().any(|k| k.at_ms.abs_diff(rel) < 40));
+        let inside = c.start_ms <= self.playhead && self.playhead < c.end_ms();
+        let me = cx.entity().downgrade();
+        let shown_name = match ch {
+            0 => "Luma",
+            1..=3 => "RGB",
+            _ => CHANNELS[ch].0,
+        };
+        let kinds = [("Luma", 0usize), ("RGB", 1), ("Hue vs hue", 4), ("Hue vs saturation", 5), ("Brightness vs saturation", 6)];
+        let picker = Button::new("ed-curve-kind").label(shown_name).small().outline().w_full().dropdown_caret(true).dropdown_menu(
+            move |mut menu, _, _| {
+                for (name, v) in kinds {
+                    let me = me.clone();
+                    let selected = v == ch || (v == 1 && (1..=3).contains(&ch));
+                    menu = menu.item(PopupMenuItem::new(name).checked(selected).on_click(move |_, _, cx| {
+                        let _ = me.update(cx, |this, cx| {
+                            if !selected {
+                                this.grade_ui.channel = v;
+                                cx.notify();
+                            }
+                        });
+                    }));
+                }
+                menu
+            },
+        );
+        let options: [(&'static str, usize); 3] = [("Red", 1), ("Green", 2), ("Blue", 3)];
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().flex().items_end().child(label("CURVES").flex_1()).when(!own.is_empty(), |d| {
-                d.child(
-                    ui::icon_button("ed-curve-reset", "rotate-ccw", tok::text_secondary())
-                        .tooltip(ui::tip("Straighten this curve"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.change(
-                                |s| {
-                                    if let Some(c) = s.clip_mut(cid) {
-                                        let g = c.grade.get_or_insert_with(Grade::default);
-                                        channel_mut(&mut g.curves, ch).clear();
-                                        if g.is_none() {
-                                            c.grade = None;
-                                        }
-                                    }
-                                },
-                                cx,
-                            )
-                        })),
-                )
-            }))
-            .child(self.chips(
-                "ed-curve-ch",
-                &options,
-                ch,
-                |this, v, cx| {
-                    this.grade_ui.channel = v;
-                    cx.notify();
-                },
-                cx,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(label_hint("CURVES", "Luma and RGB bend brightness. The others change one colour, or one brightness range, at a time: pull a hue up or down to move it towards another colour, or to give it more or less saturation."))
+                    .child(div().flex_1())
+                    // ◇ keys all the curves at the playhead; the curves then follow their keys
+                    .child(
+                        div()
+                            .id("ed-curve-key")
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .when(inside, |d| d.cursor_pointer().hover(|d| d.bg(tok::bg_raised())))
+                            .when(here, |d| d.bg(rgba(0x3B82F633)))
+                            .tooltip(ui::tip("Key all the curves here"))
+                            .child(ui::icon("diamond").size(px(12.)).text_color(if here {
+                                tok::accent_primary()
+                            } else if keyed {
+                                tok::text_secondary()
+                            } else {
+                                tok::text_tertiary()
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let t = this.playhead;
+                                this.change(|s| toggle_curve_key(s.clip_mut(cid), t), cx)
+                            })),
+                    )
+                    .when(!own.is_empty(), |d| {
+                        d.child(
+                            ui::icon_button("ed-curve-reset", "rotate-ccw", tok::text_secondary())
+                                .tooltip(ui::tip("Straighten this curve"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let t = this.playhead;
+                                    this.change(|s| write_curves(s.clip_mut(cid), t, |cv| channel_mut(cv, ch).clear()), cx)
+                                })),
+                        )
+                    }),
+            )
+            .child(picker)
+            .when((1..=3).contains(&ch), |d| {
+                d.child(self.chips(
+                    "ed-curve-ch",
+                    &options,
+                    ch,
+                    |this, v, cx| {
+                        this.grade_ui.channel = v;
+                        cx.notify();
+                    },
+                    cx,
+                ))
+            })
             .child(
                 div()
                     .id("ed-curve-box")
@@ -452,8 +558,9 @@ impl EditSession {
         let fx = ((f32::from(pos.x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
         let fy = (1.0 - (f32::from(pos.y) - f32::from(b.origin.y)) / h).clamp(0.0, 1.0);
         let Some(c) = self.seq().and_then(|s| s.clip(cid)) else { return };
-        let curves = c.grade.as_ref().map(|g| g.curves.clone()).unwrap_or_default();
-        let mut pts = shown_points(channel(&curves, ch));
+        let t = self.playhead;
+        let curves = curves_now(c, t);
+        let mut pts = shown_points(channel(&curves, ch), ch);
         // the nearest point, if the pointer's on it
         let near = pts
             .iter()
@@ -467,7 +574,7 @@ impl EditSession {
                 // off (black and white go back to where they were)
                 pts.remove(i);
                 let pts = pts.clone();
-                self.change(|s| set_points(s.clip_mut(cid), ch, pts, true), cx);
+                self.change(|s| set_points(s.clip_mut(cid), t, ch, pts, true), cx);
                 return;
             }
             (Some(i), _) => i,
@@ -479,7 +586,7 @@ impl EditSession {
         };
         crate::number_field::Host::begin_gesture(self, cx);
         let keep = pts.clone();
-        self.change(|s| set_points(s.clip_mut(cid), ch, keep, false), cx);
+        self.change(|s| set_points(s.clip_mut(cid), t, ch, keep, false), cx);
         self.grade_ui.curve_drag = Some(CurveDrag { clip: cid, index });
     }
 
@@ -515,13 +622,15 @@ impl EditSession {
         let fy = (1.0 - (f32::from(pos.y) - f32::from(b.origin.y)) / h).clamp(0.0, 1.0);
         let fx = ((f32::from(pos.x) - f32::from(b.origin.x)) / w).clamp(0.0, 1.0);
         let Some(c) = self.seq().and_then(|s| s.clip(clip)) else { return };
-        let mut pts = c.grade.as_ref().map(|g| channel(&g.curves, ch).clone()).unwrap_or_default();
+        let mut pts = channel(&curves_now(c, t), ch).clone();
         pts.sort_by(|a, b| a.0.total_cmp(&b.0));
         let Some(p) = pts.get(index).copied() else { return };
         // between its neighbours; black's and white's ends stay at their edge
         let lo = if index == 0 { 0.0 } else { pts[index - 1].0 + 0.01 };
         let hi = pts.get(index + 1).map_or(1.0, |n| n.0 - 0.01);
-        let x = if p.0 <= 1e-4 {
+        let x = if is_colour(ch) {
+            fx.clamp(lo, hi.max(lo))
+        } else if p.0 <= 1e-4 {
             0.0
         } else if p.0 >= 1.0 - 1e-4 {
             1.0
@@ -529,7 +638,7 @@ impl EditSession {
             fx.clamp(lo, hi.max(lo))
         };
         pts[index] = (x, fy);
-        self.change(|s| set_points(s.clip_mut(clip), ch, pts, false), cx);
+        self.change(|s| set_points(s.clip_mut(clip), t, ch, pts, false), cx);
     }
 
     fn grade_end(&mut self, cx: &mut Context<Self>) {
@@ -538,13 +647,10 @@ impl EditSession {
         // a curve let go: left straight, it's no curve
         if let Some(d) = curve {
             let ch = self.grade_ui.channel;
-            let pts = self
-                .seq()
-                .and_then(|s| s.clip(d.clip))
-                .and_then(|c| c.grade.as_ref())
-                .map(|g| channel(&g.curves, ch).clone());
+            let t = self.playhead;
+            let pts = self.seq().and_then(|s| s.clip(d.clip)).map(|c| channel(&curves_now(c, t), ch).clone());
             if let Some(pts) = pts {
-                self.change(|s| set_points(s.clip_mut(d.clip), ch, pts, true), cx);
+                self.change(|s| set_points(s.clip_mut(d.clip), t, ch, pts, true), cx);
             }
         }
         if held {
@@ -556,14 +662,58 @@ impl EditSession {
 
 /// A channel's points set, in order; `tidy`: a straight curve (black and white where they
 /// were, nothing between) left as none.
-fn set_points(c: Option<&mut Clip>, ch: usize, mut pts: Vec<(f32, f32)>, tidy: bool) {
-    let Some(c) = c else { return };
+fn set_points(c: Option<&mut Clip>, t: u64, ch: usize, mut pts: Vec<(f32, f32)>, tidy: bool) {
     pts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    if tidy && pts.len() == 2 && pts[0] == (0.0, 0.0) && pts[1] == (1.0, 1.0) {
+    if tidy && !is_colour(ch) && pts.len() == 2 && pts[0] == (0.0, 0.0) && pts[1] == (1.0, 1.0) {
         pts.clear();
     }
+    write_curves(c, t, |cv| *channel_mut(cv, ch) = pts);
+}
+
+/// Changes the clip's curves at `t`: its one set, or (when they're keyed) the set keyed there,
+/// made from the blend there if there is none yet.
+fn write_curves(c: Option<&mut Clip>, t: u64, f: impl FnOnce(&mut Curves)) {
+    let Some(c) = c else { return };
+    let rel = t.saturating_sub(c.start_ms);
     let g = c.grade.get_or_insert_with(Grade::default);
-    *channel_mut(&mut g.curves, ch) = pts;
+    if g.curve_keys.is_empty() {
+        f(&mut g.curves);
+    } else {
+        let i = match g.curve_keys.iter().position(|k| k.at_ms.abs_diff(rel) < 40) {
+            Some(i) => i,
+            None => {
+                let now = lightair_render::grade::curves_at(&g.curve_keys, rel).unwrap_or_default();
+                g.curve_keys.push(CurveKey { at_ms: rel, curves: now });
+                g.curve_keys.sort_by_key(|k| k.at_ms);
+                g.curve_keys.iter().position(|k| k.at_ms == rel).unwrap_or(0)
+            }
+        };
+        f(&mut g.curve_keys[i].curves);
+    }
+    if g.is_none() {
+        c.grade = None;
+    }
+}
+
+/// A key for all the curves at `t`, or the one there taken away (the curves then are what they
+/// were blended to there, kept as the clip's one set when it was the last key).
+fn toggle_curve_key(c: Option<&mut Clip>, t: u64) {
+    let Some(c) = c else { return };
+    if !(c.start_ms <= t && t < c.end_ms()) {
+        return;
+    }
+    let rel = t - c.start_ms;
+    let g = c.grade.get_or_insert_with(Grade::default);
+    if let Some(i) = g.curve_keys.iter().position(|k| k.at_ms.abs_diff(rel) < 40) {
+        let gone = g.curve_keys.remove(i);
+        if g.curve_keys.is_empty() {
+            g.curves = gone.curves;
+        }
+    } else {
+        let now = g.at(rel).curves;
+        g.curve_keys.push(CurveKey { at_ms: rel, curves: now });
+        g.curve_keys.sort_by_key(|k| k.at_ms);
+    }
     if g.is_none() {
         c.grade = None;
     }
