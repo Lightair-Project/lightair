@@ -2,7 +2,7 @@
 //! behind a screen recording, with a soft rounded shadow where the screen sits, at the canvas's
 //! size. Drawn here once per change of its settings (it doesn't move).
 //!
-//! Settings: `width`, `height`; `preset` (an index into [`PRESETS`], or -1 for `color_a`..`color_c`
+//! Settings: `width`, `height`; `preset` (one of `Background::SCREEN` by number, or -1 for `color_a`..`color_c`
 //! as "#RRGGBB"); `angle` (degrees); `shadow` (bool) with `shadow_x`, `shadow_y`, `shadow_w`,
 //! `shadow_h` (the screen's box, canvas pixels), `shadow_radius`, `shadow_blur` and
 //! `shadow_opacity`.
@@ -10,16 +10,6 @@
 use serde_json::Value;
 
 pub(crate) const KIND: &str = "lightair_backdrop";
-
-/// (name, three colours as 0xRRGGBB, angle in degrees).
-const PRESETS: &[(&str, [u32; 3], f32)] = &[
-    ("Dusk", [0x1E1B4B, 0x6D28D9, 0xF472B6], 35.0),
-    ("Ocean", [0x0B3B5C, 0x1D7FA8, 0x7DD3C0], 120.0),
-    ("Ember", [0x3B0A0A, 0xB4361C, 0xF6A04D], 60.0),
-    ("Mint", [0x0F3D3A, 0x2F9E7A, 0xC8F2D8], 150.0),
-    ("Graphite", [0x111214, 0x2A2D33, 0x4A4F59], 90.0),
-    ("Sand", [0x8A6A4A, 0xD8BC94, 0xF3E6D0], 20.0),
-];
 
 /// What a backdrop draws.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,8 +38,15 @@ impl Params {
         let int = |k: &str, d: i64| s.get(k).and_then(Value::as_i64).unwrap_or(d);
         let float = |k: &str, d: f64| s.get(k).and_then(Value::as_f64).unwrap_or(d) as f32;
         let preset = int("preset", 0);
-        let (colors, angle) = match PRESETS.get(preset.max(0) as usize).filter(|_| preset >= 0) {
-            Some((_, c, a)) => ([rgb(c[0]), rgb(c[1]), rgb(c[2])], *a),
+        // a preset: one of the screen backdrops every take and canvas shares
+        // (`Background::SCREEN`, three stops; its angle CSS's, this one's from the x axis)
+        let shared = (0..lightair_render::sequence::Background::SCREEN.len() as i64)
+            .contains(&preset)
+            .then(|| lightair_render::sequence::Background::of_screen_backdrop(preset).and_then(|b| b.gradient()))
+            .flatten()
+            .filter(|g| g.stops.len() == 3);
+        let (colors, angle) = match shared {
+            Some(g) => ([rgb(g.stops[0].1), rgb(g.stops[1].1), rgb(g.stops[2].1)], g.angle - 90.0),
             None => {
                 ([rgb(colour(s, "color_a")), rgb(colour(s, "color_b")), rgb(colour(s, "color_c"))], float("angle", 0.0))
             }

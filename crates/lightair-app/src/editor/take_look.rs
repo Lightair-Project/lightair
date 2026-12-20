@@ -12,6 +12,9 @@ struct SavedLook {
     look: lightair_render::edit::Look,
     pointer: lightair_render::edit::Pointer,
     zoom_feel: lightair_render::edit::ZoomFeel,
+    /// What's behind the screen (a take's backdrop: a background, as a canvas's is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backdrop: Option<lightair_render::sequence::Background>,
     /// How the take's camera is arranged (its layouts' style), when it had layouts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     camera: Option<lightair_render::edit::CamStyle>,
@@ -87,7 +90,11 @@ impl EditSession {
             }
             _ => None,
         };
-        self.change_look(media, move |e| e.picture = kept, cx);
+        self.change_look(
+            media,
+            move |e| e.set_backdrop(kept.map(|path| lightair_render::sequence::Background::Picture { path })),
+            cx,
+        );
     }
 
     /// A labelled percent field, a fraction `v` shown as 0–100.
@@ -166,7 +173,10 @@ impl EditSession {
         let look = self.look_of(m);
         let mid = m.id;
         let l = look.look;
-        let none = l.backdrop < 0;
+        let backdrop = look.backdrop_now();
+        let none = backdrop.is_none();
+        // the screen backdrops are the canvases' gradients (one set: `Background::SCREEN`)
+        let shown = backdrop.as_ref().and_then(|b| b.preset_name());
         let mut sw = div().flex().flex_wrap().gap_1p5().child(
             div()
                 .id("ed-bd-none")
@@ -181,10 +191,13 @@ impl EditSession {
                 .cursor_pointer()
                 .child(ui::icon("ban").size(px(13.)).text_color(tok::text_tertiary()))
                 .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("No backdrop").build(w, cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.change_look(mid, |e| e.look.backdrop = -1, cx))),
+                .on_click(cx.listener(move |this, _, _, cx| this.change_look(mid, |e| e.set_backdrop(None), cx))),
         );
-        for (n, (colours, _)) in lightair_render::compose::BACKDROPS.iter().enumerate() {
-            let on = l.backdrop == n as i64;
+        for (n, name) in lightair_render::sequence::Background::SCREEN.iter().enumerate() {
+            let on = shown == Some(*name);
+            let middle = lightair_render::sequence::Background::preset(name)
+                .and_then(|g| g.stops.get(g.stops.len() / 2).map(|s| s.1))
+                .unwrap_or(0x333333);
             sw = sw.child(
                 div()
                     .id(("ed-bd", n))
@@ -192,11 +205,12 @@ impl EditSession {
                     .rounded(px(6.))
                     .border_2()
                     .border_color(if on { tok::accent_primary() } else { tok::bg_panel() })
-                    .bg(rgb(colours[1]))
+                    .bg(rgb(middle))
                     .cursor_pointer()
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.change_look(mid, |e| e.look.backdrop = n as i64, cx)),
-                    ),
+                    .tooltip(ui::tip(*name))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_look(mid, |e| e.set_backdrop(lightair_render::sequence::Background::of_screen_backdrop(n as i64)), cx)
+                    })),
             );
         }
         let p = look.pointer;
@@ -314,11 +328,12 @@ impl EditSession {
                     cx,
                 ))
         };
-        let picture_name = look
-            .picture
-            .as_deref()
-            .and_then(|p| std::path::Path::new(p).file_name())
-            .map(|n| n.to_string_lossy().into_owned());
+        let picture_name = match &backdrop {
+            Some(lightair_render::sequence::Background::Picture { path }) => {
+                std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned())
+            }
+            _ => None,
+        };
         let picture_summary = picture_name.clone().unwrap_or_else(|| "None".into());
         let picture_body = {
             let mut list = div().flex().flex_col().gap_1().max_h(px(160.)).overflow_y_hidden();
@@ -497,9 +512,13 @@ impl EditSession {
                             .cursor_pointer()
                             .hover(|d| d.border_color(tok::border_strong()))
                             .child(
-                                div().size(px(10.)).rounded_full().bg(lightair_render::compose::BACKDROPS
-                                    .get(saved.look.backdrop.max(0) as usize)
-                                    .map_or(tok::bg_panel(), |b| rgb(b.0[1]).into())),
+                                div().size(px(10.)).rounded_full().bg(saved
+                                    .backdrop
+                                    .clone()
+                                    .or_else(|| lightair_render::sequence::Background::of_screen_backdrop(saved.look.backdrop))
+                                    .and_then(|b| b.gradient())
+                                    .and_then(|g| g.stops.get(g.stops.len() / 2).map(|s| rgb(s.1).into()))
+                                    .unwrap_or(tok::bg_panel())),
                             )
                             .child(
                                 div()
@@ -518,9 +537,13 @@ impl EditSession {
                                 this.change_look(
                                     mid,
                                     move |e| {
+                                        let backdrop = a.backdrop.clone().or_else(|| {
+                                            lightair_render::sequence::Background::of_screen_backdrop(a.look.backdrop)
+                                        });
                                         e.look = a.look;
                                         e.pointer = a.pointer;
                                         e.zoom_feel = a.zoom_feel;
+                                        e.set_backdrop(backdrop);
                                     },
                                     cx,
                                 );
@@ -569,6 +592,7 @@ impl EditSession {
                         look: e.look,
                         pointer: e.pointer,
                         zoom_feel: e.zoom_feel,
+                        backdrop: e.backdrop_now(),
                         camera,
                     };
                     let _ = std::fs::create_dir_all(saved_dir());
