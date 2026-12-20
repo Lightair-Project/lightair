@@ -81,6 +81,8 @@ mod mix_doc;
 mod publish;
 mod connections;
 mod voice_text;
+mod dubbing;
+mod fix_word;
 mod panels;
 mod speaker;
 mod speed;

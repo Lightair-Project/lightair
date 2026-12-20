@@ -133,6 +133,8 @@ pub(super) struct ExportPanel {
     pub(super) all: bool,
     /// Put the finished file on the clipboard as it ends (kept for the next export).
     copy_when_done: bool,
+    /// A dubbed canvas: a file for each language (the original's too), not only the one it plays.
+    each_language: bool,
     /// When the file was last copied (its button says Copied for two seconds).
     copied_at: Option<Instant>,
     /// A repaint is waiting for the Copied to wear off.
@@ -353,6 +355,7 @@ impl EditSession {
             result: None,
             all: false,
             copy_when_done: crate::prefs::load_from(&crate::prefs::path()).editor.copy_export,
+            each_language: false,
             copied_at: None,
             copied_tick: std::cell::Cell::new(false),
         });
@@ -456,6 +459,19 @@ impl EditSession {
                         ((c.sequence.size.0 as f64 * k).round() as u32, (c.sequence.size.1 as f64 * k).round() as u32)
                     });
                     (format!("{typed} · {}", c.name), Owned { media: p.media.clone(), seq: c.sequence.clone(), compounds: p.compounds.clone(), multicams: p.multicams.clone(), variables: p.variables.clone(), values: p.values.clone() }, st, c.sequence.export_range())
+                })
+                .collect()
+        } else if panel.each_language && !self.dub_languages().is_empty() {
+            // a file per language (editor/dubbing): the original, then each dub
+            let Some(owned) = self.owned() else { return };
+            let range = self.export_range();
+            std::iter::once(None)
+                .chain(self.dub_languages().into_iter().map(Some))
+                .map(|l| {
+                    let mut o = owned.clone();
+                    let name = l.as_deref().map_or("Original", lightair_voice::eleven::language_name).to_string();
+                    o.seq.language = l;
+                    (format!("{typed} · {name}"), o, settings, range)
                 })
                 .collect()
         } else {
@@ -613,9 +629,11 @@ impl EditSession {
         let (project, project_fps) = (seq.size, seq.fps);
         let busy = panel.started.is_some();
         let me = cx.entity().downgrade();
+        // (rows keep their height: the body scrolls rather than squeezing them into each other)
         let row = |name: &'static str, control: AnyElement| {
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap_3()
                 .min_h(px(30.))
@@ -632,6 +650,7 @@ impl EditSession {
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_1p5()
                     .children(self.text_field("exp-name").map(|i| div().flex_1().min_w_0().child(TextInput::new(&i))))
@@ -640,6 +659,7 @@ impl EditSession {
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_1()
                     .pb_2()
@@ -674,6 +694,7 @@ impl EditSession {
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap_3()
                     .min_h(px(28.))
@@ -862,6 +883,22 @@ impl EditSession {
             ));
         }
 
+        // a dubbed canvas: the language it plays, or a file for each (editor/dubbing)
+        let langs = self.dub_languages();
+        if !langs.is_empty() && !panel.all && s.container.has_audio() {
+            let now = seq.language.as_deref().map_or("Original", lightair_voice::eleven::language_name).to_string();
+            let choices: Vec<(String, bool)> = vec![(format!("{now} only"), false), (format!("One per language · {}", langs.len() + 1), true)];
+            body = body.child(row(
+                "Languages",
+                self.menu_button("exp-languages", choices, panel.each_language, |this, v, cx| {
+                    if let Some(p) = &mut this.export_panel {
+                        p.each_language = v;
+                    }
+                    cx.notify();
+                }, cx),
+            ));
+        }
+
         // then uploaded to YouTube (one canvas's export)
         if s.container.has_video() && !panel.all {
             body = body.child(self.youtube_section(cx));
@@ -873,6 +910,7 @@ impl EditSession {
             div()
                 .id("exp-advanced")
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap_1()
                 .mt_2()

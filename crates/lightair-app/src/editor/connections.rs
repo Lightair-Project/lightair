@@ -7,7 +7,7 @@
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::*;
 use lightair_model::Id;
 use lightair_render::sequence::Media;
@@ -23,12 +23,19 @@ const SERVICES: &[&str] = &["elevenlabs", "groq", "openai", "cartesia"];
 /// Something that sends the project's sound to a service, waiting for the person's yes.
 pub(super) enum Ask {
     Transcribe { engine: String, media: Box<Media> },
+    /// Dubbing the canvas's sound (editor/dubbing).
+    Dub { languages: Vec<String>, clone_voices: bool },
+    /// A word said again in the speaker's own voice (editor/fix_word).
+    FixWord { clip: Id, media: Box<Media>, word: usize, text: String },
 }
 
 impl Ask {
-    fn service(&self) -> &str {
+    pub(super) fn service(&self) -> &str {
         match self {
             Ask::Transcribe { engine, .. } => engine,
+            Ask::Dub { .. } => "elevenlabs",
+            // (a voice of one's own is asked for on its own)
+            Ask::FixWord { .. } => "elevenlabs-voice",
         }
     }
 }
@@ -39,6 +46,11 @@ pub(super) enum Event {
     Keys(Vec<String>),
     /// A medium transcribed by a service: its words and speakers, or why not.
     Heard(Id, Result<(Transcript, Option<Speakers>), String>),
+    /// A medium dubbed into a language (its file), or why not; then the dub's end.
+    Dubbed(Id, String, Result<std::path::PathBuf, String>),
+    DubEnded,
+    /// A word said again (editor/fix_word).
+    Fixed(Result<Box<super::fix_word::Fixed>, String>),
 }
 
 #[derive(Default)]
@@ -49,6 +61,10 @@ pub(super) struct ConnUi {
     pub(super) asking: Option<Ask>,
     /// A speaker being renamed: its medium, its place, the field.
     pub(super) rename: Option<(Id, u8, Entity<InputState>)>,
+    /// The Dub sheet and a dub running (editor/dubbing).
+    pub(super) dub: super::dubbing::DubUi,
+    /// A word being retyped (editor/fix_word).
+    pub(super) fix: super::fix_word::FixUi,
     _subs: Vec<Subscription>,
 }
 
@@ -80,6 +96,17 @@ pub(super) fn key(service: &str) -> Option<String> {
     crate::piair::keys::get(service)
 }
 
+/// Where a service is (its own address, or a check run's stand-in).
+pub(super) fn service_base(service: &str) -> String {
+    if let Some(b) = check_base() {
+        return format!("{b}/{service}");
+    }
+    match service {
+        "elevenlabs" => lightair_voice::eleven::BASE.into(),
+        other => engine_base(other),
+    }
+}
+
 /// Where a transcribing engine is (its own address, or a check run's stand-in).
 fn engine_base(engine: &str) -> String {
     if let Some(b) = check_base() {
@@ -103,6 +130,7 @@ impl EditSession {
     /// For the check driver: every sheet over the Editor closed.
     pub fn check_close_sheets(&mut self, cx: &mut Context<Self>) {
         self.conn.asking = None;
+        self.conn.dub.open = false;
         self.vt.open = false;
         self.export_panel = None;
         cx.notify();
@@ -158,6 +186,8 @@ impl EditSession {
     fn run_ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
         match ask {
             Ask::Transcribe { engine, media } => self.transcribe_with(&engine, &media, cx),
+            Ask::Dub { languages, clone_voices } => self.run_dub(languages, clone_voices, cx),
+            Ask::FixWord { clip, media, word, text } => self.run_fix(clip, *media, word, text, cx),
         }
     }
 
@@ -187,6 +217,9 @@ impl EditSession {
     pub(super) fn take_connect(&mut self, e: Event, cx: &mut Context<Self>) {
         match e {
             Event::Keys(k) => self.conn.keys = Some(k),
+            Event::Dubbed(m, l, r) => self.take_dubbed(m, l, r, cx),
+            Event::DubEnded => self.dub_ended(cx),
+            Event::Fixed(r) => self.take_fixed(r, cx),
             Event::Heard(media, r) => {
                 self.transcribing = None;
                 match r {
@@ -254,6 +287,8 @@ impl EditSession {
         let ask = self.conn.asking.as_ref()?;
         let service = service_name(ask.service());
         let (title, body) = match ask {
+            Ask::Dub { languages, .. } => self.dub_consent(languages),
+            Ask::FixWord { media, .. } => self.fix_consent(media),
             Ask::Transcribe { media, .. } => (
                 format!("Send this project’s speech to {service}?"),
                 format!(
@@ -324,6 +359,8 @@ impl EditSession {
         }
         // a colour per speaker, from the design's two
         let bg = [rgb(0x3A2F55), rgb(0x24443A), rgb(0x4A3A24), rgb(0x2A3D52)][speaker as usize % 4];
+        let me = self.medium(media).and_then(Speakers::of).is_some_and(|s| s.me.contains(&speaker));
+        let weak = cx.entity().downgrade();
         div()
             .id(("ed-tr-speaker", key))
             .flex_none()
@@ -334,10 +371,55 @@ impl EditSession {
             .text_size(px(11.))
             .text_color(tok::text())
             .cursor_pointer()
-            .tooltip(ui::tip("Rename"))
-            .child(name.to_string())
+            .tooltip(ui::tip("Click to rename; right-click to mark the speaker as you (only your own voice can say a changed word)"))
+            .child(if me { format!("{name} · you") } else { name.to_string() })
             .on_click(cx.listener(move |this, _, window, cx| this.start_speaker_rename(media, speaker, window, cx)))
+            .context_menu(move |menu, _, _| {
+                let (a, b) = (weak.clone(), weak.clone());
+                menu.item(PopupMenuItem::new("This is me").checked(me).on_click(move |_, _, cx| {
+                    let _ = a.update(cx, |this, cx| this.set_me(media, speaker, !me, cx));
+                }))
+                .item(PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
+                    let _ = b.update(cx, |this, cx| this.start_speaker_rename(media, speaker, window, cx));
+                }))
+            })
             .into_any_element()
+    }
+
+    /// A speaker's new name (empty: kept as it was).
+    pub(super) fn rename_speaker(&mut self, media: Id, speaker: u8, name: String, cx: &mut Context<Self>) {
+        if !name.is_empty() {
+            self.change(
+                |s| {
+                    if let Some(m) = s.media.iter_mut().find(|m| m.id == media)
+                        && let Some(mut sp) = Speakers::of(m)
+                        && let Some(n) = sp.names.get_mut(speaker as usize)
+                    {
+                        *n = name;
+                        Speakers::set(m, Some(sp));
+                    }
+                },
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// For the check driver: `rename <n> <name>` renames speaker n of the first medium with
+    /// speakers (as its chip's field does); `connect` is the Connect… entry (Settings ›
+    /// Connections).
+    pub fn check_speaker(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let parts: Vec<&str> = what.splitn(3, ' ').collect();
+        match parts.as_slice() {
+            ["rename", n, name] => {
+                let media = self.project.as_ref().and_then(|p| p.media.iter().find(|m| Speakers::of(m).is_some()).map(|m| m.id));
+                if let (Some(m), Ok(n)) = (media, n.parse()) {
+                    self.rename_speaker(m, n, name.to_string(), cx);
+                }
+            }
+            ["connect"] => window.dispatch_action(Box::new(crate::shell::ConnectionsSettings), cx),
+            _ => {}
+        }
     }
 
     fn start_speaker_rename(&mut self, media: Id, speaker: u8, window: &mut Window, cx: &mut Context<Self>) {
@@ -351,21 +433,7 @@ impl EditSession {
             if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 let name = input.read(cx).value().trim().to_string();
                 this.conn.rename = None;
-                if !name.is_empty() {
-                    this.change(
-                        |s| {
-                            if let Some(m) = s.media.iter_mut().find(|m| m.id == media)
-                                && let Some(mut sp) = Speakers::of(m)
-                                && let Some(n) = sp.names.get_mut(speaker as usize)
-                            {
-                                *n = name;
-                                Speakers::set(m, Some(sp));
-                            }
-                        },
-                        cx,
-                    );
-                }
-                cx.notify();
+                this.rename_speaker(media, speaker, name, cx);
             }
         });
         self.conn._subs = vec![sub];
@@ -376,9 +444,14 @@ impl EditSession {
 
 /// `files` decoded and mixed to 16 kHz mono 16-bit.
 pub(super) fn mono_16k(files: &[std::path::PathBuf]) -> Result<Vec<i16>, String> {
+    mono_at(files, stt::RATE)
+}
+
+/// `files` decoded and mixed to mono 16-bit at `rate`.
+pub(super) fn mono_at(files: &[std::path::PathBuf], rate: u32) -> Result<Vec<i16>, String> {
     let mut mix: Vec<f32> = Vec::new();
     for f in files {
-        let s = lightair_render::sound::decode_track(f, None, stt::RATE, 1).map_err(|e| e.to_string())?;
+        let s = lightair_render::sound::decode_track(f, None, rate, 1).map_err(|e| e.to_string())?;
         if mix.len() < s.len() {
             mix.resize(s.len(), 0.0);
         }

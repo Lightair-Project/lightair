@@ -28,6 +28,10 @@ struct W {
     filler: bool,
     /// Who said it (its place among the medium's speakers), when a service told them apart.
     speaker: Option<u8>,
+    /// Its place among the medium's words (editor/fix_word).
+    wi: usize,
+    /// A word said again in the speaker's own voice (editor/fix_word): marked.
+    changed: bool,
 }
 
 /// What the panel's data was worked out for: the project's version, whole timeline or not, the clips.
@@ -122,7 +126,8 @@ impl EditSession {
             .iter()
             .filter(|t| t.kind == TrackKind::Audio)
             .flat_map(|t| t.clips.iter())
-            .filter(|c| c.content.is_none() && c.compound.is_none() && c.angle.is_none() && !c.adjustment)
+            // (a muted clip says nothing: a changed word's old sound among them)
+            .filter(|c| c.content.is_none() && c.compound.is_none() && c.angle.is_none() && !c.adjustment && !c.muted)
             .filter(|c| keep.as_ref().is_none_or(|k| k.contains(&c.id)))
             .collect();
         clips.sort_by_key(|c| c.start_ms);
@@ -137,6 +142,13 @@ impl EditSession {
             seen.push(key);
             let name = clip_name(&view, c);
             let (start, end) = (c.start_ms, c.end_ms());
+            // a word said again (editor/fix_word): its new word, marked
+            if let Some(to) = m.extra.get("changed_word").and_then(|v| v["to"].as_str()) {
+                let (a, b) = (c.start_ms, c.end_ms());
+                let w = W { a, b, sa: c.in_ms, sb: c.out_ms, text: to.to_string(), filler: false, speaker: None, wi: 0, changed: true };
+                groups.push(Group { clip: c.id, media: m.id, speakers: Vec::new(), name, start, end, body: Body::Words(vec![w]), fillers: Vec::new(), pauses: Vec::new() });
+                continue;
+            }
             let Some(t) = &m.transcript else {
                 groups.push(Group { clip: c.id, media: m.id, speakers: Vec::new(), name, start, end, body: Body::Untranscribed(Box::new(m.clone())), fillers: Vec::new(), pauses: Vec::new() });
                 continue;
@@ -148,7 +160,7 @@ impl EditSession {
                 .iter()
                 .enumerate()
                 .filter(|(_, w)| w.end_ms > c.in_ms && w.start_ms < c.out_ms)
-                .map(|(i, w)| W { a: at(w.start_ms), b: at(w.end_ms), sa: w.start_ms.max(c.in_ms), sb: w.end_ms.min(c.out_ms), text: w.text.clone(), filler: speech::filler(t, &w.text), speaker: spk.as_ref().and_then(|s| s.of_word.get(i).copied()) })
+                .map(|(i, w)| W { a: at(w.start_ms), b: at(w.end_ms), sa: w.start_ms.max(c.in_ms), sb: w.end_ms.min(c.out_ms), text: w.text.clone(), filler: speech::filler(t, &w.text), speaker: spk.as_ref().and_then(|s| s.of_word.get(i).copied()), wi: i, changed: false })
                 .collect();
             let fillers: Vec<(u64, u64)> = words.iter().filter(|w| w.filler).map(|w| (w.sa, w.sb)).collect();
             let mut pauses = Vec::new();
@@ -414,7 +426,12 @@ impl EditSession {
                         let mut line = div().flex().flex_wrap().gap_x_1().gap_y_0p5().flex_1().min_w_0().text_size(px(13.)).line_height(px(20.));
                         for (wi, w) in words.iter().enumerate().take(end).skip(start) {
                             let gidx = index + wi;
-                            let (a, sa, sb, clip) = (w.a, w.sa, w.sb, g.clip);
+                            let (a, sa, sb, clip, media, wnum) = (w.a, w.sa, w.sb, g.clip, g.media, w.wi);
+                            // being retyped (editor/fix_word)
+                            if let Some(field) = self.fix_field(clip, wnum) {
+                                line = line.child(div().w(px(120.)).child(Input::new(&field).xsmall()));
+                                continue;
+                            }
                             let cut = marked.contains(&(clip, sa, sb));
                             let here = now == Some(gidx);
                             let found = hits.contains(&gidx);
@@ -426,12 +443,20 @@ impl EditSession {
                                     .rounded(px(3.))
                                     .cursor_pointer()
                                     .when(w.filler, |d| d.border_b_1().border_dashed().border_color(rgb(0xFBBF24)))
+                                    .when(w.changed, |d| d.border_1().border_color(rgb(0x4DA3FF)).bg(rgba(0x4DA3FF33)))
                                     .when(found, |d| d.bg(rgba(if current_hit { 0xFBBF2480 } else { 0xFBBF2438 })))
                                     .when(cut, |d| d.line_through().bg(rgba(0xEF444440)).text_color(tok::text_tertiary()))
                                     .when(here, |d| d.bg(tok::text()).text_color(tok::bg_app()))
                                     .hover(|d| d.bg(tok::bg_selected()))
                                     .child(w.text.clone())
-                                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.transcript_click(gi, wi, clip, ev.modifiers().shift, a, cx))),
+                                    .tooltip(ui::tip("Double-click to retype it in your own voice"))
+                                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                                        if ev.click_count() == 2 {
+                                            this.start_fix(clip, media, wnum, window, cx);
+                                        } else {
+                                            this.transcript_click(gi, wi, clip, ev.modifiers().shift, a, cx)
+                                        }
+                                    })),
                             );
                         }
                         group = group.child(

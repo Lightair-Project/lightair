@@ -426,7 +426,8 @@ impl EditSession {
                     menu
                 },
             );
-        bar.child(add).into_any_element()
+        // the language the canvas plays, once it's dubbed (editor/dubbing)
+        bar.child(add).child(div().flex_1()).children(self.language_menu(cx)).into_any_element()
     }
 
     /// With nothing picked, the inspector shows the canvas: its size and frame rate (the
