@@ -208,6 +208,8 @@ const INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 	<key>NSHumanReadableCopyright</key><string>© 2026 Bregas S. Wicaksono (MoonGoblin). GPL-3.0-or-later or commercial terms.</string>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>NSAppleScriptEnabled</key><true/>
+	<key>OSAScriptingDefinition</key><string>Lightair.sdef</string>
 	<key>NSCameraUsageDescription</key><string>Lightair shows your camera in your scenes and recordings.</string>
 	<key>NSCameraUseContinuityCameraDeviceType</key><true/>
 	<key>NSMicrophoneUsageDescription</key><string>Lightair records and streams your microphone.</string>
@@ -254,6 +256,8 @@ fn bundle(release: bool) -> anyhow::Result<()> {
     if icns.exists() {
         std::fs::copy(icns, app.join("Resources/Lightair.icns"))?;
     }
+    // the scripting dictionary (windows and the Standard Suite answer Apple Events)
+    std::fs::copy(root.join("assets/Lightair.sdef"), app.join("Resources/Lightair.sdef"))?;
     stream_deck_plugin(&app.join("Resources/Lightair.streamDeckPlugin"))?;
     // the agent skill for the MCP server (skills/lightair), matching this build's tools
     copy_dir(&root.join("skills"), &app.join("Resources/skills"))?;

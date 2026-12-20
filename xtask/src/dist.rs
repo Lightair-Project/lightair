@@ -121,6 +121,7 @@ fn build() -> anyhow::Result<()> {
     std::fs::write(c.join("Info.plist"), plist)?;
     std::fs::copy(root.join("branding/final/icon/Lightair.icns"), c.join("Resources/Lightair.icns"))?;
     std::fs::copy(root.join("branding/final/icon/lightair-icon-512.png"), c.join("Resources/lightair-icon-512.png"))?;
+    std::fs::copy(root.join("assets/Lightair.sdef"), c.join("Resources/Lightair.sdef"))?;
     crate::stream_deck_plugin(&c.join("Resources/Lightair.streamDeckPlugin"))?;
     // the agent skill for the MCP server (skills/lightair), matching this build's tools
     crate::copy_dir(&root.join("skills"), &c.join("Resources/skills"))?;
