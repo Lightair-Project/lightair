@@ -1228,10 +1228,22 @@ impl Studio {
         }
         if self.is_recording() {
             let status = runtime().recording();
+            let show = show_guests(self.workspace());
             if let Some(p) = &mut self.pending {
                 p.stopped = true;
                 if let OutputState::Active { since } | OutputState::Reconnecting { since } = status.state {
                     p.item.duration_ms = Some(status.recorded(since).as_millis() as u64);
+                }
+                // its remote guests, whose own recordings arrive beside it (guests/): who they were
+                if let Some(folder) = p.item.files.first().map(|f| f.path.with_extension(""))
+                    && folder.join("guests").is_dir()
+                {
+                    let guests = show.clone();
+                    let (started, len) = (p.item.started_ms, p.item.duration_ms.unwrap_or(0));
+                    let rec = format!("rec-{started}");
+                    std::thread::spawn(move || {
+                        let _ = lightair_store::raw_guests::write_meta(&folder, started, len, &rec, &guests);
+                    });
                 }
             }
             self.engine.post(|s| s.outputs.stop_recording());
@@ -1519,26 +1531,8 @@ impl Studio {
         // its remote guests (their own recordings arrive in guests/<key>/ after the show): who,
         // and their colour (their strip's, else their badge's); their strip's sound as heard on
         // the call is marked theirs
-        let guests: Vec<(String, String, u32)> = workspace
-            .sources
-            .values()
-            .filter(|s| s.kind == lightair_host::guests::KIND)
-            .map(|s| {
-                let strip = workspace.tracks.iter().find(|k| k.source == s.id).and_then(|k| k.color);
-                (
-                    s.id.to_string(),
-                    s.name.clone(),
-                    strip.unwrap_or_else(|| lightair_render::guests::colour_for(&s.name)),
-                )
-            })
-            .collect();
-        let guest_of = |name: &str| {
-            workspace
-                .tracks
-                .iter()
-                .find(|k| k.name == name && guests.iter().any(|g| g.0 == k.source.to_string()))
-                .map(|k| k.source.to_string())
-        };
+        let guests = show_guests(&workspace);
+        let guest_of = |name: &str| guest_strip(&workspace, &guests, name);
         let sidecar = serde_json::json!({
             "started_ms": t.item.started_ms,
             "duration_ms": t.item.duration_ms,
@@ -1586,6 +1580,11 @@ impl Studio {
             "markers": t.item.markers,
             // where it was paused, on the files' clock (each a cut in the files)
             "pauses_ms": t.pauses.iter().map(|&(a, _)| (a - t.paused_before(a)).as_millis() as u64).collect::<Vec<_>>(),
+            // and how long each was (guests' own recordings run through them)
+            "pauses": t.pauses.iter().map(|&(a, b)| serde_json::json!({
+                "at_ms": (a - t.paused_before(a)).as_millis() as u64,
+                "len_ms": b.map_or(0, |b| b.saturating_sub(a).as_millis() as u64),
+            })).collect::<Vec<_>>(),
         });
         let studio_take_json = t.folder.join("take.json");
         if let Ok(text) = serde_json::to_string_pretty(&sidecar) {
@@ -1847,6 +1846,8 @@ impl Studio {
         };
         let names: Vec<String> =
             report.files.iter().filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+        let ws = self.workspace().clone();
+        let guests = show_guests(&ws);
         let tracks: Vec<serde_json::Value> = report
             .files
             .iter()
@@ -1855,6 +1856,8 @@ impl Studio {
                 serde_json::json!({
                     "file": f.file_name().map(|n| n.to_string_lossy().into_owned()),
                     "name": strip.map(|(_, n, _)| n.clone()),
+                    // a remote guest's sound as heard on the call (their own recording arrives beside it)
+                    "guest": strip.and_then(|(_, n, _)| guest_strip(&ws, &guests, n)),
                     // an unbaked file: its strip's settings, to play it as heard
                     "strip": strip.and_then(|(_, _, s)| s.clone()),
                 })
@@ -2582,4 +2585,27 @@ fn fresh_plugin_states(strip: Option<serde_json::Value>) -> Option<serde_json::V
         }
     }
     Some(strip)
+}
+
+/// The show's remote guests, for a recording to keep: their key (their source's id), name and
+/// colour (their strip's, else their badge's).
+fn show_guests(workspace: &lightair_model::Workspace) -> Vec<(String, String, u32)> {
+    workspace
+        .sources
+        .values()
+        .filter(|s| s.kind == lightair_host::guests::KIND)
+        .map(|s| {
+            let strip = workspace.tracks.iter().find(|k| k.source == s.id).and_then(|k| k.color);
+            (s.id.to_string(), s.name.clone(), strip.unwrap_or_else(|| lightair_render::guests::colour_for(&s.name)))
+        })
+        .collect()
+}
+
+/// Whose sound as heard on the call the strip named `name` is (a guest's key), if a guest's.
+fn guest_strip(workspace: &lightair_model::Workspace, guests: &[(String, String, u32)], name: &str) -> Option<String> {
+    workspace
+        .tracks
+        .iter()
+        .find(|k| k.name == name && guests.iter().any(|g| g.0 == k.source.to_string()))
+        .map(|k| k.source.to_string())
 }
