@@ -112,6 +112,7 @@ mod voiceover;
 mod words;
 mod zooms;
 mod layouts;
+mod layout_maker;
 use lightair_render::sequence::Content;
 use looks::{heading, label, label_hint, line};
 use crate::ui::ScrollY;
@@ -643,6 +644,10 @@ pub struct EditSession {
     mix_cache: std::cell::RefCell<mix_doc::MixCache>,
     /// The track whose + in the mixer asked for an effect (the picker shows beside the strips).
     mixer_adding: Option<Id>,
+    /// Follow the speaker being worked out (the layouts inspector says so).
+    follow_busy: std::cell::Cell<bool>,
+    /// The Layout maker, open (editor/layout_maker).
+    layout_maker: Option<layout_maker::Maker>,
     /// The transition picked on the timeline (the clip after its cut).
     picked_transition: Option<Id>,
     /// A transition held over the timeline from the Looks panel (editor/trans_ui).
@@ -1103,6 +1108,8 @@ impl EditSession {
             mixer: None,
             mix_cache: Default::default(),
             mixer_adding: None,
+            follow_busy: Default::default(),
+            layout_maker: None,
             picked_transition: None,
             trans_ghost: Default::default(),
             trans_held: Default::default(),

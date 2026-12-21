@@ -207,6 +207,32 @@ impl EditSession {
     pub fn check_pick(&mut self, n: usize, tab: &str, cx: &mut Context<Self>) {
         // ("layout", "layout-open": the nth stretch on the layouts track picked, its Camera fold
         // shut or open; "layout-add": a side by side added at the playhead, n ms in)
+        // ("layout-kind:<name>": the picked stretch made that layout; "layout-follow": it follows
+        // the speaker; "layout-maker": the Layout maker opened from it; "layout-fix": its cuts
+        // made fixed)
+        if let Some(name) = tab.strip_prefix("layout-kind:") {
+            self.pick_layout(Some(n), cx);
+            if let Some(k) =
+                lightair_render::edit::LayoutKind::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(name))
+            {
+                self.change_layout(|l| l.kind = k, cx);
+            }
+            return;
+        }
+        if tab == "layout-follow" {
+            self.pick_layout(Some(n), cx);
+            self.set_follow(true, cx);
+            return;
+        }
+        if tab == "layout-maker" {
+            self.pick_layout(Some(n), cx);
+            self.open_layout_maker_from(n, cx);
+            return;
+        }
+        if tab == "layout-fix" {
+            self.fix_follow_cuts(n, cx);
+            return;
+        }
         if tab.starts_with("layout") {
             self.look_open.remove("camera");
             if tab == "layout-open" {

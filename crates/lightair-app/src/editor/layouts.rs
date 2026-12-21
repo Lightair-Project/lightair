@@ -8,10 +8,10 @@
 //! its edges to trim it (a seam moves both sides). The inspector switches its layout and sets
 //! how it looks and how it glides in.
 
-use super::looks::{label, label_hint, with_hint};
+use super::looks::{label, label_hint, line, with_hint};
 use super::*;
 use gpui_kit::component::menu::PopupMenu;
-use lightair_render::edit::{CamLayout, CamStyle, Corner, LayoutKind};
+use lightair_render::edit::{CamLayout, CamStyle, Corner, CustomLayout, LayoutKind, camera_letter};
 use lightair_render::sequence::{Clip, TakeRole};
 
 pub(super) const LAYOUT_H: f32 = 34.0;
@@ -37,7 +37,37 @@ fn colour(k: LayoutKind) -> u32 {
         LayoutKind::SideBySide => 0x5B4A7A,
         LayoutKind::Camera => 0x7A5A3A,
         LayoutKind::Cutout => 0x6B3A5A,
+        LayoutKind::TwoBubbles => 0x3F6B5E,
+        LayoutKind::Duo => 0x6B4E3A,
+        LayoutKind::DuoScreen => 0x4E4A7A,
+        LayoutKind::Pip => 0x7A4E3A,
+        LayoutKind::Grid => 0x5A5A3A,
+        LayoutKind::Row => 0x3A5A7A,
+        LayoutKind::Yours => 0x5A3A6B,
     }
+}
+
+/// Each camera's colour (A first), on chips, tiles and the speaker bars.
+pub(super) const CAM_COLOURS: [u32; 6] = [0xC2643C, 0x3C8F6F, 0x7B5BC2, 0xB8913A, 0x3A7DB8, 0x9C4A6E];
+
+pub(super) fn cam_colour(i: usize) -> u32 {
+    CAM_COLOURS[i % CAM_COLOURS.len()]
+}
+
+/// A camera's letter on a small round chip in its colour.
+pub(super) fn cam_dot(i: usize, size: f32) -> Div {
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded_full()
+        .bg(rgb(cam_colour(i)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(size * 0.6))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(0xFFFFFF))
+        .child(camera_letter(i).to_string())
 }
 
 fn icon(k: LayoutKind) -> &'static str {
@@ -47,28 +77,43 @@ fn icon(k: LayoutKind) -> &'static str {
         LayoutKind::SideBySide => "columns-2",
         LayoutKind::Camera => "video",
         LayoutKind::Cutout => "square-user",
+        LayoutKind::TwoBubbles => "users",
+        LayoutKind::Duo => "columns-2",
+        LayoutKind::DuoScreen => "layout-panel-left",
+        LayoutKind::Pip => "picture-in-picture-2",
+        LayoutKind::Grid => "layout-grid",
+        LayoutKind::Row => "rows-3",
+        LayoutKind::Yours => "layout-dashboard",
     }
 }
 
-/// A small picture of a layout (78×44), as the menu and the inspector's tiles show it.
-fn mini(k: LayoutKind, style: &CamStyle) -> Div {
+/// A small picture of a layout (78×44), as the menu and the inspector's tiles show it, with
+/// `cameras` cameras (each in its colour, its letter on it).
+pub(super) fn mini(k: LayoutKind, style: &CamStyle, cameras: usize, custom: Option<&CustomLayout>) -> Div {
     let (w, h) = (78.0_f32, 44.0_f32);
-    let a = CamLayout { style: *style, ..CamLayout::new(0, 1, k) }.arrange((w, h), 16.0 / 9.0);
-    let screen = a.screen.unwrap_or((w * 0.1, h * 0.12, w * 0.8, h * 0.76));
-    let backdrop = if k == LayoutKind::SideBySide { rgb(0x141414) } else { rgb(0x2C3A6B) };
-    let mut d = div().relative().flex_none().w(px(w)).h(px(h)).rounded(px(5.)).overflow_hidden().bg(backdrop).child(
-        div()
-            .absolute()
-            .left(px(screen.0))
-            .top(px(screen.1))
-            .w(px(screen.2))
-            .h(px(screen.3))
-            .rounded(px(3.))
-            .bg(if k == LayoutKind::SideBySide { rgb(0x2C3A6B) } else { rgb(0x1E1E21) }),
-    );
-    if a.camera_opacity > 0.0 {
-        let (x, y, cw, ch) = a.camera;
-        let r = a.radius * cw.min(ch);
+    let n = cameras.max(k.needs()).max(1);
+    let l = CamLayout { style: *style, custom: custom.map(|c| c.id), ..CamLayout::new(0, 1, k) };
+    let a = l.arrange_at((w, h), 16.0 / 9.0, 0.5, n, 0, custom);
+    let mut d = div().relative().flex_none().w(px(w)).h(px(h)).rounded(px(5.)).overflow_hidden().bg(rgb(0x141414));
+    if a.screen_shown > 0.0 {
+        let screen = a.screen.unwrap_or((0.0, 0.0, w, h));
+        d = d.child(
+            div()
+                .absolute()
+                .left(px(screen.0))
+                .top(px(screen.1))
+                .w(px(screen.2))
+                .h(px(screen.3))
+                .rounded(px(if a.screen.is_some() { 3. } else { 0. }))
+                .bg(rgb(0x2C3A6B)),
+        );
+    }
+    // larger first, so a bubble sits over a full frame
+    let mut shown: Vec<(usize, lightair_render::edit::Slot)> =
+        (0..n).map(|i| (i, a.camera(i))).filter(|(_, s)| s.opacity > 0.0).collect();
+    shown.sort_by(|p, q| (q.1.rect.2 * q.1.rect.3).total_cmp(&(p.1.rect.2 * p.1.rect.3)));
+    for (i, slot) in shown {
+        let (x, y, cw, ch) = slot.rect;
         d = d.child(
             div()
                 .absolute()
@@ -76,14 +121,15 @@ fn mini(k: LayoutKind, style: &CamStyle) -> Div {
                 .top(px(y))
                 .w(px(cw))
                 .h(px(ch))
-                .rounded(px(r))
-                .overflow_hidden()
-                .bg(rgb(0x4A3C32))
-                .when(k == LayoutKind::Bubble, |d| d.border_1().border_color(rgb(0xFFFFFF)))
+                .rounded(px(slot.radius * cw.min(ch)))
+                .bg(rgb(cam_colour(i)))
                 .flex()
-                .items_end()
+                .items_center()
                 .justify_center()
-                .child(div().w(relative(0.46)).h(relative(0.66)).rounded_t(px(ch)).bg(rgb(0xB58A6B))),
+                .text_size(px((ch * 0.4).clamp(6.0, 10.0)))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(0xFFFFFF))
+                .child(camera_letter(i).to_string()),
         );
     }
     d
@@ -116,14 +162,15 @@ impl EditSession {
     /// A take's camera is in the canvas (or layouts are): the layouts lane shows, when Settings ›
     /// Editor has it on.
     pub(super) fn has_layouts_lane(&self) -> bool {
-        self.layouts_lane.0 && self.seq().is_some_and(|s| {
-            !s.layouts.is_empty()
-                || s.tracks
-                    .iter()
-                    .filter(|t| t.kind == TrackKind::Video)
-                    .flat_map(|t| &t.clips)
-                    .any(|c| c.role == Some(TakeRole::Camera))
-        })
+        self.layouts_lane.0
+            && self.seq().is_some_and(|s| {
+                !s.layouts.is_empty()
+                    || s.tracks
+                        .iter()
+                        .filter(|t| t.kind == TrackKind::Video)
+                        .flat_map(|t| &t.clips)
+                        .any(|c| c.role == Some(TakeRole::Camera))
+            })
     }
 
     /// The take's cameras' spans on the timeline (where layouts do something).
@@ -140,7 +187,7 @@ impl EditSession {
 
     pub(super) fn picked_layout(&self) -> Option<(usize, CamLayout)> {
         let i = self.layout_sel?;
-        Some((i, *self.seq()?.layouts.get(i)?))
+        Some((i, self.seq()?.layouts.get(i)?.clone()))
     }
 
     pub(super) fn pick_layout(&mut self, i: Option<usize>, cx: &mut Context<Self>) {
@@ -150,7 +197,7 @@ impl EditSession {
         }
         self.layout_sel = i;
         // to the stretch, so its layout is in the player
-        if let Some(l) = i.and_then(|i| self.layouts().get(i).copied())
+        if let Some(l) = i.and_then(|i| self.layouts().get(i).cloned())
             && (self.playhead < l.start_ms || self.playhead >= l.end_ms)
         {
             self.seek(l.start_ms + (l.end_ms - l.start_ms) / 2, cx);
@@ -166,13 +213,13 @@ impl EditSession {
         let total = self.seq().map_or(0, |s| s.duration_ms());
         let at = layouts.iter().position(|l| l.start_ms <= t && t < l.end_ms);
         if let Some(i) = at {
-            let l = layouts[i];
+            let l = layouts[i].clone();
             if t < l.start_ms + SHORTEST || l.end_ms < t + SHORTEST {
                 self.change(|s| s.layouts[i].kind = kind, cx);
                 self.pick_layout(Some(i), cx);
                 return;
             }
-            let new = CamLayout { start_ms: t, kind, ..l };
+            let new = CamLayout { start_ms: t, kind, follow: None, ..l };
             self.change(
                 |s| {
                     s.layouts[i].end_ms = t;
@@ -212,7 +259,7 @@ impl EditSession {
                         }
                     }
                 }
-                s.layouts.push(new);
+                s.layouts.push(new.clone());
                 s.layouts.sort_by_key(|l| l.start_ms);
             },
             cx,
@@ -252,11 +299,11 @@ impl EditSession {
     /// trimmed (an edge on a seam moves the neighbour's too).
     pub(super) fn drag_layout(&mut self, index: usize, part: LayoutPart, t: u64) {
         let layouts = self.layouts();
-        let Some(l) = layouts.get(index).copied() else { return };
+        let Some(l) = layouts.get(index).cloned() else { return };
         let total = self.seq().map_or(0, |s| s.duration_ms()).max(l.end_ms);
-        let prev = index.checked_sub(1).and_then(|p| layouts.get(p).copied());
-        let next = layouts.get(index + 1).copied();
-        let (lo, hi) = (prev.map_or(0, |p| p.end_ms), next.map_or(total, |n| n.start_ms));
+        let prev = index.checked_sub(1).and_then(|p| layouts.get(p).cloned());
+        let next = layouts.get(index + 1).cloned();
+        let (lo, hi) = (prev.as_ref().map_or(0, |p| p.end_ms), next.as_ref().map_or(total, |n| n.start_ms));
         let len = l.end_ms - l.start_ms;
         let (mut start, mut end) = (l.start_ms, l.end_ms);
         let (mut prev_end, mut next_start) = (None, None);
@@ -301,8 +348,9 @@ impl EditSession {
     }
 
     /// The five layouts as menu items, each adding one at the playhead.
-    fn add_menu(ed: WeakEntity<Self>, mut m: PopupMenu) -> PopupMenu {
-        for k in LayoutKind::ALL {
+    fn add_menu(ed: WeakEntity<Self>, mut m: PopupMenu, cams: usize) -> PopupMenu {
+        // (only the layouts there are enough cameras for)
+        for k in LayoutKind::ALL.into_iter().filter(|k| *k != LayoutKind::Yours && k.needs() <= cams.max(1)) {
             let ed = ed.clone();
             m = m.item(PopupMenuItem::new(k.name()).icon(ui::icon(icon(k))).on_click(move |_, _, cx| {
                 if let Some(e) = ed.upgrade() {
@@ -332,7 +380,8 @@ impl EditSession {
         }
         let picked = self.layout_sel;
         let layouts = self.layouts();
-        for (index, l) in layouts.iter().copied().enumerate() {
+        let cams = self.cameras_n();
+        for (index, l) in layouts.iter().cloned().enumerate() {
             let (left, width) =
                 (self.x_of(l.start_ms), ((l.end_ms - l.start_ms) as f32 / 1000.0 * self.pps()).max(6.0));
             if left > 4000.0 || left + width < 0.0 {
@@ -359,8 +408,35 @@ impl EditSession {
                 .text_size(px(11.))
                 .text_color(rgb(0xFFFFFF))
                 .cursor(CursorStyle::OpenHand)
-                .child(ui::icon(icon(l.kind)).size(px(11.)).opacity(0.85))
-                .child(div().whitespace_nowrap().child(l.kind.name()))
+                .child(
+                    ui::icon(if l.follow.is_some() { "audio-lines" } else { icon(l.kind) }).size(px(11.)).opacity(0.85),
+                )
+                .child(div().whitespace_nowrap().child(if l.follow.is_some() {
+                    format!("Follow · {}", self.layout_name(&l))
+                } else {
+                    self.layout_name(&l)
+                }))
+                .children(self.layout_places(&l, cams).into_iter().map(|c| cam_dot(c, 13.)))
+                .children(l.follow.as_ref().map(|f| {
+                    // who's on, under the stretch: a bar in each speaker's colour
+                    let len = (l.end_ms - l.start_ms).max(1) as f32;
+                    let mut bars = div().absolute().left_0().right_0().bottom_0().h(px(3.));
+                    let cuts: Vec<(u64, u8)> = f.cuts.iter().copied().filter(|c| c.0 < l.end_ms).collect();
+                    for (n, (at, cam)) in cuts.iter().enumerate() {
+                        let a = at.max(&l.start_ms) - l.start_ms;
+                        let b = cuts.get(n + 1).map_or(l.end_ms, |c| c.0.min(l.end_ms)) - l.start_ms;
+                        bars = bars.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left(relative(a as f32 / len))
+                                .w(relative((b.saturating_sub(a)) as f32 / len))
+                                .bg(rgb(cam_colour(*cam as usize))),
+                        );
+                    }
+                    bars
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -382,15 +458,34 @@ impl EditSession {
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.pick_layout(Some(index), cx)))
                 .context_menu({
                     let ed = cx.entity().downgrade();
+                    let follows = l.follow.is_some();
                     move |m, _, _| {
-                        let ed = ed.clone();
-                        m.item(PopupMenuItem::new("Delete layout").icon(ui::icon("trash")).on_click(move |_, _, cx| {
-                            if let Some(e) = ed.upgrade() {
-                                e.update(cx, |e, cx| {
-                                    e.delete_layout(cx);
-                                });
+                        let (a, b, c) = (ed.clone(), ed.clone(), ed.clone());
+                        let m = if follows {
+                            m.item(PopupMenuItem::new("Make these cuts fixed").icon(ui::icon("scissors")).on_click(
+                                move |_, _, cx| {
+                                    if let Some(e) = a.upgrade() {
+                                        e.update(cx, |e, cx| e.fix_follow_cuts(index, cx));
+                                    }
+                                },
+                            ))
+                        } else {
+                            m
+                        };
+                        m.item(PopupMenuItem::new("Edit a copy").icon(ui::icon("copy")).on_click(move |_, _, cx| {
+                            if let Some(e) = b.upgrade() {
+                                e.update(cx, |e, cx| e.open_layout_maker_from(index, cx));
                             }
                         }))
+                        .item(
+                            PopupMenuItem::new("Delete layout").icon(ui::icon("trash")).on_click(move |_, _, cx| {
+                                if let Some(e) = c.upgrade() {
+                                    e.update(cx, |e, cx| {
+                                        e.delete_layout(cx);
+                                    });
+                                }
+                            }),
+                        )
                     }
                 });
             for left_edge in [true, false] {
@@ -409,7 +504,7 @@ impl EditSession {
         }
         // the Move on each seam: a bolt (a cut when it takes no time); a click picks the
         // stretch it moves into
-        for (index, l) in layouts.iter().copied().enumerate().skip(1) {
+        for (index, l) in layouts.iter().cloned().enumerate().skip(1) {
             if layouts[index - 1].end_ms != l.start_ms {
                 continue;
             }
@@ -476,7 +571,7 @@ impl EditSession {
             )
             .context_menu({
                 let ed = cx.entity().downgrade();
-                move |m, _, _| Self::add_menu(ed.clone(), m)
+                move |m, _, _| Self::add_menu(ed.clone(), m, cams)
             });
         let header = div()
             .flex()
@@ -498,7 +593,7 @@ impl EditSession {
                     .tooltip("Add a layout at the playhead")
                     .dropdown_menu({
                         let ed = cx.entity().downgrade();
-                        move |m, _, _| Self::add_menu(ed.clone(), m)
+                        move |m, _, _| Self::add_menu(ed.clone(), m, cams)
                     }),
             );
         Some(
@@ -600,14 +695,16 @@ impl EditSession {
         let head = self.inspector_head(
             "layers",
             "Layout".into(),
-            format!("{} · {:.1} s", l.kind.name(), (l.end_ms - l.start_ms) as f32 / 1000.0),
+            format!("{} · {:.1} s", self.layout_name(&l), (l.end_ms - l.start_ms) as f32 / 1000.0),
         );
         let s = l.style;
-        // the five, three and two
-        let tile = |k: LayoutKind, cx: &mut Context<Self>| {
-            let on = k == l.kind;
+        let cams = self.cameras_n();
+        let names = self.camera_names();
+        let customs: Vec<CustomLayout> = self.seq().map(|q| q.custom_layouts.clone()).unwrap_or_default();
+        // every layout there are enough cameras for, then yours, then a new one of your own
+        let tile = |id: String, name: String, picture: Div, on: bool, _cx: &mut Context<Self>| {
             div()
-                .id(SharedString::from(format!("ed-layout-tile-{}", k.name())))
+                .id(SharedString::from(id))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -617,25 +714,124 @@ impl EditSession {
                 .cursor_pointer()
                 .when(on, |d| d.bg(tok::bg_raised()))
                 .when(!on, |d| d.hover(|d| d.bg(tok::bg_app())))
-                .child(mini(k, &s).border_1().border_color(if on { tok::text() } else { tok::border() }))
+                .child(picture.border_1().border_color(if on { tok::live() } else { tok::border() }))
                 .child(
                     div()
+                        .max_w(px(80.))
+                        .truncate()
                         .text_size(px(11.))
                         .text_color(if on { tok::text() } else { tok::text_secondary() })
-                        .child(k.name()),
+                        .child(name),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.change_layout(|l| l.kind = k, cx)))
+                .flex_1()
+                .min_w_0()
         };
-        let row = |ks: &[LayoutKind], cx: &mut Context<Self>| {
+        let mut tiles: Vec<AnyElement> = Vec::new();
+        for k in LayoutKind::ALL.into_iter().filter(|k| *k != LayoutKind::Yours && k.needs() <= cams.max(1)) {
+            let on = k == l.kind;
+            tiles.push(
+                tile(format!("ed-layout-tile-{}", k.name()), k.name().to_string(), mini(k, &s, cams, None), on, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.change_layout(
+                            |l| {
+                                l.kind = k;
+                                l.custom = None;
+                            },
+                            cx,
+                        )
+                    }))
+                    .into_any_element(),
+            );
+        }
+        for c in &customs {
+            let (id, on) = (c.id, l.kind == LayoutKind::Yours && l.custom == Some(c.id));
+            tiles.push(
+                tile(
+                    format!("ed-layout-yours-{id}"),
+                    c.name.clone(),
+                    mini(LayoutKind::Yours, &s, cams, Some(c)),
+                    on,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_layout(
+                        |l| {
+                            l.kind = LayoutKind::Yours;
+                            l.custom = Some(id);
+                        },
+                        cx,
+                    )
+                }))
+                .into_any_element(),
+            );
+        }
+        // yours kept for every project, not in this one yet
+        for c in super::layout_maker::kept().into_iter().filter(|c| !customs.iter().any(|o| o.id == c.id)) {
+            let id = c.id;
+            let copy = c.clone();
+            tiles.push(
+                tile(
+                    format!("ed-layout-kept-{id}"),
+                    c.name.clone(),
+                    mini(LayoutKind::Yours, &s, cams, Some(&c)),
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let copy = copy.clone();
+                    this.change(
+                        |q| {
+                            if !q.custom_layouts.iter().any(|o| o.id == copy.id) {
+                                q.custom_layouts.push(copy);
+                            }
+                        },
+                        cx,
+                    );
+                    this.change_layout(
+                        |l| {
+                            l.kind = LayoutKind::Yours;
+                            l.custom = Some(id);
+                        },
+                        cx,
+                    )
+                }))
+                .into_any_element(),
+            );
+        }
+        tiles.push(
+            tile(
+                "ed-layout-new".into(),
+                "Yours".into(),
+                div()
+                    .w(px(78.))
+                    .h(px(44.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_dashed()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ui::icon("plus").size(px(14.)).text_color(tok::text_secondary())),
+                false,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.open_layout_maker_from(i, cx)))
+            .into_any_element(),
+        );
+        let mut grid = div().flex().flex_col().gap_0p5().mx(px(-6.));
+        let mut tiles = tiles.into_iter().peekable();
+        while tiles.peek().is_some() {
             let mut r = div().flex().gap_0p5();
-            for k in ks {
-                r = r.child(tile(*k, cx).flex_1().min_w_0());
+            let mut n = 0;
+            for t in tiles.by_ref().take(3) {
+                r = r.child(t);
+                n += 1;
             }
-            for _ in ks.len()..3 {
+            for _ in n..3 {
                 r = r.child(div().flex_1());
             }
-            r
-        };
+            grid = grid.child(r);
+        }
         let mut body = div()
             .flex()
             .flex_col()
@@ -644,21 +840,140 @@ impl EditSession {
             .pb_4()
             .child(label_hint(
                 "LAYOUT",
-                "Arranges the take's camera and screen from here to the stretch's end. Drag a stretch on the layouts track to move it, its edges to trim it.",
+                "Arranges the canvas's cameras and screen from here to the stretch's end. Drag a stretch on the layouts track to move it, its edges to trim it.",
             ))
-            .child(
+            .child(grid);
+        // which camera each place shows
+        let places = self.layout_place_names(&l, cams);
+        if cams > 1 && !places.is_empty() {
+            body = body.child(label_hint("CAMERAS", "Which camera each place shows. One camera is in one place only: picking one that's elsewhere swaps them."));
+            let now = self.layout_places(&l, cams);
+            for (p, place) in places.iter().enumerate() {
+                let follows = p == 0 && l.follow.is_some();
+                let mut chips = div().flex().flex_wrap().gap_1();
+                for (c, name) in names.iter().enumerate() {
+                    let on = now.get(p) == Some(&c) && !follows;
+                    chips = chips.child(
+                        div()
+                            .id(SharedString::from(format!("ed-layout-cam-{p}-{c}")))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(if on { rgb(cam_colour(c)).into() } else { tok::border() })
+                            .bg(if on { tok::bg_raised() } else { tok::bg_app() })
+                            .child(cam_dot(c, 14.))
+                            .child(
+                                div()
+                                    .max_w(px(70.))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(if on { tok::text() } else { tok::text_secondary() })
+                                    .child(name.clone()),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_layout_camera(p, c, cx))),
+                    );
+                }
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .min_h(px(28.))
+                        .child(
+                            div()
+                                .w(px(64.))
+                                .flex_none()
+                                .pt_1()
+                                .text_size(px(12.))
+                                .text_color(tok::text_secondary())
+                                .child(place.clone()),
+                        )
+                        .child(if follows {
+                            div()
+                                .pt_1()
+                                .text_size(px(11.5))
+                                .text_color(tok::text_tertiary())
+                                .child("Whoever's talking")
+                                .into_any_element()
+                        } else {
+                            chips.into_any_element()
+                        }),
+                );
+            }
+            // follow the speaker
+            let on = l.follow.is_some();
+            body = body.child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .mx(px(-6.))
-                    .child(row(&[LayoutKind::Screen, LayoutKind::Bubble, LayoutKind::SideBySide], cx))
-                    .child(row(&[LayoutKind::Camera, LayoutKind::Cutout], cx)),
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(28.))
+                    .child(ui::switch_small("ed-layout-follow", on).on_click(cx.listener(move |this, _, _, cx| this.set_follow(!on, cx))))
+                    .child(with_hint(
+                        div().text_size(px(12.)).child("Follow the speaker"),
+                        "The first place shows whoever's talking, from each camera's own sound track: a voice takes over once it lasts 0.6 s, and a cut holds at least 1.5 s. Right-click the stretch to make the cuts fixed.",
+                    )),
             );
+            if let Some(f) = &l.follow {
+                let tracks = self.sound_tracks();
+                for (c, name) in names.iter().enumerate() {
+                    let mic = f
+                        .mics
+                        .get(c)
+                        .and_then(|m| tracks.iter().find(|t| t.0 == *m))
+                        .map_or("None".to_string(), |t| t.1.clone());
+                    let options = tracks.clone();
+                    let me = cx.entity().downgrade();
+                    body = body.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_h(px(26.))
+                            .child(cam_dot(c, 14.))
+                            .child(
+                                div()
+                                    .w(px(56.))
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(tok::text_secondary())
+                                    .child(name.clone()),
+                            )
+                            .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("heard on"))
+                            .child(
+                                Button::new(SharedString::from(format!("ed-layout-mic-{c}")))
+                                    .label(mic)
+                                    .xsmall()
+                                    .outline()
+                                    .dropdown_caret(true)
+                                    .dropdown_menu(move |mut m, _, _| {
+                                        for (tid, tname) in options.clone() {
+                                            let me = me.clone();
+                                            m = m.item(PopupMenuItem::new(tname).on_click(move |_, _, cx| {
+                                                if let Some(e) = me.upgrade() {
+                                                    e.update(cx, |e, cx| e.set_follow_mic(c, tid, cx));
+                                                }
+                                            }));
+                                        }
+                                        m
+                                    }),
+                            ),
+                    );
+                }
+                if self.follow_busy.get() {
+                    body = body.child(line("Listening…"));
+                }
+            }
+        }
         match l.kind {
-            LayoutKind::Bubble => {
+            LayoutKind::Bubble | LayoutKind::TwoBubbles | LayoutKind::Pip => {
                 body = body
-                    .child(self.corner_row(s.corner, false, cx))
+                    .child(self.corner_row(s.corner, l.kind == LayoutKind::TwoBubbles, cx))
                     .child(self.style_percent("ed-layout-size", "Size", s.size, (0.08, 0.5), |s, v| s.size = v, cx))
                     .child(self.style_percent(
                         "ed-layout-margin",
@@ -669,7 +984,7 @@ impl EditSession {
                         cx,
                     ));
             }
-            LayoutKind::SideBySide => {
+            LayoutKind::SideBySide | LayoutKind::DuoScreen => {
                 body = body
                     .child(
                         div()
@@ -696,9 +1011,12 @@ impl EditSession {
                     .child(with_hint(
                         self.style_percent("ed-layout-split", "Split", s.split, (0.3, 0.8), |s, v| s.split = v, cx)
                             .flex_1(),
-                        "How much of the width the screen takes. The camera has the rest.",
+                        "How much of the width the screen takes. The cameras have the rest.",
                     ))
                     .child(self.style_percent("ed-layout-gap", "Gap", s.gap, (0.0, 0.1), |s, v| s.gap = v, cx));
+            }
+            LayoutKind::Duo | LayoutKind::Grid | LayoutKind::Row => {
+                body = body.child(self.style_percent("ed-layout-gap", "Gap", s.gap, (0.0, 0.1), |s, v| s.gap = v, cx));
             }
             LayoutKind::Cutout => {
                 body = body
@@ -708,7 +1026,7 @@ impl EditSession {
                         "The camera stands in the corner without its background where its clip has a key (Compose › Key: a green screen).",
                     ));
             }
-            LayoutKind::Screen | LayoutKind::Camera => {}
+            LayoutKind::Screen | LayoutKind::Camera | LayoutKind::Yours => {}
         }
         // the glide in from the stretch before, when it ends where this starts
         let layouts = self.layouts();
@@ -797,5 +1115,173 @@ impl EditSession {
                     )
                 }))),
         )
+    }
+
+    /// How many cameras the canvas has (clips marked as a take's camera, by medium).
+    pub(super) fn cameras_n(&self) -> usize {
+        self.seq().map_or(0, |s| s.cameras().len())
+    }
+
+    /// The cameras' names (A first): their media's.
+    pub(super) fn camera_names(&self) -> Vec<String> {
+        let Some(s) = self.seq() else { return Vec::new() };
+        s.cameras()
+            .iter()
+            .enumerate()
+            .map(|(i, m)| self.medium(*m).map_or_else(|| format!("Camera {}", camera_letter(i)), |m| m.name.clone()))
+            .collect()
+    }
+
+    /// A stretch's layout's name (a layout of your own: its name).
+    pub(super) fn layout_name(&self, l: &CamLayout) -> String {
+        match (l.kind, l.custom.and_then(|id| self.seq().and_then(|s| s.custom_layout(id)))) {
+            (LayoutKind::Yours, Some(c)) => c.name.clone(),
+            _ => l.kind.name().to_string(),
+        }
+    }
+
+    /// A stretch's places for cameras, by name.
+    pub(super) fn layout_place_names(&self, l: &CamLayout, cams: usize) -> Vec<String> {
+        let aspect = self.seq().map_or(16.0 / 9.0, |s| s.size.0 as f32 / s.size.1.max(1) as f32);
+        match (l.kind, l.custom.and_then(|id| self.seq().and_then(|s| s.custom_layout(id)))) {
+            (LayoutKind::Yours, Some(c)) => c.places(aspect),
+            _ => l.kind.places(cams),
+        }
+    }
+
+    /// Which camera each of a stretch's places shows (at its start).
+    pub(super) fn layout_places(&self, l: &CamLayout, cams: usize) -> Vec<usize> {
+        if cams == 0 {
+            return Vec::new();
+        }
+        l.assignment(l.start_ms, cams, self.layout_place_names(l, cams).len())
+    }
+
+    /// The picked stretch's place `p` shows camera `c` (one elsewhere swaps with it).
+    pub(super) fn set_layout_camera(&mut self, p: usize, c: usize, cx: &mut Context<Self>) {
+        let Some((_, l)) = self.picked_layout() else { return };
+        let cams = self.cameras_n();
+        let mut now: Vec<u8> = self.layout_places(&l, cams).into_iter().map(|c| c as u8).collect();
+        if p >= now.len() {
+            return;
+        }
+        if let Some(q) = now.iter().position(|x| *x as usize == c) {
+            now.swap(p, q);
+        } else {
+            now[p] = c as u8;
+        }
+        self.change_layout(|l| l.cams = now, cx);
+    }
+
+    /// The sound tracks (id, name), for picking each camera's voice.
+    pub(super) fn sound_tracks(&self) -> Vec<(lightair_model::Id, String)> {
+        let Some(s) = self.seq() else { return Vec::new() };
+        s.tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind == TrackKind::Audio)
+            .map(|(i, t)| (t.id, super::docked::track_name(s, i)))
+            .collect()
+    }
+
+    /// Follow the speaker on the picked stretch switched: on, each camera heard on a sound track
+    /// (in order: camera A on the first with sound), and who's talking worked out.
+    pub(super) fn set_follow(&mut self, on: bool, cx: &mut Context<Self>) {
+        if !on {
+            self.change_layout(|l| l.follow = None, cx);
+            return;
+        }
+        let cams = self.cameras_n();
+        let with_sound: Vec<lightair_model::Id> = self
+            .seq()
+            .map(|s| {
+                s.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).map(|t| t.id).collect()
+            })
+            .unwrap_or_default();
+        let mics: Vec<lightair_model::Id> = with_sound.into_iter().take(cams).collect();
+        self.change_layout(|l| l.follow = Some(lightair_render::edit::Follow { mics, cuts: Vec::new() }), cx);
+        self.listen_follow(cx);
+    }
+
+    /// Camera `c`'s voice is on sound track `track`: who's talking worked out again.
+    pub(super) fn set_follow_mic(&mut self, c: usize, track: lightair_model::Id, cx: &mut Context<Self>) {
+        self.change_layout(
+            |l| {
+                if let Some(f) = l.follow.as_mut() {
+                    if f.mics.len() <= c {
+                        f.mics.resize(c + 1, track);
+                    }
+                    f.mics[c] = track;
+                }
+            },
+            cx,
+        );
+        self.listen_follow(cx);
+    }
+
+    /// Who's talking over the picked stretch, worked out off the window's thread, then kept as
+    /// its cuts.
+    fn listen_follow(&mut self, cx: &mut Context<Self>) {
+        let (Some((i, l)), Some(o)) = (self.picked_layout(), self.owned()) else { return };
+        let Some(f) = l.follow.clone() else { return };
+        self.follow_busy.set(true);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let cuts = cx
+                .background_executor()
+                .spawn(async move { lightair_render::speaker::follow(o.view(), &f.mics, l.start_ms, l.end_ms) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.follow_busy.set(false);
+                this.change(
+                    |s| {
+                        if let Some(f) = s.layouts.get_mut(i).and_then(|l| l.follow.as_mut()) {
+                            f.cuts = cuts;
+                        }
+                    },
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    /// A following stretch made into fixed ones: a stretch for each speaker's turn, that
+    /// camera in the first place (one undo step).
+    pub(super) fn fix_follow_cuts(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(l) = self.layouts().get(index).cloned() else { return };
+        let Some(f) = l.follow.clone() else { return };
+        let cams = self.cameras_n();
+        let places = self.layout_place_names(&l, cams).len();
+        let cuts: Vec<(u64, u8)> = f.cuts.iter().copied().filter(|c| c.0 < l.end_ms).collect();
+        let mut made = Vec::new();
+        for (n, (at, cam)) in cuts.iter().enumerate() {
+            let start = (*at).max(l.start_ms);
+            let end = cuts.get(n + 1).map_or(l.end_ms, |c| c.0.min(l.end_ms));
+            if end <= start {
+                continue;
+            }
+            let mut piece = CamLayout { start_ms: start, end_ms: end, follow: None, ..l.clone() };
+            // the speaker first, the others after in their places
+            let mut order: Vec<u8> = vec![*cam];
+            order.extend(l.assignment(start, cams, places).into_iter().map(|c| c as u8).filter(|c| c != cam));
+            piece.cams = order;
+            if n > 0 {
+                piece.move_ms = l.move_ms;
+            }
+            made.push(piece);
+        }
+        if made.is_empty() {
+            return;
+        }
+        self.change(
+            |s| {
+                if index < s.layouts.len() {
+                    s.layouts.splice(index..=index, made);
+                }
+            },
+            cx,
+        );
+        self.layout_sel = Some(index);
     }
 }

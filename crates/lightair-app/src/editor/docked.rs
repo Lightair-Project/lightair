@@ -359,8 +359,9 @@ impl EditSession {
         // the Batch tab's and New project's fields (editor/batch, editor/new_sheet)
         self.sync_batch(window, cx);
         self.sync_new_sheet(window, cx);
+        self.sync_layout_maker(window, cx);
         self.sync_versions(window, cx);
-        self.send_sheet(cx).or_else(|| self.voice_sheet(cx)).or_else(|| self.dub_sheet(cx)).or_else(|| self.export_overlay(cx)).or_else(|| self.marker_popover(window, cx)).or_else(|| self.scenes_popover(cx)).or_else(|| self.playback_popover(cx)).or_else(|| self.proxies_sheet(cx)).or_else(|| self.collect_sheet(cx)).or_else(|| self.versions_sheet(cx)).or_else(|| self.multicam_sheet_view(cx)).or_else(|| self.relink_sheet(cx)).or_else(|| self.reframe_sheet(cx)).or_else(|| self.new_project_sheet(cx))
+        self.layout_maker_sheet(cx).or_else(|| self.send_sheet(cx)).or_else(|| self.voice_sheet(cx)).or_else(|| self.dub_sheet(cx)).or_else(|| self.export_overlay(cx)).or_else(|| self.marker_popover(window, cx)).or_else(|| self.scenes_popover(cx)).or_else(|| self.playback_popover(cx)).or_else(|| self.proxies_sheet(cx)).or_else(|| self.collect_sheet(cx)).or_else(|| self.versions_sheet(cx)).or_else(|| self.multicam_sheet_view(cx)).or_else(|| self.relink_sheet(cx)).or_else(|| self.reframe_sheet(cx)).or_else(|| self.new_project_sheet(cx))
     }
 
     /// Captions made from the project's sound.
