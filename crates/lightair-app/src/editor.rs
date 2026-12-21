@@ -1630,6 +1630,10 @@ impl EditSession {
     }
 
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        // a picked transition, or a clip's picked keys, before any clip
+        if self.delete_picked_transition(cx) || self.delete_picked_keys(cx) {
+            return;
+        }
         if self.delete_zoom(cx) || self.delete_layout(cx) || self.hide_keys_selection(true, cx) {
             return;
         }
@@ -2317,7 +2321,12 @@ impl EditSession {
                 self.undo.push(before);
                 self.redo.clear();
             } else if let Drag::Move { clip, .. } = drag {
-                self.picked = vec![clip];
+                // a click (nothing moved): it, with what's linked to it when linkage is on
+                self.picked = if self.linkage && !self.drag_alone {
+                    self.seq().map(|s| s.linked(clip)).unwrap_or_else(|| vec![clip])
+                } else {
+                    vec![clip]
+                };
                 self.selected = Some(clip);
             }
         }

@@ -47,6 +47,8 @@ impl EditSession {
             self.zoom_sel = None;
             self.layout_sel = None;
         }
+        // a clip picked, or nothing: no transition stays picked
+        self.picked_transition = None;
         self.picked = clip.into_iter().collect();
         self.selected = clip;
     }
@@ -105,7 +107,10 @@ impl EditSession {
         let just_its_link = now == its;
         self.zoom_sel = None;
         self.layout_sel = None;
-        if alone || !self.is_picked(clip) || (!self.linkage && just_its_link) {
+        self.picked_transition = None;
+        // (with linkage, a clip picked on its own gets its linked clips back before it moves)
+        let lone = now == [clip] && group.len() > 1;
+        if alone || !self.is_picked(clip) || (!self.linkage && just_its_link) || (self.linkage && lone) {
             self.picked = if self.linkage && !alone { group } else { vec![clip] };
         }
         self.selected = Some(clip);

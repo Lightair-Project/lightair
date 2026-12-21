@@ -115,7 +115,7 @@ impl EditSession {
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.picked_transition = Some(cid);
+                        this.pick_transition(cid);
                         cx.notify();
                     }),
                 )
@@ -144,6 +144,12 @@ impl EditSession {
         }
         self.note = Some(format!("Transition {:.1} s", d as f32 / 1000.0).into());
         self.after_drag_change();
+    }
+
+    /// A transition picked: only it (no clip stays picked with it).
+    pub(super) fn pick_transition(&mut self, clip: Id) {
+        self.pick_only(None);
+        self.picked_transition = Some(clip);
     }
 
     /// ⌫ with a transition picked: it goes (one step). Whether there was one.
@@ -732,7 +738,7 @@ impl EditSession {
             },
             cx,
         );
-        self.picked_transition = Some(clip);
+        self.pick_transition(clip);
     }
 
     // ------------------------------------------------------------ dragged in
@@ -778,7 +784,7 @@ impl EditSession {
                     },
                     cx,
                 );
-                self.picked_transition = Some(clip);
+                self.pick_transition(clip);
             }
             _ => {
                 self.note = Some("Drop on a cut between two clips.".into());
