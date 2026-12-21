@@ -130,6 +130,10 @@ pub struct FxState {
     pub copied: Option<FxCopy>,
     /// A catalogue tile hovered: its effect put on the picked clip for now (clip, effect).
     pub preview: Option<(Id, Id)>,
+    /// When a click outside last closed the catalogue (that click on + Effect mustn't reopen it).
+    pub closed_at: Option<std::time::Instant>,
+    /// A track effect's settings open in the Track Inspector.
+    pub open_track: Option<Id>,
 }
 
 /// A row being dragged by its ⋮⋮.
@@ -197,9 +201,6 @@ impl EditSession {
         }
         body = body.child(rows);
         body = body.child(self.add_fx_button(FxTarget::Clip(cid), cx));
-        if self.fx.add.as_ref().is_some_and(|a| a.target == FxTarget::Clip(cid)) {
-            body = body.child(self.fx_catalogue(cx));
-        }
         body = body.child(
             div()
                 .text_size(px(11.))
@@ -386,6 +387,10 @@ impl EditSession {
                     .text_color(if on == Some(false) { tok::text_tertiary() } else { tok::text() })
                     .child(name),
             )
+            // the clip's own processing runs where the renderer draws it: before its effects
+            .when(matches!(row, FxRow::Builtin(_)), |d| {
+                d.child(div().flex_none().text_size(px(10.5)).text_color(tok::text_tertiary()).child("runs first"))
+            })
             .child(
                 div()
                     .id(("ed-fx-open", key))
@@ -445,20 +450,42 @@ impl EditSession {
     /// "+ Effect": opens (or closes) the catalogue for `target`.
     pub(super) fn add_fx_button(&self, target: FxTarget, cx: &mut Context<Self>) -> AnyElement {
         let open = self.fx.add.as_ref().is_some_and(|a| a.target == target);
-        Button::new(SharedString::from(format!("ed-fx-add-{target:?}")))
+        let button = Button::new(SharedString::from(format!("ed-fx-add-{target:?}")))
             .label("+ Effect")
             .small()
             .outline()
             .w_full()
             .when(open, |b| b.ghost())
-            .on_click(cx.listener(move |this, _, window, cx| this.toggle_fx_catalogue(target, window, cx)))
-            .into_any_element()
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle_fx_catalogue(target, window, cx)));
+        // the catalogue floats under it, over the panels (its right edge at the button's)
+        let popover = open.then(|| {
+            div().absolute().top(px(34.)).right_0().size_0().child(
+                deferred(
+                    anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(px(8.)).child(
+                        div()
+                            .occlude()
+                            .w(px(380.))
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.end_fx_preview();
+                                this.fx.add = None;
+                                this.fx.closed_at = Some(std::time::Instant::now());
+                                cx.notify();
+                            }))
+                            .child(self.fx_catalogue(cx)),
+                    ),
+                )
+                .with_priority(1),
+            )
+        });
+        div().relative().w_full().child(button).children(popover).into_any_element()
     }
 
     fn toggle_fx_catalogue(&mut self, target: FxTarget, window: &mut Window, cx: &mut Context<Self>) {
         self.end_fx_preview();
         if self.fx.add.as_ref().is_some_and(|a| a.target == target) {
             self.fx.add = None;
+        } else if self.fx.closed_at.take().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300)) {
+            // (the click that closed it, outside it, was on this button)
         } else {
             let count = thumbs::effects().len() + Builtin::ALL.len();
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Search {count} effects")));
@@ -555,11 +582,7 @@ impl EditSession {
             grid = grid.child(
                 div()
                     .id(SharedString::from(format!("ed-fxh-{kind}")))
-                    .when(clip_target, |d| {
-                        d.on_hover(
-                            cx.listener(move |this, over: &bool, _, cx| this.fx_preview(over.then_some(kind), cx)),
-                        )
-                    })
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| this.fx_preview(over.then_some(kind), cx)))
                     .child(card),
             );
         }
@@ -583,7 +606,7 @@ impl EditSession {
                     .child("No effect by that name.")
                     .into_any_element()
             } else {
-                grid.into_any_element()
+                div().id("ed-fx-cat-scroll").max_h(px(420.)).overflow_y_scroll().child(grid).into_any_element()
             })
             .into_any_element()
     }
@@ -764,7 +787,13 @@ impl EditSession {
     /// undo, taken off when the pointer leaves or the effect is added).
     fn fx_preview(&mut self, kind: Option<&'static str>, cx: &mut Context<Self>) {
         self.end_fx_preview();
-        let (Some(kind), Some(clip)) = (kind, self.selected) else {
+        // the picked clip, or with a track picked, its clip under the playhead
+        let on_track = || {
+            let id = *self.picked_tracks.last()?;
+            let t = self.seq()?.tracks.iter().find(|t| t.id == id)?;
+            t.clips.iter().find(|c| c.start_ms <= self.playhead && self.playhead < c.end_ms()).map(|c| c.id)
+        };
+        let (Some(kind), Some(clip)) = (kind, self.selected.or_else(on_track)) else {
             cx.notify();
             return;
         };
@@ -948,5 +977,179 @@ impl EditSession {
             },
             cx,
         );
+    }
+}
+
+impl EditSession {
+    /// A track's effects as rows: its dot, its name, › for its settings in place, ⋯.
+    pub(super) fn track_fx_rows(
+        &self,
+        ti: usize,
+        track: &lightair_render::sequence::Track,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut rows = div().flex().flex_col().gap_1();
+        for (k, e) in track.effects.iter().enumerate() {
+            let (eid, on) = (e.id, e.on);
+            let open = self.fx.open_track == Some(eid);
+            let name = catalog::def(&e.kind).map_or(e.kind.clone(), |d| d.name.to_string());
+            let me = cx.entity().downgrade();
+            let more = Button::new(("ed-tfx-more", k)).label("⋯").xsmall().ghost().dropdown_menu(move |menu, _, _| {
+                let act = |f: Box<RowAction>| {
+                    let me = me.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let _ = me.update(cx, |this, cx| f(this, cx));
+                    }
+                };
+                menu.item(PopupMenuItem::new("Duplicate").on_click(act(Box::new(move |this, cx| {
+                    this.change(
+                        |s| {
+                            if let Some(t) = s.tracks.get_mut(ti)
+                                && let Some(k) = t.effects.iter().position(|x| x.id == eid)
+                            {
+                                let mut copy =
+                                    ClipEffect::new(t.effects[k].kind.clone(), t.effects[k].settings.clone());
+                                copy.on = t.effects[k].on;
+                                t.effects.insert(k + 1, copy);
+                            }
+                        },
+                        cx,
+                    )
+                }))))
+                .separator()
+                .item(PopupMenuItem::new("Remove").on_click(act(Box::new(move |this, cx| {
+                    this.change(
+                        |s| {
+                            if let Some(t) = s.tracks.get_mut(ti) {
+                                t.effects.retain(|x| x.id != eid);
+                            }
+                        },
+                        cx,
+                    )
+                }))))
+            });
+            let head = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(30.))
+                .px_2()
+                .rounded(px(6.))
+                .bg(tok::bg_raised())
+                .child(
+                    div()
+                        .id(("ed-tfx-dot", k))
+                        .size(px(10.))
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(if on { tok::ok() } else { tok::bg_selected() })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.change(
+                                |s| {
+                                    if let Some(x) =
+                                        s.tracks.get_mut(ti).and_then(|t| t.effects.iter_mut().find(|x| x.id == eid))
+                                    {
+                                        x.on = !x.on
+                                    }
+                                },
+                                cx,
+                            )
+                        })),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .text_color(if on { tok::text() } else { tok::text_tertiary() })
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .id(("ed-tfx-open", k))
+                        .cursor_pointer()
+                        .child(
+                            ui::icon(if open { "chevron-down" } else { "chevron-right" })
+                                .size(px(13.))
+                                .text_color(tok::text_secondary()),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.fx.open_track = if this.fx.open_track == Some(eid) { None } else { Some(eid) };
+                            cx.notify();
+                        })),
+                )
+                .child(more);
+            let mut row = div().flex().flex_col().child(head);
+            if open {
+                row = row.child(self.track_fx_settings(ti, e, cx));
+            }
+            rows = rows.child(row);
+        }
+        rows
+    }
+
+    /// A track effect's settings: the catalog's controls (a track's aren't keyed).
+    fn track_fx_settings(&self, ti: usize, e: &ClipEffect, cx: &mut Context<Self>) -> Div {
+        use catalog::Control;
+        let mut body = div().flex().flex_col().gap_2().pl_3().py_1();
+        let Some(def) = catalog::def(&e.kind) else { return body };
+        let eid = e.id;
+        let set = move |this: &mut Self, key: &'static str, v: serde_json::Value, cx: &mut Context<Self>| {
+            this.change(
+                |s| {
+                    if let Some(x) = s.tracks.get_mut(ti).and_then(|t| t.effects.iter_mut().find(|x| x.id == eid)) {
+                        x.settings.insert(key.into(), v);
+                    }
+                },
+                cx,
+            )
+        };
+        for (n, control) in def.controls.iter().enumerate() {
+            match *control {
+                Control::Slider(sl) => {
+                    let v = e.settings.get(sl.key).and_then(serde_json::Value::as_f64).unwrap_or(sl.default) as f32;
+                    let step = ((sl.max - sl.min) / 200.0) as f32;
+                    body = body.child(self.number(
+                        SharedString::from(format!("ed-tfx-{eid}-{n}")),
+                        sl.label,
+                        v,
+                        sl.display(v as f64),
+                        step,
+                        step,
+                        Some(sl.default as f32),
+                        std::rc::Rc::new(move |this: &mut Self, v: f32, cx: &mut Context<Self>| {
+                            set(this, sl.key, serde_json::json!(v.clamp(sl.min as f32, sl.max as f32)), cx)
+                        }),
+                        cx,
+                    ));
+                }
+                Control::Choice { key, label: name, options, default } => {
+                    let cur = e.settings.get(key).cloned().unwrap_or(default.json());
+                    let current = options.iter().position(|(_, p)| p.json() == cur).unwrap_or(0);
+                    let opts: Vec<(&'static str, usize)> =
+                        options.iter().enumerate().map(|(i, (t, _))| (*t, i)).collect();
+                    body = body.child(super::kit::row_of(name).child(self.chips_dyn(
+                        ("ed-tfx-c", n),
+                        &opts,
+                        current,
+                        move |this, i, cx| set(this, key, options[i].1.json(), cx),
+                        cx,
+                    )));
+                }
+                Control::Switch { key, label: name, default } => {
+                    let cur = e.settings.get(key).and_then(serde_json::Value::as_bool).unwrap_or(default);
+                    body = body.child(super::kit::row_of(name).child(self.chips_dyn(
+                        ("ed-tfx-w", n),
+                        &[("Off", false), ("On", true)],
+                        cur,
+                        move |this, v, cx| set(this, key, serde_json::json!(v), cx),
+                        cx,
+                    )));
+                }
+                _ => {}
+            }
+        }
+        body
     }
 }

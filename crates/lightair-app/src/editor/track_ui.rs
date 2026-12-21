@@ -289,65 +289,8 @@ impl EditSession {
             ));
             // its effects: on every clip of the track, after each clip's own
             body = body.child(div().pt_2().child(label("EFFECTS · ON EVERY CLIP OF THE TRACK, AFTER EACH CLIP’S OWN")));
-            for (k, e) in track.effects.iter().enumerate() {
-                let fx_name = lightair_model::catalog::def(&e.kind).map_or(e.kind.clone(), |d| d.name.to_string());
-                let on = e.on;
-                body = body.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .h(px(26.))
-                        .px_2()
-                        .rounded(px(5.))
-                        .bg(tok::bg_raised())
-                        .child(
-                            div()
-                                .id(("ed-ti-fx-on", k))
-                                .size(px(10.))
-                                .rounded_full()
-                                .cursor_pointer()
-                                .bg(if on { tok::ok() } else { tok::bg_selected() })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.change(
-                                        |s| {
-                                            if let Some(x) = s.tracks.get_mut(ti).and_then(|t| t.effects.get_mut(k)) {
-                                                x.on = !x.on
-                                            }
-                                        },
-                                        cx,
-                                    )
-                                })),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(if on { tok::text() } else { tok::text_tertiary() })
-                                .child(fx_name),
-                        )
-                        .child(ui::icon_button(("ed-ti-fx-x", k), "x", tok::text_secondary()).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.change(
-                                    |s| {
-                                        if let Some(t) = s.tracks.get_mut(ti)
-                                            && k < t.effects.len()
-                                        {
-                                            t.effects.remove(k);
-                                        }
-                                    },
-                                    cx,
-                                )
-                            },
-                        ))),
-                );
-            }
+            body = body.child(self.track_fx_rows(ti, track, cx));
             body = body.child(self.add_fx_button(super::fx_inspector::FxTarget::Track(id), cx));
-            if self.fx.add.as_ref().is_some_and(|a| a.target == super::fx_inspector::FxTarget::Track(id)) {
-                body = body.child(self.fx_catalogue(cx));
-            }
         } else {
             // the Mixer's own strip for it (the same code: changing either changes both)
             let (panel, overlay) = {
