@@ -282,7 +282,17 @@ impl StudioWindow {
             ))
             .child(cell("Route".into(), if on_call { route.into() } else { dash() }, tok::text()))
             .child(cell(their.0, their.1, bad(their.2)));
-        col = col.child(self.section("Connection", status, cx).child(grid));
+        // the program they see back: said only when it's the small one (their link can't carry
+        // the other)
+        let small = on_call && service().return_quality(&key) == Some(host::api::ReturnQuality::Small);
+        let section = self.section("Connection", status, cx).child(grid);
+        col = col.child(if small {
+            section.child(
+                div().pt_2().text_size(px(11.5)).text_color(tok::text_secondary()).child("Return picture: Small"),
+            )
+        } else {
+            section
+        });
 
         // ---- the picture: their camera, the call's resolution
         let cameras: Vec<(String, String)> = report.devices["cameras"]

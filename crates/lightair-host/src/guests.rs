@@ -13,9 +13,10 @@
 //! - **What a guest hears** ([`Hears`]): the program without their own sound (a mix-minus the
 //!   audio engine makes per guest), the program itself, or nothing, resampled to 48 kHz and sent
 //!   to each admitted, connected guest the moment each block is mixed.
-//! - **What a guest sees** (`program_return`): the program as video, encoded once for every
-//!   guest by an encoder of its own (`own_outputs`: H.264, within 960×540, at most 30 frames a
-//!   second, its bitrate following the slowest guest's link), only while a guest takes it.
+//! - **What a guest sees** (`program_return`): the program as video in two versions, Normal and
+//!   Small, each encoded once by an encoder of its own (`own_outputs`: H.264, at most 30 frames a
+//!   second, at its own rate) and only while a guest takes it; each guest gets the one their
+//!   link carries (`lightair-guests`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -298,9 +299,9 @@ fn decode(_id: Id, _key: String, units: crossbeam_channel::Receiver<(Vec<u8>, u6
     for _ in units {}
 }
 
-/// The program for guests: its encoder started when the first guest takes it and stopped when
-/// the last one goes; its bitrate following theirs while it runs. On a thread of its own, woken
-/// by guests' changes (and twice a second only while it runs).
+/// The program for guests: each version's encoder started when the first guest takes it and
+/// stopped when the last one goes. On a thread of its own, woken by guests' changes (a guest
+/// moving between versions says so too).
 #[cfg(any(target_os = "macos", windows))]
 mod program_return {
     use std::time::Duration;
@@ -323,10 +324,13 @@ mod program_return {
     }
 
     fn run(nudges: crossbeam_channel::Receiver<()>) {
-        let (mut running, mut kbps, mut retry, mut said) = (false, 0, false, false);
+        use lightair_guests::ReturnQuality;
+        let mut running = [false; 2];
+        let (mut retry, mut said) = (false, false);
         loop {
-            // at rest: until a guest changes; running (or about to start): a look twice a second
-            let woke = if running || retry {
+            // at rest: until a guest changes; a start that failed (the canvas not ready yet) is
+            // tried again twice a second
+            let woke = if retry {
                 !matches!(
                     nudges.recv_timeout(Duration::from_millis(500)),
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected)
@@ -339,35 +343,30 @@ mod program_return {
             }
             retry = false;
             let guests = service();
-            if !guests.program_wanted() {
-                if running {
-                    crate::own_outputs::stop_guest_return();
-                    running = false;
+            for q in ReturnQuality::ALL {
+                let i = q.index();
+                let wanted = guests.program_wanted(q);
+                if !wanted && running[i] {
+                    crate::own_outputs::stop_guest_return(i);
+                    running[i] = false;
                 }
-                continue;
-            }
-            let now = guests.program_kbps();
-            if running {
-                if now != kbps {
-                    kbps = now;
-                    crate::own_outputs::guest_return_bitrate(kbps);
+                if !wanted || running[i] {
+                    continue;
                 }
-                continue;
-            }
-            let to: crate::own_outputs::GuestPictures =
-                Arc::new(|data, key, pts| service().send_program(data, key, pts));
-            let keyframe: crate::own_outputs::GuestKeyframe = Arc::new(|| service().program_keyframe());
-            let started = crate::program::primary_canvas()
-                .ok_or_else(|| "there's no canvas yet".to_string())
-                .and_then(|canvas| crate::own_outputs::start_guest_return(canvas, now, to, keyframe));
-            match started {
-                Ok(()) => (running, kbps, said) = (true, now, false),
-                Err(e) => {
-                    // tried again shortly (the canvas may not be ready yet)
-                    if !std::mem::replace(&mut said, true) {
-                        tracing::warn!(%e, "guests: the program can't be encoded for them yet");
+                let to: crate::own_outputs::GuestPictures =
+                    Arc::new(move |data, key, pts| service().send_program(q, data, key, pts));
+                let keyframe: crate::own_outputs::GuestKeyframe = Arc::new(move || service().program_keyframe(q));
+                let started = crate::program::primary_canvas()
+                    .ok_or_else(|| "there's no canvas yet".to_string())
+                    .and_then(|canvas| crate::own_outputs::start_guest_return(i, canvas, q.size(), q.kbps(), to, keyframe));
+                match started {
+                    Ok(()) => (running[i], said) = (true, false),
+                    Err(e) => {
+                        if !std::mem::replace(&mut said, true) {
+                            tracing::warn!(%e, "guests: the program can't be encoded for them yet");
+                        }
+                        retry = true;
                     }
-                    retry = true;
                 }
             }
         }

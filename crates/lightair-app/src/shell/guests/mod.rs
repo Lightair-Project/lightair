@@ -443,6 +443,8 @@ fn look_digest(workspace: &lightair_model::Workspace) -> u64 {
         s.id.to_string().hash(&mut h);
         look.line().hash(&mut h);
         (look.state as u8).hash(&mut h);
+        // the program's version they're sent (their Inspector says when it's Small)
+        service().return_quality(&s.id.to_string()).map(|q| q.index()).hash(&mut h);
         let f = &look.facts;
         if let Some(st) = f.stats {
             ((st.kbps_in / 100), (st.loss * 1000.0) as u32, st.height, st.fps as u32, st.rtt_ms / 2).hash(&mut h);
