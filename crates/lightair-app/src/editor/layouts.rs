@@ -89,14 +89,34 @@ fn mini(k: LayoutKind, style: &CamStyle) -> Div {
     d
 }
 
+/// Settings › Editor's "Camera layouts lane", read when the Editor opens.
+pub(super) struct LayoutsLane(pub bool);
+
+impl Default for LayoutsLane {
+    fn default() -> Self {
+        LayoutsLane(crate::prefs::load_from(&crate::prefs::path()).editor.layouts_lane)
+    }
+}
+
 impl EditSession {
+    /// Settings › Editor's "Camera layouts lane" switched: the lane (and its inspector) shown or
+    /// hidden; layouts already in the project keep playing either way.
+    pub fn set_layouts_lane(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.layouts_lane.0 = on;
+        if !on {
+            self.layout_sel = None;
+        }
+        cx.notify();
+    }
+
     fn layouts(&self) -> Vec<CamLayout> {
         self.seq().map(|s| s.layouts.clone()).unwrap_or_default()
     }
 
-    /// A take's camera is in the canvas (or layouts are): the layouts lane shows.
+    /// A take's camera is in the canvas (or layouts are): the layouts lane shows, when Settings ›
+    /// Editor has it on.
     pub(super) fn has_layouts_lane(&self) -> bool {
-        self.seq().is_some_and(|s| {
+        self.layouts_lane.0 && self.seq().is_some_and(|s| {
             !s.layouts.is_empty()
                 || s.tracks
                     .iter()
@@ -573,6 +593,9 @@ impl EditSession {
 
     /// The inspector for the picked stretch: its head and body.
     pub(super) fn layout_inspector(&self, cx: &mut Context<Self>) -> Option<(AnyElement, Div)> {
+        if !self.layouts_lane.0 {
+            return None;
+        }
         let (i, l) = self.picked_layout()?;
         let head = self.inspector_head(
             "layers",

@@ -1634,6 +1634,14 @@ impl StudioWindow {
                     this.set_pref(|p| p.editor.always_patching = on, cx);
                     this.editor.update(cx, |e, cx| e.set_always_patching(on, cx));
                 })),
+            )).child(row(
+                "Camera layouts lane",
+                Some("Arranges a recording's camera and screen over time; layouts already in a project still play"),
+                switch("editor-layouts-lane", d.layouts_lane).on_click(cx.listener(move |this, _, _, cx| {
+                    let on = !d.layouts_lane;
+                    this.set_pref(|p| p.editor.layouts_lane = on, cx);
+                    this.editor.update(cx, |e, cx| e.set_layouts_lane(on, cx));
+                })),
             )))
             .child(group("Export").child(row("Preset", None, preset)).child(row("Folder", None, folder_control)))
     }

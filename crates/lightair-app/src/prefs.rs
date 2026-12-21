@@ -133,6 +133,9 @@ pub struct EditorDefaults {
     /// The track headers' patching and targeting shown always, not only while the Source panel
     /// is (editor/source).
     pub always_patching: bool,
+    /// The timeline's camera layouts lane shown (off: hidden while multi-camera layouts are
+    /// designed; layouts already in a project still play).
+    pub layouts_lane: bool,
     /// Who transcribes: "local" (whisper on this computer) or a cloud engine's id
     /// (`lightair_voice::transcribe::ENGINES`).
     pub transcribe_with: String,
@@ -184,7 +187,7 @@ impl Default for ScopesPrefs {
 
 impl Default for EditorDefaults {
     fn default() -> Self {
-        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, copy_export: false, recent_luts: Vec::new(), lut_folder: None, scopes: ScopesPrefs::default(), magnet: true, always_patching: false, transcribe_with: "local".into(), sends: Vec::new(), transition_favourites: Vec::new() }
+        EditorDefaults { proxies: true, size: (1920, 1080), fps: 30.0, export_preset: 0, export_folder: None, copy_export: false, recent_luts: Vec::new(), lut_folder: None, scopes: ScopesPrefs::default(), magnet: true, always_patching: false, layouts_lane: false, transcribe_with: "local".into(), sends: Vec::new(), transition_favourites: Vec::new() }
     }
 }
 

@@ -682,6 +682,8 @@ pub struct EditSession {
     shuttle_gen: u64,
     /// The source viewer, patching and targets (editor/source).
     src: source::SourceUi,
+    /// Settings › Editor's "Camera layouts lane" (editor/layouts).
+    layouts_lane: layouts::LayoutsLane,
     /// The media panel's search (made when it first shows) and the kind it shows.
     media_search: Option<Entity<InputState>>,
     media_kind: MediaFilter,
@@ -1123,6 +1125,7 @@ impl EditSession {
             k_held: false,
             shuttle_gen: 0,
             src: Default::default(),
+            layouts_lane: Default::default(),
             media_search: None,
             media_kind: MediaFilter::All,
             markers_ui: Default::default(),
