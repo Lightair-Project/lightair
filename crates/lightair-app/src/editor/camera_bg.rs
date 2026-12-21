@@ -177,7 +177,7 @@ impl EditSession {
             move |this, v, cx| this.change_camera_bg(cid, |l| l.mode = v, cx),
             cx,
         );
-        let head = div().mt_2().pt_3().border_t_1().border_color(tok::border()).child(with_hint(
+        let head = super::looks::ruled(div()).child(with_hint(
             div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text()).child("Camera background"),
             "Blur softens what is behind you. Remove cuts you out so the screen shows around you. Both are kept with the take and can be changed any time.",
         ));

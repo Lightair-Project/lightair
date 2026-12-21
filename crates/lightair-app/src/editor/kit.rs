@@ -585,10 +585,8 @@ impl EditSession {
 
     /// A keyed section's title, with an ⓘ after its name when there's a `tip`.
     pub(super) fn keyed_title_hint(&self, c: &Clip, title: &'static str, props: &[&str], tip: Option<&'static str>, cx: &mut Context<Self>) -> Div {
-        div()
-            .flex()
-            .items_end()
-            .child(label(title).when_some(tip, super::looks::with_hint).flex_1())
+        super::looks::ruled(div().flex().items_end())
+            .child(super::looks::title_text(title).when_some(tip, super::looks::with_hint).flex_1())
             .child(self.key_control(c, props.iter().map(|p| p.to_string()).collect(), cx))
     }
 }

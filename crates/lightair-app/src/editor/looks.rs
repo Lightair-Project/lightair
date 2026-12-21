@@ -857,11 +857,22 @@ pub(super) fn heading(t: &'static str) -> Div {
 
 /// A section's title: a line above it, its name in sentence case.
 pub(super) fn label(t: &'static str) -> Div {
+    ruled(title_text(t))
+}
+
+/// A section's name in sentence case, without its line.
+pub(super) fn title_text(t: &'static str) -> Div {
     let mut name = t.to_lowercase();
     if let Some(first) = name.get(0..1) {
         name = first.to_uppercase() + &name[1..];
     }
-    div().mt_2().pt_3().border_t_1().border_color(tok::border()).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text()).child(name)
+    div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text()).child(name)
+}
+
+/// A section's line above it, across the whole panel: out over the inspector's 12 px sides
+/// (its content stays where it was).
+pub(super) fn ruled(d: Div) -> Div {
+    d.mt_2().pt_3().mx(px(-12.)).px_3().border_t_1().border_color(tok::border())
 }
 
 /// `title` (a heading, a label, a row) with an ⓘ right after its text: how it works, on hover
