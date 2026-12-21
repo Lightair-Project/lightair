@@ -40,6 +40,21 @@ fn need<'a>(p: &'a Value, k: &str) -> Result<&'a str, Refusal> {
     text(p, k).ok_or_else(|| Refusal::Invalid(format!("`{k}` is needed")))
 }
 
+/// A layout stretch as the API shows it.
+fn layout_json(index: usize, l: &lightair_render::edit::CamLayout) -> Value {
+    json!({
+        "index": index,
+        "start_ms": l.start_ms,
+        "end_ms": l.end_ms,
+        "kind": l.kind,
+        "yours": l.custom,
+        "cameras": l.cams.iter().map(|c| ((b'A' + c) as char).to_string()).collect::<Vec<_>>(),
+        "move_ms": l.move_ms,
+        "ease": l.ease,
+        "follow": l.follow.as_ref().map(|f| json!({"mics": f.mics, "cuts": f.cuts})),
+    })
+}
+
 fn ms(p: &Value, k: &str) -> Option<u64> {
     p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0).map(|v| v as u64)
 }
@@ -692,7 +707,7 @@ impl EditSession {
 }
 
 /// The methods the model answers itself (no window needed).
-const MODEL_METHODS: [&str; 17] = [
+const MODEL_METHODS: [&str; 21] = [
     "editor.projects.list",
     "editor.canvases.list",
     "editor.timeline.get",
@@ -710,6 +725,10 @@ const MODEL_METHODS: [&str; 17] = [
     "editor.markers.remove",
     "editor.adjustment.add",
     "editor.track.set",
+    "editor.layouts.list",
+    "editor.layouts.add",
+    "editor.layouts.set",
+    "editor.layouts.remove",
 ];
 
 impl Model {
@@ -1225,6 +1244,128 @@ impl Model {
             "editor.markers.list" => {
                 self.on_canvas(p)?;
                 Ok(self.markers_answer())
+            }
+            "editor.layouts.list" => {
+                self.on_canvas(p)?;
+                let seq = self.seq().ok_or_else(|| Refusal::NotFound("no canvas".into()))?;
+                Ok(json!({
+                    "layouts": seq.layouts.iter().enumerate().map(|(i, l)| layout_json(i, l)).collect::<Vec<_>>(),
+                    "yours": seq.custom_layouts.iter().map(|c| json!({"id": c.id, "name": c.name})).collect::<Vec<_>>(),
+                    "kinds": lightair_render::edit::LayoutKind::ALL.iter().filter_map(|k| serde_json::to_value(k).ok()).collect::<Vec<_>>(),
+                }))
+            }
+            "editor.layouts.add" | "editor.layouts.set" => {
+                // a stretch of the layouts track: its times, its kind (or one of yours), which
+                // camera each place shows (A is 0), how it glides in, and following the speaker
+                self.on_canvas(p)?;
+                let adding = method.ends_with("add");
+                let seq = self.seq().ok_or_else(|| Refusal::NotFound("no canvas".into()))?;
+                let index = if adding {
+                    None
+                } else {
+                    let i = p.get("index").and_then(Value::as_u64).ok_or_else(|| Refusal::Invalid("`index` (the stretch's) is needed".into()))? as usize;
+                    if i >= seq.layouts.len() {
+                        return Err(Refusal::NotFound(format!("no layout stretch {i}")));
+                    }
+                    Some(i)
+                };
+                let kind = match text(p, "kind") {
+                    None => None,
+                    Some(k) => Some(
+                        serde_json::from_value::<lightair_render::edit::LayoutKind>(json!(k.to_lowercase().replace([' ', '-'], "_")))
+                            .map_err(|_| Refusal::Invalid(format!("no layout kind {k} (editor.layouts.list says which)")))?,
+                    ),
+                };
+                let custom = match text(p, "yours") {
+                    None => None,
+                    Some(y) => Some(
+                        seq.custom_layouts
+                            .iter()
+                            .find(|c| c.id.to_string() == y || c.name.eq_ignore_ascii_case(y))
+                            .map(|c| c.id)
+                            .ok_or_else(|| Refusal::NotFound(format!("no layout of yours named {y}")))?,
+                    ),
+                };
+                let cams: Option<Vec<u8>> = p.get("cameras").and_then(Value::as_array).map(|a| {
+                    a.iter()
+                        .filter_map(|c| c.as_u64().map(|n| n as u8).or_else(|| c.as_str().and_then(|s| s.bytes().next()).map(|b| b.to_ascii_uppercase().saturating_sub(b'A'))))
+                        .collect()
+                });
+                let base = index.map(|i| seq.layouts[i].clone());
+                let start = ms(p, "start_ms").or(base.as_ref().map(|l| l.start_ms)).unwrap_or(self.playhead);
+                let end = ms(p, "end_ms").or(base.as_ref().map(|l| l.end_ms)).unwrap_or(start + 5_000);
+                if end <= start {
+                    return Err(Refusal::Invalid("`end_ms` must be after `start_ms`".into()));
+                }
+                if seq.layouts.iter().enumerate().any(|(i, l)| Some(i) != index && l.start_ms < end && start < l.end_ms) {
+                    return Err(Refusal::Invalid("another layout stretch is there".into()));
+                }
+                // following the speaker: each camera's voice on a sound track with clips, in order
+                let follow = match p.get("follow").and_then(Value::as_bool) {
+                    None => base.as_ref().and_then(|l| l.follow.clone()),
+                    Some(false) => None,
+                    Some(true) => {
+                        let mics: Vec<lightair_model::Id> = seq
+                            .tracks
+                            .iter()
+                            .filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty())
+                            .map(|t| t.id)
+                            .collect();
+                        let cuts = self.owned().map(|o| lightair_render::speaker::follow(o.view(), &mics, start, end)).unwrap_or_default();
+                        Some(lightair_render::edit::Follow { mics, cuts })
+                    }
+                };
+                let mut l = base.unwrap_or(lightair_render::edit::CamLayout {
+                    start_ms: start,
+                    end_ms: end,
+                    kind: kind.unwrap_or(lightair_render::edit::LayoutKind::Bubble),
+                    style: Default::default(),
+                    move_ms: 400,
+                    ease: 0,
+                    cams: Vec::new(),
+                    follow: None,
+                    custom: None,
+                });
+                l.start_ms = start;
+                l.end_ms = end;
+                if let Some(k) = kind {
+                    l.kind = k;
+                }
+                if let Some(c) = custom {
+                    l.kind = lightair_render::edit::LayoutKind::Yours;
+                    l.custom = Some(c);
+                }
+                if let Some(c) = cams {
+                    l.cams = c;
+                }
+                if let Some(m) = ms(p, "move_ms") {
+                    l.move_ms = m.min(5_000);
+                }
+                if let Some(e) = p.get("ease").and_then(Value::as_i64) {
+                    l.ease = e.clamp(0, 1);
+                }
+                l.follow = follow;
+                let shown = l.clone();
+                let mut at = 0;
+                self.edit(|s| {
+                    if let Some(i) = index {
+                        s.layouts.remove(i);
+                    }
+                    at = s.layouts.partition_point(|o| o.start_ms < l.start_ms);
+                    s.layouts.insert(at, l);
+                });
+                Ok(layout_json(at, &shown))
+            }
+            "editor.layouts.remove" => {
+                self.on_canvas(p)?;
+                let i = p.get("index").and_then(Value::as_u64).ok_or_else(|| Refusal::Invalid("`index` (the stretch's) is needed".into()))? as usize;
+                if self.seq().is_none_or(|s| i >= s.layouts.len()) {
+                    return Err(Refusal::NotFound(format!("no layout stretch {i}")));
+                }
+                self.edit(|s| {
+                    s.layouts.remove(i);
+                });
+                Ok(json!({"removed": i}))
             }
             "editor.markers.add" | "editor.markers.remove" => {
                 self.on_canvas(p)?;
