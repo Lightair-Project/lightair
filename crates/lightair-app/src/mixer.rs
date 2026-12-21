@@ -231,6 +231,8 @@ pub struct MixerPanel {
     focus: FocusHandle,
     /// The workspace (its pointer) and the selected track as last drawn.
     seen: (u64, Option<Id>),
+    /// Only this track's strip (the Editor's sound Track Inspector).
+    only: Option<Id>,
 }
 
 impl MixerPanel {
@@ -278,7 +280,14 @@ impl MixerPanel {
             add_track_menu: false,
             menu_closed: None,
             focus: cx.focus_handle(),
+            only: None,
         }
+    }
+
+    /// The panel showing only track `id`'s strip.
+    pub fn only(mut self, id: Id) -> Self {
+        self.only = Some(id);
+        self
     }
 
     pub fn toggle_add_track(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -297,7 +306,10 @@ impl MixerPanel {
         if !self.doc.live() {
             for s in &mut v {
                 s.cue = None;
-                s.color = None;
+                // (a track's colour is its timeline track's)
+                if !matches!(s.kind, MixerStrip::Track(_)) {
+                    s.color = None;
+                }
                 if let MixerStrip::Track(id) = s.kind {
                     s.solo = workspace.track(id).map(|t| t.solo);
                 } else {
@@ -309,6 +321,9 @@ impl MixerPanel {
                     s.id = editor_master_id();
                 }
             }
+        }
+        if let Some(only) = self.only {
+            v.retain(|s| s.kind == MixerStrip::Track(only));
         }
         v
     }

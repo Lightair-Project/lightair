@@ -49,7 +49,7 @@ impl Render for DraggedLook {
 /// The thumbnails: where, whether they're made, and the card playing under the pointer.
 pub(super) struct Thumbs {
     pub(super) dir: PathBuf,
-    ready: bool,
+    pub(super) ready: bool,
     making: bool,
     hover: Option<(SharedString, usize)>,
     /// The card under the pointer was drawn since its last frame (a card that went away, with
@@ -253,7 +253,7 @@ impl EditSession {
 
     /// A card showing a glyph rather than a picture (None, Adjustment layer).
     #[allow(clippy::too_many_arguments)]
-    fn glyph_card(&self, key: &'static str, name: &'static str, tip: &'static str, glyph: &'static str, on: bool, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn glyph_card(&self, key: &'static str, name: &'static str, tip: &'static str, glyph: &'static str, on: bool, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
         let (ring, moving) = super::backgrounds::ring(&ElementId::Name(SharedString::from(format!("{key}-ring"))), on);
         div()
             .id(key)
@@ -539,7 +539,6 @@ impl EditSession {
             self.pick_only(Some(first));
             self.apply_look(Look::Effect("fx.vhs"), vec![first], cx);
             self.change(|s| if let Some(c) = s.clip_mut(first) { c.motion.enter = Some(Motion { kind: lightair_render::motion::MotionKind::ZoomIn, ms: 1_000 }) }, cx);
-            self.left = LeftTab::Effects;
             self.tab = InspectorTab::Animation;
             self.seek(400, cx);
         } else {

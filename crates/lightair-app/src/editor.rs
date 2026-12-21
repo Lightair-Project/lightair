@@ -49,6 +49,7 @@ pub(crate) mod scopes;
 mod comp_ui;
 mod lanes;
 mod lanes_tray;
+mod fx_inspector;
 mod track_ui;
 mod new_sheet;
 mod variables_panel;
@@ -661,6 +662,11 @@ pub struct EditSession {
     track_rename: Option<track_ui::TrackRename>,
     /// A track being moved by its ⋮⋮: where the pointer is, and the rows' shifts.
     track_move: track_ui::TrackMove,
+    /// The Inspector's effects: the row open, the catalogue, what's copied (editor/fx_inspector).
+    fx: fx_inspector::FxState,
+    /// The sound Track Inspector's strip: the Mixer's, showing one track (editor/track_ui).
+    #[allow(clippy::type_complexity)]
+    track_strip: std::cell::RefCell<Option<(Id, Entity<crate::mixer::MixerPanel>, Entity<crate::mixer::MeterOverlay>)>>,
     /// A transition held over the timeline from the Looks panel (editor/trans_ui).
     trans_ghost: std::cell::Cell<Option<trans_ui::TransGhost>>,
     /// The preview comes from a drag being held (not from the check driver).
@@ -1074,7 +1080,7 @@ impl EditSession {
             media_bounds: Default::default(),
             menu_at: None,
             tab: InspectorTab::Video,
-            left: LeftTab::Effects,
+            left: LeftTab::Frames,
             thumbs: grids::Thumbs::new(),
             backgrounds: backgrounds::Backgrounds::new(),
             looks_search: None,
@@ -1127,6 +1133,8 @@ impl EditSession {
             picked_tracks: Vec::new(),
             track_rename: None,
             track_move: Default::default(),
+            fx: Default::default(),
+            track_strip: Default::default(),
             trans_ghost: Default::default(),
             trans_held: Default::default(),
             trans_only_favs: Default::default(),
@@ -1584,7 +1592,7 @@ impl EditSession {
     pub fn check_kind(&mut self, name: &str, cx: &mut Context<Self>) {
         self.left = match name {
             "frames" => LeftTab::Frames,
-            _ => LeftTab::Effects,
+            _ => LeftTab::Frames,
         };
         cx.notify();
     }
@@ -2796,7 +2804,8 @@ impl EditSession {
     /// the effects; Frames; Transitions); a search over the kind's cards; for Video, chips that
     /// jump to each section; and what a click changes. (Text has its panel; sound is media.)
     fn looks_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows: [&[(&'static str, LeftTab)]; 1] = [&[("Video", LeftTab::Effects), ("Frames", LeftTab::Frames)]];
+        // (the effects are in the Inspector now: editor/fx_inspector)
+        let rows: [&[(&'static str, LeftTab)]; 1] = [&[("Frames", LeftTab::Frames)]];
         let mut kinds = div().flex().flex_col().gap(px(2.)).p(px(2.)).rounded(px(8.)).bg(tok::bg_app());
         for (r, row) in rows.into_iter().enumerate() {
             let mut line = div().flex().gap(px(2.));
@@ -3186,10 +3195,8 @@ impl EditSession {
                 tabs.push(("Speed", InspectorTab::Speed));
                 if !audio {
                     tabs.extend([("Animation", InspectorTab::Animation), ("Adjust", InspectorTab::Filter), ("Compose", InspectorTab::Compose)]);
-                    // what's been put on it from the media panel
-                    if !c.effects.is_empty() {
-                        tabs.push(("Effects", InspectorTab::Effects));
-                    }
+                    // its effects, right after Video (every video clip has the tab: editor/fx_inspector)
+                    tabs.insert(1, ("Effects", InspectorTab::Effects));
                     if c.transition.is_some() {
                         tabs.push(("Transition", InspectorTab::Transition));
                     }
@@ -3229,8 +3236,9 @@ impl EditSession {
                             body = div();
                         }
                     }
-                    InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.stabilise_section(&c, self.hidden_section(&c, self.camera_bg_section(&c, self.camera_role_section(&c, self.transform_section(&c, self.angle_section(&c, self.recorded_rate_section(&c, body, cx), cx), cx), cx), cx), cx), cx), cx),
-                    InspectorTab::Filter => body = self.grade_section(&c, self.filter_section(&c, body, cx), cx),
+                    // (what places the picture: its background, stabilising and grade are effects)
+                    InspectorTab::Text | InspectorTab::Video | InspectorTab::Composition => body = self.crop_section(&c, self.hidden_section(&c, self.camera_role_section(&c, self.transform_section(&c, self.angle_section(&c, self.recorded_rate_section(&c, body, cx), cx), cx), cx), cx), cx),
+                    InspectorTab::Filter => body = self.filter_section(&c, body, cx),
                     InspectorTab::Compose => body = self.compose_section(&c, self.reframe_section(&c, body, cx), cx),
                     InspectorTab::Effects => body = self.effects_section(&c, body, cx),
                     InspectorTab::Transition => body = self.transition_section(&c, body, cx),
@@ -3386,6 +3394,9 @@ impl EditSession {
             // washed in its colour (editor/track_ui)
             let (tid, picked) = (track.id, self.track_picked(track.id));
             let tcolour = track_ui::track_colour(seq, ti);
+            // its lane's wash, easing in as it's picked
+            let (wash, washing) = track_ui::track_wash(track.id, tcolour, picked);
+            shifting |= washing;
             let name_el: AnyElement = match self.track_name_field(tid, cx) {
                 Some(field) => field,
                 None => div()
@@ -3464,7 +3475,7 @@ impl EditSession {
                 .flex_1()
                 .h_full()
                 .overflow_hidden()
-                .when(picked, |d| d.bg(rgba((tcolour << 8) | 0x14)))
+                .when_some(wash, |d, w| d.bg(w))
                 .when(self.tool == tools::Tool::Split, |d| d.cursor(CursorStyle::ResizeColumn));
             let mut badges = Vec::new();
             for c in &track.clips {

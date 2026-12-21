@@ -1,0 +1,952 @@
+//! Effects in the Inspector (canvas board "Effects in the Inspector"): a clip's Effects tab, in
+//! place of the Effects panel. At its top, the colour looks (None, Warm, Cool, Mono, Vivid); then
+//! the clip's effects as rows, in the order they run: ⋮⋮ to reorder, a dot to switch one off, ›
+//! for its settings in place, ⋯ to duplicate, copy, move to its track or remove. "+ Effect" opens
+//! the catalogue (search, kinds, drawn tiles; a tile hovered shows on the picked clip). A note
+//! names the track's effects and opens the track. Several clips picked: the effects they share,
+//! and those on only some with Add to all. ⌥⌘C and ⌥⌘V copy and paste a clip's effects.
+//!
+//! Every video clip can use every effect: what was only a camera's (Background) and the Video
+//! and Adjust tabs' own sections (Stabilise, Colour wheels, keys) are in the catalogue as
+//! effects, and Track motion starts from it. They stay the clip's own fields (`background`,
+//! `stabilise`, `grade`, `key`), drawn where they always were, so a project made before looks
+//! the same with nothing converted; their rows run first, in that order.
+
+use gpui_kit::component::input::{Input as TextInput, InputEvent, InputState};
+use gpui_kit::component::menu::PopupMenuItem;
+use lightair_model::catalog::{self, Category};
+use lightair_render::sequence::{CamBackground, Clip, ClipEffect, Filter, Keyer};
+use lightair_render::thumbs;
+
+use super::grids::Look;
+use super::looks::label;
+use super::*;
+
+/// The clip's own processing, offered as effects.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Builtin {
+    Background,
+    Stabilise,
+    Wheels,
+    Key,
+    TrackMotion,
+}
+
+impl Builtin {
+    pub const ALL: [Builtin; 5] =
+        [Builtin::Background, Builtin::Stabilise, Builtin::Wheels, Builtin::Key, Builtin::TrackMotion];
+
+    fn name(self) -> &'static str {
+        match self {
+            Builtin::Background => "Background",
+            Builtin::Stabilise => "Stabilise",
+            Builtin::Wheels => "Colour wheels",
+            Builtin::Key => "Chroma key",
+            Builtin::TrackMotion => "Track motion",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Builtin::Background => "user-round",
+            Builtin::Stabilise => "move",
+            Builtin::Wheels => "palette",
+            Builtin::Key => "pipette",
+            Builtin::TrackMotion => "crosshair",
+        }
+    }
+
+    fn chip(self) -> &'static str {
+        match self {
+            Builtin::Wheels => "Colour",
+            Builtin::Key => "Key",
+            _ => "Camera",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Builtin::Background => "Blur, remove or replace what's behind the person, as Live does.",
+            Builtin::Stabilise => "Takes camera shake out.",
+            Builtin::Wheels => "Lift, gamma and gain wheels, curves, a LUT, sharpen and denoise.",
+            Builtin::Key => "Keys out a colour (or brightness) so what's below shows through.",
+            Builtin::TrackMotion => "Follows something as it moves, for other clips to stick to.",
+        }
+    }
+
+    /// It's on `c` (Track motion is a task, never a row).
+    fn on_clip(self, c: &Clip) -> bool {
+        match self {
+            Builtin::Background => c.background.is_some(),
+            Builtin::Stabilise => c.stabilise.is_some(),
+            Builtin::Wheels => c.grade.is_some(),
+            Builtin::Key => c.key.is_some(),
+            Builtin::TrackMotion => false,
+        }
+    }
+}
+
+/// What a row's ⋯ menu item does.
+type RowAction = dyn Fn(&mut EditSession, &mut Context<EditSession>);
+
+/// One row of a clip's effects.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FxRow {
+    Builtin(Builtin),
+    Effect(Id),
+}
+
+/// What the catalogue adds to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FxTarget {
+    Clip(Id),
+    Track(Id),
+}
+
+/// The open catalogue.
+pub struct FxAdd {
+    pub target: FxTarget,
+    pub input: Entity<InputState>,
+    pub chip: &'static str,
+    _events: Subscription,
+}
+
+/// A clip's effects, copied (⌥⌘C) to paste on others (⌥⌘V).
+#[derive(Clone)]
+pub struct FxCopy {
+    effects: Vec<ClipEffect>,
+    background: Option<CamBackground>,
+    stabilise: bool,
+    grade: Option<lightair_render::grade::Grade>,
+    key: Option<Keyer>,
+    filter: Filter,
+}
+
+/// The Inspector's effects state: the row open, the catalogue, what's copied, what's previewed.
+#[derive(Default)]
+pub struct FxState {
+    pub open: Option<FxRow>,
+    pub add: Option<FxAdd>,
+    pub copied: Option<FxCopy>,
+    /// A catalogue tile hovered: its effect put on the picked clip for now (clip, effect).
+    pub preview: Option<(Id, Id)>,
+}
+
+/// A row being dragged by its ⋮⋮.
+pub struct FxDrag {
+    pub clip: Id,
+    pub from: usize,
+    pub name: SharedString,
+}
+
+impl Render for FxDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(6.))
+            .bg(tok::bg_raised())
+            .border_1()
+            .border_color(tok::border())
+            .shadow_lg()
+            .text_size(px(12.))
+            .text_color(tok::text())
+            .child(self.name.clone())
+    }
+}
+
+/// The catalogue's kinds.
+const CHIPS: [&str; 7] = ["All", "Colour", "Blur", "Stylise", "Distort", "Key", "Camera"];
+
+fn chip_of(c: Category) -> &'static str {
+    match c {
+        Category::Colour => "Colour",
+        Category::Blur => "Blur",
+        Category::Distort => "Distort",
+        Category::Keying => "Key",
+        Category::Background | Category::Face | Category::Screen => "Camera",
+        _ => "Stylise",
+    }
+}
+
+/// The colour looks shown as tiles.
+const LOOKS: [&str; 5] = ["None", "Warm", "Cool", "Mono", "Vivid"];
+
+impl EditSession {
+    /// The clip's Effects tab.
+    pub(super) fn effects_section(&self, c: &Clip, mut body: Div, cx: &mut Context<Self>) -> Div {
+        let cid = c.id;
+        let video = self.medium(c.media).is_none_or(|m| m.kind != MediaKind::Audio);
+        // several clips picked: what they share
+        if let Some(card) = self.shared_fx_card(cx) {
+            body = body.child(card);
+        }
+        // the colour looks
+        body = body.child(label("LOOK")).child(self.look_tiles(c, cx));
+        // the rows: the clip's own processing first (it runs first), then its effects in order
+        body = body.child(div().pt_1().child(label("EFFECTS · IN THE ORDER THEY RUN")));
+        let mut rows = div().flex().flex_col().gap_1();
+        for b in Builtin::ALL.into_iter().filter(|b| video && b.on_clip(c)) {
+            rows = rows.child(self.fx_row(c, FxRow::Builtin(b), None, cx));
+        }
+        for (n, e) in c.effects.iter().enumerate() {
+            if Some((cid, e.id)) == self.fx.preview {
+                continue;
+            }
+            rows = rows.child(self.fx_row(c, FxRow::Effect(e.id), Some(n), cx));
+        }
+        body = body.child(rows);
+        body = body.child(self.add_fx_button(FxTarget::Clip(cid), cx));
+        if self.fx.add.as_ref().is_some_and(|a| a.target == FxTarget::Clip(cid)) {
+            body = body.child(self.fx_catalogue(cx));
+        }
+        body = body.child(
+            div()
+                .text_size(px(11.))
+                .text_color(tok::text_tertiary())
+                .child("⌥⌘C copies this clip's effects; ⌥⌘V pastes them onto the picked clips."),
+        );
+        // its track's effects, run after its own
+        if let Some((ti, t)) =
+            self.seq().and_then(|s| s.tracks.iter().enumerate().find(|(_, t)| t.clips.iter().any(|x| x.id == cid)))
+            && !t.effects.is_empty()
+        {
+            {
+                let names: Vec<String> = t
+                    .effects
+                    .iter()
+                    .map(|e| catalog::def(&e.kind).map_or(e.kind.clone(), |d| d.name.to_string()))
+                    .collect();
+                let tid = t.id;
+                let track_name = self.seq().map(|s| docked::track_name(s, ti)).unwrap_or_default();
+                body = body.child(
+                    div()
+                        .id("ed-fx-track-note")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1p5()
+                        .rounded(px(6.))
+                        .bg(tok::bg_app())
+                        .cursor_pointer()
+                        .child(ui::icon("layers").size(px(12.)).text_color(tok::text_tertiary()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(11.5))
+                                .text_color(tok::text_secondary())
+                                .child(format!("{track_name}'s effects run after these: {}.", names.join(", "))),
+                        )
+                        .child(div().text_size(px(11.5)).text_color(tok::text()).child("Open"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick_track(tid, false, cx))),
+                );
+            }
+        }
+        body
+    }
+
+    /// The colour looks as tiles (the clip's filter; Adjust fine-tunes it).
+    fn look_tiles(&self, c: &Clip, cx: &mut Context<Self>) -> Div {
+        let mut row = div().flex().gap_1p5();
+        for name in LOOKS {
+            let Some(i) = Filter::PRESETS.iter().position(|(n, _)| *n == name) else { continue };
+            let on = c.filter == Filter::PRESETS[i].1;
+            let pic = thumbs::filter(&self.thumbs.dir, i);
+            row = row.child(
+                div()
+                    .id(("ed-fx-look", i))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .h(px(34.))
+                            .rounded(px(6.))
+                            .overflow_hidden()
+                            .border_2()
+                            .border_color(if on { tok::text() } else { tok::border() })
+                            .bg(tok::bg_app())
+                            .when(self.thumbs.ready, |d| d.child(img(pic).size_full().object_fit(ObjectFit::Cover))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_center()
+                            .text_color(if on { tok::text() } else { tok::text_secondary() })
+                            .child(name),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let picked = this.picked_pictures();
+                        this.change(
+                            |s| {
+                                for id in &picked {
+                                    if let Some(c) = s.clip_mut(*id) {
+                                        c.filter = Filter::PRESETS[i].1;
+                                    }
+                                }
+                            },
+                            cx,
+                        )
+                    })),
+            );
+        }
+        row
+    }
+
+    /// One effect row: ⋮⋮, its dot, its name, › and ⋯; its settings under it when open.
+    fn fx_row(&self, c: &Clip, row: FxRow, n: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let cid = c.id;
+        let (name, on, key): (String, Option<bool>, usize) = match row {
+            FxRow::Builtin(b) => (
+                b.name().to_string(),
+                match b {
+                    Builtin::Background => Some(c.background.as_ref().is_some_and(|x| x.look.on())),
+                    _ => None,
+                },
+                1000 + b as usize,
+            ),
+            FxRow::Effect(id) => {
+                let e = c.effects.iter().find(|e| e.id == id);
+                (
+                    e.and_then(|e| catalog::def(&e.kind)).map_or("Effect".into(), |d| d.name.to_string()),
+                    e.map(|e| e.on),
+                    n.unwrap_or(0),
+                )
+            }
+        };
+        let open = self.fx.open == Some(row);
+        let me = cx.entity().downgrade();
+        let more = Button::new(("ed-fx-more", key)).label("⋯").xsmall().ghost().dropdown_menu(move |mut menu, _, _| {
+            let act = |f: Box<RowAction>| {
+                let me = me.clone();
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    let _ = me.update(cx, |this, cx| f(this, cx));
+                }
+            };
+            if let FxRow::Effect(id) = row {
+                menu = menu
+                    .item(
+                        PopupMenuItem::new("Duplicate")
+                            .on_click(act(Box::new(move |this, cx| this.duplicate_fx(cid, id, cx)))),
+                    )
+                    .item(
+                        PopupMenuItem::new("Move to track")
+                            .on_click(act(Box::new(move |this, cx| this.fx_to_track(cid, id, cx)))),
+                    );
+            }
+            menu.item(
+                PopupMenuItem::new("Copy effects  ⌥⌘C")
+                    .on_click(act(Box::new(move |this, cx| this.copy_effects(cid, cx)))),
+            )
+            .separator()
+            .item(PopupMenuItem::new("Remove").on_click(act(Box::new(move |this, cx| this.remove_fx(cid, row, cx)))))
+        });
+        let mut head = div()
+            .id(("ed-fx-row", key))
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(30.))
+            .px_2()
+            .rounded(px(6.))
+            .bg(tok::bg_raised())
+            .child(match (row, n) {
+                (FxRow::Effect(_), Some(from)) => div()
+                    .id(("ed-fx-grip", key))
+                    .cursor(CursorStyle::OpenHand)
+                    .child(ui::icon("grip-vertical").size(px(12.)).text_color(tok::text_tertiary()))
+                    .on_drag(FxDrag { clip: cid, from, name: name.clone().into() }, |d, _, _, cx| {
+                        cx.new(|_| FxDrag { clip: d.clip, from: d.from, name: d.name.clone() })
+                    })
+                    .into_any_element(),
+                _ => div().w(px(12.)).into_any_element(),
+            })
+            .child(match on {
+                Some(on) => div()
+                    .id(("ed-fx-dot", key))
+                    .size(px(10.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(if on { tok::ok() } else { tok::bg_selected() })
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_fx(cid, row, cx)))
+                    .into_any_element(),
+                None => div().size(px(10.)).rounded_full().bg(tok::ok()).into_any_element(),
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(if on == Some(false) { tok::text_tertiary() } else { tok::text() })
+                    .child(name),
+            )
+            .child(
+                div()
+                    .id(("ed-fx-open", key))
+                    .cursor_pointer()
+                    .child(
+                        ui::icon(if open { "chevron-down" } else { "chevron-right" })
+                            .size(px(13.))
+                            .text_color(tok::text_secondary()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.fx.open = if this.fx.open == Some(row) { None } else { Some(row) };
+                        cx.notify();
+                    })),
+            )
+            .child(more);
+        // a row dropped on it: moved to here
+        if let Some(to) = n {
+            head = head.drag_over::<FxDrag>(|s, _, _, _| s.border_t_2().border_color(rgb(0xFFFFFF))).on_drop(
+                cx.listener(move |this, d: &FxDrag, _, cx| {
+                    if d.clip == cid && d.from != to {
+                        let from = d.from;
+                        this.set_effects(
+                            cid,
+                            |e| {
+                                if from < e.len() {
+                                    let x = e.remove(from);
+                                    let at = to.min(e.len());
+                                    e.insert(at, x);
+                                }
+                            },
+                            cx,
+                        );
+                    }
+                }),
+            );
+        }
+        let mut out = div().flex().flex_col().child(head);
+        if open {
+            let inner = div().flex().flex_col().gap_2().pl_3().py_1();
+            let inner = match row {
+                FxRow::Builtin(Builtin::Background) => self.camera_bg_section(c, inner, cx),
+                FxRow::Builtin(Builtin::Stabilise) => self.stabilise_section(c, inner, cx),
+                FxRow::Builtin(Builtin::Wheels) => self.grade_section(c, inner, cx),
+                FxRow::Builtin(Builtin::Key) => self.compose_section(c, inner, cx),
+                FxRow::Builtin(Builtin::TrackMotion) => inner,
+                FxRow::Effect(id) => match c.effects.iter().position(|e| e.id == id) {
+                    Some(k) if c.effects[k].kind == "fx.lut" => self.lut_section(c, inner, cx),
+                    Some(k) => self.effect_controls(c, k, inner, cx),
+                    None => inner,
+                },
+            };
+            out = out.child(inner);
+        }
+        out.into_any_element()
+    }
+
+    /// "+ Effect": opens (or closes) the catalogue for `target`.
+    pub(super) fn add_fx_button(&self, target: FxTarget, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.fx.add.as_ref().is_some_and(|a| a.target == target);
+        Button::new(SharedString::from(format!("ed-fx-add-{target:?}")))
+            .label("+ Effect")
+            .small()
+            .outline()
+            .w_full()
+            .when(open, |b| b.ghost())
+            .on_click(cx.listener(move |this, _, window, cx| this.toggle_fx_catalogue(target, window, cx)))
+            .into_any_element()
+    }
+
+    fn toggle_fx_catalogue(&mut self, target: FxTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_fx_preview();
+        if self.fx.add.as_ref().is_some_and(|a| a.target == target) {
+            self.fx.add = None;
+        } else {
+            let count = thumbs::effects().len() + Builtin::ALL.len();
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Search {count} effects")));
+            input.update(cx, |s, cx| s.focus(window, cx));
+            let events = cx.subscribe_in(&input, window, |_, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            self.fx.add = Some(FxAdd { target, input, chip: "All", _events: events });
+        }
+        cx.notify();
+    }
+
+    /// The catalogue: search, kinds, and the effects as drawn tiles.
+    pub(super) fn fx_catalogue(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(add) = self.fx.add.as_ref() else { return div().into_any_element() };
+        let query = add.input.read(cx).value().trim().to_lowercase();
+        let chip = add.chip;
+        let target = add.target;
+        let clip_target = matches!(target, FxTarget::Clip(_));
+        let mut chips = div().flex().flex_wrap().gap_1();
+        for (k, name) in CHIPS.into_iter().enumerate() {
+            // a track takes the catalogue's shader effects only
+            if !clip_target && name == "Camera" {
+                continue;
+            }
+            chips = chips.child(
+                div()
+                    .id(("ed-fx-chip", k))
+                    .px_2()
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(11.))
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .when(name == chip, |d| d.bg(tok::text()).text_color(tok::bg_app()))
+                    .when(name != chip, |d| d.bg(tok::bg_app()).text_color(tok::text_secondary()))
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(a) = this.fx.add.as_mut() {
+                            a.chip = name;
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let matches = |name: &str, kind_chip: &str| {
+            (chip == "All" || chip == kind_chip) && (query.is_empty() || name.to_lowercase().contains(&query))
+        };
+        let mut grid = super::grids::cards(3);
+        let mut shown = 0;
+        if clip_target {
+            for b in Builtin::ALL {
+                if !matches(b.name(), b.chip()) {
+                    continue;
+                }
+                shown += 1;
+                let key: &'static str = match b {
+                    Builtin::Background => "ed-fxc-bg",
+                    Builtin::Stabilise => "ed-fxc-stab",
+                    Builtin::Wheels => "ed-fxc-wheels",
+                    Builtin::Key => "ed-fxc-key",
+                    Builtin::TrackMotion => "ed-fxc-track",
+                };
+                grid = grid.child(self.glyph_card(
+                    key,
+                    b.name(),
+                    b.hint(),
+                    b.icon(),
+                    false,
+                    move |this, cx| this.add_builtin(b, cx),
+                    cx,
+                ));
+            }
+        }
+        for d in thumbs::effects() {
+            if !matches(d.name, chip_of(d.category)) {
+                continue;
+            }
+            shown += 1;
+            let kind = d.kind;
+            let card = self.thumb_card(
+                format!("ed-fxc-{kind}"),
+                d.name,
+                (vec![thumbs::effect(&self.thumbs.dir, kind)], 0),
+                false,
+                Some(Look::Effect(kind)),
+                move |this, cx| this.add_fx(target, kind, cx),
+                cx,
+            );
+            // hovered: shown on the picked clip
+            grid = grid.child(
+                div()
+                    .id(SharedString::from(format!("ed-fxh-{kind}")))
+                    .when(clip_target, |d| {
+                        d.on_hover(
+                            cx.listener(move |this, over: &bool, _, cx| this.fx_preview(over.then_some(kind), cx)),
+                        )
+                    })
+                    .child(card),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .rounded(px(8.))
+            .bg(tok::bg_panel())
+            .border_1()
+            .border_color(tok::border())
+            .shadow_lg()
+            .child(TextInput::new(&add.input).small())
+            .child(chips)
+            .child(if shown == 0 {
+                div()
+                    .py_3()
+                    .text_size(px(12.))
+                    .text_color(tok::text_tertiary())
+                    .child("No effect by that name.")
+                    .into_any_element()
+            } else {
+                grid.into_any_element()
+            })
+            .into_any_element()
+    }
+
+    /// A catalogue effect put on the target (a clip, or with the catalogue open on a clip, every
+    /// picked clip).
+    fn add_fx(&mut self, target: FxTarget, kind: &'static str, cx: &mut Context<Self>) {
+        self.end_fx_preview();
+        let settings = catalog::def(kind).map(|d| d.defaults()).unwrap_or_default();
+        match target {
+            FxTarget::Clip(_) => {
+                let picked = self.picked_pictures();
+                self.change(
+                    |s| {
+                        for id in &picked {
+                            if let Some(c) = s.clip_mut(*id) {
+                                c.effects.push(ClipEffect::new(kind, settings.clone()));
+                            }
+                        }
+                    },
+                    cx,
+                );
+            }
+            FxTarget::Track(tid) => self.change(
+                |s| {
+                    if let Some(t) = s.tracks.iter_mut().find(|t| t.id == tid) {
+                        t.effects.push(ClipEffect::new(kind, settings));
+                    }
+                },
+                cx,
+            ),
+        }
+        self.fx.add = None;
+        cx.notify();
+    }
+
+    /// One of the clip's own processing steps put on the picked clips.
+    fn add_builtin(&mut self, b: Builtin, cx: &mut Context<Self>) {
+        self.end_fx_preview();
+        self.fx.add = None;
+        let picked = self.picked_pictures();
+        match b {
+            Builtin::Background => {
+                self.change(
+                    |s| {
+                        for id in &picked {
+                            if let Some(c) = s.clip_mut(*id) {
+                                let bg = c.background.get_or_insert_with(CamBackground::default);
+                                if !bg.look.on() {
+                                    bg.look.mode = 1;
+                                }
+                            }
+                        }
+                    },
+                    cx,
+                );
+                self.want_camera_studies(cx);
+            }
+            Builtin::Stabilise => {
+                for id in picked {
+                    self.set_stabilise(id, true, cx);
+                }
+            }
+            Builtin::Wheels => self.change(
+                |s| {
+                    for id in &picked {
+                        if let Some(c) = s.clip_mut(*id) {
+                            c.grade.get_or_insert_with(Default::default);
+                        }
+                    }
+                },
+                cx,
+            ),
+            Builtin::Key => self.change(
+                |s| {
+                    for id in &picked {
+                        if let Some(c) = s.clip_mut(*id) {
+                            c.key.get_or_insert_with(Keyer::green);
+                        }
+                    }
+                },
+                cx,
+            ),
+            Builtin::TrackMotion => self.start_tracking(cx),
+        }
+        self.fx.open = (b != Builtin::TrackMotion).then_some(FxRow::Builtin(b));
+        cx.notify();
+    }
+
+    /// A row's dot: switched off or on.
+    fn toggle_fx(&mut self, clip: Id, row: FxRow, cx: &mut Context<Self>) {
+        match row {
+            FxRow::Effect(id) => self.set_effects(
+                clip,
+                |e| {
+                    if let Some(x) = e.iter_mut().find(|x| x.id == id) {
+                        x.on = !x.on;
+                    }
+                },
+                cx,
+            ),
+            FxRow::Builtin(Builtin::Background) => {
+                self.change(
+                    |s| {
+                        if let Some(b) = s.clip_mut(clip).and_then(|c| c.background.as_mut()) {
+                            b.look.mode = if b.look.on() { 0 } else { 1 };
+                        }
+                    },
+                    cx,
+                );
+                self.want_camera_studies(cx);
+            }
+            FxRow::Builtin(_) => {}
+        }
+    }
+
+    fn remove_fx(&mut self, clip: Id, row: FxRow, cx: &mut Context<Self>) {
+        if self.fx.open == Some(row) {
+            self.fx.open = None;
+        }
+        match row {
+            FxRow::Effect(id) => self.change(
+                |s| {
+                    if let Some(c) = s.clip_mut(clip) {
+                        c.effects.retain(|e| e.id != id);
+                        let prefix = format!("fx.{id}.");
+                        c.anim.retain(|p, _| !p.starts_with(&prefix));
+                    }
+                },
+                cx,
+            ),
+            FxRow::Builtin(Builtin::Stabilise) => self.set_stabilise(clip, false, cx),
+            FxRow::Builtin(b) => self.change(
+                |s| {
+                    if let Some(c) = s.clip_mut(clip) {
+                        match b {
+                            Builtin::Background => c.background = None,
+                            Builtin::Wheels => c.grade = None,
+                            Builtin::Key => c.key = None,
+                            _ => {}
+                        }
+                    }
+                },
+                cx,
+            ),
+        }
+    }
+
+    fn duplicate_fx(&mut self, clip: Id, id: Id, cx: &mut Context<Self>) {
+        self.set_effects(
+            clip,
+            |e| {
+                if let Some(k) = e.iter().position(|x| x.id == id) {
+                    let mut copy = ClipEffect::new(e[k].kind.clone(), e[k].settings.clone());
+                    copy.on = e[k].on;
+                    e.insert(k + 1, copy);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The effect moved from the clip onto its whole track.
+    fn fx_to_track(&mut self, clip: Id, id: Id, cx: &mut Context<Self>) {
+        self.change(
+            |s| {
+                let Some(ti) = s.tracks.iter().position(|t| t.clips.iter().any(|c| c.id == clip)) else { return };
+                let Some(c) = s.clip_mut(clip) else { return };
+                let Some(k) = c.effects.iter().position(|e| e.id == id) else { return };
+                let e = c.effects.remove(k);
+                s.tracks[ti].effects.push(e);
+            },
+            cx,
+        );
+    }
+
+    /// A catalogue tile hovered: its effect shown on the picked clip (not a change: nothing to
+    /// undo, taken off when the pointer leaves or the effect is added).
+    fn fx_preview(&mut self, kind: Option<&'static str>, cx: &mut Context<Self>) {
+        self.end_fx_preview();
+        let (Some(kind), Some(clip)) = (kind, self.selected) else {
+            cx.notify();
+            return;
+        };
+        let settings = catalog::def(kind).map(|d| d.defaults()).unwrap_or_default();
+        let e = ClipEffect::new(kind, settings);
+        let id = e.id;
+        if let Some(c) = self.sequence_mut().and_then(|s| s.clip_mut(clip)) {
+            c.effects.push(e);
+            self.fx.preview = Some((clip, id));
+            self.after_drag_change();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn end_fx_preview(&mut self) {
+        if let Some((clip, id)) = self.fx.preview.take() {
+            if let Some(c) = self.sequence_mut().and_then(|s| s.clip_mut(clip)) {
+                c.effects.retain(|e| e.id != id);
+            }
+            self.after_drag_change();
+        }
+    }
+
+    /// ⌥⌘C: the picked clip's effects (its own processing too) copied.
+    pub(super) fn copy_effects(&mut self, clip: Id, cx: &mut Context<Self>) {
+        let Some(c) = self.seq().and_then(|s| s.clip(clip)).cloned() else { return };
+        self.fx.copied = Some(FxCopy {
+            effects: c.effects.clone(),
+            background: c.background.map(|b| CamBackground { look: b.look, analysed: None }),
+            stabilise: c.stabilise.is_some(),
+            grade: c.grade.clone(),
+            key: c.key,
+            filter: c.filter,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn copy_picked_effects(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = self.selected {
+            self.copy_effects(c, cx);
+        }
+    }
+
+    /// ⌥⌘V: what was copied put on every picked clip (added to their effects; their own
+    /// processing replaced where the copy has it).
+    pub(super) fn paste_effects(&mut self, cx: &mut Context<Self>) {
+        let Some(copy) = self.fx.copied.clone() else { return };
+        let picked = self.picked_pictures();
+        if picked.is_empty() {
+            return;
+        }
+        self.change(
+            |s| {
+                for id in &picked {
+                    let Some(c) = s.clip_mut(*id) else { continue };
+                    for e in &copy.effects {
+                        let mut x = ClipEffect::new(e.kind.clone(), e.settings.clone());
+                        x.on = e.on;
+                        c.effects.push(x);
+                    }
+                    if copy.background.is_some() {
+                        c.background = copy.background.clone();
+                    }
+                    if copy.grade.is_some() {
+                        c.grade = copy.grade.clone();
+                    }
+                    if copy.key.is_some() {
+                        c.key = copy.key;
+                    }
+                    c.filter = copy.filter;
+                }
+            },
+            cx,
+        );
+        if copy.stabilise {
+            for id in picked {
+                self.set_stabilise(id, true, cx);
+            }
+        }
+        self.want_camera_studies(cx);
+    }
+
+    /// Several clips picked: the effects on all of them, and those on only some (Add to all).
+    fn shared_fx_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let picked = self.picked_pictures();
+        if picked.len() < 2 {
+            return None;
+        }
+        let seq = self.seq()?;
+        let clips: Vec<&Clip> = picked.iter().filter_map(|id| seq.clip(*id)).collect();
+        let mut kinds: Vec<String> = Vec::new();
+        for c in &clips {
+            for e in &c.effects {
+                if !kinds.contains(&e.kind) {
+                    kinds.push(e.kind.clone());
+                }
+            }
+        }
+        let name = |k: &str| catalog::def(k).map_or(k.to_string(), |d| d.name.to_string());
+        let mut card = div().flex().flex_col().gap_1().p_2().rounded(px(8.)).bg(tok::bg_app()).child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tok::text())
+                .child(format!("{} clips picked", clips.len())),
+        );
+        if kinds.is_empty() {
+            card = card.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(tok::text_secondary())
+                    .child("None of them has an effect yet. + Effect adds one to all."),
+            );
+        }
+        for (k, kind) in kinds.iter().enumerate() {
+            let on_all = clips.iter().all(|c| c.effects.iter().any(|e| e.kind == *kind));
+            let n = clips.iter().filter(|c| c.effects.iter().any(|e| e.kind == *kind)).count();
+            let kind_owned = kind.clone();
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(26.))
+                    .child(div().size(px(8.)).rounded_full().bg(if on_all { tok::ok() } else { tok::text_tertiary() }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(tok::text())
+                            .child(name(kind)),
+                    )
+                    .child(if on_all {
+                        div().text_size(px(11.)).text_color(tok::text_tertiary()).child("on all").into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(tok::text_tertiary())
+                                    .child(format!("on {n} of {}", clips.len())),
+                            )
+                            .child(
+                                Button::new(("ed-fx-all", k)).label("Add to all").xsmall().outline().on_click(
+                                    cx.listener(move |this, _, _, cx| this.add_to_all(kind_owned.clone(), cx)),
+                                ),
+                            )
+                            .into_any_element()
+                    }),
+            );
+        }
+        Some(card.into_any_element())
+    }
+
+    /// Effect `kind` put on each picked clip that hasn't it (as the first clip that has it set
+    /// it up).
+    fn add_to_all(&mut self, kind: String, cx: &mut Context<Self>) {
+        let picked = self.picked_pictures();
+        let Some(seq) = self.seq() else { return };
+        let model = picked
+            .iter()
+            .filter_map(|id| seq.clip(*id))
+            .find_map(|c| c.effects.iter().find(|e| e.kind == kind).cloned());
+        let Some(model) = model else { return };
+        self.change(
+            |s| {
+                for id in &picked {
+                    if let Some(c) = s.clip_mut(*id)
+                        && !c.effects.iter().any(|e| e.kind == kind)
+                    {
+                        let mut x = ClipEffect::new(model.kind.clone(), model.settings.clone());
+                        x.on = model.on;
+                        c.effects.push(x);
+                    }
+                }
+            },
+            cx,
+        );
+    }
+}

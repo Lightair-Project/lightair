@@ -344,14 +344,34 @@ impl EditSession {
                         ))),
                 );
             }
-            body = body.child(div().flex().child(self.track_fx_button(ti, track, cx)));
+            body = body.child(self.add_fx_button(super::fx_inspector::FxTarget::Track(id), cx));
+            if self.fx.add.as_ref().is_some_and(|a| a.target == super::fx_inspector::FxTarget::Track(id)) {
+                body = body.child(self.fx_catalogue(cx));
+            }
         } else {
-            body = body.child(
+            // the Mixer's own strip for it (the same code: changing either changes both)
+            let (panel, overlay) = {
+                let mut slot = self.track_strip.borrow_mut();
+                if slot.as_ref().is_none_or(|(t, _, _)| *t != id) {
+                    let doc = crate::mixer::MixerDoc::Editor(cx.entity().downgrade());
+                    let panel = cx.new(|cx| crate::mixer::MixerPanel::new(doc, Default::default(), cx).only(id));
+                    let overlay = crate::mixer::MeterOverlay::of(&panel, cx);
+                    *slot = Some((id, panel, overlay));
+                }
+                let (_, p, o) = slot.clone().expect("just made");
+                (p, o)
+            };
+            body = body.child(div().pt_2().child(label("STRIP (THE SAME AS THE MIXER’S)"))).child(
                 div()
-                    .pt_2()
-                    .text_size(px(11.5))
-                    .text_color(tok::text_secondary())
-                    .child("Its strip (trim, Ø, MONO, fader, pan) and its effects are in the Mixer, which shows its colour and name too."),
+                    .relative()
+                    .h(px(420.))
+                    .flex()
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(tok::border())
+                    .child(panel)
+                    .child(div().absolute().inset_0().child(overlay)),
             );
         }
         Some((head, body))
@@ -590,4 +610,14 @@ impl EditSession {
                 .into_any_element(),
         ]
     }
+}
+
+/// Track `id`'s lane wash as it eases in when picked and out when not (`colour` at up to 0x14
+/// alpha), and whether it's still easing.
+pub(super) fn track_wash(id: Id, colour: u32, picked: bool) -> (Option<Rgba>, bool) {
+    let now = std::time::Instant::now();
+    let key = ElementId::Name(format!("ed-track-wash-{id}").into());
+    let e = crate::ui::motion::remembered(&key, if picked { 1.0 } else { 0.0 }, now);
+    let a = (e.value(now) * 20.0).round() as u32;
+    ((a > 0).then(|| rgba((colour << 8) | a)), e.moving(now))
 }

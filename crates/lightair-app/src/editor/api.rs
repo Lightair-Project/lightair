@@ -1119,6 +1119,34 @@ impl Model {
                             .collect::<Result<_, Refusal>>()?,
                     };
                 let sound_remove = kinds("audio_effects_remove")?;
+                // its colour (0xRRGGBB, "#RRGGBB" or a strip palette name; null: its kind's),
+                // a video track's opacity (0–1) and blend mode, its name
+                let colour: Option<Option<u32>> = match p.get("colour") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::Number(n)) => Some(Some(n.as_u64().unwrap_or(0) as u32 & 0xFFFFFF)),
+                    Some(Value::String(c)) => Some(Some(
+                        crate::mixer::STRIP_COLOURS
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case(c))
+                            .map(|(_, v)| *v)
+                            .or_else(|| u32::from_str_radix(c.trim_start_matches('#'), 16).ok())
+                            .ok_or_else(|| Refusal::Invalid(format!("no colour {c}")))?,
+                    )),
+                    Some(_) => return Err(Refusal::Invalid("`colour`: a number, \"#RRGGBB\" or a colour's name".into())),
+                };
+                let opacity = num(p, "opacity").map(|o| o.clamp(0.0, 1.0));
+                let blend = match text(p, "blend") {
+                    None => None,
+                    Some(b) => Some(
+                        lightair_render::sequence::BlendMode::ALL
+                            .iter()
+                            .find(|(name, _)| name.eq_ignore_ascii_case(b))
+                            .map(|(_, m)| *m)
+                            .ok_or_else(|| Refusal::Invalid(format!("no blend mode {b}")))?,
+                    ),
+                };
+                let name = text(p, "name").map(|n| n.trim().to_string());
                 let (muted, solo, gain) = (
                     p.get("muted").and_then(Value::as_bool),
                     p.get("solo").and_then(Value::as_bool),
@@ -1128,6 +1156,18 @@ impl Model {
                     let Some(t) = s.tracks.get_mut(n) else { return };
                     if let Some(f) = filter {
                         t.filter = f;
+                    }
+                    if let Some(c) = colour {
+                        t.colour = c;
+                    }
+                    if let Some(o) = opacity {
+                        t.opacity = (o < 0.999).then_some(o);
+                    }
+                    if let Some(b) = blend {
+                        t.blend = b;
+                    }
+                    if let Some(nm) = name {
+                        t.name = (!nm.is_empty()).then_some(nm);
                     }
                     if let Some(m) = muted {
                         t.muted = m;
@@ -1155,6 +1195,9 @@ impl Model {
                     "filter": t.map(|t| t.filter),
                     "muted": t.map(|t| t.muted),
                     "solo": t.map(|t| t.solo),
+                    "colour": t.and_then(|t| t.colour).map(|c| format!("#{c:06X}")),
+                    "opacity": t.map(|t| t.opacity.unwrap_or(1.0)),
+                    "blend": t.map(|t| t.blend.name()),
                     "gain_db": t.map(|t| t.gain_db),
                     "audio_effects": t.map(|t| t.audio_effects.iter().map(|e| json!({"kind": e.kind, "on": e.on, "settings": e.settings})).collect::<Vec<_>>()),
                 }))

@@ -9,54 +9,15 @@ use lightair_render::sequence::{Clip, ClipEffect};
 const COLOURS: [u32; 8] = [0xFFFFFF, 0x111111, 0xFACC15, 0xF97316, 0xF43F5E, 0xA855F7, 0x3B82F6, 0x67D3EE];
 
 impl EditSession {
-    fn set_effects(&mut self, clip: Id, f: impl FnOnce(&mut Vec<ClipEffect>), cx: &mut Context<Self>) {
+    pub(super) fn set_effects(&mut self, clip: Id, f: impl FnOnce(&mut Vec<ClipEffect>), cx: &mut Context<Self>) {
         self.change(|s| if let Some(c) = s.clip_mut(clip) { f(&mut c.effects) }, cx);
     }
 
-    pub(super) fn effects_section(&self, c: &Clip, mut body: Div, cx: &mut Context<Self>) -> Div {
+    /// Effect `n` of clip `c`'s settings: the catalog's own controls (numbers keyable).
+    pub(super) fn effect_controls(&self, c: &Clip, n: usize, mut body: Div, cx: &mut Context<Self>) -> Div {
         let cid = c.id;
-        body = body.child(label_hint("EFFECTS", "Run in order. Add more from the Effects tab on the left."));
-        for (n, e) in c.effects.iter().enumerate() {
-            let Some(def) = catalog::def(&e.kind) else { continue };
-            let on = e.on;
-            let head = div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .pt_2()
-                .child(ui::icon(def.icon).size(px(14.)).text_color(tok::text_secondary()))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).when(!on, |d| d.text_color(tok::text_tertiary())).child(def.name))
-                .child(ui::icon_button(("ed-fx-on", n), if on { "eye" } else { "eye-off" }, tok::text_secondary()).on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_effects(cid, |e| if let Some(x) = e.get_mut(n) { x.on = !x.on }, cx)
-                })))
-                .child(ui::icon_button(("ed-fx-up", n), "arrow-up", if n > 0 { tok::text_secondary() } else { tok::text_tertiary() }).on_click(cx.listener(move |this, _, _, cx| {
-                    if n > 0 {
-                        this.change(
-                            |s| {
-                                if let Some(c) = s.clip_mut(cid) {
-                                    // (its keys are named for it: they go with it)
-                                    c.effects.swap(n, n - 1);
-                                }
-                            },
-                            cx,
-                        )
-                    }
-                })))
-                .child(ui::icon_button(("ed-fx-del", n), "x", tok::text_secondary()).on_click(cx.listener(move |this, _, _, cx| {
-                    this.change(
-                        |s| {
-                            if let Some(c) = s.clip_mut(cid)
-                                && n < c.effects.len()
-                            {
-                                let gone = c.effects.remove(n);
-                                let prefix = format!("fx.{}.", gone.id);
-                                c.anim.retain(|p, _| !p.starts_with(&prefix));
-                            }
-                        },
-                        cx,
-                    )
-                })));
-            body = body.child(head);
+        let Some(e) = c.effects.get(n) else { return body };
+        let Some(def) = catalog::def(&e.kind) else { return body };
             let settings = serde_json::Value::Object(e.settings.clone());
             for (k, control) in def.controls.iter().enumerate() {
                 let id = n * 16 + k;
@@ -123,7 +84,6 @@ impl EditSession {
                     _ => {}
                 }
             }
-        }
         body
     }
 

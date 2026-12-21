@@ -99,7 +99,7 @@ impl Pane {
         match self {
             Pane::Media => "Media",
             Pane::Text => "Text",
-            Pane::Looks => "Effects",
+            Pane::Looks => "Frames",
             Pane::Canvas => "Canvas",
             Pane::Source => "Source",
             Pane::Inspector => "Inspector",
@@ -123,7 +123,7 @@ impl Pane {
         match self {
             Pane::Media => "film",
             Pane::Text => "type",
-            Pane::Looks => "sparkles",
+            Pane::Looks => "frame",
             Pane::Canvas => "monitor",
             Pane::Source => "clapperboard",
             Pane::Inspector => "sliders-horizontal",

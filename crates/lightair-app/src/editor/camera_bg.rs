@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use lightair_render::cam_background::Look;
 use lightair_render::matte;
-use lightair_render::sequence::{CamBackground, Clip, TakeRole};
+use lightair_render::sequence::{CamBackground, Clip};
 
 use super::looks::with_hint;
 use super::*;
@@ -158,7 +158,8 @@ impl EditSession {
     /// The Camera background section of a take camera's Video tab.
     pub(super) fn camera_bg_section(&self, c: &Clip, body: Div, cx: &mut Context<Self>) -> Div {
         let Some(m) = self.medium(c.media) else { return body };
-        if c.role != Some(TakeRole::Camera) || c.content.is_some() || c.adjustment || m.kind != MediaKind::Video {
+        // (any video clip: it's an effect, editor/fx_inspector)
+        if c.content.is_some() || c.adjustment || m.kind != MediaKind::Video {
             return body;
         }
         let cid = c.id;
