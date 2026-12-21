@@ -449,14 +449,9 @@ impl EditSession {
                         .rounded(px(6.))
                         .bg(tok::bg_app())
                         .child(div().flex_none().text_size(px(11.5)).text_color(tok::text()).child("Finding the face"))
-                        .child(
-                            div()
-                                .flex_1()
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(tok::border())
-                                .child(div().h_full().rounded_full().bg(tok::accent_primary()).w(relative(f.clamp(0.0, 1.0)))),
-                        )
+                        .child(div().flex_1().h(px(4.)).rounded_full().bg(tok::border()).child(
+                            div().h_full().rounded_full().bg(tok::accent_primary()).w(relative(f.clamp(0.0, 1.0))),
+                        ))
                         .child(
                             div()
                                 .flex_none()
@@ -552,7 +547,10 @@ impl EditSession {
         } else if self.fx.closed_at.take().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300)) {
             // (the click that closed it, outside it, was on this button)
         } else {
-            let count = thumbs::effects().len() + Builtin::ALL.len();
+            // what the catalogue shows this target: a clip also gets the built-ins and the Studio's
+            // three looks; a track, the shader effects and the colour grade
+            let count =
+                thumbs::effects().len() + if matches!(target, FxTarget::Clip(_)) { Builtin::ALL.len() + 3 } else { 1 };
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Search {count} effects")));
             input.update(cx, |s, cx| s.focus(window, cx));
             let events = cx.subscribe_in(&input, window, |_, _, ev: &InputEvent, _, cx| {
@@ -641,7 +639,15 @@ impl EditSession {
                 && matches(d.name, chip)
             {
                 shown += 1;
-                grid = grid.child(self.glyph_card(key, d.name, d.description, d.icon, false, move |this, cx| this.add_fx(target, kind, cx), cx));
+                grid = grid.child(self.glyph_card(
+                    key,
+                    d.name,
+                    d.description,
+                    d.icon,
+                    false,
+                    move |this, cx| this.add_fx(target, kind, cx),
+                    cx,
+                ));
             }
         }
         for d in thumbs::effects() {
