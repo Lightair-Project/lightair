@@ -975,7 +975,7 @@ impl EditSession {
     fn edit_button(&self, id: &'static str, icon: &'static str, cmd: Cmd, enabled: bool, hover: Option<bool>, cx: &mut Context<Self>) -> Stateful<Div> {
         ui::icon_button(id, icon, if enabled { tok::text_secondary() } else { tok::text_tertiary() })
             .tooltip(ui::tip(Self::tip_for(cmd)))
-            .when(!enabled, |d| d.opacity(0.5).cursor_default().hover(|s| s))
+            .when(!enabled, |d| d.opacity(0.5).cursor_default())
             .when_some(hover.filter(|_| enabled), |d, insert| {
                 d.on_hover(cx.listener(move |this, over: &bool, _, cx| {
                     let next = over.then_some(insert);
