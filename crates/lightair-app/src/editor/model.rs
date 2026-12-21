@@ -122,7 +122,12 @@ impl Model {
                 .find(|t| t.clips.iter().any(|c| !c.muted && guest_of(c.media).as_deref() == Some(key)))
                 .map(|t| t.id)
         };
-        let theirs: Vec<Option<Id>> = seq.cameras().iter().map(|m| guest_of(*m).and_then(|k| voice_of(&k))).collect();
+        let cameras = seq.cameras();
+        // no cameras known (a sequence that isn't a take's): every sound track with clips, in order
+        if cameras.is_empty() {
+            return with_sound;
+        }
+        let theirs: Vec<Option<Id>> = cameras.iter().map(|m| guest_of(*m).and_then(|k| voice_of(&k))).collect();
         let mut rest = with_sound.into_iter().filter(|t| !theirs.contains(&Some(*t)));
         theirs.iter().filter_map(|t| t.or_else(|| rest.next())).collect()
     }
