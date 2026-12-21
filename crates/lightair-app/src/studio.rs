@@ -1521,6 +1521,13 @@ impl Studio {
                 } else {
                     workspace.sources.get(&k.source).and_then(|s| lightair_host::studio_take::background_of(s))
                 },
+                // the camera's other picture effects as they were live (not baked), for the
+                // Editor to draw as the same effects
+                "effects": if k.screen {
+                    None
+                } else {
+                    workspace.sources.get(&k.source).map(|s| lightair_host::studio_take::effects_of(s))
+                },
             })).collect::<Vec<_>>(),
             // the tracks' files: what plays (buses, mixes and the master are kept beside, not played)
             "audio": t.audio.iter().filter(|(_, _, role, _)| *role == "track").filter_map(|(f, _, _, _)| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>(),

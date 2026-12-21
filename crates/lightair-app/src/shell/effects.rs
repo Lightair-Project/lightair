@@ -638,6 +638,10 @@ impl StudioWindow {
             if key == Some("bg_quality") && model != 0 {
                 continue;
             }
+            // (the Editor's own: Live finds the person its one way)
+            if key.is_some_and(|k| catalog::EDITOR_ONLY.contains(&k)) {
+                continue;
+            }
             // (the green key's edge softness is Lightair's: Background removal keeps it)
             if model == catalog::BG_MODEL_SYSTEM
                 && key.is_some_and(|k| k != "bg_model" && !(d.kind == "studio.bg_remove" && matches!(k, "bg_feather" | "bg_key")))

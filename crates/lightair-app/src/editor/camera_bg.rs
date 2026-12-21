@@ -90,7 +90,9 @@ impl EditSession {
         }
         // the whole file, so a trim never needs a new study
         let range = (0, m.duration_ms.max(c.out_ms));
-        if matte::file_for(&m, range).is_file() {
+        // as Live finds the person, unless the clip's background asks for the careful matte
+        let mode = c.background.as_ref().map_or(matte::Mode::Live(1), |b| matte::Mode::of(&b.look));
+        if matte::file_for(&m, range, mode).is_file() {
             self.take_camera_studied(clip, Ok(range), cx);
             return;
         }
@@ -99,7 +101,7 @@ impl EditSession {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let mut shown = 0u32;
-            let r = matte::analyse(&m, range, |f| {
+            let r = matte::analyse(&m, range, mode, |f| {
                 let pct = (f * 100.0) as u32;
                 if pct > shown {
                     shown = pct;
@@ -217,6 +219,25 @@ impl EditSession {
                 ))
             }
             _ => {}
+        }
+        if now.on() {
+            // as Live found the person, unless asked for the careful matte
+            let refine = self.segmented(
+                SharedString::from("ed-cambg-refine"),
+                &[("Off", false), ("On", true)],
+                now.refine,
+                move |this, v, cx| this.change_camera_bg(cid, |l| l.refine = v, cx),
+                cx,
+            );
+            rows = rows.child(with_hint(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(76.)).text_size(px(12.)).text_color(tok::text_secondary()).child("Refine edges"))
+                    .child(refine),
+                "Off, the person is found as Live found them, so the take looks as it did live. On, the Editor studies the camera more carefully: steadier, with edges snapped to hair.",
+            ));
         }
         let words = |t: String| div().flex_1().min_w_0().text_size(px(11.5)).text_color(tok::text_secondary()).child(t);
         let bar = div().flex().items_center().gap_2().min_h(px(28.)).px_2().py_1().rounded(px(6.)).bg(tok::bg_app());

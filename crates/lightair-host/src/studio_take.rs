@@ -23,6 +23,18 @@ pub fn background_of(source: &Source) -> Option<serde_json::Value> {
     serde_json::to_value(lightair_render::cam_background::look(source)?).ok()
 }
 
+/// A camera's picture effects other than its background, as they are (kind, on, settings), for
+/// a take's `take.json`: the Editor draws those it shares with Live as the same effects.
+pub fn effects_of(source: &Source) -> serde_json::Value {
+    let list: Vec<serde_json::Value> = source
+        .effects
+        .iter()
+        .filter(|e| !e.kind.starts_with("audio.") && !lightair_render::cam_background::KINDS.contains(&e.kind.as_str()))
+        .map(|e| serde_json::json!({"kind": e.kind, "on": e.enabled, "settings": e.settings}))
+        .collect();
+    serde_json::Value::Array(list)
+}
+
 /// One recorded file.
 #[derive(Debug, Clone)]
 pub struct Track {

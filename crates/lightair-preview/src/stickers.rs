@@ -319,7 +319,7 @@ fn analyse(jobs: &Receiver<Job>, found: &Mutex<Found>, stop: &AtomicBool) {
         match jobs.recv_timeout(POLL) {
             Ok(Job(buffer, time_ns)) => {
                 id += 1;
-                scaler.submit(&tracker, &buffer, id, time_ns);
+                scaler.submit(&tracker, &buffer, id, time_ns, false);
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,

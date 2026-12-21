@@ -323,6 +323,60 @@ fn analyse(source: Id, feed: &Feed, jobs: &Receiver<Job>, stop: &AtomicBool) {
         tracing::warn!("compositor: no face tracker for the looks");
         return;
     };
+    // macOS: the background's person found by lightair-render's `LiveMatte`, the one the
+    // Editor finds a take's camera with, on a thread of its own (a picture while it's busy is
+    // dropped, as the tracker's own workers do)
+    #[cfg(target_os = "macos")]
+    std::thread::scope(|scope| {
+        let (persons_tx, persons_rx) = mpsc::sync_channel::<Person>(1);
+        scope.spawn(move || find_persons(v, &persons_rx));
+        analysing(source, v, &tracker, jobs, stop, Some(&persons_tx));
+    });
+    #[cfg(not(target_os = "macos"))]
+    analysing(source, v, &tracker, jobs, stop, None);
+    crate::stickers::unshare(source);
+}
+
+/// A picture for the person thread: BGRA, tightly packed, its size and the quality asked.
+#[cfg(target_os = "macos")]
+struct Person {
+    bytes: Vec<u8>,
+    size: (u32, u32),
+    quality: u32,
+}
+
+#[cfg(not(target_os = "macos"))]
+struct Person;
+
+/// The person thread: each picture's person, steadied, pushed to the feed as its mask.
+#[cfg(target_os = "macos")]
+fn find_persons(v: &VideoFeed, pictures: &Receiver<Person>) {
+    let mut live: Option<lightair_render::matte::LiveMatte> = None;
+    while let Ok(mut p) = pictures.recv() {
+        if live.is_none() {
+            live = lightair_render::matte::LiveMatte::new(p.quality);
+            if live.is_none() {
+                tracing::warn!("compositor: no person segmentation for the background");
+                return;
+            }
+        }
+        let Some(l) = live.as_mut() else { continue };
+        l.set_quality(p.quality);
+        let stride = p.size.0 as usize * 4;
+        if l.next(&mut p.bytes, p.size, stride, lightair_render::matte::Order::Bgra).is_some() {
+            v.push_mask(l.mask.clone(), l.size, 0, false);
+        }
+    }
+}
+
+fn analysing(
+    source: Id,
+    v: &VideoFeed,
+    tracker: &FaceTracker,
+    jobs: &Receiver<Job>,
+    stop: &AtomicBool,
+    persons_tx: Option<&SyncSender<Person>>,
+) {
     let mut scaler = Scaler::new();
     let mut needs: Option<Needs> = None;
     let (mut faces, mut masks, mut persons) = (0u64, 0u64, 0u64);
@@ -332,7 +386,12 @@ fn analyse(source: Id, feed: &Feed, jobs: &Receiver<Job>, stop: &AtomicBool) {
             Ok(job) => {
                 if needs != Some(job.needs) {
                     let n = job.needs;
-                    tracker.segmentation(n.any(), n.fast, n.every, n.person);
+                    if persons_tx.is_some() {
+                        // (the person is found here, not by the tracker)
+                        tracker.segmentation(n.faces, n.fast, n.every, None);
+                    } else {
+                        tracker.segmentation(n.any(), n.fast, n.every, n.person);
+                    }
                     if n.person.is_none() {
                         // no background any more: its mask isn't left for the next one
                         *v.mask.lock() = None;
@@ -340,7 +399,14 @@ fn analyse(source: Id, feed: &Feed, jobs: &Receiver<Job>, stop: &AtomicBool) {
                     needs = Some(n);
                 }
                 id += 1;
-                scaler.submit(&tracker, &job.buffer, id, job.time_ns);
+                let person = job.needs.person.filter(|_| persons_tx.is_some());
+                let copy = scaler.submit(tracker, &job.buffer, id, job.time_ns, person.is_some());
+                #[cfg(target_os = "macos")]
+                if let (Some(tx), Some(quality), Some((bytes, size))) = (persons_tx, person, copy) {
+                    let _ = tx.try_send(Person { bytes, size, quality });
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = copy;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -352,13 +418,13 @@ fn analyse(source: Id, feed: &Feed, jobs: &Receiver<Job>, stop: &AtomicBool) {
         if let Some(m) = tracker.raw_mask(false, &mut masks) {
             v.push_segmentation(m.time_ns, m.bytes, m.size);
         }
-        if needs.is_some_and(|n| n.person.is_some())
+        if persons_tx.is_none()
+            && needs.is_some_and(|n| n.person.is_some())
             && let Some(m) = tracker.raw_mask(true, &mut persons)
         {
             v.push_mask(m.bytes, m.size, 0, false);
         }
     }
-    crate::stickers::unshare(source);
 }
 
 /// Scales pictures to the analysis size on the GPU (the video processor), reads them back and
@@ -374,16 +440,24 @@ impl Scaler {
 
     /// `buffer`, scaled to at most [`TRACK_SHORT_SIDE`] on its short side (even sides), given to
     /// the tracker with `id` and its time.
-    pub(crate) fn submit(&mut self, tracker: &FaceTracker, buffer: &bridge::Buffer, id: u64, time_ns: i64) {
+    pub(crate) fn submit(
+        &mut self,
+        tracker: &FaceTracker,
+        buffer: &bridge::Buffer,
+        id: u64,
+        time_ns: i64,
+        _copy: bool,
+    ) -> Option<(Vec<u8>, (u32, u32))> {
         let (w, h) = buffer.size();
         let s = (TRACK_SHORT_SIDE / w.min(h).max(1) as f32).min(1.0);
         let (sw, sh) = (((w as f32 * s) as u32) & !1, ((h as f32 * s) as u32) & !1);
         if sw < 16 || sh < 16 {
-            return;
+            return None;
         }
-        let Some(bytes) = self.0.read(buffer, (sw, sh)) else { return };
+        let bytes = self.0.read(buffer, (sw, sh))?;
         // SAFETY: `bytes` holds `sh` tightly packed rows of `sw` BGRA pixels
         unsafe { tracker.submit(bytes.as_ptr(), sw as usize * 4, sw, sh, id, time_ns) };
+        None
     }
 }
 
@@ -412,18 +486,26 @@ impl Scaler {
     }
 
     /// `buffer`, scaled to at most [`TRACK_SHORT_SIDE`] on its short side (even sides), given to
-    /// the tracker with `id` and its time.
-    pub(crate) fn submit(&mut self, tracker: &FaceTracker, buffer: &CVPixelBuffer, id: u64, time_ns: i64) {
+    /// the tracker with `id` and its time; with `copy`, a copy of the scaled picture too (BGRA,
+    /// tightly packed) and its size.
+    pub(crate) fn submit(
+        &mut self,
+        tracker: &FaceTracker,
+        buffer: &CVPixelBuffer,
+        id: u64,
+        time_ns: i64,
+        copy: bool,
+    ) -> Option<(Vec<u8>, (u32, u32))> {
         let (w, h) = (CVPixelBufferGetWidth(buffer) as u32, CVPixelBufferGetHeight(buffer) as u32);
         let s = (TRACK_SHORT_SIDE / w.min(h).max(1) as f32).min(1.0);
         let (sw, sh) = (((w as f32 * s) as u32) & !1, ((h as f32 * s) as u32) & !1);
         if sw < 16 || sh < 16 {
-            return;
+            return None;
         }
         let picture: &CVPixelBuffer = if (sw, sh) == (w, h) {
             buffer
         } else {
-            let Some(session) = &self.session else { return };
+            let Some(session) = &self.session else { return None };
             if self
                 .small
                 .as_ref()
@@ -431,24 +513,33 @@ impl Scaler {
             {
                 self.small = crate::mac::pixel_buffer(sw, sh, kCVPixelFormatType_32BGRA);
             }
-            let Some(small) = &self.small else { return };
+            let Some(small) = &self.small else { return None };
             // SAFETY: both are valid BGRA pixel buffers
             if unsafe { session.transfer_image(buffer, small) } != 0 {
-                return;
+                return None;
             }
             small
         };
         // SAFETY: the base address is read only while the buffer is locked, within its rows
         unsafe {
             if CVPixelBufferLockBaseAddress(picture, CVPixelBufferLockFlags::ReadOnly) != 0 {
-                return;
+                return None;
             }
             let base = CVPixelBufferGetBaseAddress(picture) as *const u8;
             let row = CVPixelBufferGetBytesPerRow(picture);
+            let mut out = None;
             if !base.is_null() && row >= sw as usize * 4 {
                 tracker.submit(base, row, sw, sh, id, time_ns);
+                if copy {
+                    let mut bytes = Vec::with_capacity(sw as usize * sh as usize * 4);
+                    for y in 0..sh as usize {
+                        bytes.extend_from_slice(std::slice::from_raw_parts(base.add(y * row), sw as usize * 4));
+                    }
+                    out = Some((bytes, (sw, sh)));
+                }
             }
             CVPixelBufferUnlockBaseAddress(picture, CVPixelBufferLockFlags::ReadOnly);
+            out
         }
     }
 }
