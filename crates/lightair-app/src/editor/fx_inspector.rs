@@ -120,6 +120,26 @@ pub struct FxCopy {
     grade: Option<lightair_render::grade::Grade>,
     key: Option<Keyer>,
     filter: Filter,
+    /// Each effect's keyed settings, in the effects' order.
+    fx_keys: Vec<FxKeys>,
+    /// The grade's and the key's keys ("grade.…", "key.…"), when those were copied.
+    keys: FxKeys,
+}
+
+/// Keyed settings: each property's name (an effect's setting, or the whole property) and its keys.
+type FxKeys = Vec<(String, Vec<lightair_render::keys::Key>)>;
+
+/// An effect's keyed settings on a clip ("fx.<id>.<setting>"), by setting.
+fn fx_keys(c: &Clip, id: Id) -> FxKeys {
+    let prefix = format!("fx.{id}.");
+    c.anim.iter().filter_map(|(p, k)| p.strip_prefix(&prefix).map(|s| (s.to_string(), k.clone()))).collect()
+}
+
+/// Keyed settings put on a clip's effect `id`.
+fn put_fx_keys(c: &mut Clip, id: Id, keys: &FxKeys) {
+    for (setting, k) in keys {
+        c.anim.insert(format!("fx.{id}.{setting}"), k.clone());
+    }
 }
 
 /// The Inspector's effects state: the row open, the catalogue, what's copied, what's previewed.
@@ -843,14 +863,16 @@ impl EditSession {
     }
 
     fn duplicate_fx(&mut self, clip: Id, id: Id, cx: &mut Context<Self>) {
-        self.set_effects(
-            clip,
-            |e| {
-                if let Some(k) = e.iter().position(|x| x.id == id) {
-                    let mut copy = ClipEffect::new(e[k].kind.clone(), e[k].settings.clone());
-                    copy.on = e[k].on;
-                    e.insert(k + 1, copy);
-                }
+        self.change(
+            |s| {
+                let Some(c) = s.clip_mut(clip) else { return };
+                let Some(k) = c.effects.iter().position(|x| x.id == id) else { return };
+                let mut copy = ClipEffect::new(c.effects[k].kind.clone(), c.effects[k].settings.clone());
+                copy.on = c.effects[k].on;
+                // its keys with it
+                let keys = fx_keys(c, id);
+                put_fx_keys(c, copy.id, &keys);
+                c.effects.insert(k + 1, copy);
             },
             cx,
         );
@@ -858,12 +880,19 @@ impl EditSession {
 
     /// The effect moved from the clip onto its whole track.
     fn fx_to_track(&mut self, clip: Id, id: Id, cx: &mut Context<Self>) {
+        let playhead = self.playhead;
         self.change(
             |s| {
                 let Some(ti) = s.tracks.iter().position(|t| t.clips.iter().any(|c| c.id == clip)) else { return };
                 let Some(c) = s.clip_mut(clip) else { return };
                 let Some(k) = c.effects.iter().position(|e| e.id == id) else { return };
-                let e = c.effects.remove(k);
+                // a track's effects aren't keyed: it takes the settings as they are at the
+                // playhead (held inside the clip), and the clip's keys for it go
+                let at = playhead.clamp(c.start_ms, c.end_ms().saturating_sub(1));
+                let e = c.effects_at(at).into_iter().find(|e| e.id == id).unwrap_or_else(|| c.effects[k].clone());
+                c.effects.remove(k);
+                let prefix = format!("fx.{id}.");
+                c.anim.retain(|p, _| !p.starts_with(&prefix));
                 s.tracks[ti].effects.push(e);
             },
             cx,
@@ -909,11 +938,20 @@ impl EditSession {
         let Some(c) = self.seq().and_then(|s| s.clip(clip)).cloned() else { return };
         self.fx.copied = Some(FxCopy {
             effects: c.effects.clone(),
-            background: c.background.map(|b| CamBackground { look: b.look, analysed: None }),
+            background: c.background.as_ref().map(|b| CamBackground { look: b.look.clone(), analysed: None }),
             stabilise: c.stabilise.is_some(),
             grade: c.grade.clone(),
             key: c.key,
             filter: c.filter,
+            fx_keys: c.effects.iter().map(|e| fx_keys(&c, e.id)).collect(),
+            keys: c
+                .anim
+                .iter()
+                .filter(|(p, _)| {
+                    (c.grade.is_some() && p.starts_with("grade.")) || (c.key.is_some() && p.starts_with("key."))
+                })
+                .map(|(p, k)| (p.clone(), k.clone()))
+                .collect(),
         });
         cx.notify();
     }
@@ -936,10 +974,14 @@ impl EditSession {
             |s| {
                 for id in &picked {
                     let Some(c) = s.clip_mut(*id) else { continue };
-                    for e in &copy.effects {
+                    for (e, keys) in copy.effects.iter().zip(&copy.fx_keys) {
                         let mut x = ClipEffect::new(e.kind.clone(), e.settings.clone());
                         x.on = e.on;
+                        put_fx_keys(c, x.id, keys);
                         c.effects.push(x);
+                    }
+                    for (p, k) in &copy.keys {
+                        c.anim.insert(p.clone(), k.clone());
                     }
                     if copy.background.is_some() {
                         c.background = copy.background.clone();
@@ -1048,8 +1090,8 @@ impl EditSession {
         let model = picked
             .iter()
             .filter_map(|id| seq.clip(*id))
-            .find_map(|c| c.effects.iter().find(|e| e.kind == kind).cloned());
-        let Some(model) = model else { return };
+            .find_map(|c| c.effects.iter().find(|e| e.kind == kind).map(|e| (e.clone(), fx_keys(c, e.id))));
+        let Some((model, keys)) = model else { return };
         self.change(
             |s| {
                 for id in &picked {
@@ -1058,6 +1100,7 @@ impl EditSession {
                     {
                         let mut x = ClipEffect::new(model.kind.clone(), model.settings.clone());
                         x.on = model.on;
+                        put_fx_keys(c, x.id, &keys);
                         c.effects.push(x);
                     }
                 }

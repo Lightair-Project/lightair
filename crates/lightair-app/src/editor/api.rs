@@ -309,7 +309,9 @@ impl EditSession {
                 self.transcribe_medium(&m, cx);
                 // (sending its sound to a service waits for the person's yes: editor/connections)
                 match &self.conn.asking {
-                    Some(ask) => Ok(json!({"started": false, "waiting_for": "consent", "service": ask.service(), "media": m.id})),
+                    Some(ask) => {
+                        Ok(json!({"started": false, "waiting_for": "consent", "service": ask.service(), "media": m.id}))
+                    }
                     None => Ok(json!({"started": true, "media": m.id})),
                 }
             }
@@ -472,7 +474,9 @@ impl EditSession {
                         let words = l
                             .get(3)
                             .and_then(Value::as_array)
-                            .map(|w| w.iter().filter_map(|w| Some((w.get(0)?.as_u64()?, w.get(1)?.as_u64()?))).collect())
+                            .map(|w| {
+                                w.iter().filter_map(|w| Some((w.get(0)?.as_u64()?, w.get(1)?.as_u64()?))).collect()
+                            })
                             .unwrap_or_default();
                         Some((l.first()?.as_u64()?, l.get(1)?.as_u64()?, l.get(2)?.as_str()?.to_string(), words))
                     })
@@ -481,7 +485,8 @@ impl EditSession {
                 let n = lines.len();
                 self.take_captions_timed(Ok(lines), cx);
                 if let Some(h) = p.get("highlight") {
-                    let h: lightair_render::highlight::WordHighlight = serde_json::from_value(h.clone()).map_err(|e| Refusal::Invalid(format!("`highlight`: {e}")))?;
+                    let h: lightair_render::highlight::WordHighlight =
+                        serde_json::from_value(h.clone()).map_err(|e| Refusal::Invalid(format!("`highlight`: {e}")))?;
                     self.set_highlight(move |x| *x = h, cx);
                 }
                 Ok(json!({"captions": n}))
@@ -774,8 +779,10 @@ impl Model {
         let reads = READING.contains(&method)
             || more::READS.contains(&method)
             || comp::READS.contains(&method)
-            || ["editor.snapshot", "editor.compositions.check", "editor.export.still", "editor.templates.new"].contains(&method)
-            || ["editor.commands", "editor.projects.rename", "editor.words.status", "editor.export.youtube.get"].contains(&method);
+            || ["editor.snapshot", "editor.compositions.check", "editor.export.still", "editor.templates.new"]
+                .contains(&method)
+            || ["editor.commands", "editor.projects.rename", "editor.words.status", "editor.export.youtube.get"]
+                .contains(&method);
         (self.read_only() && !reads).then(|| {
             let name = self.project.as_ref().map_or(String::new(), |p| p.name.clone());
             Refusal::State(format!(
@@ -1152,7 +1159,9 @@ impl Model {
                             .or_else(|| u32::from_str_radix(c.trim_start_matches('#'), 16).ok())
                             .ok_or_else(|| Refusal::Invalid(format!("no colour {c}")))?,
                     )),
-                    Some(_) => return Err(Refusal::Invalid("`colour`: a number, \"#RRGGBB\" or a colour's name".into())),
+                    Some(_) => {
+                        return Err(Refusal::Invalid("`colour`: a number, \"#RRGGBB\" or a colour's name".into()));
+                    }
                 };
                 let opacity = num(p, "opacity").map(|o| o.clamp(0.0, 1.0));
                 let blend = match text(p, "blend") {
@@ -1263,7 +1272,11 @@ impl Model {
                 let index = if adding {
                     None
                 } else {
-                    let i = p.get("index").and_then(Value::as_u64).ok_or_else(|| Refusal::Invalid("`index` (the stretch's) is needed".into()))? as usize;
+                    let i = p
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| Refusal::Invalid("`index` (the stretch's) is needed".into()))?
+                        as usize;
                     if i >= seq.layouts.len() {
                         return Err(Refusal::NotFound(format!("no layout stretch {i}")));
                     }
@@ -1272,8 +1285,12 @@ impl Model {
                 let kind = match text(p, "kind") {
                     None => None,
                     Some(k) => Some(
-                        serde_json::from_value::<lightair_render::edit::LayoutKind>(json!(k.to_lowercase().replace([' ', '-'], "_")))
-                            .map_err(|_| Refusal::Invalid(format!("no layout kind {k} (editor.layouts.list says which)")))?,
+                        serde_json::from_value::<lightair_render::edit::LayoutKind>(json!(
+                            k.to_lowercase().replace([' ', '-'], "_")
+                        ))
+                        .map_err(|_| {
+                            Refusal::Invalid(format!("no layout kind {k} (editor.layouts.list says which)"))
+                        })?,
                     ),
                 };
                 let custom = match text(p, "yours") {
@@ -1286,18 +1303,41 @@ impl Model {
                             .ok_or_else(|| Refusal::NotFound(format!("no layout of yours named {y}")))?,
                     ),
                 };
-                let cams: Option<Vec<u8>> = p.get("cameras").and_then(Value::as_array).map(|a| {
-                    a.iter()
-                        .filter_map(|c| c.as_u64().map(|n| n as u8).or_else(|| c.as_str().and_then(|s| s.bytes().next()).map(|b| b.to_ascii_uppercase().saturating_sub(b'A'))))
-                        .collect()
-                });
+                // each place's camera: a letter ("A", "b"), or its number from 0 (as a number or
+                // in a string); anything else is refused rather than read as camera A
+                let cams: Option<Vec<u8>> = match p.get("cameras").and_then(Value::as_array) {
+                    None => None,
+                    Some(a) => Some(
+                        a.iter()
+                            .map(|c| {
+                                let n = match c {
+                                    Value::Number(n) => n.as_u64(),
+                                    Value::String(s) => {
+                                        let s = s.trim();
+                                        match s.as_bytes() {
+                                            [b] if b.is_ascii_alphabetic() => {
+                                                Some(u64::from(b.to_ascii_uppercase() - b'A'))
+                                            }
+                                            _ => s.parse::<u64>().ok(),
+                                        }
+                                    }
+                                    _ => None,
+                                };
+                                n.filter(|n| *n < 26).map(|n| n as u8).ok_or_else(|| {
+                                    Refusal::Invalid(format!("no camera {c}: give a letter (A, B…) or a number from 0"))
+                                })
+                            })
+                            .collect::<Result<_, _>>()?,
+                    ),
+                };
                 let base = index.map(|i| seq.layouts[i].clone());
                 let start = ms(p, "start_ms").or(base.as_ref().map(|l| l.start_ms)).unwrap_or(self.playhead);
                 let end = ms(p, "end_ms").or(base.as_ref().map(|l| l.end_ms)).unwrap_or(start + 5_000);
                 if end <= start {
                     return Err(Refusal::Invalid("`end_ms` must be after `start_ms`".into()));
                 }
-                if seq.layouts.iter().enumerate().any(|(i, l)| Some(i) != index && l.start_ms < end && start < l.end_ms) {
+                if seq.layouts.iter().enumerate().any(|(i, l)| Some(i) != index && l.start_ms < end && start < l.end_ms)
+                {
                     return Err(Refusal::Invalid("another layout stretch is there".into()));
                 }
                 // following the speaker: each camera's voice on a sound track with clips, in order
@@ -1311,7 +1351,10 @@ impl Model {
                             .filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty())
                             .map(|t| t.id)
                             .collect();
-                        let cuts = self.owned().map(|o| lightair_render::speaker::follow(o.view(), &mics, start, end)).unwrap_or_default();
+                        let cuts = self
+                            .owned()
+                            .map(|o| lightair_render::speaker::follow(o.view(), &mics, start, end))
+                            .unwrap_or_default();
                         Some(lightair_render::edit::Follow { mics, cuts })
                     }
                 };
@@ -1348,7 +1391,9 @@ impl Model {
                 // a layout of your own with a Speaker slot follows whoever's loudest
                 let speaker_slot = l.kind == lightair_render::edit::LayoutKind::Yours
                     && l.custom.and_then(|id| seq.custom_layout(id)).is_some_and(|c| {
-                        c.ratios.iter().any(|(_, sl)| sl.iter().any(|s| s.shows == lightair_render::edit::SlotShows::Speaker))
+                        c.ratios
+                            .iter()
+                            .any(|(_, sl)| sl.iter().any(|s| s.shows == lightair_render::edit::SlotShows::Speaker))
                     });
                 if l.follow.is_none() && speaker_slot {
                     let mics: Vec<lightair_model::Id> = seq
@@ -1357,7 +1402,10 @@ impl Model {
                         .filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty())
                         .map(|t| t.id)
                         .collect();
-                    let cuts = self.owned().map(|o| lightair_render::speaker::follow(o.view(), &mics, start, end)).unwrap_or_default();
+                    let cuts = self
+                        .owned()
+                        .map(|o| lightair_render::speaker::follow(o.view(), &mics, start, end))
+                        .unwrap_or_default();
                     l.follow = Some(lightair_render::edit::Follow { mics, cuts });
                 }
                 let shown = l.clone();
@@ -1373,7 +1421,11 @@ impl Model {
             }
             "editor.layouts.remove" => {
                 self.on_canvas(p)?;
-                let i = p.get("index").and_then(Value::as_u64).ok_or_else(|| Refusal::Invalid("`index` (the stretch's) is needed".into()))? as usize;
+                let i = p
+                    .get("index")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| Refusal::Invalid("`index` (the stretch's) is needed".into()))?
+                    as usize;
                 if self.seq().is_none_or(|s| i >= s.layouts.len()) {
                     return Err(Refusal::NotFound(format!("no layout stretch {i}")));
                 }
@@ -1391,7 +1443,10 @@ impl Model {
                     Some(c) => Some(self.clip_named(c)?),
                     None => None,
                 };
-                let colour = p.get("colour").and_then(Value::as_str).and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok());
+                let colour = p
+                    .get("colour")
+                    .and_then(Value::as_str)
+                    .and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok());
                 let name = text(p, "name").unwrap_or_default().to_string();
                 let note = text(p, "note").unwrap_or_default().to_string();
                 let len = ms(p, "len_ms").unwrap_or(0);
