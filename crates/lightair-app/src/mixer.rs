@@ -18,6 +18,8 @@ use serde_json::json;
 
 use crate::studio::Studio;
 
+mod guest;
+
 /// What desktop audio takes, in this platform's words.
 const EVERYTHING: &str = if cfg!(windows) { "Everything the PC plays" } else { "Everything the Mac plays" };
 use crate::ui::{self, tok};
@@ -306,6 +308,7 @@ impl MixerPanel {
         if !self.doc.live() {
             for s in &mut v {
                 s.cue = None;
+                s.guest = None;
                 // (a track's colour is its timeline track's)
                 if !matches!(s.kind, MixerStrip::Track(_)) {
                     s.color = None;
@@ -1663,12 +1666,16 @@ impl MixerPanel {
             }))
         });
         let cue_button = cue_button.or(solo_button);
+        // a guest's Talk (held: the host talks to them alone)
+        let talk_button = view.guest.as_ref().map(|g| self.guest_talk(i, g, CELL, cx));
         // (right, bottom) of each: in the column (t = 1) and two by two (t = 0)
         let lerp = |a: (f32, f32), b: (f32, f32)| (b.0 + (a.0 - b.0) * t, b.1 + (a.1 - b.1) * t);
         // top to bottom in the column: Cue, M; two by two: Cue beside M, the knobs above them
+        // (a guest's Talk: beside M in the column, above it two by two, the knobs a row higher)
         let rows = |n: f32| n * (BUTTON_H + GAP);
         let column_n = 1.0 + cue_button.is_some() as u8 as f32;
-        let grid_n = 1.0;
+        let grid_n = 1.0 + talk_button.is_some() as u8 as f32;
+        let talk_at = lerp((CELL + 4.0, 0.0), (0.0, rows(1.0)));
         let buttons_h = rows(column_n);
         let mute_at = (0.0, 0.0);
         let cue_at = lerp((0.0, rows(1.0)), (CELL + 4.0, 0.0));
@@ -1711,6 +1718,7 @@ impl MixerPanel {
             .children(pan_el)
             .children(trim_el)
             .children(cue_button.map(|b| place(b.into_any_element(), cue_at)))
+            .children(talk_button.map(|b| place(b.into_any_element(), talk_at)))
             .child(place(mute_button.into_any_element(), mute_at));
 
         let levels = div()
@@ -1767,7 +1775,9 @@ impl MixerPanel {
             // (each clipped to the height it has so far, and faded as much)
             // (the Editor's master has no effects)
             .when(reveal.fx > 0.0 && (self.doc.live() || kind != MixerStrip::Master), |d| {
-                d.child(div().flex().flex_col().flex_shrink(1.0).min_h_0().h(px(fx_h)).overflow_hidden().child(fx))
+                // (a guest's Echo cancellation and Hears above their effects)
+                let guest = view.guest.as_ref().map(|g| self.guest_rows(i, g, cx));
+                d.child(div().flex().flex_col().flex_shrink(1.0).min_h_0().h(px(fx_h)).overflow_hidden().children(guest).child(fx))
             })
             .when(reveal.routing > 0.0, |d| {
                 // drawn whenever it's on its way in, so its height is known (none hidden till then)
@@ -1793,7 +1803,10 @@ impl MixerPanel {
             // tracks play their clips)
             .when(self.doc.live(), |d| {
                 d.child(
-                    div().flex().flex_col().flex_none().justify_center().h(px(FOOT_H)).px_2().pb_1().child(self.strip_source(i, view, cx)),
+                    div().flex().flex_col().flex_none().justify_center().h(px(FOOT_H)).px_2().pb_1().child(match &view.guest {
+                        Some(g) => self.guest_foot(i, g, cx),
+                        None => self.strip_source(i, view, cx),
+                    }),
                 )
             })
     }
@@ -2589,6 +2602,8 @@ struct StripView {
     cue: Option<bool>,
     /// The Editor's tracks have a solo button instead.
     solo: Option<bool>,
+    /// A remote guest's track: their source (Live's mixer only).
+    guest: Option<Arc<Source>>,
     /// Its effects: id, name, on.
     effects: Vec<(Id, String, bool)>,
     badge: Option<&'static str>,
@@ -2951,7 +2966,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
             muted: t.muted,
             cue: Some(t.cue),
             effects: on(&t.effects),
-            badge: None,
+            badge: p.sources.get(&t.source).filter(|s| s.kind == crate::shell::guests::KIND).map(|_| "GUEST"),
             source: source(t),
             channel: Some(Channel {
                 route: t.route,
@@ -2965,6 +2980,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
             trim: Some(t.trim_db),
             color: t.color,
             solo: None,
+            guest: p.sources.get(&t.source).filter(|s| s.kind == crate::shell::guests::KIND).cloned(),
         })
         .collect();
     v.extend(p.audio.buses.iter().map(|b| StripView {
@@ -2989,6 +3005,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
         trim: Some(b.trim_db),
         color: b.color,
         solo: None,
+        guest: None,
     }));
     v.extend(p.audio.mixes.iter().map(|x| StripView {
         id: x.id,
@@ -3006,6 +3023,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
         trim: Some(x.trim_db),
         color: x.color,
         solo: None,
+        guest: None,
     }));
     // the master last: always the right-most strip
     let m = &p.audio.master;
@@ -3025,6 +3043,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
         trim: Some(m.trim_db),
         color: m.color,
         solo: None,
+        guest: None,
     });
     v
 }
