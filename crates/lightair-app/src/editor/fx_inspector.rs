@@ -628,20 +628,21 @@ impl EditSession {
                 ));
             }
         }
-        // the Studio's colour grade (Live's grades: drawn alike in both)
-        if let Some(d) = catalog::def(lightair_render::studio_grade::KIND)
-            && matches(d.name, "Colour")
-        {
-            shown += 1;
-            grid = grid.child(self.glyph_card(
-                "ed-fxc-studio-grade",
-                d.name,
-                d.description,
-                d.icon,
-                false,
-                move |this, cx| this.add_fx(target, lightair_render::studio_grade::KIND, cx),
-                cx,
-            ));
+        // the Studio's colour grade, beauty and relight (Live's: drawn alike in both; beauty and
+        // relight from the camera's faces, studied once, so on clips only)
+        for (kind, chip, key) in [
+            (lightair_render::studio_grade::KIND, "Colour", "ed-fxc-studio-grade"),
+            ("studio.beauty", "Camera", "ed-fxc-studio-beauty"),
+            ("studio.light", "Camera", "ed-fxc-studio-light"),
+        ] {
+            let face = kind != lightair_render::studio_grade::KIND;
+            if let Some(d) = catalog::def(kind)
+                && (clip_target || !face)
+                && matches(d.name, chip)
+            {
+                shown += 1;
+                grid = grid.child(self.glyph_card(key, d.name, d.description, d.icon, false, move |this, cx| this.add_fx(target, kind, cx), cx));
+            }
         }
         for d in thumbs::effects() {
             if !matches(d.name, chip_of(d.category)) {
