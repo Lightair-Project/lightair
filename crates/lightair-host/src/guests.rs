@@ -4,7 +4,8 @@
 //! - **The server** ([`service`]) is made on first use and listens only while a link exists
 //!   (the app makes and stops links). Its certificate is kept in Lightair's data folder.
 //! - **A guest's picture** arrives as H.264 and is decoded the moment it comes, as a phone
-//!   camera's (`phone_decode`: VideoToolbox on macOS, Media Foundation on Windows); each picture
+//!   camera's (`phone_decode`: VideoToolbox on macOS, Media Foundation on Windows), or as VP8
+//!   decoded by `lightair-guests` and copied into a buffer of the compositor's; each picture
 //!   is published as the source's newest ([`crate::frames`]), so the compositor draws it like any
 //!   runtime's. The last picture stays while the guest reconnects or after they leave.
 //! - **A guest's sound** goes into the mixer by the source's id (a track takes it like any other
@@ -113,6 +114,53 @@ impl Sink for Router {
     fn changed(&self, _key: &str) {
         GENERATION.fetch_add(1, Ordering::Relaxed);
     }
+
+    fn network(&self) {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A VP8 guest's picture, decoded by `lightair-guests`: published like an H.264 guest's.
+    fn picture(&self, key: &str, picture: &lightair_guests::Picture, _pts_90k: u64) {
+        let Some(id) = id_of(key) else { return };
+        if !self.routes.lock().contains_key(key) {
+            return;
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(buffer) = vp8_buffer(picture) {
+            set_height(key, picture.height);
+            crate::frames::publish(id, buffer);
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = (id, picture);
+    }
+}
+
+/// A VP8 guest's picture in a buffer of the compositor's (BGRA).
+#[cfg(target_os = "macos")]
+fn vp8_buffer(picture: &lightair_guests::Picture) -> Option<crate::buffers::Buffer> {
+    use objc2_core_video::{
+        CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetDataSize,
+        CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+    };
+    let buffer = crate::buffers::bgra_buffer(picture.width, picture.height)?;
+    // SAFETY: the buffer is locked while its bytes are written, within its data size
+    unsafe { CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags(0)) };
+    let stride = CVPixelBufferGetBytesPerRow(&buffer);
+    let base = CVPixelBufferGetBaseAddress(&buffer) as *mut u8;
+    if !base.is_null() {
+        let bytes = unsafe { std::slice::from_raw_parts_mut(base, CVPixelBufferGetDataSize(&buffer)) };
+        picture.write_bgra(bytes, stride);
+    }
+    unsafe { CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags(0)) };
+    (!base.is_null()).then_some(buffer)
+}
+
+#[cfg(windows)]
+fn vp8_buffer(picture: &lightair_guests::Picture) -> Option<crate::buffers::Buffer> {
+    let (w, h) = (picture.width, picture.height);
+    let mut rgba = vec![0u8; w as usize * h as usize * 4];
+    picture.write_rgba(&mut rgba, w as usize * 4);
+    crate::buffers::from_rgba(&rgba, w, h)
 }
 
 fn router() -> &'static Arc<Router> {
