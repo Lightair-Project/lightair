@@ -49,6 +49,7 @@ pub(crate) mod scopes;
 mod comp_ui;
 mod lanes;
 mod lanes_tray;
+mod face_study;
 mod fx_inspector;
 mod track_ui;
 mod new_sheet;
@@ -207,6 +208,9 @@ enum Done {
     Stabilising(Id, f32),
     /// A take camera being studied for where the person is (editor/camera_bg), and its end.
     CameraStudying(Id, f32),
+    /// A medium's faces being studied for the looks (editor/face_study): how far; done.
+    FacesStudying(Id, f32),
+    FacesStudied(Id, Result<(), String>),
     CameraStudied(Id, Result<(u64, u64), String>),
     Stabilised(Id, Result<(u64, u64), String>),
     /// A clip being studied for auto-reframe (how far it's got), then studied (the stretch), or
@@ -604,6 +608,8 @@ pub struct EditSession {
     stabilising: stabilise::Stabilising,
     /// Take cameras' backgrounds being studied (editor/camera_bg).
     camera_bg: camera_bg::CameraBg,
+    /// The faces studied for the looks (editor/face_study).
+    face_studies: face_study::FaceStudies,
     /// The Copy to another shape sheet, and the clips being studied to follow their subject (`reframe.rs`).
     reframing: reframe::Reframing,
     /// Speed up typing and idle (`speedup.rs`).
@@ -1102,6 +1108,7 @@ impl EditSession {
             peaks: Default::default(),
             stabilising: Default::default(),
             camera_bg: Default::default(),
+            face_studies: Default::default(),
             reframing: Default::default(),
             speedup: Default::default(),
             highlights: Default::default(),
@@ -1350,6 +1357,8 @@ impl EditSession {
                             Done::Stabilising(c, f) => this.take_stabilising(c, f, cx),
                             Done::Stabilised(c, r) => this.take_stabilised(c, r, cx),
                             Done::CameraStudying(c, f) => this.take_camera_studying(c, f, cx),
+                            Done::FacesStudying(m, f) => this.take_faces_studying(m, f, cx),
+                            Done::FacesStudied(m, r) => this.take_faces_studied(m, r, cx),
                             Done::CameraStudied(c, r) => this.take_camera_studied(c, r, cx),
                             Done::Reframing(c, f) => this.take_reframing(c, f, cx),
                             Done::Reframed(c, r) => this.take_reframed(c, r, cx),
@@ -1647,6 +1656,7 @@ impl EditSession {
         self.make_proxies(cx);
         self.want_duck_curve();
         self.want_camera_studies(cx);
+        self.want_face_studies(cx);
         cx.notify();
     }
 

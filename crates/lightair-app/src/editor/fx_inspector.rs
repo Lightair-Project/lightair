@@ -431,6 +431,45 @@ impl EditSession {
             );
         }
         let mut out = div().flex().flex_col().child(head);
+        // a face look: its camera's faces being studied (once), or why they couldn't be
+        if let FxRow::Effect(id) = row
+            && c.effects.iter().any(|e| e.id == id && super::face_study::FACE_LOOKS.contains(&e.kind.as_str()))
+        {
+            let (going, failed) = self.face_study_state(c.media);
+            if let Some(f) = going {
+                out = out.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .mx_2()
+                        .mt_1()
+                        .px_2()
+                        .h(px(26.))
+                        .rounded(px(6.))
+                        .bg(tok::bg_app())
+                        .child(div().flex_none().text_size(px(11.5)).text_color(tok::text()).child("Finding the face"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(tok::border())
+                                .child(div().h_full().rounded_full().bg(tok::accent_primary()).w(relative(f.clamp(0.0, 1.0)))),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_family(ui::MONO)
+                                .text_size(px(11.))
+                                .text_color(tok::text_secondary())
+                                .child(format!("{:.0}%", f * 100.0)),
+                        ),
+                );
+            } else if let Some(why) = failed {
+                out = out.child(div().mx_2().mt_1().text_size(px(11.)).text_color(tok::warn()).child(why));
+            }
+        }
         if open {
             let inner = div().flex().flex_col().gap_2().pl_3().py_1();
             let inner = match row {
