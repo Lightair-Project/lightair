@@ -189,6 +189,10 @@ pub struct Library {
     inside: HashMap<Id, Option<Vec<lightair_render::sequence::Part>>>,
     /// Each raw recording's guests' own files, as last read (`inside::GuestFiles`).
     guest_files: HashMap<Id, Vec<inside::GuestFiles>>,
+    /// Raw recordings whose guests are being read (again every 2 s while files are coming).
+    guests_reading: std::collections::HashSet<Id>,
+    /// Each raw recording's own cameras (its guests' are lettered after them).
+    host_cameras: HashMap<Id, usize>,
     /// Asked for: open this workspace / make one with this name (the window does it).
     pub open_workspace: Option<PathBuf>,
     pub new_workspace: Option<String>,
@@ -323,6 +327,8 @@ impl Library {
             inside_open: Default::default(),
             inside: HashMap::new(),
             guest_files: HashMap::new(),
+            guests_reading: Default::default(),
+            host_cameras: HashMap::new(),
             open_workspace: None,
             new_workspace: None,
             naming: None,
@@ -378,6 +384,12 @@ impl Library {
             self.selected = None;
         }
         self.seen_version = Some(version);
+        // raw recordings' guests (their files may still be coming)
+        let raws: Vec<Item> =
+            self.indexes.values().flat_map(|i| i.items.iter().filter(|i| i.kind == Kind::StudioTake).cloned()).collect();
+        for item in raws {
+            self.read_guests(&item, cx);
+        }
         cx.notify();
     }
 
@@ -870,6 +882,7 @@ impl Library {
 
     fn card(&self, workspace: &Path, item: &Item, n: usize, cx: &mut Context<Self>) -> AnyElement {
         let (dir, id) = (workspace.to_path_buf(), item.id);
+        let inside_dir = dir.clone();
         let checked_out = self.checkouts.get(workspace).and_then(|c| c.get(&item.id.to_string())).cloned();
         let (missing, thumbnail) = self.on_disk(workspace, item);
         let when = Local.timestamp_millis_opt(item.started_ms).single().map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
@@ -1015,6 +1028,16 @@ impl Library {
             self.moving.set(true);
         }
         let lit = lit.value(now);
+        // a raw recording's card widens while its parts are open (its guests' rows need the room)
+        let wide = ui::motion::remembered(
+            &SharedString::from(format!("lib-card-wide-{}-{id}", dir.display())).into(),
+            if self.inside_open.contains(&id) && self.guest_files.get(&id).is_some_and(|g| !g.is_empty()) { 1.0 } else { 0.0 },
+            now,
+        );
+        if wide.moving(now) {
+            self.moving.set(true);
+        }
+        let card_w = 240.0 + 120.0 * wide.value(now);
         let (bounds, key, pdir) = (self.card_bounds.clone(), (dir.clone(), id), dir.clone());
         div()
             .id(("lib-card", n))
@@ -1022,7 +1045,7 @@ impl Library {
             .flex()
             .flex_col()
             .gap_1p5()
-            .w(px(240.))
+            .w(px(card_w))
             .p_1p5()
             .rounded(px(10.))
             .cursor_pointer()
@@ -1080,6 +1103,8 @@ impl Library {
                         .child(format!("Being edited on {device}")),
                 )
             })
+            // its guests' files still coming: whose, and how far
+            .children(self.guest_pill(item).map(|p| div().px_0p5().flex().child(p)))
             .when(item.kind == Kind::StudioTake, |d| {
                 let open = self.inside_open.contains(&item.id);
                 let it = item.clone();
@@ -1104,7 +1129,7 @@ impl Library {
                             this.toggle_inside(&it, cx)
                         })),
                 )
-                .children(self.inside_list(item, n, cx))
+                .children(self.inside_list(&inside_dir, item, n, cx))
             })
             .context_menu(menu)
             .into_any_element()
