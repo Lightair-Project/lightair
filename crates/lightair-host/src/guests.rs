@@ -20,6 +20,9 @@ use std::sync::{Arc, OnceLock};
 
 use lightair_guests::{Config, Guests, Sink};
 pub use lightair_guests::{Phase, Status};
+/// The guests crate itself, for the app's views (presets, stats, uploads, the relay, storage and
+/// the Keychain's secret store).
+pub use lightair_guests as api;
 use lightair_model::Id;
 use parking_lot::Mutex;
 
