@@ -89,11 +89,19 @@ fn icon(k: LayoutKind) -> &'static str {
 
 /// A small picture of a layout (78×44), as the menu and the inspector's tiles show it, with
 /// `cameras` cameras (each in its colour, its letter on it).
-pub(super) fn mini(k: LayoutKind, style: &CamStyle, cameras: usize, custom: Option<&CustomLayout>) -> Div {
+pub(super) fn mini(k: LayoutKind, style: &CamStyle, cameras: usize, custom: Option<&CustomLayout>, stretch: Option<&CamLayout>) -> Div {
     let (w, h) = (78.0_f32, 44.0_f32);
     let n = cameras.max(k.needs()).max(1);
-    let l = CamLayout { style: *style, custom: custom.map(|c| c.id), ..CamLayout::new(0, 1, k) };
-    let a = l.arrange_at((w, h), 16.0 / 9.0, 0.5, n, 0, custom);
+    // as the stretch would show it: its chosen cameras, and its speaker at its start
+    let at = stretch.map_or(0, |s| s.start_ms);
+    let l = CamLayout {
+        style: *style,
+        custom: custom.map(|c| c.id),
+        cams: stretch.map(|s| s.cams.clone()).unwrap_or_default(),
+        follow: stretch.and_then(|s| s.follow.clone()),
+        ..CamLayout::new(at, at + 1, k)
+    };
+    let a = l.arrange_at((w, h), 16.0 / 9.0, 0.5, n, at, custom);
     let mut d = div().relative().flex_none().w(px(w)).h(px(h)).rounded(px(5.)).overflow_hidden().bg(rgb(0x141414));
     if a.screen_shown > 0.0 {
         let screen = a.screen.unwrap_or((0.0, 0.0, w, h));
@@ -279,6 +287,17 @@ impl EditSession {
             },
             cx,
         );
+        // a layout of your own with a Speaker slot: it follows whoever's loudest over the
+        // stretch, worked out once as Follow's cuts are
+        if let Some((_, l)) = self.picked_layout()
+            && l.follow.is_none()
+            && l.kind == LayoutKind::Yours
+            && l.custom
+                .and_then(|id| self.seq()?.custom_layout(id).cloned())
+                .is_some_and(|c| c.ratios.iter().any(|(_, sl)| sl.iter().any(|s| s.shows == lightair_render::edit::SlotShows::Speaker)))
+        {
+            self.set_follow(true, cx);
+        }
     }
 
     /// Deletes the picked stretch: true if there was one.
@@ -730,7 +749,7 @@ impl EditSession {
         for k in LayoutKind::ALL.into_iter().filter(|k| *k != LayoutKind::Yours && k.needs() <= cams.max(1)) {
             let on = k == l.kind;
             tiles.push(
-                tile(format!("ed-layout-tile-{}", k.name()), k.name().to_string(), mini(k, &s, cams, None), on, cx)
+                tile(format!("ed-layout-tile-{}", k.name()), k.name().to_string(), mini(k, &s, cams, None, Some(&l)), on, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.change_layout(
                             |l| {
@@ -749,7 +768,7 @@ impl EditSession {
                 tile(
                     format!("ed-layout-yours-{id}"),
                     c.name.clone(),
-                    mini(LayoutKind::Yours, &s, cams, Some(c)),
+                    mini(LayoutKind::Yours, &s, cams, Some(c), Some(&l)),
                     on,
                     cx,
                 )
@@ -773,7 +792,7 @@ impl EditSession {
                 tile(
                     format!("ed-layout-kept-{id}"),
                     c.name.clone(),
-                    mini(LayoutKind::Yours, &s, cams, Some(&c)),
+                    mini(LayoutKind::Yours, &s, cams, Some(&c), Some(&l)),
                     false,
                     cx,
                 )

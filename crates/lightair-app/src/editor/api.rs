@@ -1345,6 +1345,21 @@ impl Model {
                     l.ease = e.clamp(0, 1);
                 }
                 l.follow = follow;
+                // a layout of your own with a Speaker slot follows whoever's loudest
+                let speaker_slot = l.kind == lightair_render::edit::LayoutKind::Yours
+                    && l.custom.and_then(|id| seq.custom_layout(id)).is_some_and(|c| {
+                        c.ratios.iter().any(|(_, sl)| sl.iter().any(|s| s.shows == lightair_render::edit::SlotShows::Speaker))
+                    });
+                if l.follow.is_none() && speaker_slot {
+                    let mics: Vec<lightair_model::Id> = seq
+                        .tracks
+                        .iter()
+                        .filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty())
+                        .map(|t| t.id)
+                        .collect();
+                    let cuts = self.owned().map(|o| lightair_render::speaker::follow(o.view(), &mics, start, end)).unwrap_or_default();
+                    l.follow = Some(lightair_render::edit::Follow { mics, cuts });
+                }
                 let shown = l.clone();
                 let mut at = 0;
                 self.edit(|s| {
