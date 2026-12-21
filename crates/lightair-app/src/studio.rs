@@ -1516,6 +1516,29 @@ impl Studio {
                 })
                 .collect();
         }
+        // its remote guests (their own recordings arrive in guests/<key>/ after the show): who,
+        // and their colour (their strip's, else their badge's); their strip's sound as heard on
+        // the call is marked theirs
+        let guests: Vec<(String, String, u32)> = workspace
+            .sources
+            .values()
+            .filter(|s| s.kind == lightair_host::guests::KIND)
+            .map(|s| {
+                let strip = workspace.tracks.iter().find(|k| k.source == s.id).and_then(|k| k.color);
+                (
+                    s.id.to_string(),
+                    s.name.clone(),
+                    strip.unwrap_or_else(|| lightair_render::guests::colour_for(&s.name)),
+                )
+            })
+            .collect();
+        let guest_of = |name: &str| {
+            workspace
+                .tracks
+                .iter()
+                .find(|k| k.name == name && guests.iter().any(|g| g.0 == k.source.to_string()))
+                .map(|k| k.source.to_string())
+        };
         let sidecar = serde_json::json!({
             "started_ms": t.item.started_ms,
             "duration_ms": t.item.duration_ms,
@@ -1550,6 +1573,12 @@ impl Studio {
                 "name": name,
                 "role": role,
                 "strip": strip,
+                "guest": if *role == "track" { guest_of(name) } else { None },
+            })).collect::<Vec<_>>(),
+            "guests": guests.iter().map(|(key, name, colour)| serde_json::json!({
+                "key": key,
+                "name": name,
+                "colour": colour,
             })).collect::<Vec<_>>(),
             "audio_start_ns": report.as_ref().map(|r| r.start_ns),
             "sample_rate": report.as_ref().map(|r| r.sample_rate),
