@@ -12,17 +12,20 @@
 //!   source).
 //! - **What a guest hears** ([`Hears`]): the program without their own sound (a mix-minus the
 //!   audio engine makes per guest), the program itself, or nothing, resampled to 48 kHz and sent
-//!   to each admitted, connected guest.
+//!   to each admitted, connected guest the moment each block is mixed.
+//! - **What a guest sees** (`program_return`): the program as video, encoded once for every
+//!   guest by an encoder of its own (`own_outputs`: H.264, within 960×540, at most 30 frames a
+//!   second, its bitrate following the slowest guest's link), only while a guest takes it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use lightair_guests::{Config, Guests, Sink};
-pub use lightair_guests::{Phase, Status};
 /// The guests crate itself, for the app's views (presets, stats, uploads, the relay, storage and
 /// the Keychain's secret store).
 pub use lightair_guests as api;
+use lightair_guests::{Config, Guests, Sink};
+pub use lightair_guests::{Phase, Status};
 use lightair_model::Id;
 use parking_lot::Mutex;
 
@@ -119,6 +122,8 @@ impl Sink for Router {
 
     fn changed(&self, _key: &str) {
         GENERATION.fetch_add(1, Ordering::Relaxed);
+        // a guest came or went: whether the program's encoder for them runs
+        program_return::nudge();
     }
 
     fn network(&self) {
@@ -178,8 +183,12 @@ fn router() -> &'static Arc<Router> {
 pub fn service() -> &'static Guests {
     static SERVICE: OnceLock<Guests> = OnceLock::new();
     SERVICE.get_or_init(|| {
-        let config =
-            Config { identity_dir: Some(lightair_platform::paths::data_dir().join("guests")), ..Config::default() };
+        let config = Config {
+            identity_dir: Some(lightair_platform::paths::data_dir().join("guests")),
+            // the program goes back as video where Lightair's own encoders run
+            return_video: cfg!(any(target_os = "macos", windows)),
+            ..Config::default()
+        };
         Guests::new(config, router().clone())
     })
 }
@@ -275,6 +284,87 @@ fn decode(id: Id, key: String, units: crossbeam_channel::Receiver<(Vec<u8>, u64)
 #[cfg(not(any(target_os = "macos", windows)))]
 fn decode(_id: Id, _key: String, units: crossbeam_channel::Receiver<(Vec<u8>, u64)>) {
     for _ in units {}
+}
+
+/// The program for guests: its encoder started when the first guest takes it and stopped when
+/// the last one goes; its bitrate following theirs while it runs. On a thread of its own, woken
+/// by guests' changes (and twice a second only while it runs).
+#[cfg(any(target_os = "macos", windows))]
+mod program_return {
+    use std::time::Duration;
+
+    use super::*;
+
+    static NUDGE: OnceLock<crossbeam_channel::Sender<()>> = OnceLock::new();
+
+    /// Whether the encoder should run may have changed.
+    pub(super) fn nudge() {
+        let tx = NUDGE.get_or_init(|| {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let spawned = std::thread::Builder::new().name("lightair-guests-program".into()).spawn(move || run(rx));
+            if spawned.is_err() {
+                tracing::warn!("guests: no thread for the program's encoder");
+            }
+            tx
+        });
+        let _ = tx.try_send(());
+    }
+
+    fn run(nudges: crossbeam_channel::Receiver<()>) {
+        let (mut running, mut kbps, mut retry, mut said) = (false, 0, false, false);
+        loop {
+            // at rest: until a guest changes; running (or about to start): a look twice a second
+            let woke = if running || retry {
+                !matches!(
+                    nudges.recv_timeout(Duration::from_millis(500)),
+                    Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+                )
+            } else {
+                nudges.recv().is_ok()
+            };
+            if !woke {
+                return;
+            }
+            retry = false;
+            let guests = service();
+            if !guests.program_wanted() {
+                if running {
+                    crate::own_outputs::stop_guest_return();
+                    running = false;
+                }
+                continue;
+            }
+            let now = guests.program_kbps();
+            if running {
+                if now != kbps {
+                    kbps = now;
+                    crate::own_outputs::guest_return_bitrate(kbps);
+                }
+                continue;
+            }
+            let to: crate::own_outputs::GuestPictures =
+                Arc::new(|data, key, pts| service().send_program(data, key, pts));
+            let keyframe: crate::own_outputs::GuestKeyframe = Arc::new(|| service().program_keyframe());
+            let started = crate::program::primary_canvas()
+                .ok_or_else(|| "there's no canvas yet".to_string())
+                .and_then(|canvas| crate::own_outputs::start_guest_return(canvas, now, to, keyframe));
+            match started {
+                Ok(()) => (running, kbps, said) = (true, now, false),
+                Err(e) => {
+                    // tried again shortly (the canvas may not be ready yet)
+                    if !std::mem::replace(&mut said, true) {
+                        tracing::warn!(%e, "guests: the program can't be encoded for them yet");
+                    }
+                    retry = true;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+mod program_return {
+    pub(super) fn nudge() {}
 }
 
 /// The host talking to one guest alone (Talk held): the host's microphone (mono, at

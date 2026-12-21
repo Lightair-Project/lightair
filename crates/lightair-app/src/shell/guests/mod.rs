@@ -45,9 +45,6 @@ pub(super) use sheet::GuestSheet;
 
 pub(crate) const KIND: &str = host::KIND;
 
-/// The program's width as guests see it.
-const PICTURE_WIDTH: usize = 480;
-
 /// The guests' side's own state in the window.
 #[derive(Default)]
 pub(super) struct GuestsUi {
@@ -166,7 +163,6 @@ thread_local! {
     static RUNNING: Cell<bool> = const { Cell::new(false) };
     /// The show records now (guests record along on their side).
     pub(super) static SHOW_RECORDING: Cell<bool> = const { Cell::new(false) };
-    static PUMP: RefCell<Option<Pump>> = const { RefCell::new(None) };
 }
 
 impl Facts {
@@ -438,15 +434,6 @@ fn host_name() -> String {
     std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()
 }
 
-/// The program drawn for guests while they ask for it.
-struct Pump {
-    #[cfg(any(target_os = "macos", windows))]
-    preview: lightair_preview::Preview,
-    seen: u64,
-    used: Instant,
-    encoding: bool,
-}
-
 /// A digest of everything shown about guests (states, stats rounded, uploads, echo, too loud).
 fn look_digest(workspace: &lightair_model::Workspace) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -606,13 +593,11 @@ impl StudioWindow {
                             cx.notify();
                             this.mixer.update(cx, |_, cx| cx.notify());
                         }
-                        this.pump_picture(cx);
                         true
                     })
                     .unwrap_or(false);
                 if !go_on {
                     RUNNING.with(|r| r.set(false));
-                    PUMP.with(|p| p.borrow_mut().take());
                     return;
                 }
             }
@@ -699,57 +684,6 @@ impl StudioWindow {
         guests.set_show(&workspace.name, &host_name());
         self.sync_guest_recording(cx);
         any || self.guest_sheet.is_some() || self.guests_ui.connect.is_some()
-    }
-
-    /// The program for guests: drawn small a few times a second while any asks for it.
-    fn pump_picture(&mut self, cx: &mut Context<Self>) {
-        let guests = host::service();
-        if !guests.wants_picture() {
-            PUMP.with(|p| {
-                let mut p = p.borrow_mut();
-                if p.as_ref().is_some_and(|p| p.used.elapsed() > Duration::from_secs(10)) {
-                    *p = None;
-                }
-            });
-            return;
-        }
-        #[cfg(any(target_os = "macos", windows))]
-        {
-            let picture = PUMP.with(|p| {
-                let mut p = p.borrow_mut();
-                let pump = p.get_or_insert_with(|| {
-                    let preview = lightair_preview::Preview::attach();
-                    preview.compose_program();
-                    preview.set_rate(Some(10));
-                    Pump { preview, seen: 0, used: Instant::now(), encoding: false }
-                });
-                pump.used = Instant::now();
-                let frames = pump.preview.frames();
-                if pump.encoding || frames == pump.seen {
-                    return None;
-                }
-                pump.seen = frames;
-                let frame = pump.preview.latest_frame()?;
-                let rgba = lightair_preview::frame_rgba(&frame, PICTURE_WIDTH)?;
-                pump.encoding = true;
-                Some(rgba)
-            });
-            if let Some((w, h, rgba)) = picture {
-                cx.spawn(async move |_, cx| {
-                    let jpeg = cx.background_executor().spawn(async move { jpeg(w, h, rgba) }).await;
-                    if let Some(j) = jpeg {
-                        host::service().set_picture(j);
-                    }
-                    PUMP.with(|p| {
-                        if let Some(p) = p.borrow_mut().as_mut() {
-                            p.encoding = false;
-                        }
-                    });
-                })
-                .detach();
-            }
-        }
-        let _ = cx;
     }
 
     /// Everything the guests' side draws over the window: who's asking to join, the overview of
@@ -846,12 +780,27 @@ impl StudioWindow {
                 self.show_place(super::Place::Library, cx);
                 self.library.update(cx, |l, cx| l.hook_inside(cx));
             }
+            // a file a guest sent another way, added to the newest raw recording (as Add a
+            // guest's file… adds it) and lined up
+            "guest-add-file" => {
+                let file = std::path::PathBuf::from(rest.trim());
+                self.library.update(cx, |l, cx| l.hook_add_guest_file(file, cx));
+            }
             // guests' own recordings started and stopped without the app's recording (into
             // Lightair's data folder, guests-check/)
             "guest-rec" => {
                 let folder = lightair_platform::paths::data_dir().join("guests-check");
                 match rest.trim() {
                     "stop" => service().stop_recording("check-1"),
+                    // into a raw recording's own folder, as its recording
+                    other if other.starts_with("raw-") => {
+                        let (rec, at) = other.split_once(' ').unwrap_or((other, ""));
+                        let r = service().start_recording(rec, true, std::path::Path::new(at.trim()));
+                        tracing::info!(?r, rec, at, "CHECK guests recording");
+                    }
+                    other if other.starts_with("stop raw-") => {
+                        service().stop_recording(other.trim_start_matches("stop "))
+                    }
                     _ => {
                         let r = service().start_recording("check-1", true, &folder);
                         tracing::info!(?r, ?folder, "CHECK guests recording");
@@ -997,13 +946,4 @@ fn fake_facts(v: &Value) -> Facts {
         seq: 1,
     });
     Facts { status: Some(status), report: Some(report), stats, upload, echo }
-}
-
-#[cfg(any(target_os = "macos", windows))]
-fn jpeg(w: usize, h: usize, rgba: Vec<u8>) -> Option<Vec<u8>> {
-    let img = image::RgbaImage::from_raw(w as u32, h as u32, rgba)?;
-    let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
-    let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70).encode_image(&rgb).ok()?;
-    Some(out)
 }

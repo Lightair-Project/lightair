@@ -24,6 +24,10 @@
 //!   through a tap ([`add_tap`]): each frame copied into a picture of the tap's own (read back
 //!   into memory on Windows), then handed to a thread of its own that sends it (the camera
 //!   extension's sink queue or the Windows camera's shared memory, NDI's runtime).
+//! - **The program for guests** (`guests`): one H.264 encoder of its own, small (within
+//!   960×540), at most 30 frames a second, no B-frames, a keyframe whenever a guest asks, its
+//!   bitrate following the slowest guest's link; its pictures go to `lightair-guests` as Annex B.
+//!   It runs only while a guest takes the program.
 //! - **The RTSP server** is fed by a canvas's H.264 encoder (one already running without
 //!   B-frames when there is one) and the Program's AAC encoder.
 //! - **Following the primary canvas:** when another canvas becomes primary (another workspace
@@ -2755,6 +2759,7 @@ struct State {
     /// Follows what the apps reading the virtual camera want (macOS).
     camera_follow: Option<camera::Follow>,
     rtsp: Option<RtspOut>,
+    guests: Option<GuestsOut>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -4461,6 +4466,134 @@ pub fn stop_virtual_camera() -> bool {
     true
 }
 
+// ---------------------------------------------------------------- the program for guests
+
+/// Where the program's pictures for guests go: Annex B (SPS and PPS before each keyframe), a
+/// keyframe or not, its time (ns). Called on the encoder's thread; never blocks.
+pub type GuestPictures = Arc<dyn Fn(&[u8], bool, i64) + Send + Sync>;
+/// Whether a guest asked for a keyframe since it was last asked (taken).
+pub type GuestKeyframe = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The largest picture guests get: their return monitor, not the show.
+const GUESTS_LONG: u32 = 960;
+const GUESTS_SHORT: u32 = 540;
+/// Guests' frame rate at most.
+const GUESTS_FPS: f64 = 30.0;
+
+/// The program's encoder for guests and its output on it.
+struct GuestsOut {
+    video: Arc<VideoPipe>,
+    sub: u64,
+}
+
+struct GuestsSink {
+    to: GuestPictures,
+    keyframe: GuestKeyframe,
+    video: Weak<VideoPipe>,
+    /// The Annex B picture being put together (kept, so it isn't allocated each time).
+    out: Mutex<Vec<u8>>,
+}
+
+impl Sink for GuestsSink {
+    fn video(&self, packet: &Arc<Pkt>, format: &Arc<VideoFormat>) {
+        // a guest who joined or lost the picture: the next frame is a keyframe
+        if (self.keyframe)()
+            && let Some(v) = self.video.upgrade()
+        {
+            v.ask_keyframe();
+        }
+        let mut out = self.out.lock();
+        out.clear();
+        if packet.key {
+            for p in &format.parameter_sets {
+                out.extend_from_slice(&[0, 0, 0, 1]);
+                out.extend_from_slice(p);
+            }
+        }
+        let mut rest = packet.data.as_slice();
+        while rest.len() >= 4 {
+            let n = u32::from_be_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+            let Some(nal) = rest.get(4..4 + n) else { break };
+            out.extend_from_slice(&[0, 0, 0, 1]);
+            out.extend_from_slice(nal);
+            rest = &rest[4 + n..];
+        }
+        (self.to)(&out, packet.key, packet.pts);
+    }
+
+    fn audio(&self, _track: usize, _packet: &Arc<Pkt>) {}
+}
+
+/// The size guests get for a `w`×`h` canvas: its shape, within 960×540 (540×960 standing up),
+/// never larger than the canvas; even.
+fn guests_size(w: u32, h: u32) -> (u32, u32) {
+    let (long, short) = (w.max(h).max(1) as f64, w.min(h).max(1) as f64);
+    let scale = (GUESTS_LONG as f64 / long).min(GUESTS_SHORT as f64 / short).min(1.0);
+    let even = |v: f64| ((v * scale).round() as u32).max(2) & !1;
+    (even(w as f64), even(h as f64))
+}
+
+/// Starts the program's encoder for guests on `canvas` at `kbps` (H.264 constrained baseline,
+/// no B-frames, a keyframe every 2 s and whenever `keyframe` says a guest asked). Its pictures go
+/// to `to`. Its own encoder, never shared with an output's.
+pub fn start_guest_return(canvas: Id, kbps: u32, to: GuestPictures, keyframe: GuestKeyframe) -> Result<(), String> {
+    with(|st| {
+        if st.guests.is_some() {
+            return Ok(());
+        }
+        let (w, h, num, den) = canvas_shape(canvas).ok_or_else(|| "The canvas isn't ready yet.".to_string())?;
+        let fps = num as f64 / den.max(1) as f64;
+        let enc = EncoderConfig {
+            video_encoder: "h264".into(),
+            video_bitrate_kbps: kbps,
+            audio_encoder: "aac".into(),
+            audio_bitrate_kbps: 0,
+            constant_bitrate: false,
+            bframes: false,
+            keyint_sec: 2,
+            scaled: Some(guests_size(w, h)),
+            audio_mix: 0,
+            adaptive: true,
+            fps_divisor: (fps / GUESTS_FPS).ceil().max(1.0) as u32,
+            ten_bit: false,
+            advanced: lightair_model::EncoderAdvanced {
+                profile: Some(VideoProfile::Baseline),
+                bframes: Some(0),
+                ..Default::default()
+            },
+            keyint_ms: None,
+            prores: Default::default(),
+        };
+        let video = st.video_pipe(canvas, &enc, false, true, Carry::Stream)?;
+        let sink: Arc<dyn Sink> =
+            Arc::new(GuestsSink { to, keyframe, video: Arc::downgrade(&video), out: Mutex::new(Vec::new()) });
+        let sub = video.subscribe(sink);
+        tracing::info!(%canvas, width = video.key.width, height = video.key.height, divisor = video.key.divisor, kbps,
+            "own outputs: the program for guests is encoded");
+        st.guests = Some(GuestsOut { video, sub });
+        Ok(())
+    })
+}
+
+/// The program's encoder for guests runs at `kbps` from now on (the slowest guest's link).
+pub fn guest_return_bitrate(kbps: u32) {
+    with(|st| {
+        if let Some(g) = &st.guests {
+            g.video.want(g.sub, kbps);
+        }
+    });
+}
+
+/// Stops the program's encoder for guests (no guest takes it).
+pub fn stop_guest_return() {
+    with(|st| {
+        if let Some(g) = st.guests.take() {
+            st.release_video(&g.video, g.sub);
+            tracing::info!("own outputs: the program for guests stopped");
+        }
+    });
+}
+
 // ---------------------------------------------------------------- the RTSP server
 
 /// The RTSP server's encoders and what it hands their packets to.
@@ -4580,6 +4713,9 @@ pub fn stop_rtsp() {
 pub fn shutdown() {
     remove_all_taps();
     let Some(mut st) = STATE.lock().take() else { return };
+    if let Some(g) = st.guests.take() {
+        st.release_video(&g.video, g.sub);
+    }
     if st.camera.take().is_some() {
         runtime().update(OutputKey::VirtualCamera, |s| s.state = OutputState::Idle);
     }
