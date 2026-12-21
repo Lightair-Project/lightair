@@ -277,6 +277,55 @@ fn decode(_id: Id, _key: String, units: crossbeam_channel::Receiver<(Vec<u8>, u6
     for _ in units {}
 }
 
+/// The host talking to one guest alone (Talk held): the host's microphone (mono, at
+/// [`crate::audio_host::LISTEN_RATE`], taken before its fader and mute, so it reaches the guest
+/// even while it's off the air) mixed into that guest's return only, never Program's.
+pub fn set_talk(guest: Id, mic: Option<rtrb::Consumer<i16>>) {
+    talk::set(guest, mic);
+}
+
+mod talk {
+    use super::*;
+
+    struct Talk {
+        mic: rtrb::Consumer<i16>,
+        /// The last sample, and where the next 48 kHz frame falls after it (in mic samples).
+        last: f32,
+        phase: f64,
+    }
+
+    static TALKS: Mutex<Vec<(Id, Talk)>> = Mutex::new(Vec::new());
+
+    pub(super) fn set(guest: Id, mic: Option<rtrb::Consumer<i16>>) {
+        let mut t = TALKS.lock();
+        t.retain(|(g, _)| *g != guest);
+        if let Some(mic) = mic {
+            t.push((guest, Talk { mic, last: 0.0, phase: 0.0 }));
+        }
+    }
+
+    /// `block` (stereo, 48 kHz) with `guest`'s talk mixed in, into `out`; false (and `out`
+    /// untouched) while nobody talks to them.
+    pub(super) fn mix(guest: Id, block: &[f32], out: &mut Vec<f32>) -> bool {
+        let mut t = TALKS.lock();
+        let Some((_, talk)) = t.iter_mut().find(|(g, _)| *g == guest) else { return false };
+        out.clear();
+        out.extend_from_slice(block);
+        let step = crate::audio_host::LISTEN_RATE as f64 / 48_000.0;
+        for frame in out.as_chunks_mut::<2>().0 {
+            talk.phase += step;
+            while talk.phase >= 1.0 {
+                talk.phase -= 1.0;
+                // (nothing come yet: silence, not the last sample held)
+                talk.last = talk.mic.pop().map_or(0.0, |v| v as f32 / 32768.0);
+            }
+            frame[0] += talk.last;
+            frame[1] += talk.last;
+        }
+        true
+    }
+}
+
 /// The sound sent back to guests, at 48 kHz: one tap on the audio engine per guest that hears
 /// something: the program without their own sound ([`Hears::Everyone`]: a true mix-minus) or the
 /// program itself ([`Hears::Program`]). Taken only while that guest exists.
@@ -288,9 +337,15 @@ mod returns {
     fn make(id: Id, hears: Hears) -> Option<crate::audio_host::MixTap> {
         let key = id.to_string();
         let mut resampler = Resampler::default();
+        let mut mixed = Vec::new();
         let send = move |block: &[f32], _ts: u64| {
             let at_48k = resampler.run(block, crate::audio_host::engine_rate());
-            service().send_audio(&key, at_48k);
+            // the host talking to this guest alone (Talk held): their mic mixed in
+            if talk::mix(id, at_48k, &mut mixed) {
+                service().send_audio(&key, &mixed);
+            } else {
+                service().send_audio(&key, at_48k);
+            }
         };
         match hears {
             Hears::Everyone => Some(crate::audio_host::tap_mix_minus(id, send)),
@@ -319,6 +374,7 @@ mod returns {
     }
 
     pub(super) fn release(id: Id) {
+        talk::set(id, None);
         let old = {
             let mut t = TAPS.lock();
             t.iter().position(|(i, _)| *i == id).map(|k| t.swap_remove(k))
