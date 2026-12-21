@@ -191,8 +191,9 @@ pub struct Library {
     guest_files: HashMap<Id, Vec<inside::GuestFiles>>,
     /// Raw recordings whose guests are being read (again every 2 s while files are coming).
     guests_reading: std::collections::HashSet<Id>,
-    /// Each raw recording's own cameras (its guests' are lettered after them).
-    host_cameras: HashMap<Id, usize>,
+    /// Each raw recording's own cameras and screens (its guests' cameras are lettered after
+    /// its own).
+    host_pictures: HashMap<Id, (usize, usize)>,
     /// Asked for: open this workspace / make one with this name (the window does it).
     pub open_workspace: Option<PathBuf>,
     pub new_workspace: Option<String>,
@@ -328,7 +329,7 @@ impl Library {
             inside: HashMap::new(),
             guest_files: HashMap::new(),
             guests_reading: Default::default(),
-            host_cameras: HashMap::new(),
+            host_pictures: HashMap::new(),
             open_workspace: None,
             new_workspace: None,
             naming: None,
@@ -385,8 +386,11 @@ impl Library {
         }
         self.seen_version = Some(version);
         // raw recordings' guests (their files may still be coming)
-        let raws: Vec<Item> =
-            self.indexes.values().flat_map(|i| i.items.iter().filter(|i| i.kind == Kind::StudioTake).cloned()).collect();
+        let raws: Vec<Item> = self
+            .indexes
+            .values()
+            .flat_map(|i| i.items.iter().filter(|i| matches!(i.kind, Kind::StudioTake | Kind::Recording)).cloned())
+            .collect();
         for item in raws {
             self.read_guests(&item, cx);
         }
@@ -1105,6 +1109,16 @@ impl Library {
             })
             // its guests' files still coming: whose, and how far
             .children(self.guest_pill(item).map(|p| div().px_0p5().flex().child(p)))
+            // a guest's file dropped on it: added as Add a guest's file… adds one
+            .when(matches!(item.kind, Kind::StudioTake | Kind::Recording), |d| {
+                let it = item.clone();
+                d.drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(tok::accent_primary()).bg(tok::bg_selected())).on_drop(
+                    cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                        cx.stop_propagation();
+                        this.drop_guest_files(&it, paths.paths().to_vec(), cx);
+                    }),
+                )
+            })
             .when(item.kind == Kind::StudioTake, |d| {
                 let open = self.inside_open.contains(&item.id);
                 let it = item.clone();

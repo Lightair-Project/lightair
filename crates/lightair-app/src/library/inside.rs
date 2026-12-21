@@ -13,6 +13,16 @@ pub(super) fn studio_take_folder(item: &Item) -> Option<PathBuf> {
         .find_map(|f| f.path.parent().filter(|p| lightair_store::recordings::is_raw_folder(p)).map(Path::to_path_buf))
 }
 
+/// Where a recording's remote guests' own files are: a raw recording's own folder, or the
+/// folder beside a normal recording's file (named as its file).
+pub(super) fn guests_folder(item: &Item) -> Option<PathBuf> {
+    match item.kind {
+        Kind::StudioTake => studio_take_folder(item),
+        Kind::Recording => item.files.first().map(|f| f.path.with_extension("")),
+        _ => None,
+    }
+}
+
 /// A part's icon.
 pub(crate) fn part_icon(p: &Part) -> &'static str {
     use lightair_render::sequence::PartKind as K;
@@ -58,6 +68,14 @@ pub(crate) fn add_guest_files(
     Ok(placed)
 }
 
+/// The guests' recording's id for a recording (as `Studio::guests_recording` names it).
+fn rec_of(item: &Item) -> String {
+    match item.kind {
+        Kind::StudioTake => format!("raw-{}", item.started_ms),
+        _ => format!("rec-{}", item.started_ms),
+    }
+}
+
 /// A first name.
 fn first(name: &str) -> &str {
     name.split_whitespace().next().unwrap_or(name)
@@ -67,11 +85,11 @@ impl Library {
     /// Reads a raw recording's guests' files again (they fill in after the show); while any is
     /// still coming, again every 2 s (drawn again only when something changed).
     pub(super) fn read_guests(&mut self, item: &Item, cx: &mut Context<Self>) {
-        let Some(folder) = studio_take_folder(item) else { return };
+        let Some(folder) = guests_folder(item) else { return };
         if !self.guests_reading.insert(item.id) {
             return;
         }
-        let (id, rec) = (item.id, format!("raw-{}", item.started_ms));
+        let (id, rec) = (item.id, rec_of(item));
         cx.spawn(async move |this, cx| {
             // how far each guest coming was when last drawn (whole per cent)
             let mut shown: Vec<Option<u8>> = Vec::new();
@@ -80,12 +98,12 @@ impl Library {
                 let (found, cameras) = cx
                     .background_executor()
                     .spawn(async move {
-                        (lightair_store::raw_guests::read(&f), lightair_store::raw_guests::host_cameras(&f))
+                        (lightair_store::raw_guests::read(&f), lightair_store::raw_guests::host_pictures(&f))
                     })
                     .await;
                 let coming = found.iter().any(GuestFiles::coming);
                 let alive = this.update(cx, |this, cx| {
-                    this.host_cameras.insert(id, cameras);
+                    this.host_pictures.insert(id, cameras);
                     if this.guest_files.get(&id) != Some(&found) {
                         this.guest_files.insert(id, found);
                         cx.notify();
@@ -120,7 +138,7 @@ impl Library {
     /// place_added): theirs by when their track started, else by the time inside the file, else
     /// at the start (said so: slide it into place in the Editor).
     fn add_guest_file(&mut self, item: &Item, cx: &mut Context<Self>) {
-        let Some(folder) = studio_take_folder(item) else { return };
+        let Some(folder) = guests_folder(item) else { return };
         let item = item.clone();
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -131,6 +149,18 @@ impl Library {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(files))) = picked.await else { return };
             let r = cx.background_executor().spawn(async move { add_guest_files(&folder, files) }).await;
+            let _ = this.update(cx, |this, cx| this.guest_files_added(&item, r, cx));
+        })
+        .detach();
+    }
+
+    /// Files dropped onto a recording's card: added as Add a guest's file… adds them (video and
+    /// sound files only).
+    pub(super) fn drop_guest_files(&mut self, item: &Item, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(folder) = guests_folder(item) else { return };
+        let item = item.clone();
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { add_guest_files(&folder, paths) }).await;
             let _ = this.update(cx, |this, cx| this.guest_files_added(&item, r, cx));
         })
         .detach();
@@ -158,8 +188,8 @@ impl Library {
         cx.notify();
     }
 
-    /// For the check driver: `file` added to the newest raw recording as Add a guest's file…
-    /// adds one (copied and lined up), its parts and guests shown.
+    /// For the check driver: `file` dropped onto the newest raw recording's card (added as Add
+    /// a guest's file… adds one: copied and lined up).
     pub(crate) fn hook_add_guest_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         self.reload(cx);
         let raw = self
@@ -168,17 +198,16 @@ impl Library {
             .flat_map(|i| i.newest_first().into_iter().cloned().collect::<Vec<_>>())
             .find(|i| i.kind == Kind::StudioTake);
         let Some(item) = raw else { return };
-        let Some(folder) = studio_take_folder(&item) else { return };
-        let r = add_guest_files(&folder, vec![file]);
-        tracing::info!(?r, "CHECK guest file added");
-        self.guest_files_added(&item, r, cx);
+        // (as a file dropped onto its card)
+        tracing::info!(file = %file.display(), "CHECK guest file dropped");
+        self.drop_guest_files(&item, vec![file], cx);
     }
 
     /// On a raw recording's card while guests' files are coming: whose and how far
     /// ("Maya's files · 72%", "2 guests' files · 40%").
     pub(super) fn guest_pill(&self, item: &Item) -> Option<Div> {
         let guests = self.guest_files.get(&item.id)?;
-        let rec = format!("raw-{}", item.started_ms);
+        let rec = rec_of(item);
         let coming: Vec<&GuestFiles> = guests.iter().filter(|g| g.coming()).collect();
         if coming.is_empty() {
             return None;
@@ -216,7 +245,7 @@ impl Library {
     /// the Editor (which fills them in as they arrive) and Add a guest's file….
     fn guest_rows(&self, dir: &Path, item: &Item, n: usize, host_cameras: usize, cx: &mut Context<Self>) -> Div {
         let guests = self.guest_files.get(&item.id).cloned().unwrap_or_default();
-        let rec = format!("raw-{}", item.started_ms);
+        let rec = rec_of(item);
         let mut col = div().flex().flex_col().gap_0p5();
         let mut letter = host_cameras;
         let mut row_no = 0;
@@ -497,6 +526,9 @@ impl Library {
             let id = n * 64 + k;
             let (send, export) = (p.clone(), p.clone());
             let has_file = p.file().is_some();
+            // the take's main picture is its screen unless it recorded none: then its camera
+            let camera = p.kind() == Some(lightair_render::sequence::PartKind::Screen)
+                && self.host_pictures.get(&item.id).is_some_and(|h| h.1 == 0 && h.0 > 0);
             list = list.child(
                 div()
                     .id(("lib-part", id))
@@ -507,7 +539,11 @@ impl Library {
                     .py_1()
                     .rounded(px(6.))
                     .hover(|d| d.bg(tok::bg_raised()))
-                    .child(ui::icon(part_icon(p)).size(px(13.)).text_color(tok::text_secondary()))
+                    .child(
+                        ui::icon(if camera { "video" } else { part_icon(p) })
+                            .size(px(13.))
+                            .text_color(tok::text_secondary()),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -518,7 +554,11 @@ impl Library {
                             .text_size(px(12.))
                             .child(p.name.clone()),
                     )
-                    .child(div().flex_none().text_size(px(10.)).text_color(tok::text_tertiary()).child(p.what()))
+                    .child(div().flex_none().text_size(px(10.)).text_color(tok::text_tertiary()).child(if camera {
+                        "Camera"
+                    } else {
+                        p.what()
+                    }))
                     .child(
                         ui::icon_button(("lib-part-use", id), "scissors", tok::text_secondary())
                             .tooltip(|w, cx| {
@@ -541,7 +581,7 @@ impl Library {
             );
         }
         // its guests' files, cameras lettered after the host's
-        let host_cameras = self.host_cameras.get(&item.id).copied().unwrap_or(0);
+        let host_cameras = self.host_pictures.get(&item.id).map_or(0, |h| h.0);
         let guests = self.guest_rows(dir, item, n, host_cameras, cx);
         Some(list.child(guests).into_any_element())
     }
