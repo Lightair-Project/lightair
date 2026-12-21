@@ -29,7 +29,6 @@ fn maya(mut m: Media, kind: GuestKind) -> Media {
 }
 
 #[test]
-#[ignore = "fails: editor.layouts' follow takes every sound track in order, not each camera's own voice"]
 fn following_the_speaker_hears_a_guests_camera_on_their_own_voice() {
     // the host's camera and microphone, a music track, and Maya's camera and voice as a raw
     // recording opens: her picture under the host's, her voice on a track of its own at the end
