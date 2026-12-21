@@ -61,6 +61,9 @@ pub fn invite_settings(name: &str, s: &serde_json::Value) -> lightair_guests::In
         label: name.to_string(),
         camera: lightair_guests::Camera::from_label(s["camera"].as_str().unwrap_or("720p")),
         microphone: lightair_guests::Microphone::from_label(s["microphone"].as_str().unwrap_or("voice")),
+        preset: lightair_guests::Preset::from_label(s["preset"].as_str().unwrap_or("podcast")),
+        hide_address: s["hide_address"].as_bool().unwrap_or(false),
+        reusable: s["reusable"].as_bool().unwrap_or(false),
     }
 }
 
