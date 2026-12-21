@@ -220,10 +220,12 @@ pub(super) fn blank_menu(menu: PopupMenu, ed: &Ed, cx: &mut Context<PopupMenu>) 
 }
 
 /// On a track's header.
-pub(super) fn track_menu(menu: PopupMenu, ed: &Ed, ti: usize, cx: &mut Context<PopupMenu>) -> PopupMenu {
+pub(super) fn track_menu(menu: PopupMenu, ed: &Ed, ti: usize, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let Some(track) = ed.upgrade().and_then(|e| e.read(cx).seq().and_then(|s| s.tracks.get(ti)).cloned()) else { return menu };
     let toggle = move |f: fn(&mut Track)| move |e: &mut EditSession, _: &mut Window, cx: &mut Context<EditSession>| e.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx);
-    let mut menu = menu
+    // rename, colour, duplicate, add above and below (editor/track_ui)
+    let mut menu = EditSession::track_menu_items(menu, ed, ti, track.kind, window, cx)
+        .separator()
         .item(entry(ed, "Add video track", "film", "", false, |e, _, cx| e.add_track(TrackKind::Video, cx)))
         .item(entry(ed, "Add audio track", "music", "", false, |e, _, cx| e.add_track(TrackKind::Audio, cx)))
         .separator();

@@ -47,14 +47,18 @@ impl EditSession {
             self.zoom_sel = None;
             self.layout_sel = None;
         }
-        // a clip picked, or nothing: no transition stays picked
+        // a clip picked, or nothing: no transition stays picked; a clip: the tracks go back
         self.picked_transition = None;
+        if clip.is_some() {
+            self.picked_tracks.clear();
+        }
         self.picked = clip.into_iter().collect();
         self.selected = clip;
     }
 
     /// A click on a clip with ⌘ (add or studio_take away) or ⇧ (the range from the last picked).
     pub(super) fn pick_click(&mut self, clip: Id, range: bool, cx: &mut Context<Self>) {
+        self.picked_tracks.clear();
         self.zoom_sel = None;
         self.layout_sel = None;
         let Some(seq) = self.seq().cloned() else { return };
@@ -108,6 +112,7 @@ impl EditSession {
         self.zoom_sel = None;
         self.layout_sel = None;
         self.picked_transition = None;
+        self.picked_tracks.clear();
         // (with linkage, a clip picked on its own gets its linked clips back before it moves)
         let lone = now == [clip] && group.len() > 1;
         if alone || !self.is_picked(clip) || (!self.linkage && just_its_link) || (self.linkage && lone) {

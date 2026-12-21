@@ -49,6 +49,7 @@ pub(crate) mod scopes;
 mod comp_ui;
 mod lanes;
 mod lanes_tray;
+mod track_ui;
 mod new_sheet;
 mod variables_panel;
 mod backgrounds;
@@ -651,6 +652,10 @@ pub struct EditSession {
     layout_maker: Option<layout_maker::Maker>,
     /// The transition picked on the timeline (the clip after its cut).
     picked_transition: Option<Id>,
+    /// The tracks picked by their headers (editor/track_ui): the Inspector shows the last.
+    picked_tracks: Vec<Id>,
+    /// A track's name being typed (editor/track_ui).
+    track_rename: Option<track_ui::TrackRename>,
     /// A transition held over the timeline from the Looks panel (editor/trans_ui).
     trans_ghost: std::cell::Cell<Option<trans_ui::TransGhost>>,
     /// The preview comes from a drag being held (not from the check driver).
@@ -1114,6 +1119,8 @@ impl EditSession {
             follow_busy: Default::default(),
             layout_maker: None,
             picked_transition: None,
+            picked_tracks: Vec::new(),
+            track_rename: None,
             trans_ghost: Default::default(),
             trans_held: Default::default(),
             trans_only_favs: Default::default(),
@@ -3061,6 +3068,7 @@ impl EditSession {
                 .or_else(|| self.source_inspector())
                 .or_else(|| self.zoom_inspector(cx))
                 .or_else(|| self.layout_inspector(cx))
+                .or_else(|| self.track_inspector(cx))
         {
             head = Some(h);
             body = b;
@@ -3343,8 +3351,23 @@ impl EditSession {
                     .on_click(cx.listener(move |this, _, _, cx| this.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx)))
             };
             let level = self.levels.get(&track.id).copied();
+            // picked by its header: lighter, its colour edge thicker, its name bold, its lane
+            // washed in its colour (editor/track_ui)
+            let (tid, picked) = (track.id, self.track_picked(track.id));
+            let tcolour = track_ui::track_colour(seq, ti);
+            let name_el: AnyElement = match self.track_name_field(tid, cx) {
+                Some(field) => field,
+                None => div()
+                    .truncate()
+                    .text_size(px(12.))
+                    .font_weight(if picked { FontWeight::BOLD } else { FontWeight::MEDIUM })
+                    .text_color(if track.hidden || track.muted { tok::text_tertiary() } else { tok::text() })
+                    .child(name)
+                    .into_any_element(),
+            };
             let header = div()
                 .id(("ed-track-head", ti))
+                .relative()
                 .flex()
                 .items_center()
                 .gap_0p5()
@@ -3352,8 +3375,18 @@ impl EditSession {
                 .flex_none()
                 .h(px(base_h))
                 .overflow_hidden()
-                .pl_1p5()
+                .pl(px(if picked { 9.0 } else { 7.0 }))
                 .pr_1()
+                .when(picked, |d| d.bg(rgb(0x2A2A30)))
+                .child(div().absolute().left_0().top_0().bottom_0().w(px(if picked { 5.0 } else { 3.0 })).bg(rgb(tcolour)))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if ev.click_count() >= 2 {
+                        this.start_track_rename(ti, window, cx);
+                    } else {
+                        let m = ev.modifiers();
+                        this.pick_track(tid, m.shift || m.platform, cx);
+                    }
+                }))
                 // the source's patch and the target (editor/source)
                 .when(!track.captions, |d| d.child(self.patch_boxes(ti, track, cx)))
                 .child(
@@ -3363,7 +3396,7 @@ impl EditSession {
                         .gap_1()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(if track.hidden || track.muted { tok::text_tertiary() } else { tok::text() }).child(name))
+                        .child(name_el)
                         // a sound track's level while it plays
                         // (when there's room under the name)
                         .when(track.kind == TrackKind::Audio && h >= 34.0, |d| d.child(mixer::level_bar(level.unwrap_or((0.0, 0.0)), 48.0))),
@@ -3379,9 +3412,15 @@ impl EditSession {
                 })
                 .context_menu({
                     let ed = ed.clone();
-                    move |m, _, cx| menus::track_menu(m, &ed, ti, cx)
+                    move |m, window, cx| menus::track_menu(m, &ed, ti, window, cx)
                 });
-            let mut lane = div().relative().flex_1().h_full().overflow_hidden().when(self.tool == tools::Tool::Split, |d| d.cursor(CursorStyle::ResizeColumn));
+            let mut lane = div()
+                .relative()
+                .flex_1()
+                .h_full()
+                .overflow_hidden()
+                .when(picked, |d| d.bg(rgba((tcolour << 8) | 0x14)))
+                .when(self.tool == tools::Tool::Split, |d| d.cursor(CursorStyle::ResizeColumn));
             let mut badges = Vec::new();
             for c in &track.clips {
                 let m = lightair_render::sequence::media_of(media, c.media);
@@ -3572,7 +3611,11 @@ impl EditSession {
                                 .right_0()
                                 .h(px(CLIP_HEAD))
                                 .px_1p5()
-                                .bg(ui::motion::mix_color(colour, rgb(0xFFFFFF).into(), 0.12))
+                                // its track's colour when the track has one; else its kind's, lighter
+                                .bg(match track.colour {
+                                    Some(c) => rgb(c).into(),
+                                    None => ui::motion::mix_color(colour, rgb(0xFFFFFF).into(), 0.12),
+                                })
                                 .flex()
                                 .items_center()
                                 .gap_2()

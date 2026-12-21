@@ -2522,8 +2522,8 @@ fn strip_menu(
                 },
             ));
         }
-        // the header's colour (Live's: the Editor's strips keep none)
-        if matches!(studio, WeakMixerDoc::Live(_)) {
+        // the header's colour (the Editor's: its track's, shown on the timeline too)
+        {
             let (studio, strip, current) = (studio.clone(), m.strip, m.color);
             menu = menu.submenu_with_icon(Some(crate::ui::icon("palette")), "Colour", window, cx, move |mut sub, _, _| {
                 let set = |color: Option<u32>| {
@@ -3025,7 +3025,7 @@ fn volume_cmd(p: &Workspace, kind: MixerStrip, db: f32) -> Option<Command> {
 }
 
 /// Strip colours offered in its menu (0xRRGGBB): readable as a header with white or dark text.
-const STRIP_COLOURS: &[(&str, u32)] = &[
+pub(crate) const STRIP_COLOURS: &[(&str, u32)] = &[
     ("Red", 0xE5484D),
     ("Orange", 0xF76B15),
     ("Amber", 0xFFB224),

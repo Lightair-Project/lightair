@@ -103,6 +103,7 @@ impl EditSession {
             track.mono = t.mono;
             track.sync_ms = t.sync_ms;
             track.solo = t.solo;
+            track.color = t.colour;
             track.effects = t.audio_effects.iter().map(as_effect).collect();
             ws.tracks.push(Arc::new(track));
         }
@@ -123,7 +124,7 @@ impl EditSession {
 }
 
 /// `cmd` (the mixer's) applied to the sequence. What the Editor has no place for (routing,
-/// buses, cue, a strip's colour) is left alone: its mixer doesn't offer them.
+/// buses, cue) is left alone: its mixer doesn't offer them.
 fn apply(s: &mut lightair_render::sequence::SeqMut, cmd: &Command) {
     let track = |s: &mut lightair_render::sequence::SeqMut, id: Id| s.tracks.iter_mut().position(|t| t.id == id);
     match cmd {
@@ -159,6 +160,11 @@ fn apply(s: &mut lightair_render::sequence::SeqMut, cmd: &Command) {
         Command::RenameTrack { track: id, name } | Command::RenameStrip { strip: MixerStrip::Track(id), name } => {
             if let Some(i) = track(s, *id) {
                 s.tracks[i].name = (!name.trim().is_empty()).then(|| name.trim().to_string());
+            }
+        }
+        Command::SetStripColor { strip: MixerStrip::Track(id), color } => {
+            if let Some(i) = track(s, *id) {
+                s.tracks[i].colour = *color;
             }
         }
         Command::UpdateMaster { master } => s.master_db = master.volume_db,
