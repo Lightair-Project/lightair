@@ -121,7 +121,14 @@ impl EditSession {
                 let aspect = m.width.max(1) as f32 / m.height.max(1) as f32;
                 // a proxy is quicker to read, when there is one
                 let file = m.proxy().unwrap_or_else(|| m.path.clone());
-                let strip = lightair_render::media::filmstrip(&file, m.duration_ms, every, STRIP_H, aspect).ok().map(|(frames, size)| {
+                // a remote guest's own recording (a browser's: keyframes seconds apart, often an
+                // hour long) from its keyframes alone, else it would take minutes; while it's
+                // still coming, the part that's here
+                let made = match m.guest() {
+                    Some(g) => lightair_render::media::filmstrip_keyframes(&file, g.here_ms.unwrap_or(m.duration_ms), every, STRIP_H, aspect),
+                    None => lightair_render::media::filmstrip(&file, m.duration_ms, every, STRIP_H, aspect),
+                };
+                let strip = made.ok().map(|(frames, size)| {
                     let images = frames
                         .into_iter()
                         .filter_map(|f| image::RgbaImage::from_raw(size.0, size.1, f))

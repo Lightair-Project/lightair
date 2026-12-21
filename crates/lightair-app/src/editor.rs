@@ -165,7 +165,7 @@ enum Done {
     Checked(PathBuf, Result<(), lightair_render::unreadable::Cause>),
     /// Guests' files that have come (a raw recording's, editor/guest_files): each medium's
     /// facts read from its file.
-    GuestsArrived(Vec<(Id, Media)>),
+    GuestsArrived(Vec<(Id, Media)>, Vec<(Id, PathBuf, u64)>),
     Relinked(Id, Result<Media, lightair_render::unreadable::Cause>),
     /// Relink media (relink.rs): what a folder held for each offline file (the scan's number),
     /// and the chosen files read (by the old path).
@@ -976,13 +976,34 @@ fn media_of(item: &Item) -> Vec<Part> {
         let file = path.file_name()?.to_string_lossy().into_owned();
         sidecar["tracks"].as_array()?.iter().find(|t| t["file"].as_str() == Some(file.as_str()))?["name"].as_str().map(String::from)
     };
+    // a remote guest's sound as heard on the call: theirs (their own recording replaces it)
+    let call_of = |path: &Path| -> Option<String> {
+        let file = path.file_name()?.to_string_lossy().into_owned();
+        sidecar["tracks"].as_array()?.iter().find(|t| t["file"].as_str() == Some(file.as_str()))?["guest"].as_str().map(String::from)
+    };
     for f in track_files {
         if let Ok(mut m) = Media::from_file(&f.path) {
             // (recordings from before the sidecar said: only the file's name, "… - Mic.wav")
             let track_file = named(&f.path).unwrap_or_else(|| m.name.rsplit(" - ").next().unwrap_or(&m.name).to_string());
             m.name = format!("{} · {track_file}", item.title);
             m.item = Some(item.id);
+            if let Some(key) = call_of(&f.path) {
+                m.set_call_of(&key);
+            }
             out.push(Part::of(m));
+        }
+    }
+    // its remote guests' own voices (recorded on their side, arriving beside it), each on a track
+    // of its own at its time; their sound as heard on the call is muted once theirs is here
+    if item.kind == Kind::Recording
+        && let Some(p) = picture
+    {
+        for mut part in lightair_render::guests::guest_voice_parts(&p.path.with_extension("")) {
+            if let Some(m) = &mut part.media {
+                m.name = format!("{} · {}", item.title, m.name);
+                m.item = Some(item.id);
+            }
+            out.push(part);
         }
     }
     if out.len() > 1 && out.iter().skip(1).all(|p| p.media.as_ref().is_some_and(|m| m.kind == MediaKind::Audio)) {
@@ -1404,7 +1425,7 @@ impl EditSession {
                             Done::SourceFrame(picture) => this.source_frame(picture),
                             Done::Rejected(files) => this.cant_read.rejected(files),
                             Done::Checked(path, r) => this.cant_read.checked(path, r),
-                            Done::GuestsArrived(found) => this.take_arrivals(found, cx),
+                            Done::GuestsArrived(found, grown) => this.take_arrivals(found, grown, cx),
                             Done::Relinked(id, r) => this.take_relinked(id, r, cx),
                             Done::RelinkScan(n, f) => this.take_relink_scan(n, f, cx),
                             Done::RelinkedAll(r) => this.take_relinked_all(r, cx),
@@ -3024,6 +3045,7 @@ impl EditSession {
                     })
                     .when_some(self.preview.clone(), |d, p| d.child(p.element()))
                     .children(self.cant_read_frame())
+                    .children(self.arriving_frame())
                     .children(self.stage_overlay())
                     // (over the picked clip's frame)
                     .children(self.comp_rendering_line())
@@ -3392,7 +3414,9 @@ impl EditSession {
                 .and_then(|c| cameras.iter().position(|m| *m == c.media))
                 .map(|i| format!("Camera {}", (b'A' + i.min(25) as u8) as char));
             let toggle = |icon: &'static str, on: bool, id: usize, f: fn(&mut lightair_render::sequence::Track), cx: &mut Context<Self>| {
+                // (narrower than a toolbar's: the name gets the room)
                 ui::icon_button(("ed-tr", ti * 4 + id), icon, if on { tok::text_tertiary() } else { tok::text_secondary() })
+                    .size(px(18.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // (the header's own click picks the track: not this one)
                         cx.stop_propagation();
@@ -3403,7 +3427,7 @@ impl EditSession {
             let letter = |label: &'static str, on: bool, id: usize, f: fn(&mut lightair_render::sequence::Track), cx: &mut Context<Self>| {
                 div()
                     .id(("ed-tr-ms", ti * 4 + id))
-                    .size(px(18.))
+                    .size(px(16.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -3430,11 +3454,14 @@ impl EditSession {
             shifting |= washing;
             let name_el: AnyElement = match self.track_name_field(tid, cx) {
                 Some(field) => field,
+                // (cut only when it truly doesn't fit; the whole name on hover)
                 None => div()
+                    .id(("ed-track-name", ti))
                     .truncate()
                     .text_size(px(12.))
                     .font_weight(if picked { FontWeight::BOLD } else { FontWeight::MEDIUM })
                     .text_color(if track.hidden || track.muted { tok::text_tertiary() } else { tok::text() })
+                    .tooltip(ui::tip(name.clone()))
                     .child(name)
                     .into_any_element(),
             };
@@ -3543,7 +3570,9 @@ impl EditSession {
                 let partners: Vec<&lightair_render::sequence::Clip> =
                     c.link.and_then(|l| by_link.get(&l)).map(|all| all.iter().copied().filter(|p| p.id != c.id).collect()).unwrap_or_default();
                 let linked = !partners.is_empty();
-                let slip: Option<i64> = partners.iter().find(|p| p.media == c.media).map(|p| (c.start_ms as i64 - (c.in_ms as f64 / c.speed.max(0.05) as f64) as i64) - (p.start_ms as i64 - (p.in_ms as f64 / p.speed.max(0.05) as f64) as i64)).filter(|d| d.abs() > 20);
+                // (its partner at the same time: a file cut in pieces, a guest's around a pause,
+                // has partners elsewhere that aren't out of step)
+                let slip: Option<i64> = partners.iter().find(|p| p.media == c.media && p.start_ms < c.end_ms() && c.start_ms < p.end_ms()).map(|p| (c.start_ms as i64 - (c.in_ms as f64 / c.speed.max(0.05) as f64) as i64) - (p.start_ms as i64 - (p.in_ms as f64 / p.speed.max(0.05) as f64) as i64)).filter(|d| d.abs() > 20);
                 let title = match (&c.content, m) {
                     _ if c.adjustment => "Adjustment layer".to_string(),
                     // a multicam cut: the multicam and the angle it shows
@@ -3573,10 +3602,10 @@ impl EditSession {
                 let colour: Hsla = if broken { tok::bg_raised() } else { colour.into() };
                 // under the header: what grows with the track
                 let body_h = (base_h - 10.0 - CLIP_HEAD).max(4.0);
-                let wave = if track.kind == TrackKind::Audio && !broken && arriving.is_none() { self.wave(c, m, left, width, body_h) } else { None };
+                let wave = if track.kind == TrackKind::Audio && !broken { self.wave(c, m, left, width, body_h) } else { None };
                 // a ducked clip: how far down it goes, over time
                 let duck_line = self.duck_line(c, left, width, body_h);
-                let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken && arriving.is_none() { self.filmstrip(c, m, left, width, body_h) } else { None };
+                let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken { self.filmstrip(c, m, left, width, body_h) } else { None };
                 // a transition straddles the cut before the clip
                 // a transition over the cut before it (editor/trans_ui)
                 {
@@ -3588,7 +3617,7 @@ impl EditSession {
                 let (fin, fout) = (c.fade_in_ms as f32 / 1000.0 * pps, c.fade_out_ms as f32 / 1000.0 * pps);
                 let is_audio = track.kind == TrackKind::Audio;
                 let mut extras: Vec<AnyElement> = Vec::new();
-                extras.extend(arriving.map(|m| Self::arriving_overlay(m, width)));
+                extras.extend(arriving.map(|m| Self::arriving_overlay(m, c, width)));
                 extras.extend(self.clip_flags(c, cx));
                 extras.extend(self.scene_ticks(c));
                 // a clip whose words were changed: its mark after its name (editor/fix_word)
