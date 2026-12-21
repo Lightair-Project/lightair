@@ -187,6 +187,8 @@ pub struct Library {
     /// Takes opened to show their parts, and their parts (`None`: being read).
     inside_open: std::collections::HashSet<Id>,
     inside: HashMap<Id, Option<Vec<lightair_render::sequence::Part>>>,
+    /// Each raw recording's guests' own files, as last read (`inside::GuestFiles`).
+    guest_files: HashMap<Id, Vec<inside::GuestFiles>>,
     /// Asked for: open this workspace / make one with this name (the window does it).
     pub open_workspace: Option<PathBuf>,
     pub new_workspace: Option<String>,
@@ -320,6 +322,7 @@ impl Library {
             body_bounds: Default::default(),
             inside_open: Default::default(),
             inside: HashMap::new(),
+            guest_files: HashMap::new(),
             open_workspace: None,
             new_workspace: None,
             naming: None,
