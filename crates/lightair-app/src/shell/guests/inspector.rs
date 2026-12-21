@@ -280,7 +280,7 @@ impl StudioWindow {
                 if on_call && st.rtt_ms > 0 { format!("{} ms", st.rtt_ms) } else { dash() },
                 bad(st.rtt_ms > 200),
             ))
-            .child(cell("Route".into(), route.into(), tok::text()))
+            .child(cell("Route".into(), if on_call { route.into() } else { dash() }, tok::text()))
             .child(cell(their.0, their.1, bad(their.2)));
         col = col.child(self.section("Connection", status, cx).child(grid));
 
@@ -374,6 +374,79 @@ impl StudioWindow {
             )
             .child(line("Camera", camera.into_any_element()))
             .child(line("Resolution", res.into_any_element())),
+        );
+
+        // ---- their sound: echo cancellation on their side (and who changed it), what they hear
+        let echo = look.facts.echo;
+        let echo_on = echo.is_none_or(|e| e.on);
+        let by = match echo.map(|e| e.by) {
+            Some(host::api::EchoBy::Guest) => format!(" · {first} turned it {}", if echo_on { "on" } else { "off" }),
+            Some(host::api::EchoBy::Host) => format!(" · you turned it {}", if echo_on { "on" } else { "off" }),
+            _ => String::new(),
+        };
+        let echo_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_size(px(12.)).text_color(tok::text_secondary()).child("Echo cancellation"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(tok::text_tertiary())
+                            .child(format!("{}{by}", if echo_on { "On" } else { "Off" })),
+                    ),
+            )
+            .child(ui::switch_small("guest-insp-echo", echo_on).on_click({
+                let key = key.clone();
+                cx.listener(move |_, _, _, cx| {
+                    service().set_echo(&key, !echo_on);
+                    cx.notify();
+                })
+            }));
+        let hears = host::Hears::from_settings(&s);
+        let hears_name = |h: host::Hears| match h {
+            host::Hears::Everyone => format!("Everyone but {first}"),
+            host::Hears::Program => "Program mix".into(),
+            host::Hears::Silence => "Silence".into(),
+        };
+        let hears_button = {
+            let (me, settings, first_name) = (cx.entity().downgrade(), s.clone(), first.clone());
+            Button::new("guest-hears")
+                .label(hears_name(hears))
+                .xsmall()
+                .outline()
+                .w_full()
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for h in [host::Hears::Everyone, host::Hears::Program, host::Hears::Silence] {
+                        let (me, settings) = (me.clone(), settings.clone());
+                        let name = match h {
+                            host::Hears::Everyone => format!("Everyone but {first_name}"),
+                            host::Hears::Program => "Program mix".into(),
+                            host::Hears::Silence => "Silence".into(),
+                        };
+                        menu = menu.item(PopupMenuItem::new(name).checked(h == hears).on_click(move |_, _, cx| {
+                            let settings = with(&settings, "hears", json!(h.label()));
+                            let _ = me.update(cx, |this, cx| {
+                                this.exec(Command::SetSourceSettings { source: id, settings }, cx)
+                            });
+                        }));
+                    }
+                    menu
+                })
+        };
+        col = col.child(
+            self.section("Sound", Some(ui::info("guest-sound-info", "Their sound is on their mixer strip: microphone, effects, Talk. Echo cancellation runs on their side, synced with their page. What they hear: everyone but them by default, so there's no echo.").into_any_element()), cx)
+                .child(echo_row)
+                .child(line("Hears", hears_button.into_any_element())),
         );
 
         // ---- their own recording: when it uploads, and how far it's got

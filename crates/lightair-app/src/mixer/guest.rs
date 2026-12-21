@@ -1,18 +1,17 @@
-//! A remote guest's strip: their sound like any mic's, with what only a guest has. At its foot
-//! their microphone (one of theirs, as their page lists them); above the routing Echo
-//! cancellation (the one switch on their side, synced with their page, with who changed it last)
-//! and Hears (what they hear back: everyone but themselves by default); Talk beside Cue and M
-//! (hold to talk to them alone); and "Too loud" over the meter when their page says their sound
-//! clips before it reaches this Mac. No Solo (Cue is the Studio's).
+//! A remote guest's strip: shaped like every other strip. A small person mark by the name; Echo
+//! cancellation as a row among the effects (green when on; the one switch on their side, synced
+//! with their page; who changed it last is in their Inspector); their microphone in the bottom
+//! picker like any strip's input (theirs, by name, as their page lists them; the page switches);
+//! Talk with Cue and M (hold to talk to them alone); "Too loud" on the meter's readout while their
+//! sound clips before it reaches this Mac. What they hear is in their Inspector. No Solo.
 
 use std::cell::Cell;
 
+use gpui_kit::component::Sizable;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Disableable, Sizable};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use lightair_host::guests::api::{Controls, EchoBy};
-use lightair_host::guests::{Hears, service};
+use lightair_host::guests::api::Controls;
+use lightair_host::guests::service;
 use lightair_model::{Command, Source};
 use serde_json::json;
 
@@ -29,113 +28,55 @@ fn first(source: &Source) -> String {
     source.name.split_whitespace().next().unwrap_or(&source.name).to_string()
 }
 
-fn label(text: &'static str) -> Div {
-    div().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD).text_color(tok::text_tertiary()).child(text)
-}
-
 impl MixerPanel {
-    /// Echo cancellation and Hears, above the strip's routing.
-    pub(super) fn guest_rows(&self, i: usize, source: &Source, cx: &mut Context<Self>) -> Div {
+    /// Echo cancellation, as a row among the strip's effects: its dot switches it (green on).
+    pub(super) fn guest_echo_row(&self, i: usize, source: &Source, cx: &mut Context<Self>) -> Stateful<Div> {
         let key = source.id.to_string();
-        let facts = Facts::of(&key);
-        let echo = facts.echo;
-        let on = echo.is_none_or(|e| e.on);
-        let by = echo.and_then(|e| match (e.by, e.on) {
-            (EchoBy::Guest, false) => Some(format!("{} turned it off", first(source))),
-            (EchoBy::Guest, true) => Some(format!("{} turned it on", first(source))),
-            _ => None,
-        });
-        let echo_row = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(div().min_w_0().truncate().text_size(px(11.)).child("Echo cancellation"))
-                            .child(ui::info(
-                                ("guest-echo-info", i),
-                                "Runs on their side: only their device can cancel their own speakers' echo. Off for headphones or music. Their page shows who changed it.",
-                            )),
-                    )
-                    // (while their sound clips, that's said here instead: it's what to act on)
-                    .map(|d| match self.guest_too_loud(source) {
-                        Some(loud) => d.child(loud),
-                        None => d.children(by.map(|b| div().min_w_0().truncate().text_size(px(10.)).text_color(tok::text_tertiary()).child(b))),
-                    }),
-            )
-            .child(ui::switch_small(("guest-echo", i), on).on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                service().set_echo(&key, !on);
-                this.notify_guest(cx);
-            })));
-        let hears = Hears::from_settings(&source.settings);
-        let who = first(source);
-        let hears_name = match hears {
-            Hears::Everyone => format!("Everyone but {who}"),
-            Hears::Program => "Program mix".into(),
-            Hears::Silence => "Silence".into(),
-        };
-        let (id, settings, me) = (source.id, source.settings.clone(), cx.entity().downgrade());
-        let hears_button = gpui_kit::component::button::Button::new(("guest-hears", i))
-            .label(hears_name)
-            .xsmall()
-            .outline()
-            .w_full()
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (h, name) in [
-                    (Hears::Everyone, format!("Everyone but {who}")),
-                    (Hears::Program, "Program mix".into()),
-                    (Hears::Silence, "Silence".into()),
-                ] {
-                    let (me, s) = (me.clone(), settings.clone());
-                    menu = menu.item(PopupMenuItem::new(name).checked(h == hears).on_click(move |_, _, cx| {
-                        let mut s = s.clone();
-                        if !s.is_object() {
-                            s = json!({});
-                        }
-                        s["hears"] = json!(h.label());
-                        let settings = s.clone();
-                        let _ = me
-                            .update(cx, |this, cx| this.exec(Command::SetSourceSettings { source: id, settings }, cx));
-                    }));
-                }
-                menu
-            });
+        let on = Facts::of(&key).echo.is_none_or(|e| e.on);
         div()
+            .id(("guest-echo", i))
             .flex()
-            .flex_col()
             .flex_none()
+            .items_center()
+            .h(px(24.))
+            .px_1()
             .gap_1()
-            .px_2()
-            .py_1p5()
             .border_b_1()
             .border_color(tok::border())
-            .child(echo_row)
             .child(
                 div()
+                    .id(("guest-echo-dot", i))
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .child(label("HEARS"))
-                    .child(div().flex_1().min_w_0().child(hears_button))
-                    .child(ui::info(
-                        ("guest-hears-info", i),
-                        "What they hear back. Everyone but them: the show without their own voice, so there's no echo. Change it only to send the program mix or silence.",
-                    )),
+                    .justify_center()
+                    .size(px(18.))
+                    .cursor_pointer()
+                    .child(div().size(px(8.)).rounded_full().bg(if on { tok::ok() } else { tok::text_tertiary() }))
+                    .tooltip(ui::tip(if on { "Turn off on their side" } else { "Turn on on their side" }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        service().set_echo(&key, !on);
+                        this.notify_guest(cx);
+                    })),
             )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_center()
+                    .text_size(px(11.5))
+                    .text_color(if on { tok::text() } else { tok::text_tertiary() })
+                    .truncate()
+                    .child("Echo cancellation"),
+            )
+            .child(div().flex_none().px_1().child(ui::info(
+                ("guest-echo-info", i),
+                "Runs on their side: only their device can cancel their own speakers' echo. Synced with their page; who changed it last is in their Inspector.",
+            )))
     }
 
-    /// The strip's foot for a guest: their microphone (one of theirs, as their page lists them).
+    /// The strip's foot for a guest: their microphone, picked like any strip's input (theirs, by
+    /// name, as their page lists them); one microphone shows its name, nothing to pick.
     pub(super) fn guest_foot(&self, i: usize, source: &Source, cx: &mut Context<Self>) -> AnyElement {
         let key = source.id.to_string();
         let facts = Facts::of(&key);
@@ -155,6 +96,26 @@ impl MixerPanel {
             .and_then(|c| mics.iter().find(|(i, _)| i == c))
             .or(mics.first())
             .map_or_else(|| format!("{}'s microphone", first(source)), |(_, l)| l.clone());
+        if mics.len() < 2 {
+            // nothing to pick: their only microphone (or none listed yet)
+            return div()
+                .id(("guest-mic", i))
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .h(px(28.))
+                .px_2()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(tok::border_strong())
+                .text_size(px(12.))
+                .text_color(tok::text_secondary())
+                .child(ui::icon("mic").size(px(13.)).flex_none())
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .tooltip(ui::tip(if mics.is_empty() { "Their microphone" } else { "Their only microphone" }))
+                .into_any_element();
+        }
+        let who = first(source);
         let (id, settings, me) = (source.id, source.settings.clone(), cx.entity().downgrade());
         gpui_kit::component::button::Button::new(("guest-mic", i))
             .icon(ui::icon("mic"))
@@ -163,9 +124,8 @@ impl MixerPanel {
             .outline()
             .w_full()
             .dropdown_caret(true)
-            .disabled(mics.len() < 2)
             .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.item(PopupMenuItem::label("Their microphones"));
+                menu = menu.item(PopupMenuItem::label(format!("{who}'s microphones")));
                 for (mid, label) in mics.clone() {
                     let (me, key, s) = (me.clone(), key.clone(), settings.clone());
                     let on = chosen.as_deref() == Some(mid.as_str());
@@ -236,24 +196,9 @@ impl MixerPanel {
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |this, _, _, cx| stop(this, cx)))
     }
 
-    /// "Too loud" under Echo cancellation while their page says their sound clips (one line; the whole of it
-    /// on hover).
-    pub(super) fn guest_too_loud(&self, source: &Source) -> Option<Stateful<Div>> {
-        let loud = Facts::of(&source.id.to_string()).report.is_some_and(|r| r.too_loud);
-        let words = format!("Too loud: ask {} to turn the mic down", first(source));
-        loud.then(|| {
-            div()
-                .id(SharedString::from(format!("guest-too-loud-{}", source.id)))
-                .flex()
-                .items_center()
-                .gap_1()
-                .min_w_0()
-                .child(ui::icon("triangle-alert").size(px(10.)).text_color(tok::warn()).flex_none())
-                .child(
-                    div().flex_1().min_w_0().truncate().text_size(px(10.)).text_color(tok::warn()).child(words.clone()),
-                )
-                .tooltip(ui::tip(words))
-        })
+    /// Whether their page says their sound clips (the readout says "Too loud").
+    pub(super) fn guest_too_loud(&self, source: &Source) -> bool {
+        Facts::of(&source.id.to_string()).report.is_some_and(|r| r.too_loud)
     }
 
     /// The host's microphone (the first mic track's, before its fader and mute) into this

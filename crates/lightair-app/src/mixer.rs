@@ -1264,7 +1264,11 @@ impl MixerPanel {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(head_fg)
                 .truncate()
-                .child(view.name.clone())
+                // a guest: a small person mark by the name
+                .when(view.guest.is_some(), |d| {
+                    d.flex().items_center().justify_center().gap_1().child(ui::icon("user").size(px(12.)).text_color(head_fg.opacity(0.7)).flex_none())
+                })
+                .child(div().min_w_0().truncate().child(view.name.clone()))
                 .when(kind != MixerStrip::Master, |d| {
                     d.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         if ev.click_count() == 2 {
@@ -1362,6 +1366,10 @@ impl MixerPanel {
             }
         };
         let count = view.effects.len();
+        // a guest's Echo cancellation: a row like an effect's, above the ones added here
+        if let Some(g) = view.guest.as_ref() {
+            fx = fx.child(self.guest_echo_row(i, g, cx));
+        }
         for (n, (eid, name, on)) in view.effects.iter().cloned().enumerate() {
             let cmd = Command::SetStripEffectEnabled { strip: kind, effect: eid, enabled: !on };
             let open = request.clone();
@@ -1504,7 +1512,30 @@ impl MixerPanel {
                     .child(if db == 0 { "0".to_string() } else { format!("{db}") }),
             );
         }
-        let peak_readout = div().relative().h(px(18.)).rounded(px(3.)).when(!native, |d| d.bg(tok::bg_app())).child(spot(Spot::Readout));
+        let too_loud = view.guest.as_ref().is_some_and(|g| self.guest_too_loud(g));
+        let peak_readout = div()
+            .relative()
+            .h(px(18.))
+            .rounded(px(3.))
+            .when(!native, |d| d.bg(tok::bg_app()))
+            .child(spot(Spot::Readout))
+            // a guest whose sound clips before it reaches here: said where the peak is
+            .when(too_loud, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(3.))
+                        .bg(tok::bg_app())
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tok::warn())
+                        .child("Too loud"),
+                )
+            });
         let readout = |text: String| {
             div()
                 .flex()
@@ -1794,8 +1825,7 @@ impl MixerPanel {
             // (the Editor's master has no effects)
             .when(reveal.fx > 0.0 && (self.doc.live() || kind != MixerStrip::Master), |d| {
                 // (a guest's Echo cancellation and Hears above their effects)
-                let guest = view.guest.as_ref().map(|g| self.guest_rows(i, g, cx));
-                d.child(div().flex().flex_col().flex_shrink(1.0).min_h_0().h(px(fx_h)).overflow_hidden().children(guest).child(fx))
+                d.child(div().flex().flex_col().flex_shrink(1.0).min_h_0().h(px(fx_h)).overflow_hidden().child(fx))
             })
             .when(reveal.routing > 0.0, |d| {
                 // drawn whenever it's on its way in, so its height is known (none hidden till then)
@@ -2407,6 +2437,8 @@ struct StripMenu {
     remove: Option<(&'static str, Command)>,
     /// The strip to rename (Program keeps its name).
     rename: Option<MixerStrip>,
+    /// A guest's strip: their key and first name (its menu: Rename, Colour, Remove them).
+    guest: Option<(String, String)>,
     strip: MixerStrip,
     color: Option<u32>,
 }
@@ -2425,6 +2457,7 @@ impl StripMenu {
                 MixerStrip::Master => None,
             },
             rename: (v.kind != MixerStrip::Master).then_some(v.kind),
+            guest: v.guest.as_ref().map(|g| (g.id.to_string(), g.name.split_whitespace().next().unwrap_or(&g.name).to_string())),
             strip: v.kind,
             color: v.color,
         }
@@ -2546,14 +2579,14 @@ fn strip_menu(
                 }
             }
         };
-        if let Some(cmd) = m.mute.clone() {
+        if let Some(cmd) = m.mute.clone().filter(|_| m.guest.is_none()) {
             menu = menu.item(
                 PopupMenuItem::new(if m.muted { "Unmute" } else { "Mute" })
                     .icon(crate::ui::icon(if m.muted { "volume-2" } else { "volume-x" }))
                     .on_click(run(cmd)),
             );
         }
-        if let Some((on, cmd)) = m.cue.clone() {
+        if let Some((on, cmd)) = m.cue.clone().filter(|_| m.guest.is_none()) {
             menu = menu.item(
                 PopupMenuItem::new("Listen in headphones").icon(crate::ui::icon("headphones")).checked(on).on_click(run(cmd)),
             );
@@ -2597,6 +2630,12 @@ fn strip_menu(
                 }
                 sub
             });
+        }
+        // a guest's: Rename, Colour, and Remove them (out of the call, as their Inspector does)
+        if let Some((key, first)) = m.guest.clone() {
+            return menu.separator().item(PopupMenuItem::new(format!("Remove {first}")).icon(crate::ui::icon("user-x")).on_click(
+                move |_, _, _| lightair_host::guests::service().remove(&key),
+            ));
         }
         menu = match m.reset.clone() {
             Some(cmd) => menu.item(PopupMenuItem::new("Reset to 0 dB").on_click(run(cmd))),
@@ -2984,7 +3023,7 @@ fn strip_views(p: &Workspace) -> Vec<StripView> {
             muted: t.muted,
             cue: Some(t.cue),
             effects: on(&t.effects),
-            badge: p.sources.get(&t.source).filter(|s| s.kind == crate::shell::guests::KIND).map(|_| "GUEST"),
+            badge: None,
             source: source(t),
             channel: Some(Channel {
                 route: t.route,

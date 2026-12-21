@@ -824,6 +824,31 @@ impl StudioWindow {
                 self.show_place(super::Place::Library, cx);
                 self.library.update(cx, |l, cx| l.hook_inside(cx));
             }
+            // guests' own recordings started and stopped without the app's recording (into
+            // Lightair's data folder, guests-check/)
+            "guest-rec" => {
+                let folder = lightair_platform::paths::data_dir().join("guests-check");
+                match rest.trim() {
+                    "stop" => service().stop_recording("check-1"),
+                    _ => {
+                        let r = service().start_recording("check-1", true, &folder);
+                        tracing::info!(?r, ?folder, "CHECK guests recording");
+                    }
+                }
+            }
+            // the first guest's microphone switched to the one at this place in their page's list
+            "guest-mic" => {
+                if let Some(s) =
+                    workspace.sources.values().find(|s| s.kind == KIND && service().report(&s.id.to_string()).is_some())
+                {
+                    let key = s.id.to_string();
+                    let mics = service().report(&key).map(|r| r.devices["mics"].clone()).unwrap_or_default();
+                    let n: usize = rest.trim().parse().unwrap_or(1);
+                    let id = mics[n]["id"].as_str().map(str::to_string);
+                    tracing::info!(?mics, ?id, "CHECK guest mics");
+                    service().control(&key, &host::api::Controls { mic_id: id, ..Default::default() });
+                }
+            }
             "guest-overview" => {
                 self.guests_ui.overview = !self.guests_ui.overview;
             }
