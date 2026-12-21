@@ -7,6 +7,7 @@
 //! which needs the engine) isn't reached from here: docs/plans/editor-parity-tests.md, Desktop.
 
 mod commands;
+mod guests;
 mod layouts;
 mod linked;
 mod model;
