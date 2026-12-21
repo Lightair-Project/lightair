@@ -66,6 +66,10 @@ struct StudioTakeRun {
     zoom: Option<lightair_model::ScreenZoomPointer>,
     /// Its videos' size so far (read on the studio's tick).
     bytes: u64,
+    /// What was on air and when (`timeline.json`), followed with every change to the document.
+    timeline: Option<lightair_store::raw_timeline::TimelineRecorder>,
+    /// The chat's last event before it began: the take keeps what comes after (`events.json`).
+    chat_from: u64,
 }
 
 impl StudioTakeRun {
@@ -578,6 +582,7 @@ impl Studio {
                 self.push(change.before, change.after);
                 self.fix_selection();
                 self.sync_clips();
+                self.note_take();
                 self.sync_chat();
                 self.sync_virtual_camera();
                 self.sync_stream_bitrate();
@@ -837,6 +842,7 @@ impl Studio {
         if let Some(change) = self.doc.undo() {
             self.issue = Some(format!("Undo: {}", change.label).into());
             self.push(change.before, change.after);
+            self.note_take();
             self.sync_virtual_camera();
             self.sync_stream_bitrate();
             self.sync_chat();
@@ -850,6 +856,7 @@ impl Studio {
         if let Some(change) = self.doc.redo() {
             self.issue = Some(format!("Redo: {}", change.label).into());
             self.push(change.before, change.after);
+            self.note_take();
             self.sync_virtual_camera();
             self.sync_stream_bitrate();
             self.sync_chat();
@@ -1403,13 +1410,28 @@ impl Studio {
         let screen_fps =
             workspace.program.and_then(|p| workspace.scene(p)).and_then(|s| s.screen).map(|l| l.record_fps).filter(|f| *f > 0);
         self.flush();
-        let (f, p, caps) = (folder.clone(), workspace.clone(), self.engine.capabilities.encoders.clone());
+        // every object on air, and when: its pictures copied into the take as it begins
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            self.issue = Some(format!("The raw recording didn't start: can't create its folder ({e})").into());
+            cx.notify();
+            return;
+        }
+        let timeline = lightair_store::raw_timeline::TimelineRecorder::start(&workspace, &folder);
+        // only a take with nothing at all is refused: no object on air and no sound in the mixer
+        if timeline.is_empty() && workspace.tracks.is_empty() {
+            let _ = std::fs::remove_dir_all(&folder);
+            self.issue = Some("There's nothing to record: nothing is on air and the mixer has no sound.".into());
+            cx.notify();
+            return;
+        }
+        let wants = take_wants(&workspace, &timeline);
+        let canvas = workspace.primary_canvas().id;
+        let (f, caps) = (folder.clone(), self.engine.capabilities.encoders.clone());
         let started = self.engine.call(move |s| {
-            let sources = s.reconciler.studio_take_sources(&p);
-            let studio_take =
-                lightair_host::studio_take::StudioTake::start(sources, &f, fps, screen_fps, &mut s.outputs, &caps)?;
-            let tracks = studio_take.tracks.clone();
-            s.studio_take = Some(studio_take);
+            let mut take = lightair_host::studio_take::StudioTake::new(&f, canvas, fps, screen_fps, &caps);
+            take.add(wants, 0, false, &mut s.outputs)?;
+            let tracks = take.tracks.clone();
+            s.studio_take = Some(take);
             Ok::<_, String>(tracks)
         });
         let tracks = match started {
@@ -1487,6 +1509,8 @@ impl Studio {
             pauses: Vec::new(),
             zoom,
             bytes: 0,
+            timeline: Some(timeline),
+            chat_from: self.chat.history().last().map_or(0, |e| e.id),
         });
         cx.notify();
     }
@@ -1508,7 +1532,28 @@ impl Studio {
         t.item.duration_ms = Some(t.elapsed().as_millis() as u64);
         self.engine.post(|s| s.outputs.stop_recording());
         let report = self.engine.call(|s| s.reconciler.stop_multitrack());
+        let chat = self.chat.clone();
         let Some(t) = &mut self.studio_take else { return };
+        // what was on air and when, and the chat and events the take's widgets were fed
+        let duration_ms = t.item.duration_ms.unwrap_or(0);
+        if let Some(timeline) = t.timeline.take() {
+            timeline.finish(duration_ms);
+        }
+        let events: Vec<serde_json::Value> = chat
+            .since(t.chat_from)
+            .into_iter()
+            .filter_map(|e| {
+                let wall = std::time::Duration::from_millis(e.ts_ms.saturating_sub(t.item.started_ms).max(0) as u64);
+                let at = t.file_time(wall)?.as_millis() as u64;
+                Some(serde_json::json!({ "at_ms": at.min(duration_ms), "event": e }))
+            })
+            .collect();
+        if !events.is_empty() {
+            let doc = serde_json::json!({ "started_ms": t.item.started_ms, "events": events });
+            if let Ok(text) = serde_json::to_string_pretty(&doc) {
+                let _ = std::fs::write(t.folder.join("events.json"), text);
+            }
+        }
         if let Some(r) = t.recorder.take() {
             let rest = t.records(r.stop());
             if let Some(w) = &mut t.log {
@@ -1536,29 +1581,40 @@ impl Studio {
         let sidecar = serde_json::json!({
             "started_ms": t.item.started_ms,
             "duration_ms": t.item.duration_ms,
-            "video": t.tracks.iter().map(|k| serde_json::json!({
+            "video": t.tracks.iter().map(|k| {
+                // a camera captured as it is: its effects kept beside its file, not in it
+                let bare_camera = k.source_kind == lightair_model::kinds::CAMERA;
+                serde_json::json!({
                 "name": k.name,
-                "kind": if k.screen { "screen" } else { "camera" },
+                // screen, camera, guest (a remote guest as on air) or video (anything else)
+                "kind": k.kind,
+                "source_kind": k.source_kind,
                 "file": k.file.file_name().map(|n| n.to_string_lossy().into_owned()),
                 "input": k.source,
                 "width": k.width,
                 "height": k.height,
                 // the rate it was recorded at (a screen's may be above the canvas's)
                 "fps": k.fps.0 as f64 / k.fps.1.max(1) as f64,
+                // when its file started (it first showed), on the take's clock
+                "start_ms": k.start_ms,
+                // see-through where nothing of it covers the picture
+                "alpha": k.alpha,
+                // a remote guest's key, to tell their own recording's files apart
+                "guest": (k.kind == "guest").then(|| k.source.to_string()),
                 // the camera's background blur or removal, kept beside its file (not baked)
-                "background": if k.screen || !t.zoom.is_none_or(|z| z.camera_background) {
+                "background": if !bare_camera || !t.zoom.is_none_or(|z| z.camera_background) {
                     None
                 } else {
                     workspace.sources.get(&k.source).and_then(|s| lightair_host::studio_take::background_of(s))
                 },
                 // the camera's other picture effects as they were live (not baked), for the
                 // Editor to draw as the same effects
-                "effects": if k.screen {
-                    None
-                } else {
+                "effects": if bare_camera {
                     workspace.sources.get(&k.source).map(|s| lightair_host::studio_take::effects_of(s))
+                } else {
+                    None
                 },
-            })).collect::<Vec<_>>(),
+            })}).collect::<Vec<_>>(),
             // the tracks' files: what plays (buses, mixes and the master are kept beside, not played)
             "audio": t.audio.iter().filter(|(_, _, role, _)| *role == "track").filter_map(|(f, _, _, _)| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>(),
             // whose sound each file is, what that is, and an unbaked file's strip settings
@@ -1587,6 +1643,8 @@ impl Studio {
             })).collect::<Vec<_>>(),
         });
         let studio_take_json = t.folder.join("take.json");
+        let timeline_json = t.folder.join(lightair_store::raw_timeline::FILE);
+        let events_json = t.folder.join("events.json");
         if let Ok(text) = serde_json::to_string_pretty(&sidecar) {
             let _ = std::fs::write(&studio_take_json, text);
         }
@@ -1606,10 +1664,46 @@ impl Studio {
         t.item.files.extend(t.audio.iter().map(|(f, _, _, _)| ItemFile::new(f.clone())));
         t.item.files.push(ItemFile::new(t.folder.join("input.bin")));
         t.item.files.push(ItemFile::new(studio_take_json));
+        t.item.files.push(ItemFile::new(timeline_json));
+        t.item.files.push(ItemFile::new(events_json));
         if edit_saved {
             t.item.files.push(ItemFile::new(edit_json));
         }
         cx.notify();
+    }
+
+    /// The document changed: a raw take running notes what's on air now (shown, hidden, moved,
+    /// switched), and starts a file for each recorded source that shows for the first time.
+    fn note_take(&mut self) {
+        let workspace = self.workspace().clone();
+        let Some(t) = &mut self.studio_take else { return };
+        if t.stopping {
+            return;
+        }
+        let at = t.elapsed().as_millis() as u64;
+        let paused = t.paused();
+        let Some(timeline) = &mut t.timeline else { return };
+        timeline.note(&workspace, at);
+        let have: Vec<Id> = t.tracks.iter().map(|k| k.source).collect();
+        let wants: Vec<_> =
+            take_wants(&workspace, timeline).into_iter().filter(|w| !have.contains(&w.source.id)).collect();
+        if wants.is_empty() {
+            return;
+        }
+        let added = self.engine.call(move |s| match s.studio_take.as_mut() {
+            Some(take) => take.add(wants, at, paused, &mut s.outputs),
+            None => Ok(Vec::new()),
+        });
+        let Some(t) = &mut self.studio_take else { return };
+        match added {
+            Ok(tracks) => {
+                t.item.files.extend(
+                    tracks.iter().map(|k| ItemFile { track: Some(k.name.clone()), ..ItemFile::new(k.file.clone()) }),
+                );
+                t.tracks.extend(tracks);
+            }
+            Err(e) => tracing::warn!(%e, "raw recording: a source shown during the take isn't recorded"),
+        }
     }
 
     /// Follows the take: its source log to disk every second, the still, and its Library entry
@@ -2585,6 +2679,22 @@ fn fresh_plugin_states(strip: Option<serde_json::Value>) -> Option<serde_json::V
         }
     }
     Some(strip)
+}
+
+/// The sources on air whose pictures a raw take records (each with its object's name and its
+/// box's size, for when the compositor hasn't drawn it yet).
+fn take_wants(
+    workspace: &Workspace,
+    timeline: &lightair_store::raw_timeline::TimelineRecorder,
+) -> Vec<lightair_host::studio_take::Want> {
+    timeline
+        .recorded_showing()
+        .into_iter()
+        .filter_map(|(id, name, size)| {
+            let source = workspace.sources.get(&id)?;
+            Some(lightair_host::studio_take::Want { source: (**source).clone(), name, size: Some(size) })
+        })
+        .collect()
 }
 
 /// The show's remote guests, for a recording to keep: their key (their source's id), name and

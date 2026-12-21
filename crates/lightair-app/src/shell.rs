@@ -3489,7 +3489,7 @@ impl StudioWindow {
                         .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(match self.guests_still_coming(cx) {
                             // guests' own recordings, still on their way
                             Some(coming) => format!("{coming} · their pages must stay open"),
-                            None => "Screens, cameras, each track's sound and the pointer, in the Library".into(),
+                            None => "Everything on air, each track's sound and the pointer, in the Library".into(),
                         })),
                 )
                 // guests' recordings still coming: what's still coming from whom
@@ -3623,7 +3623,7 @@ impl StudioWindow {
                 _ if studio.is_recording() => (true, "Audio".into(), "Stop recording"),
                 _ => match raw {
                     false => (false, "Record".into(), if cfg!(windows) { "Record the show as it's on air: one video with the master's sound, and a sound file for each strip whose REC is lit (Ctrl+R)" } else { "Record the show as it's on air: one video with the master's sound, and a sound file for each strip whose REC is lit (⌘R)" }),
-                    true => (false, "Record raw".into(), if cfg!(windows) { "Record for the Editor: each screen and camera on its own, picture only; each strip whose REC is lit and the master as sound files; the pointer, clicks and keys (Ctrl+R)" } else { "Record for the Editor: each screen and camera on its own, picture only; each strip whose REC is lit and the master as sound files; the pointer, clicks and keys (⌘R)" }),
+                    true => (false, "Record raw".into(), if cfg!(windows) { "Record for the Editor: everything on air, each on its own, picture only; each strip whose REC is lit and the master as sound files; the pointer, clicks and keys (Ctrl+R)" } else { "Record for the Editor: everything on air, each on its own, picture only; each strip whose REC is lit and the master as sound files; the pointer, clicks and keys (⌘R)" }),
                 },
             }
         };
@@ -3698,7 +3698,7 @@ impl StudioWindow {
                     .label("The show as it's on air, its sound inside")
                     .separator()
                     .item(PopupMenuItem::new("Record raw").icon(ui::icon("mouse-pointer-2")).checked(raw).disabled(active).on_click(pick(true)))
-                    .label("Each screen and camera on its own, for the Editor");
+                    .label("Everything on air, each on its own, for the Editor");
                 if let Some(label) = guests_label.clone() {
                     let me = me.clone();
                     menu = menu.separator().item(PopupMenuItem::new(label).icon(ui::icon("upload")).on_click(move |_, _, cx| {
