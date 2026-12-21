@@ -73,6 +73,47 @@ impl EditSession {
                         }
                         body = body.child(row);
                     }
+                    // a preset grid by group, as Live's (the Studio grade's looks)
+                    Control::Presets { key, label: name, set, default } => {
+                        let current = settings.get(key).and_then(serde_json::Value::as_str).unwrap_or(default).to_string();
+                        body = body.child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(name));
+                        let groups = crate::camera_studio::presets(set);
+                        let many = groups.iter().filter(|(g, _)| !g.is_empty()).count() > 1;
+                        let mut t = 0;
+                        for (group, names) in groups {
+                            if !group.is_empty() && many {
+                                body = body.child(div().pt_1().text_size(px(10.)).text_color(tok::text_tertiary()).child(group.to_uppercase()));
+                            }
+                            let mut grid = div().grid().grid_cols(3).gap_1();
+                            for p in names {
+                                let selected = *p == current;
+                                let value = p.clone();
+                                t += 1;
+                                grid = grid.child(
+                                    div()
+                                        .id(SharedString::from(format!("ed-fx-p-{id}-{t}")))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .h(px(28.))
+                                        .px_1()
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(if selected { tok::text() } else { tok::border() })
+                                        .bg(if selected { tok::bg_selected() } else { tok::bg_app() })
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(if selected { tok::text() } else { tok::text_secondary() })
+                                        .child(div().min_w_0().truncate().child(p.clone()))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let v = value.clone();
+                                            this.set_effects(cid, |e| if let Some(x) = e.get_mut(n) { x.settings.insert(key.into(), serde_json::json!(v)); }, cx)
+                                        })),
+                                );
+                            }
+                            body = body.child(grid);
+                        }
+                    }
                     Control::Switch { key, label: name, default } => {
                         let cur = settings.get(key).and_then(serde_json::Value::as_bool).unwrap_or(default);
                         body = body.child(div().flex().items_center().gap_2().child(div().w(px(76.)).text_size(px(12.)).text_color(tok::text_secondary()).child(name)).child(

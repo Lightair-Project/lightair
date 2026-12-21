@@ -130,6 +130,9 @@ pub struct FxState {
     pub copied: Option<FxCopy>,
     /// A catalogue tile hovered: its effect put on the picked clip for now (clip, effect).
     pub preview: Option<(Id, Id)>,
+    /// Where + Effect was last drawn: its top, its height and the window's height (the catalogue
+    /// opens on the side with room).
+    pub button_at: std::rc::Rc<std::cell::Cell<(f32, f32, f32)>>,
     /// When a click outside last closed the catalogue (that click on + Effect mustn't reopen it).
     pub closed_at: Option<std::time::Instant>,
     /// A track effect's settings open in the Track Inspector.
@@ -457,27 +460,50 @@ impl EditSession {
             .w_full()
             .when(open, |b| b.ghost())
             .on_click(cx.listener(move |this, _, window, cx| this.toggle_fx_catalogue(target, window, cx)));
-        // the catalogue floats under it, over the panels (its right edge at the button's)
+        // the catalogue floats under it, over the panels, or above it when there's more room
+        // there; never over the button
+        let (top, h, window_h) = self.fx.button_at.get();
+        let (below, above) = (window_h - (top + h) - 12.0, top - 12.0);
+        let down = window_h <= 0.0 || below >= 420.0 || below >= above;
+        let room = if down { below } else { above };
         let popover = open.then(|| {
-            div().absolute().top(px(34.)).right_0().size_0().child(
-                deferred(
-                    anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(px(8.)).child(
-                        div()
-                            .occlude()
-                            .w(px(380.))
-                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                                this.end_fx_preview();
-                                this.fx.add = None;
-                                this.fx.closed_at = Some(std::time::Instant::now());
-                                cx.notify();
-                            }))
-                            .child(self.fx_catalogue(cx)),
-                    ),
+            div()
+                .absolute()
+                .when(down, |d| d.top(px(h + 4.0)))
+                .when(!down, |d| d.top(px(-4.0)))
+                .right_0()
+                .size_0()
+                .child(
+                    deferred(
+                        anchored()
+                            .anchor(if down { Anchor::TopRight } else { Anchor::BottomRight })
+                            .snap_to_window_with_margin(px(8.))
+                            .child(
+                                div()
+                                    .occlude()
+                                    .w(px(380.))
+                                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                        this.end_fx_preview();
+                                        this.fx.add = None;
+                                        this.fx.closed_at = Some(std::time::Instant::now());
+                                        cx.notify();
+                                    }))
+                                    .child(self.fx_catalogue((room - 120.0).clamp(140.0, 420.0), cx)),
+                            ),
+                    )
+                    .with_priority(1),
                 )
-                .with_priority(1),
-            )
         });
-        div().relative().w_full().child(button).children(popover).into_any_element()
+        let at = self.fx.button_at.clone();
+        let measure = canvas(
+            move |b, window, _| {
+                at.set((f32::from(b.origin.y), f32::from(b.size.height), f32::from(window.viewport_size().height)))
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        div().relative().w_full().child(measure).child(button).children(popover).into_any_element()
     }
 
     fn toggle_fx_catalogue(&mut self, target: FxTarget, window: &mut Window, cx: &mut Context<Self>) {
@@ -501,7 +527,7 @@ impl EditSession {
     }
 
     /// The catalogue: search, kinds, and the effects as drawn tiles.
-    pub(super) fn fx_catalogue(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn fx_catalogue(&self, max_h: f32, cx: &mut Context<Self>) -> AnyElement {
         let Some(add) = self.fx.add.as_ref() else { return div().into_any_element() };
         let query = add.input.read(cx).value().trim().to_lowercase();
         let chip = add.chip;
@@ -563,6 +589,21 @@ impl EditSession {
                 ));
             }
         }
+        // the Studio's colour grade (Live's grades: drawn alike in both)
+        if let Some(d) = catalog::def(lightair_render::studio_grade::KIND)
+            && matches(d.name, "Colour")
+        {
+            shown += 1;
+            grid = grid.child(self.glyph_card(
+                "ed-fxc-studio-grade",
+                d.name,
+                d.description,
+                d.icon,
+                false,
+                move |this, cx| this.add_fx(target, lightair_render::studio_grade::KIND, cx),
+                cx,
+            ));
+        }
         for d in thumbs::effects() {
             if !matches(d.name, chip_of(d.category)) {
                 continue;
@@ -606,7 +647,7 @@ impl EditSession {
                     .child("No effect by that name.")
                     .into_any_element()
             } else {
-                div().id("ed-fx-cat-scroll").max_h(px(420.)).overflow_y_scroll().child(grid).into_any_element()
+                div().id("ed-fx-cat-scroll").max_h(px(max_h)).overflow_y_scroll().child(grid).into_any_element()
             })
             .into_any_element()
     }
