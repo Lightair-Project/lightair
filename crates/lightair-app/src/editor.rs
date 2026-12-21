@@ -58,6 +58,7 @@ mod backgrounds;
 mod frames;
 mod canvases;
 mod cant_read;
+mod guest_files;
 mod relink;
 mod compose;
 pub mod commands;
@@ -162,6 +163,9 @@ enum Done {
     Rejected(Vec<(String, lightair_render::unreadable::Cause)>),
     /// A project file checked for whether it opens, and a file put in a medium's place.
     Checked(PathBuf, Result<(), lightair_render::unreadable::Cause>),
+    /// Guests' files that have come (a raw recording's, editor/guest_files): each medium's
+    /// facts read from its file.
+    GuestsArrived(Vec<(Id, Media)>),
     Relinked(Id, Result<Media, lightair_render::unreadable::Cause>),
     /// Relink media (relink.rs): what a folder held for each offline file (the scan's number),
     /// and the chosen files read (by the old path).
@@ -558,6 +562,8 @@ pub struct EditSession {
     export_panel: Option<export::ExportPanel>,
     fields: export::Fields,
     note: Option<SharedString>,
+    /// A raw recording's guests' files on their way (editor/guest_files).
+    arrivals: guest_files::Arrivals,
     /// Files that can't be read: the import's note, the project's files checked.
     cant_read: cant_read::CantRead,
     /// Timeline zoom (× PPS) and scroll (ms at the left edge; how far down the tracks are, px).
@@ -919,7 +925,10 @@ fn studio_take_folder(item: &Item) -> Option<PathBuf> {
 /// look, the scene's other layers where they were, each recorded mixer track's sound).
 fn media_of(item: &Item) -> Vec<Part> {
     if item.kind == Kind::StudioTake {
-        let mut parts = studio_take_folder(item).map(|f| Media::studio_take_layout(&f)).unwrap_or_default();
+        let folder = studio_take_folder(item);
+        let mut parts = folder.as_deref().map(Media::studio_take_layout).unwrap_or_default();
+        // its remote guests' own files, those still coming among them (lightair_render::guests)
+        parts.extend(folder.as_deref().map(lightair_render::guests::guest_parts).unwrap_or_default());
         for p in parts.iter_mut() {
             if let Some(m) = &mut p.media {
                 m.name = if m.studio_take.is_some() { item.title.clone() } else { format!("{} · {}", item.title, p.name) };
@@ -1076,6 +1085,7 @@ impl EditSession {
             fields: Default::default(),
             note: None,
             cant_read: Default::default(),
+            arrivals: Default::default(),
             zoom: 1.0,
             scroll_ms: 0.0,
             scroll_y: 0.0,
@@ -1394,6 +1404,7 @@ impl EditSession {
                             Done::SourceFrame(picture) => this.source_frame(picture),
                             Done::Rejected(files) => this.cant_read.rejected(files),
                             Done::Checked(path, r) => this.cant_read.checked(path, r),
+                            Done::GuestsArrived(found) => this.take_arrivals(found, cx),
                             Done::Relinked(id, r) => this.take_relinked(id, r, cx),
                             Done::RelinkScan(n, f) => this.take_relink_scan(n, f, cx),
                             Done::RelinkedAll(r) => this.take_relinked_all(r, cx),
@@ -1408,6 +1419,8 @@ impl EditSession {
                         }
                     }
                     this.pump();
+                    // guests' files on their way (every 2 s while any is)
+                    this.look_for_arrivals(cx);
                     // the frames-ready bars on composition clips, after a change (at most ten
                     // times a second while frames arrive; nothing at rest)
                     this.want_ready();
@@ -3356,6 +3369,8 @@ impl EditSession {
             self.trans_ghost.set(None);
         }
         let mut rows = div().flex().flex_col();
+        // the take's cameras, A first (their tracks say which they are)
+        let cameras = seq.cameras();
         // a track being moved by its ⋮⋮: the others make room (editor/track_ui)
         let move_layout = self.move_layout();
         let (mut row_top, mut shifting) = (0.0f32, false);
@@ -3370,6 +3385,12 @@ impl EditSession {
             let base_h = self.base_row_h(track);
             // its name (or what it is: "Video 2", "Sound 1"; captions say so)
             let name = if track.captions { "Captions".to_string() } else { docked::track_name(seq, ti) };
+            // a picture track of a take's cameras: which camera it is (A, B…), under its name
+            let camera = (track.kind == TrackKind::Video)
+                .then(|| track.clips.iter().find(|c| c.role == Some(lightair_render::sequence::TakeRole::Camera)))
+                .flatten()
+                .and_then(|c| cameras.iter().position(|m| *m == c.media))
+                .map(|i| format!("Camera {}", (b'A' + i.min(25) as u8) as char));
             let toggle = |icon: &'static str, on: bool, id: usize, f: fn(&mut lightair_render::sequence::Track), cx: &mut Context<Self>| {
                 ui::icon_button(("ed-tr", ti * 4 + id), icon, if on { tok::text_tertiary() } else { tok::text_secondary() })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -3461,6 +3482,9 @@ impl EditSession {
                         .flex_1()
                         .min_w_0()
                         .child(name_el)
+                        .when_some(camera.filter(|_| h >= 34.0), |d, c| {
+                            d.child(div().mt(px(-3.)).truncate().text_size(px(10.)).text_color(tok::text_tertiary()).child(c))
+                        })
                         // a sound track's level while it plays
                         // (when there's room under the name)
                         .when(track.kind == TrackKind::Audio && h >= 34.0, |d| d.child(mixer::level_bar(level.unwrap_or((0.0, 0.0)), 48.0))),
@@ -3498,6 +3522,8 @@ impl EditSession {
                 let selected = self.is_picked(c.id);
                 // a file that can't be read: hatched, in the error colour, with a ⚠
                 let broken = c.content.is_none() && m.is_some_and(|m| self.why_unreadable(m).is_some());
+                // a guest's file still coming (editor/guest_files): what's here, the rest striped
+                let arriving = m.filter(|m| c.content.is_none() && m.arriving());
                 // a composition's marks in its name strip (editor/comp_ui)
                 let comp_start = m.filter(|_| Self::is_comp(m) && !broken).map(|m| self.comp_strip_start(c, m, cx));
                 let comp_end = m.filter(|_| Self::is_comp(m) && !broken).and_then(|m| self.comp_strip_end(c, m));
@@ -3547,10 +3573,10 @@ impl EditSession {
                 let colour: Hsla = if broken { tok::bg_raised() } else { colour.into() };
                 // under the header: what grows with the track
                 let body_h = (base_h - 10.0 - CLIP_HEAD).max(4.0);
-                let wave = if track.kind == TrackKind::Audio && !broken { self.wave(c, m, left, width, body_h) } else { None };
+                let wave = if track.kind == TrackKind::Audio && !broken && arriving.is_none() { self.wave(c, m, left, width, body_h) } else { None };
                 // a ducked clip: how far down it goes, over time
                 let duck_line = self.duck_line(c, left, width, body_h);
-                let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken { self.filmstrip(c, m, left, width, body_h) } else { None };
+                let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken && arriving.is_none() { self.filmstrip(c, m, left, width, body_h) } else { None };
                 // a transition straddles the cut before the clip
                 // a transition over the cut before it (editor/trans_ui)
                 {
@@ -3562,6 +3588,7 @@ impl EditSession {
                 let (fin, fout) = (c.fade_in_ms as f32 / 1000.0 * pps, c.fade_out_ms as f32 / 1000.0 * pps);
                 let is_audio = track.kind == TrackKind::Audio;
                 let mut extras: Vec<AnyElement> = Vec::new();
+                extras.extend(arriving.map(|m| Self::arriving_overlay(m, width)));
                 extras.extend(self.clip_flags(c, cx));
                 extras.extend(self.scene_ticks(c));
                 // a clip whose words were changed: its mark after its name (editor/fix_word)
@@ -3612,7 +3639,7 @@ impl EditSession {
                 }
                 // a sound clip's volume envelope: its line, and on the picked clip its dots and
                 // bend handles
-                if is_audio && !broken {
+                if is_audio && !broken && arriving.is_none() {
                     extras.push(clip_keys::envelope_canvas(clip_keys::envelope(c, width, pps, CLIP_HEAD, body_h), selected && !locked, colour));
                 }
                 // the edges trim (with the select tool, on tracks that aren't locked)

@@ -245,6 +245,17 @@ impl Model {
         self.step(before)
     }
 
+    /// A change nobody made (a guest's file arriving in place of its stand-in): saved, not an
+    /// undo step.
+    pub(super) fn apply_unrecorded(&mut self, f: impl FnOnce(&mut Project)) -> bool {
+        if self.read_only() {
+            return false;
+        }
+        let Some(p) = &mut self.project else { return false };
+        f(p);
+        true
+    }
+
     /// A change to a file outside the project (a composition's page) made as one undo step,
     /// with the project's change it brings (its medium read again): `before` is the project
     /// before either.

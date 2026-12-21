@@ -330,6 +330,7 @@ impl EditSession {
         }
         self.duck_for_canvas();
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -345,6 +346,8 @@ impl EditSession {
                     .scroll_y("ed-timeline-wrap")
                     .child(self.timeline(cx)),
             )
+            // "Maya's recording arrived" (editor/guest_files)
+            .children(self.arrived_toast(cx))
             .into_any_element()
     }
 

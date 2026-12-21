@@ -147,6 +147,8 @@ impl EditSession {
             .media
             .iter()
             .filter(|m| !m.path.as_os_str().is_empty() && !self.cant_read.asked.contains(&m.path))
+            // a guest's file still coming isn't offline (editor/guest_files)
+            .filter(|m| !m.arriving())
             // a composition is a folder, not a media file: its page's problems are its lint's
             .filter(|m| m.kind != lightair_render::sequence::MediaKind::Composition)
             .map(|m| m.path.clone())

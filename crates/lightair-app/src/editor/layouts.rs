@@ -1210,14 +1210,29 @@ impl EditSession {
             self.change_layout(|l| l.follow = None, cx);
             return;
         }
-        let cams = self.cameras_n();
         let with_sound: Vec<lightair_model::Id> = self
             .seq()
             .map(|s| {
                 s.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).map(|t| t.id).collect()
             })
             .unwrap_or_default();
-        let mics: Vec<lightair_model::Id> = with_sound.into_iter().take(cams).collect();
+        // a remote guest's camera is heard on their own voice's track; the others take the
+        // sound tracks that are left, in order
+        let guest_of = |media: lightair_model::Id| self.medium(media).and_then(|m| m.guest()).map(|g| g.key);
+        let voice_of = |key: &str| {
+            self.seq().and_then(|s| {
+                s.tracks
+                    .iter()
+                    .filter(|t| t.kind == TrackKind::Audio)
+                    .find(|t| t.clips.iter().any(|c| !c.muted && guest_of(c.media).as_deref() == Some(key)))
+                    .map(|t| t.id)
+            })
+        };
+        let cameras = self.seq().map(|s| s.cameras()).unwrap_or_default();
+        let theirs: Vec<Option<lightair_model::Id>> =
+            cameras.iter().map(|m| guest_of(*m).and_then(|k| voice_of(&k))).collect();
+        let mut rest = with_sound.into_iter().filter(|t| !theirs.contains(&Some(*t)));
+        let mics: Vec<lightair_model::Id> = theirs.iter().filter_map(|t| t.or_else(|| rest.next())).collect();
         self.change_layout(|l| l.follow = Some(lightair_render::edit::Follow { mics, cuts: Vec::new() }), cx);
         self.listen_follow(cx);
     }

@@ -14,7 +14,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct MediaList {
     /// Media whose facts were asked for this session.
-    asked: HashSet<Id>,
+    pub(super) asked: HashSet<Id>,
     /// The clips picked in the panel (what the rating keys act on).
     pub picked: Vec<Id>,
 }

@@ -447,8 +447,11 @@ impl EditSession {
         }
         // a clip whose file can't be read would export as a hole: refused before it starts
         let (from, to) = self.export_range();
-        if let Some(name) = self.unreadable_clip_in(from, to) {
-            let says = format!("Can't export: {name} can't be read.");
+        let waiting = self.arriving_in(from, to).map(|who| {
+            let first = who.split_whitespace().next().unwrap_or(&who).to_string();
+            format!("Can't export yet: {first}'s recording is still arriving.")
+        });
+        if let Some(says) = waiting.or_else(|| self.unreadable_clip_in(from, to).map(|name| format!("Can't export: {name} can't be read."))) {
             if let Some(panel) = &mut self.export_panel {
                 panel.result = Some(Err(says.clone()));
             }
