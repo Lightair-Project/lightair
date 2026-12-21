@@ -505,17 +505,35 @@ impl Render for MixerPanel {
                     .min_h_0()
                     .child(
                         div()
-                            .id("strips")
+                            .relative()
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .scroll_xy("strips")
-                            .children(strips)
-                            .when(workspace.tracks.is_empty(), |d| {
-                                d.child(div().text_color(tok::text_tertiary()).child("No tracks"))
+                            .child(
+                                div()
+                                    .id("strips")
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_2()
+                                    .px_3()
+                                    .py_2()
+                                    .scroll_xy("strips")
+                                    .children(strips)
+                                    .when(workspace.tracks.is_empty(), |d| {
+                                        d.child(div().text_color(tok::text_tertiary()).child("No tracks"))
+                                    }),
+                            )
+                            // strips that run on past the master fade out at the edge (they scroll
+                            // sideways): never half a strip cut off hard
+                            .when(master.is_some(), |d| {
+                                d.child(
+                                    div().absolute().top_0().bottom_0().right_0().w(px(64.)).bg(linear_gradient(
+                                        90.,
+                                        linear_color_stop(tok::bg_panel().opacity(0.0), 0.0),
+                                        linear_color_stop(tok::bg_panel(), 1.0),
+                                    )),
+                                )
                             }),
                     )
                     .when_some(master, |d, m| {

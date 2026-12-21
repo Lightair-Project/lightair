@@ -199,6 +199,7 @@ impl MixerPanel {
             if TALKING.with(Cell::get) == Some(id) {
                 TALKING.with(|t| t.set(None));
                 service().talkback(&id.to_string(), false);
+                lightair_host::guests::set_talk(id, None);
                 this.notify_guest(cx);
             }
         };
@@ -220,13 +221,14 @@ impl MixerPanel {
             .text_color(fg)
             .child(ui::icon("message-circle").size(px(13.)).text_color(fg))
             .child(div().absolute().child(ui::motion::ticking(moving)))
-            .tooltip(ui::tip(format!("Hold to talk to {} alone", first(source))))
+            .tooltip(ui::tip(format!("Talk to {} (hold)", first(source))))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     TALKING.with(|t| t.set(Some(id)));
                     service().talkback(&id.to_string(), true);
+                    this.talk_mic(id, cx);
                     this.notify_guest(cx);
                 }),
             )
@@ -252,6 +254,24 @@ impl MixerPanel {
                 )
                 .tooltip(ui::tip(words))
         })
+    }
+
+    /// The host's microphone (the first mic track's, before its fader and mute) into this
+    /// guest's return alone while Talk is held.
+    fn talk_mic(&self, guest: lightair_model::Id, cx: &mut Context<Self>) {
+        let super::MixerDoc::Live(studio) = &self.doc else { return };
+        let workspace = studio.read(cx).workspace().clone();
+        let mic = workspace
+            .tracks
+            .iter()
+            .find(|t| workspace.sources.get(&t.source).is_some_and(|s| s.kind == lightair_host::devices::DEVICE_KIND));
+        let Some(track) = mic.map(|t| t.id) else { return };
+        let never = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mic = studio
+            .read(cx)
+            .engine()
+            .call(move |e| e.reconciler.listen_track(track, lightair_audio::Tap::PreFader, never));
+        lightair_host::guests::set_talk(guest, mic);
     }
 
     fn notify_guest(&self, cx: &mut Context<Self>) {

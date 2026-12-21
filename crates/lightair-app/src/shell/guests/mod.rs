@@ -37,7 +37,7 @@ mod inspector;
 mod lobby;
 mod row;
 mod sheet;
-pub(super) mod store;
+pub(crate) mod store;
 mod uploads;
 
 pub(super) use row::{ROW_H, row_label, row_marks};
@@ -279,37 +279,48 @@ impl Look {
 
     /// The line under their name in Layers.
     pub fn line(&self) -> String {
-        let up = self.uploaded().filter(|f| *f < 1.0).map(|f| format!("uploading {:.0}%", f * 100.0));
         match self.state {
             State::NoLink => "No link".into(),
             State::Waiting => "Waiting to join".into(),
             State::Asking => "Asking to join…".into(),
             State::Joining => "Joining…".into(),
-            State::CantConnect => "Their network blocks direct calls".into(),
+            State::CantConnect => "Can't connect".into(),
             State::Reconnecting => "Reconnecting…".into(),
-            State::Left => match up {
-                Some(u) => format!("Left · {u}"),
-                None => "Left".into(),
-            },
+            // (the upload's % is in the row's marks)
+            State::Left => "Left".into(),
             State::Ended => "Link revoked".into(),
-            State::Live | State::Struggling => {
+            // (the numbers are in the Inspector: the row says what to look at)
+            State::Struggling => "Struggling".into(),
+            State::Live => {
                 let mut parts =
-                    vec![if self.state == State::Struggling { "Struggling".to_string() } else { "Guest".into() }];
+                    if self.state == State::Struggling { vec!["Struggling".to_string()] } else { Vec::new() };
                 if let Some(h) = self.facts.stats.map(|s| s.height).filter(|h| *h > 0) {
                     parts.push(if h >= 2160 { "4K".into() } else { format!("{h}p") });
                 }
                 if self.route() == Route::Relayed {
                     parts.push("relayed".into());
-                } else if let Some(ms) = self.facts.stats.map(|s| s.rtt_ms).filter(|m| *m > 0).or(self
-                    .facts
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.rtt_ms))
+                } else if self.state != State::Struggling
+                    && let Some(ms) = self.facts.stats.map(|s| s.rtt_ms).filter(|m| *m > 0).or(self
+                        .facts
+                        .status
+                        .as_ref()
+                        .and_then(|s| s.rtt_ms))
                 {
                     parts.push(format!("{ms} ms"));
                 }
-                parts.join(" · ")
+                if parts.is_empty() { "On the call".into() } else { parts.join(" · ") }
             }
+        }
+    }
+    /// Their state in full, for the row's tooltip.
+    pub fn line_long(&self) -> String {
+        match self.state {
+            State::CantConnect => "Their network blocks direct calls".into(),
+            State::Left => match self.uploaded().filter(|f| *f < 1.0) {
+                Some(f) => format!("Left · uploading {:.0}%", f * 100.0),
+                None => "Left".into(),
+            },
+            _ => self.line(),
         }
     }
 }
@@ -736,7 +747,6 @@ impl StudioWindow {
     pub(super) fn guest_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.guests_wake(cx);
         let mut out = Vec::new();
-        out.extend(self.lobby_cards(cx));
         out.extend(self.guest_recordings_overview(cx));
         out.extend(self.guest_stop_warning_overlay(cx));
         out
@@ -808,6 +818,11 @@ impl StudioWindow {
                 self.guests_ui.connect = None;
                 self.guests_ui.overview = false;
                 self.guests_ui.warning = false;
+            }
+            // the Library, the newest raw recording's parts (and guests' files) open
+            "guest-library" => {
+                self.show_place(super::Place::Library, cx);
+                self.library.update(cx, |l, cx| l.hook_inside(cx));
             }
             "guest-overview" => {
                 self.guests_ui.overview = !self.guests_ui.overview;
@@ -906,7 +921,7 @@ fn fake_facts(v: &Value) -> Facts {
     let upload = v["upload"].is_object().then(|| {
         let u = &v["upload"];
         UploadView {
-            rec: "rec".into(),
+            rec: u["rec"].as_str().unwrap_or("rec").into(),
             state: u["state"].as_str().unwrap_or("sending").into(),
             reason: u["reason"].as_str().map(str::to_string),
             here: u["here"].as_u64().unwrap_or(0),

@@ -153,9 +153,6 @@ impl StudioWindow {
             });
 
         let mut col = div().flex().flex_col().gap_3().pb_3().child(who);
-        if look.state == State::Asking {
-            col = col.child(self.lobby_card(source, &look, 99, cx));
-        }
         if look.state == State::CantConnect {
             col = col.child(
                 div()

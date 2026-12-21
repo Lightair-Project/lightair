@@ -177,8 +177,9 @@ impl StudioWindow {
             )
     }
 
-    /// The cards of everyone asking to join, in the window's corner (over everything but sheets).
-    pub(super) fn lobby_cards(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Everyone asking to join, at the top of the Inspector's column (it pushes what's under it
+    /// down, growing open and shrinking shut): three cards, the rest counted.
+    pub(in crate::shell) fn lobby_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let workspace = self.studio.read(cx).workspace().clone();
         let asking: Vec<(Source, Look)> = workspace
             .sources
@@ -187,34 +188,35 @@ impl StudioWindow {
             .map(|s| ((**s).clone(), Look::of(s)))
             .filter(|(_, l)| l.state == State::Asking)
             .collect();
-        if asking.is_empty() || self.guest_sheet.is_some() {
-            return None;
-        }
-        let mut col = div().absolute().right(px(14.)).bottom(px(40.)).w(px(340.)).flex().flex_col().gap_2().occlude();
-        // the first three; the rest are counted (each guest's row and Inspector have theirs too)
+        let shown = !asking.is_empty();
         let more = asking.len().saturating_sub(3);
-        if more > 0 {
-            col = col.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(10.))
-                    .bg(tok::bg_panel())
-                    .border_1()
-                    .border_color(tok::border_strong())
-                    .shadow_lg()
-                    .text_size(px(12.))
-                    .text_color(tok::text_secondary())
-                    .child(if more == 1 {
+        let cards: Vec<Stateful<Div>> =
+            asking.iter().take(3).enumerate().map(|(i, (s, l))| self.lobby_card(s, l, i, cx)).collect();
+        ui::motion::reveal("guest-lobby-group", 0.0, shown, move || {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_3()
+                .pb_3()
+                .mb_1()
+                .border_b_1()
+                .border_color(tok::border())
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(tok::text_tertiary())
+                        .child("ASKING TO JOIN"),
+                )
+                .children(cards)
+                .when(more > 0, |d| {
+                    d.child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(if more == 1 {
                         "1 more is asking to join".to_string()
                     } else {
                         format!("{more} more are asking to join")
-                    }),
-            );
-        }
-        for (i, (s, l)) in asking.iter().take(3).enumerate() {
-            col = col.child(self.lobby_card(s, l, i, cx).shadow_lg());
-        }
-        Some(col.into_any_element())
+                    }))
+                })
+        })
     }
 }

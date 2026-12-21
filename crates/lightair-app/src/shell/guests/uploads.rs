@@ -279,13 +279,15 @@ impl StudioWindow {
                         .text_color(tok::text_secondary())
                         .child("This Mac's download: calls first, uploads take turns"),
                 )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .font_family(crate::ui::MONO)
-                        .text_color(tok::text_secondary())
-                        .child(format!("{:.0} Mb/s", (calls + ups) as f64 / 1000.0)),
-                )
+                .child(div().text_size(px(11.5)).font_family(crate::ui::MONO).text_color(tok::text_secondary()).child(
+                    match service().upload_budget() {
+                        // what uploads send, of what they may use (calls come first)
+                        Some((_, budget)) => {
+                            format!("{:.0} of {:.0} Mb/s", ups.min(budget) as f64 / 1000.0, budget as f64 / 1000.0)
+                        }
+                        None => format!("{:.0} Mb/s", (calls + ups) as f64 / 1000.0),
+                    },
+                ))
         };
         let at = self.guests_ui.chip.get();
         let (top, right) = match at {

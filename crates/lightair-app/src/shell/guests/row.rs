@@ -69,7 +69,7 @@ pub(in crate::shell) fn row_marks(source: &Source, i: usize) -> AnyElement {
     let recording = look.facts.report.as_ref().is_some_and(|r| r.recording["state"].as_str() == Some("recording"));
     let mark = upload_mark(&look);
     let dot = look.colour();
-    let line = look.line();
+    let line = look.line_long();
     div()
         .id(("guest-marks", i))
         .flex()

@@ -6060,7 +6060,7 @@ impl StudioWindow {
                 self.section_folds.borrow_mut().clear();
             }
         }
-        div().flex().flex_col().size_full().pt_2().child(
+        div().flex().flex_col().size_full().pt_2().child(self.lobby_group(cx)).child(
             div()
                 .id("inspector-scroll")
                 .flex_1()

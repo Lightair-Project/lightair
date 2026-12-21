@@ -28,7 +28,9 @@ pub const BUCKET: &str = "lightair-guests";
 /// Where guests' pages upload from (the bucket's CORS rule lets them).
 const PAGE_ORIGIN: &str = "https://lightair.app";
 /// Cloudflare's token page, with what Lightair needs filled in.
-pub const TOKEN_PAGE: &str = "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_r2%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22calls%22%2C%22type%22%3A%22edit%22%7D%5D&name=Lightair%20guests";
+/// (`workers_r2` and `account_settings` are keys Cloudflare documents for token links; Realtime
+/// has no documented key, so its permission is added by hand: "Cloudflare Realtime: Edit".)
+pub const TOKEN_PAGE: &str = "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_r2%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%5D&accountId=*&zoneId=all&name=Lightair%20guests";
 
 /// Cloudflare's API, its Realtime API and an account's R2 address (or stand-ins in a test copy).
 struct Api {
@@ -127,6 +129,9 @@ pub(in crate::shell) struct Connect {
     relay: bool,
     storage: bool,
     progress: Option<Arc<Mutex<Progress>>>,
+    /// The relay key made by an earlier try (Try again uses it rather than making another).
+    made_relay: Arc<Mutex<Option<Relay>>>,
+    last_token: Option<String>,
 }
 
 /// What a connection made, kept in the Keychain.
@@ -199,7 +204,13 @@ pub(super) fn test_storage(storage: &Storage) -> Result<String, String> {
 }
 
 /// Makes each part through Cloudflare's API and tests it, reporting as it goes.
-fn connect(token: &str, relay: bool, storage: bool, progress: &Mutex<Progress>) -> Option<Made> {
+fn connect(
+    token: &str,
+    relay: bool,
+    storage: bool,
+    progress: &Mutex<Progress>,
+    made_relay: &Mutex<Option<Relay>>,
+) -> Option<Made> {
     let api = Api::new();
     let set = |f: &dyn Fn(&mut Progress)| f(&mut progress.lock());
     let fail_at = |which: u8, why: String| {
@@ -242,7 +253,12 @@ fn connect(token: &str, relay: bool, storage: bool, progress: &Mutex<Progress>) 
         };
     let mut made = Made { relay: None, storage: None, account: account.clone() };
     // the relay: a Realtime TURN key
-    if relay {
+    let earlier = made_relay.lock().clone();
+    if let (true, Some(r)) = (relay, earlier) {
+        // made by an earlier try with this token: not made again
+        made.relay = Some(r);
+        set(&|p| p.relay = Step::Done(String::new()));
+    } else if relay {
         set(&|p| p.relay = Step::Running);
         match api.call(
             "POST",
@@ -254,6 +270,7 @@ fn connect(token: &str, relay: bool, storage: bool, progress: &Mutex<Progress>) 
                 (Some(uid), Some(key)) => {
                     let mut r = Relay::cloudflare(uid, key);
                     r.endpoint = api.realtime.clone();
+                    *made_relay.lock() = Some(r.clone());
                     made.relay = Some(r);
                     set(&|p| p.relay = Step::Done(String::new()));
                 }
@@ -263,7 +280,10 @@ fn connect(token: &str, relay: bool, storage: bool, progress: &Mutex<Progress>) 
                 }
             },
             Ok((401 | 403, _)) => {
-                fail_at(0, "This token can't make relay keys. Give it Realtime: Edit, then paste it again.".into());
+                fail_at(
+                    0,
+                    "This token can't make relay keys. Give it Cloudflare Realtime: Edit, then paste it again.".into(),
+                );
                 return None;
             }
             Ok((_, v)) => {
@@ -366,7 +386,14 @@ impl StudioWindow {
     pub(in crate::shell) fn open_connect_cloudflare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         super::service();
         let token = cx.new(|cx| InputState::new(window, cx).placeholder("Paste the token").masked(true));
-        self.guests_ui.connect = Some(Connect { token, relay: true, storage: true, progress: None });
+        self.guests_ui.connect = Some(Connect {
+            token,
+            relay: true,
+            storage: true,
+            progress: None,
+            made_relay: Arc::new(Mutex::new(None)),
+            last_token: None,
+        });
         self.run_guests(cx);
         cx.notify();
     }
@@ -395,12 +422,17 @@ impl StudioWindow {
         }
         let progress = Arc::new(Mutex::new(Progress::default()));
         c.progress = Some(progress.clone());
-        let (relay, storage) = (c.relay, c.storage);
+        let (relay, storage, made_relay) = (c.relay, c.storage, c.made_relay.clone());
+        // another token: a key made with the last one isn't this one's
+        if c.progress.is_some() && made_relay.lock().is_some() && c.last_token.as_deref() != Some(token.as_str()) {
+            *made_relay.lock() = None;
+        }
+        c.last_token = Some(token.clone());
         let (tx, rx) = futures_channel::oneshot::channel();
         let p = progress.clone();
         let t = token.clone();
         std::thread::spawn(move || {
-            let made = connect(&t, relay, storage, &p);
+            let made = connect(&t, relay, storage, &p, &made_relay);
             let kept = made.as_ref().map(|m| keep(m, &t));
             let _ = tx.send((made, kept));
         });
