@@ -53,17 +53,14 @@ impl EditSession {
         self.zooms().iter().filter(|z| spans.iter().any(|(a, b)| z.start_ms < *b && *a < z.end_ms)).count()
     }
 
-    /// Where the tracks start, from the timeline's top: under the ruler and the zoom track.
+    /// Where the tracks start, from the timeline's top: under the ruler and the lanes tray
+    /// (its bar and its lanes as shown: editor/lanes_tray).
     pub(super) fn tracks_top(&self) -> f32 {
-        RULER_H
-            + if self.has_zoomable() { ZOOM_H } else { 0.0 }
-            + if self.has_keys_lane() { super::keys_lane::KEYS_H } else { 0.0 }
-            + if self.has_layouts_lane() { super::layouts::LAYOUT_H } else { 0.0 }
-            + if self.has_pointer_lane() { super::pointer_lane::POINTER_H } else { 0.0 }
+        RULER_H + self.tray_h()
     }
 
     /// A video, picture or take on a picture track: there's something to zoom.
-    fn has_zoomable(&self) -> bool {
+    pub(super) fn has_zoomable(&self) -> bool {
         !self.zoomable_spans().is_empty()
     }
 
@@ -94,7 +91,7 @@ impl EditSession {
         })
     }
 
-    fn zooms(&self) -> Vec<Zoom> {
+    pub(super) fn zooms(&self) -> Vec<Zoom> {
         self.seq().map(|s| s.zooms.clone()).unwrap_or_default()
     }
 

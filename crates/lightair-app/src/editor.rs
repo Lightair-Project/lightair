@@ -48,6 +48,7 @@ mod blocks_panel;
 pub(crate) mod scopes;
 mod comp_ui;
 mod lanes;
+mod lanes_tray;
 mod new_sheet;
 mod variables_panel;
 mod backgrounds;
@@ -689,6 +690,8 @@ pub struct EditSession {
     src: source::SourceUi,
     /// Settings › Editor's "Camera layouts lane" (editor/layouts).
     layouts_lane: layouts::LayoutsLane,
+    /// The lanes tray: folded per project, its lanes' height easing (editor/lanes_tray).
+    lanes_tray: lanes_tray::LanesTray,
     /// The media panel's search (made when it first shows) and the kind it shows.
     media_search: Option<Entity<InputState>>,
     media_kind: MediaFilter,
@@ -1133,6 +1136,7 @@ impl EditSession {
             shuttle_gen: 0,
             src: Default::default(),
             layouts_lane: Default::default(),
+            lanes_tray: Default::default(),
             media_search: None,
             media_kind: MediaFilter::All,
             markers_ui: Default::default(),
@@ -3801,10 +3805,10 @@ impl EditSession {
         }
         // empty room under the last track, to start a box in
         let rows = rows.child(div().h(px(SPARE_H)).flex_none());
-        let zoom_lane = self.zoom_lane(cx);
-        let keys_lane = self.keys_lane(cx);
-        let layout_lane = self.layout_lane(cx);
-        let pointer_lane = self.pointer_lane(cx);
+        // the lanes, in order: Zoom, Keys (a take shows its keys), Layouts, Pointer; in one tray
+        let lanes: Vec<Div> =
+            [self.zoom_lane(cx), self.keys_lane(cx), self.layout_lane(cx), self.pointer_lane(cx)].into_iter().flatten().collect();
+        let tray = self.lanes_tray(lanes, cx);
         let scroll_y = self.scroll_y();
         let head = HEADER_W + self.x_of(self.playhead);
         // markers on the ruler; the moment under the pointer (preview axis)
@@ -3862,14 +3866,8 @@ impl EditSession {
                     )
                     .child(ruler),
             )
-            // the zoom track, under the ruler (when there's a screen studio_take)
-            .children(zoom_lane)
-            // the Keys lane, under it (when a take shows its keys)
-            .children(keys_lane)
-            // the layouts track, under it (when there's a take's camera)
-            .children(layout_lane)
-            // the Pointer lane, under that (a take whose pointer is shown)
-            .children(pointer_lane)
+            // the lanes tray, under the ruler: its bar, then the lanes it holds (editor/lanes_tray)
+            .children(tray)
             // the tracks, scrolled up and down under the ruler and the zoom track
             .child(div().relative().flex_1().min_h_0().overflow_hidden().child(rows.absolute().left_0().right_0().top(px(-scroll_y))))
             // in and out: the range between them shaded on the ruler, a bracket at each
