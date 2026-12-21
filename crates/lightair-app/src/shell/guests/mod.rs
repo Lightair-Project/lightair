@@ -54,6 +54,9 @@ pub(super) struct GuestsUi {
     /// The overview of guests' recordings is open, and where its toolbar button is.
     pub overview: bool,
     pub chip: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The footer's readout of guests' recordings (where it is), and the overview opened from it.
+    pub footer: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub overview_from_footer: bool,
     /// Stopping the recording with uploads coming: warned (for this recording), and the warning
     /// open.
     pub warned: Option<String>,
@@ -161,6 +164,8 @@ thread_local! {
     /// Each guest's upload setting as last told to their page, and whether they were live then.
     static UPLOAD_MODES: RefCell<HashMap<String, (String, bool)>> = RefCell::new(HashMap::new());
     static RUNNING: Cell<bool> = const { Cell::new(false) };
+    /// The show records now (guests record along on their side).
+    pub(super) static SHOW_RECORDING: Cell<bool> = const { Cell::new(false) };
     static PUMP: RefCell<Option<Pump>> = const { RefCell::new(None) };
 }
 
@@ -277,8 +282,24 @@ impl Look {
         (u.total > 0).then(|| (u.here as f64 / u.total as f64).clamp(0.0, 1.0) as f32)
     }
 
+    /// The show records, they're on the call, and their side isn't recording (an unsupported
+    /// browser, a private window, no room, a failure): why, as their page said, if it did.
+    pub fn not_recording(&self) -> Option<String> {
+        if !SHOW_RECORDING.with(Cell::get) || !matches!(self.state, State::Live | State::Struggling) {
+            return None;
+        }
+        let rec = &self.facts.report.as_ref()?.recording;
+        if rec["state"].as_str() == Some("recording") {
+            return None;
+        }
+        Some(rec["error"].as_str().map(str::to_string).unwrap_or_default())
+    }
+
     /// The line under their name in Layers.
     pub fn line(&self) -> String {
+        if self.not_recording().is_some() {
+            return "Not recording on their side".into();
+        }
         match self.state {
             State::NoLink => "No link".into(),
             State::Waiting => "Waiting to join".into(),
@@ -849,6 +870,8 @@ impl StudioWindow {
                     service().control(&key, &host::api::Controls { mic_id: id, ..Default::default() });
                 }
             }
+            // the show recording, as far as guests' rows go (a check of "Not recording on their side")
+            "guest-show-rec" => SHOW_RECORDING.with(|r| r.set(rest.trim() != "off")),
             "guest-overview" => {
                 self.guests_ui.overview = !self.guests_ui.overview;
             }

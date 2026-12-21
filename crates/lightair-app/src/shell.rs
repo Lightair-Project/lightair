@@ -6121,6 +6121,8 @@ impl StudioWindow {
             }))
             .child(div().flex_1())
             // free space for recordings, then the frame rate and frame time (their details open upward)
+            // guests' own recordings coming in (their overview opens from it)
+            .children(self.guests_footer(cx))
             .child(div().flex_none().child(self.storage.clone()))
             .child(div().flex_none().child(self.perf.clone()))
             .child(div().flex_none().text_color(tok::text_tertiary()).child(concat!("Lightair ", env!("CARGO_PKG_VERSION"))))

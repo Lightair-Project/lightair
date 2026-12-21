@@ -547,6 +547,22 @@ impl StudioWindow {
                         )
                     });
             }
+            None if look.not_recording().is_some() => {
+                let why = look.not_recording().unwrap_or_default();
+                upload = upload.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(ui::icon("triangle-alert").size(px(13.)).text_color(tok::warn()).mt(px(1.)))
+                        .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(tok::warn()).child(
+                            if why.is_empty() {
+                                format!("Not recording on {first}'s side: their browser can't, or has no room")
+                            } else {
+                                format!("Not recording on {first}'s side: {why}")
+                            },
+                        )),
+                );
+            }
             None => {
                 let (dot, words) = if recording_now {
                     let ms = report.recording["ms"].as_u64().unwrap_or(0) / 1000;

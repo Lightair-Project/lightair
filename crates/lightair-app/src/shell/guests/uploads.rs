@@ -8,6 +8,8 @@
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
+use std::time::{Duration, Instant};
+
 use gpui_kit::*;
 use lightair_host::guests::api::{Preset, Route};
 use lightair_model::Source;
@@ -15,6 +17,18 @@ use lightair_model::Source;
 use super::inspector::{about, size};
 use super::{Look, StudioWindow, avatar, preset_of, service, store};
 use crate::ui::{self, tok};
+
+/// The footer's "all here": not yet, coming, or since when.
+#[derive(Clone, Copy, PartialEq)]
+enum FooterDone {
+    Never,
+    Coming,
+    Since(Instant),
+}
+
+thread_local! {
+    static FOOTER_DONE: std::cell::RefCell<FooterDone> = const { std::cell::RefCell::new(FooterDone::Never) };
+}
 
 /// A guest whose own recording is part of this show.
 struct Rec {
@@ -76,6 +90,7 @@ impl StudioWindow {
         {
             tracing::warn!(%e, "guests: their recordings didn't start");
         }
+        super::SHOW_RECORDING.with(|r| r.set(now.is_some()));
         self.guests_ui.recording = now;
         cx.notify();
     }
@@ -133,7 +148,89 @@ impl StudioWindow {
     /// recording's card).
     pub(in crate::shell) fn open_guest_recordings(&mut self, cx: &mut Context<Self>) {
         self.guests_ui.overview = true;
+        self.guests_ui.overview_from_footer = false;
         cx.notify();
+    }
+
+    /// The footer's readout of guests' recordings, while they're coming in or waiting: "Guests 2 of
+    /// 4 · 72%" (amber while every one waits for the calls), then "Guests' files all here" for a
+    /// few seconds, then gone. A click opens the overview. Its width eases as it changes.
+    pub(in crate::shell) fn guests_footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let recs: Vec<Rec> = self.guest_recs(cx).into_iter().filter(|r| r.look.facts.upload.is_some()).collect();
+        let n = recs.len();
+        let done = recs.iter().filter(|r| r.done()).count();
+        let (here, total) = recs.iter().filter_map(|r| r.look.facts.upload.as_ref()).fold((0u64, 0u64), |(h, t), u| {
+            (h + if u.complete { u.total.max(u.here) } else { u.here }, t + u.total.max(u.here))
+        });
+        let coming = n > 0 && done < n;
+        // all here: said for a few seconds, then gone
+        let now = Instant::now();
+        let all_here = FOOTER_DONE.with(|d| {
+            let mut d = d.borrow_mut();
+            match (coming, n > 0, *d) {
+                (true, _, _) => {
+                    *d = FooterDone::Coming;
+                    false
+                }
+                (false, true, FooterDone::Coming) => {
+                    *d = FooterDone::Since(now);
+                    let me = cx.entity().downgrade();
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(Duration::from_millis(5100)).await;
+                        let _ = me.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                    true
+                }
+                (false, _, FooterDone::Since(t)) => t.elapsed() < Duration::from_secs(5),
+                _ => false,
+            }
+        });
+        let show = coming || all_here;
+        let paused = coming
+            && recs
+                .iter()
+                .filter(|r| !r.done())
+                .all(|r| r.look.facts.upload.as_ref().is_some_and(|u| u.state == "paused"));
+        let colour = if paused {
+            tok::warn()
+        } else if all_here {
+            tok::ok()
+        } else {
+            tok::text_secondary()
+        };
+        let at = self.guests_ui.footer.clone();
+        let el = div()
+            .id("guests-footer")
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .h(px(22.))
+            .px_2()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .hover(|d| d.bg(tok::bg_raised()))
+            .text_color(colour)
+            .child(ui::icon(if all_here { "circle-check" } else { "upload" }).size(px(12.)).text_color(colour))
+            .child(if all_here {
+                "Guests' files all here".to_string()
+            } else {
+                let pct = if total > 0 { here as f64 * 100.0 / total as f64 } else { 0.0 };
+                format!("Guests {done} of {n} · {pct:.0}%")
+            })
+            .tooltip(ui::tip(if paused {
+                "Paused while the calls need the connection"
+            } else {
+                "Guests' own recordings, coming in"
+            }))
+            .child(canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .relative()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_guest_recordings(cx);
+                this.guests_ui.overview_from_footer = true;
+            }));
+        self.revealed("guests-footer", show, 0.0, false, false, el)
     }
 
     /// One guest in the overview: who, what their recording is doing, how far, how long.
@@ -289,11 +386,15 @@ impl StudioWindow {
                     },
                 ))
         };
-        let at = self.guests_ui.chip.get();
+        // under Record's control, or (opened from the footer) over the footer's readout
+        let from_footer = self.guests_ui.overview_from_footer;
+        let at = if from_footer { self.guests_ui.footer.get() } else { self.guests_ui.chip.get() };
         let (top, right) = match at {
-            Some(b) => (f32::from(b.origin.y + b.size.height) + 6.0, None),
-            None => (52.0, Some(14.0)),
+            Some(b) if !from_footer => (Some(f32::from(b.origin.y + b.size.height) + 6.0), None),
+            Some(_) => (None, None),
+            None => (Some(52.0), Some(14.0)),
         };
+        let bottom = at.filter(|_| from_footer).map(|_| 34.0);
         let left = at.map(|b| (f32::from(b.origin.x + b.size.width) - 400.0).max(8.0));
         Some(
             div()
@@ -311,7 +412,8 @@ impl StudioWindow {
                     div()
                         .id("guest-recordings-overview")
                         .absolute()
-                        .top(px(top))
+                        .when_some(top, |d, t| d.top(px(t)))
+                        .when_some(bottom, |d, b| d.bottom(px(b)))
                         .when_some(left, |d, l| d.left(px(l)))
                         .when_some(right, |d, r| d.right(px(r)))
                         .w(px(400.))
