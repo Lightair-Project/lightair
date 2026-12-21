@@ -188,7 +188,16 @@ impl StudioWindow {
         });
         let workspace = self.studio.read(cx).workspace().clone();
         let problems = super::row::problems(&workspace);
-        let show = coming || all_here || !problems.is_empty();
+        // guests on the call now (their health is in the panel)
+        let on_call = workspace
+            .sources
+            .values()
+            .filter(|s| s.kind == super::KIND)
+            .filter(|s| {
+                matches!(Look::of(s).state, super::State::Live | super::State::Struggling | super::State::Reconnecting)
+            })
+            .count();
+        let show = coming || all_here || !problems.is_empty() || on_call > 0;
         let paused = coming
             && recs
                 .iter()
@@ -223,8 +232,10 @@ impl StudioWindow {
                     "triangle-alert"
                 } else if all_here {
                     "circle-check"
-                } else {
+                } else if coming {
                     "upload"
+                } else {
+                    "users"
                 })
                 .size(px(12.))
                 .text_color(colour),
@@ -237,7 +248,8 @@ impl StudioWindow {
                     let pct = if total > 0 { here as f64 * 100.0 / total as f64 } else { 0.0 };
                     format!("Guest status · {done} of {n} files · {pct:.0}%")
                 }
-                _ => "Guest status · all here".to_string(),
+                _ if all_here => "Guest status · all here".to_string(),
+                _ => format!("Guest status · {on_call} on the call"),
             })
             .tooltip(ui::tip(if !problems.is_empty() {
                 "What's wrong, and the fix"
@@ -354,7 +366,15 @@ impl StudioWindow {
         let recs = self.guest_recs(cx);
         let workspace = self.studio.read(cx).workspace().clone();
         let problems = super::row::problems(&workspace);
-        if recs.is_empty() && problems.is_empty() {
+        // every guest with a link: their state and how their call is doing
+        let guests: Vec<(lightair_model::Source, Look)> = workspace
+            .sources
+            .values()
+            .filter(|s| s.kind == super::KIND)
+            .map(|s| ((**s).clone(), Look::of(s)))
+            .filter(|(_, l)| !matches!(l.state, super::State::NoLink | super::State::Ended))
+            .collect();
+        if recs.is_empty() && problems.is_empty() && guests.is_empty() {
             return None;
         }
         let here = recs.iter().filter(|r| r.done()).count();
@@ -364,6 +384,88 @@ impl StudioWindow {
             (true, Some(t)) => t,
             _ => "Guests' recordings".into(),
         };
+        let guest_rows: Vec<AnyElement> = guests
+            .iter()
+            .enumerate()
+            .map(|(i, (s, l))| {
+                let source = s.id;
+                let health = match l
+                    .facts
+                    .stats
+                    .filter(|_| matches!(l.state, super::State::Live | super::State::Struggling))
+                {
+                    Some(st) => {
+                        let mut parts = Vec::new();
+                        if st.height > 0 {
+                            parts.push(if st.height >= 2160 { "4K".to_string() } else { format!("{}p", st.height) });
+                        }
+                        if st.rtt_ms > 0 {
+                            parts.push(format!("{} ms", st.rtt_ms));
+                        }
+                        parts.push(format!("{:.1} % lost", st.loss * 100.0));
+                        parts.push(match l.route() {
+                            Route::Relayed => "relayed".into(),
+                            Route::Router => "router".into(),
+                            Route::Local => "this network".into(),
+                            _ => "direct".into(),
+                        });
+                        parts.join(" · ")
+                    }
+                    None => l.line(),
+                };
+                let (word, colour) = match l.state {
+                    super::State::Live => ("Good", tok::ok()),
+                    super::State::Struggling => ("Struggling", tok::warn()),
+                    super::State::Reconnecting => ("Reconnecting", tok::warn()),
+                    super::State::Asking => ("Asking to join", tok::warn()),
+                    super::State::CantConnect => ("Can't connect", tok::error()),
+                    super::State::Joining => ("Joining", tok::text_tertiary()),
+                    super::State::Left => ("Left", tok::text_tertiary()),
+                    _ => ("Waiting", tok::text_tertiary()),
+                };
+                div()
+                    .id(("guest-status-row", i))
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .py_1()
+                    .px_1()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(tok::bg_raised()))
+                    .child(ui::icon("user").size(px(14.)).text_color(super::icon_colour(s)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(s.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .font_family(crate::ui::MONO)
+                                    .text_color(tok::text_tertiary())
+                                    .child(health),
+                            ),
+                    )
+                    .child(div().flex_none().text_size(px(11.5)).text_color(colour).child(word))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.guests_ui.overview = false;
+                        this.select_source_object(source, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
         let problem_rows: Vec<AnyElement> = problems
             .iter()
             .enumerate()
@@ -505,7 +607,19 @@ impl StudioWindow {
                         .when(!problems.is_empty(), |d| {
                             d.child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child("Guest status"))
                                 .children(problem_rows)
-                                .when(!recs.is_empty(), |d| d.child(div().h(px(1.)).bg(tok::border())))
+                                .when(!recs.is_empty() || !guests.is_empty(), |d| {
+                                    d.child(div().h(px(1.)).bg(tok::border()))
+                                })
+                        })
+                        // every guest: their state and their call's health
+                        .when(!guests.is_empty(), |d| {
+                            d.when(problems.is_empty(), |d| {
+                                d.child(
+                                    div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child("Guest status"),
+                                )
+                            })
+                            .children(guest_rows)
+                            .when(!recs.is_empty(), |d| d.child(div().h(px(1.)).bg(tok::border())))
                         })
                         .when(!recs.is_empty(), |d| {
                             d.child(
