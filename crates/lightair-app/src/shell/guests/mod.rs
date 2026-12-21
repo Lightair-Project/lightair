@@ -40,7 +40,7 @@ mod sheet;
 pub(crate) mod store;
 mod uploads;
 
-pub(super) use row::{ROW_H, row_label, row_marks};
+pub(super) use row::icon_colour;
 pub(super) use sheet::GuestSheet;
 
 pub(crate) const KIND: &str = host::KIND;
@@ -331,17 +331,6 @@ impl Look {
                 }
                 if parts.is_empty() { "On the call".into() } else { parts.join(" · ") }
             }
-        }
-    }
-    /// Their state in full, for the row's tooltip.
-    pub fn line_long(&self) -> String {
-        match self.state {
-            State::CantConnect => "Their network blocks direct calls".into(),
-            State::Left => match self.uploaded().filter(|f| *f < 1.0) {
-                Some(f) => format!("Left · uploading {:.0}%", f * 100.0),
-                None => "Left".into(),
-            },
-            _ => self.line(),
         }
     }
 }
@@ -773,6 +762,18 @@ impl StudioWindow {
         out
     }
 
+    /// Selects the object showing `source` in the scene shown (the footer's Show for a guest).
+    pub(in crate::shell) fn select_source_object(&mut self, source: Id, cx: &mut Context<Self>) {
+        let studio = self.studio.read(cx);
+        let object = studio
+            .selected_scene
+            .and_then(|s| studio.workspace().scene(s))
+            .and_then(|sc| sc.objects.iter().find(|o| o.source == Some(source)).map(|o| o.id));
+        if object.is_some() {
+            self.select_object(object, cx);
+        }
+    }
+
     /// Esc: closes what the guests' side has open over the window (true if it closed something).
     pub(super) fn guests_escape(&mut self, cx: &mut Context<Self>) -> bool {
         let ui = &mut self.guests_ui;
@@ -872,6 +873,11 @@ impl StudioWindow {
             }
             // the show recording, as far as guests' rows go (a check of "Not recording on their side")
             "guest-show-rec" => SHOW_RECORDING.with(|r| r.set(rest.trim() != "off")),
+            // the Guest status panel, opened from the footer
+            "guest-problems" => {
+                self.open_guest_recordings(cx);
+                self.guests_ui.overview_from_footer = true;
+            }
             "guest-overview" => {
                 self.guests_ui.overview = !self.guests_ui.overview;
             }

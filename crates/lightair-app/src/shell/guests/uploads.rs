@@ -186,13 +186,17 @@ impl StudioWindow {
                 _ => false,
             }
         });
-        let show = coming || all_here;
+        let workspace = self.studio.read(cx).workspace().clone();
+        let problems = super::row::problems(&workspace);
+        let show = coming || all_here || !problems.is_empty();
         let paused = coming
             && recs
                 .iter()
                 .filter(|r| !r.done())
                 .all(|r| r.look.facts.upload.as_ref().is_some_and(|u| u.state == "paused"));
-        let colour = if paused {
+        let colour = if problems.iter().any(|p| p.error) {
+            tok::error()
+        } else if !problems.is_empty() || paused {
             tok::warn()
         } else if all_here {
             tok::ok()
@@ -212,15 +216,33 @@ impl StudioWindow {
             .whitespace_nowrap()
             .hover(|d| d.bg(tok::bg_raised()))
             .text_color(colour)
-            .child(ui::icon(if all_here { "circle-check" } else { "upload" }).size(px(12.)).text_color(colour))
-            .child(if all_here {
-                "Guests' files all here".to_string()
-            } else {
-                let pct = if total > 0 { here as f64 * 100.0 / total as f64 } else { 0.0 };
-                format!("Guests {done} of {n} · {pct:.0}%")
+            .child(
+                ui::icon(if problems.iter().any(|p| p.error) {
+                    "circle-x"
+                } else if !problems.is_empty() {
+                    "triangle-alert"
+                } else if all_here {
+                    "circle-check"
+                } else {
+                    "upload"
+                })
+                .size(px(12.))
+                .text_color(colour),
+            )
+            // a problem first; else the uploads; else all here, for a moment
+            .child(match problems.len() {
+                1 => format!("Guest status · {}", problems[0].title),
+                p if p > 1 => format!("Guest status · {p} problems"),
+                _ if coming => {
+                    let pct = if total > 0 { here as f64 * 100.0 / total as f64 } else { 0.0 };
+                    format!("Guest status · {done} of {n} files · {pct:.0}%")
+                }
+                _ => "Guest status · all here".to_string(),
             })
-            .tooltip(ui::tip(if paused {
-                "Paused while the calls need the connection"
+            .tooltip(ui::tip(if !problems.is_empty() {
+                "What's wrong, and the fix"
+            } else if paused {
+                "Their recordings wait while the calls need the connection"
             } else {
                 "Guests' own recordings, coming in"
             }))
@@ -330,7 +352,9 @@ impl StudioWindow {
             return None;
         }
         let recs = self.guest_recs(cx);
-        if recs.is_empty() {
+        let workspace = self.studio.read(cx).workspace().clone();
+        let problems = super::row::problems(&workspace);
+        if recs.is_empty() && problems.is_empty() {
             return None;
         }
         let here = recs.iter().filter(|r| r.done()).count();
@@ -340,6 +364,56 @@ impl StudioWindow {
             (true, Some(t)) => t,
             _ => "Guests' recordings".into(),
         };
+        let problem_rows: Vec<AnyElement> = problems
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let fix = match &p.fix {
+                    super::row::Fix::AddRelay => {
+                        Button::new(("guest-problem-fix", i)).label("Add a relay…").xsmall().outline().on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.guests_ui.overview = false;
+                                this.open_connect_cloudflare(window, cx);
+                            }),
+                        )
+                    }
+                    super::row::Fix::Show(source) => {
+                        let source = *source;
+                        Button::new(("guest-problem-fix", i)).label("Show").xsmall().outline().on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.guests_ui.overview = false;
+                                this.select_source_object(source, cx);
+                            },
+                        ))
+                    }
+                };
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2p5()
+                    .p_2()
+                    .rounded(px(6.))
+                    .bg(tok::bg_app())
+                    .child(
+                        ui::icon(if p.error { "circle-x" } else { "triangle-alert" })
+                            .size(px(14.))
+                            .text_color(if p.error { tok::error() } else { tok::warn() })
+                            .mt(px(1.)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).child(p.title.clone()))
+                            .child(div().text_size(px(11.)).text_color(tok::text_secondary()).child(p.detail.clone())),
+                    )
+                    .child(fix)
+                    .into_any_element()
+            })
+            .collect();
         let mut rows = div().flex().flex_col();
         for (i, r) in recs.iter().enumerate() {
             rows = rows.child(self.overview_row(r, i, storage));
@@ -427,28 +501,36 @@ impl StudioWindow {
                         .border_color(tok::border_strong())
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(title),
-                                )
-                                .when(!after, |d| {
-                                    d.child(
+                        // what's wrong first, each with its fix
+                        .when(!problems.is_empty(), |d| {
+                            d.child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child("Guest status"))
+                                .children(problem_rows)
+                                .when(!recs.is_empty(), |d| d.child(div().h(px(1.)).bg(tok::border())))
+                        })
+                        .when(!recs.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
                                         div()
-                                            .text_size(px(11.5))
-                                            .text_color(tok::text_tertiary())
-                                            .child(format!("{here} of {} here", recs.len())),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(title),
                                     )
-                                }),
-                        )
+                                    .when(!after, |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(tok::text_tertiary())
+                                                .child(format!("{here} of {} here", recs.len())),
+                                        )
+                                    }),
+                            )
+                        })
                         .when(after, |d| {
                             d.child(
                                 div()
@@ -457,9 +539,9 @@ impl StudioWindow {
                                     .child("Their pages must stay open. Edit meanwhile; their files fill in."),
                             )
                         })
-                        .child(rows)
-                        .child(div().h(px(1.)).bg(tok::border()))
-                        .child(footer),
+                        .when(!recs.is_empty(), |d| {
+                            d.child(rows).child(div().h(px(1.)).bg(tok::border())).child(footer)
+                        }),
                 )
                 .into_any_element(),
         )

@@ -238,9 +238,8 @@ impl StudioWindow {
             let open =
                 if holds { tm.folds.get(&id).map_or(if collapsed { 0.0 } else { 1.0 }, |e| e.value(now)) } else { 0.0 };
             let zone = hint.filter(|(t, _)| *t == id).map(|(_, z)| z);
-            // a guest's row has their state under the name
+            // a guest's state is the colour of its icon (its problems are in the footer)
             let guest = object.source.and_then(|s| workspace.sources.get(&s)).filter(|s| s.kind == super::guests::KIND).cloned();
-            let row_h = if guest.is_some() { super::guests::ROW_H } else { ROW };
             // Prefab instances' names in the accent colour, as in Unity.
             let text = match (shown, prefab) {
                 (false, _) => tok::text_tertiary(),
@@ -253,7 +252,7 @@ impl StudioWindow {
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .h(px(row_h * reveal))
+                .h(px(ROW * reveal))
                 .when(reveal < 1.0, |d| d.opacity(reveal).overflow_hidden())
                 .mx_1()
                 .pr_1()
@@ -379,19 +378,16 @@ impl StudioWindow {
                         },
                     ))
                 }))
-                .child(ui::icon(icon).size(px(14.)).text_color(match (shown, prefab) {
-                    (false, _) => tok::text_tertiary(),
-                    (true, true) => tok::prefab(),
-                    (true, false) => tok::text_secondary(),
+                .child(ui::icon(icon).size(px(14.)).text_color(match (shown, prefab, &guest) {
+                    (false, _, _) => tok::text_tertiary(),
+                    (true, true, _) => tok::prefab(),
+                    (true, false, Some(g)) => super::guests::icon_colour(g),
+                    (true, false, None) => tok::text_secondary(),
                 }))
-                .child(match &guest {
-                    Some(g) => super::guests::row_label(self.row_label(target, &object.name, text), g),
-                    None => self.row_label(target, &object.name, text),
-                })
+                .child(self.row_label(target, &object.name, text))
                 .when(object.source.is_some_and(|s| super::cant_read::blocked(s).is_some()), |d| {
                     d.child(super::cant_read::row_warning(i))
                 })
-                .when_some(guest.as_deref(), |d, s| d.child(super::guests::row_marks(s, i)))
                 .child(
                     ui::icon_button(
                         ("lock", i),
