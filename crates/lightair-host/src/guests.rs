@@ -7,13 +7,14 @@
 //!   camera's (`phone_decode`: VideoToolbox on macOS, Media Foundation on Windows), or as VP8
 //!   decoded by `lightair-guests` and copied into a buffer of the compositor's; each picture
 //!   is published as the source's newest ([`crate::frames`]), so the compositor draws it like any
-//!   runtime's. The last picture stays while the guest reconnects or after they leave.
+//!   runtime's. The last picture stays while the guest reconnects; when they leave their source
+//!   shows nothing until they're back, and their decoder is let go.
 //! - **A guest's sound** goes into the mixer by the source's id (a track takes it like any other
 //!   source).
 //! - **What a guest hears** ([`Hears`]): the program without their own sound (a mix-minus the
 //!   audio engine makes per guest), the program itself, or nothing, resampled to 48 kHz and sent
 //!   to each admitted, connected guest the moment each block is mixed.
-//! - **What a guest sees** (`program_return`): the program as video in two versions, Normal and
+//! - **What a guest sees** (`watch`): the program as video in two versions, Normal and
 //!   Small, each encoded once by an encoder of its own (`own_outputs`: H.264, at most 30 frames a
 //!   second, at its own rate) and only while a guest takes it; each guest gets the one their
 //!   link carries (`lightair-guests`).
@@ -85,6 +86,10 @@ struct Route {
     hears: Hears,
     /// The decoded picture's height, once there is one.
     height: u32,
+    /// On the call (live or reconnecting): their sound back is taken; and whether a picture of
+    /// theirs is shown.
+    on_call: bool,
+    showing: bool,
 }
 
 #[derive(Default)]
@@ -135,8 +140,8 @@ impl Sink for Router {
 
     fn changed(&self, _key: &str) {
         GENERATION.fetch_add(1, Ordering::Relaxed);
-        // a guest came or went: whether the program's encoder for them runs
-        program_return::nudge();
+        // a guest came or went: their sound back and picture, the program's encoders for them
+        watch::nudge();
     }
 
     fn network(&self) {
@@ -223,6 +228,9 @@ fn set_height(key: &str, height: u32) {
         r.height = height;
         GENERATION.fetch_add(1, Ordering::Relaxed);
     }
+    if let Some(r) = router().routes.lock().get_mut(key) {
+        r.showing = true;
+    }
 }
 
 /// One Guest source's runtime: its pictures decoded on a thread of its own while it lasts.
@@ -236,23 +244,23 @@ impl GuestRuntime {
         crate::audio_host::feed_slot(id);
         let (tx, rx) = crossbeam_channel::bounded::<(Vec<u8>, u64)>(120);
         let key = id.to_string();
-        router()
-            .routes
-            .lock()
-            .insert(key.clone(), Route { units: tx, hears: Hears::from_settings(settings), height: 0 });
+        router().routes.lock().insert(
+            key.clone(),
+            Route { units: tx, hears: Hears::from_settings(settings), height: 0, on_call: false, showing: false },
+        );
         let spawned =
             std::thread::Builder::new().name("lightair-guest-decode".into()).spawn(move || decode(id, key, rx));
         if spawned.is_err() {
             tracing::warn!(%id, "guest: couldn't start its decoder");
         }
-        returns::hold(id, Hears::from_settings(settings));
+        // nothing more until they're on the call (`watch`): no tap, no decoder
         GuestRuntime { id }
     }
 
     pub fn set_settings(&mut self, settings: &serde_json::Value) {
         let hears = Hears::from_settings(settings);
         let changed = router().routes.lock().get_mut(&self.id.to_string()).is_some_and(|r| {
-            let changed = r.hears != hears;
+            let changed = r.hears != hears && r.on_call;
             r.hears = hears;
             changed
         });
@@ -288,9 +296,16 @@ fn decode(id: Id, key: String, units: crossbeam_channel::Receiver<(Vec<u8>, u64)
         set_height(&k, image.size().1);
         crate::frames::publish(id, image.clone());
     });
-    let mut decoder = crate::phone_decode::Decoder::new(true, pictures);
+    // made with their first picture, let go when they leave (an empty unit says so)
+    let mut decoder: Option<crate::phone_decode::Decoder> = None;
     for (unit, pts) in units {
-        decoder.video(false, &unit, pts, None);
+        if unit.is_empty() {
+            decoder = None;
+            continue;
+        }
+        decoder
+            .get_or_insert_with(|| crate::phone_decode::Decoder::new(true, pictures.clone()))
+            .video(false, &unit, pts, None);
     }
 }
 
@@ -299,24 +314,28 @@ fn decode(_id: Id, _key: String, units: crossbeam_channel::Receiver<(Vec<u8>, u6
     for _ in units {}
 }
 
-/// The program for guests: each version's encoder started when the first guest takes it and
-/// stopped when the last one goes. On a thread of its own, woken by guests' changes (a guest
-/// moving between versions says so too).
-#[cfg(any(target_os = "macos", windows))]
-mod program_return {
+/// What follows guests coming and going, on a thread of its own woken by their changes (and
+/// only then: nothing runs at rest):
+/// - **Their sound back** ([`returns`]): a guest's mix-minus tap is taken while they're on the
+///   call and let go when they're not: an invited guest who hasn't joined costs nothing.
+/// - **Their picture**: when they leave (or are sent away, or their link ends), their source
+///   shows nothing rather than their last picture, and their decoder is let go.
+/// - **The program for guests**: each version's encoder started when the first guest takes it
+///   and stopped when the last one goes (a guest moving between versions says so too).
+mod watch {
     use std::time::Duration;
 
     use super::*;
 
     static NUDGE: OnceLock<crossbeam_channel::Sender<()>> = OnceLock::new();
 
-    /// Whether the encoder should run may have changed.
+    /// Something about a guest may have changed.
     pub(super) fn nudge() {
         let tx = NUDGE.get_or_init(|| {
             let (tx, rx) = crossbeam_channel::bounded(1);
-            let spawned = std::thread::Builder::new().name("lightair-guests-program".into()).spawn(move || run(rx));
+            let spawned = std::thread::Builder::new().name("lightair-guests-watch".into()).spawn(move || run(rx));
             if spawned.is_err() {
-                tracing::warn!("guests: no thread for the program's encoder");
+                tracing::warn!("guests: no thread to follow them");
             }
             tx
         });
@@ -324,13 +343,11 @@ mod program_return {
     }
 
     fn run(nudges: crossbeam_channel::Receiver<()>) {
-        use lightair_guests::ReturnQuality;
-        let mut running = [false; 2];
-        let (mut retry, mut said) = (false, false);
+        let mut encoders = Encoders::default();
         loop {
             // at rest: until a guest changes; a start that failed (the canvas not ready yet) is
             // tried again twice a second
-            let woke = if retry {
+            let woke = if encoders.retry {
                 !matches!(
                     nudges.recv_timeout(Duration::from_millis(500)),
                     Err(crossbeam_channel::RecvTimeoutError::Disconnected)
@@ -341,41 +358,90 @@ mod program_return {
             if !woke {
                 return;
             }
-            retry = false;
+            follow();
+            encoders.follow();
+        }
+    }
+
+    /// Each guest's sound back and picture as their phase says.
+    fn follow() {
+        let routes: Vec<(String, Hears, bool, bool)> =
+            router().routes.lock().iter().map(|(k, r)| (k.clone(), r.hears, r.on_call, r.showing)).collect();
+        for (key, hears, was_on, showing) in routes {
+            let Some(id) = id_of(&key) else { continue };
+            let phase = service().status(&key).map(|s| s.phase);
+            let on = matches!(phase, Some(Phase::Live | Phase::Reconnecting));
+            if on != was_on {
+                if on {
+                    returns::set(id, hears);
+                } else {
+                    returns::release(id);
+                }
+            }
+            // gone (not on the call nor coming onto it): nothing of theirs shown
+            let gone = !on && !matches!(phase, Some(Phase::Joining));
+            let clear = gone && showing;
+            if let Some(r) = router().routes.lock().get_mut(&key) {
+                r.on_call = on;
+                if clear {
+                    r.showing = false;
+                    r.height = 0;
+                    let _ = r.units.try_send((Vec::new(), 0));
+                }
+            }
+            if clear {
+                #[cfg(any(target_os = "macos", windows))]
+                crate::frames::forget(id);
+                GENERATION.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Encoders {
+        running: [bool; 2],
+        retry: bool,
+        said: bool,
+    }
+
+    impl Encoders {
+        #[cfg(any(target_os = "macos", windows))]
+        fn follow(&mut self) {
+            use lightair_guests::ReturnQuality;
+            self.retry = false;
             let guests = service();
             for q in ReturnQuality::ALL {
                 let i = q.index();
                 let wanted = guests.program_wanted(q);
-                if !wanted && running[i] {
+                if !wanted && self.running[i] {
                     crate::own_outputs::stop_guest_return(i);
-                    running[i] = false;
+                    self.running[i] = false;
                 }
-                if !wanted || running[i] {
+                if !wanted || self.running[i] {
                     continue;
                 }
                 let to: crate::own_outputs::GuestPictures =
                     Arc::new(move |data, key, pts| service().send_program(q, data, key, pts));
                 let keyframe: crate::own_outputs::GuestKeyframe = Arc::new(move || service().program_keyframe(q));
-                let started = crate::program::primary_canvas()
-                    .ok_or_else(|| "there's no canvas yet".to_string())
-                    .and_then(|canvas| crate::own_outputs::start_guest_return(i, canvas, q.size(), q.kbps(), to, keyframe));
+                let started =
+                    crate::program::primary_canvas().ok_or_else(|| "there's no canvas yet".to_string()).and_then(
+                        |canvas| crate::own_outputs::start_guest_return(i, canvas, q.size(), q.kbps(), to, keyframe),
+                    );
                 match started {
-                    Ok(()) => (running[i], said) = (true, false),
+                    Ok(()) => (self.running[i], self.said) = (true, false),
                     Err(e) => {
-                        if !std::mem::replace(&mut said, true) {
+                        if !std::mem::replace(&mut self.said, true) {
                             tracing::warn!(%e, "guests: the program can't be encoded for them yet");
                         }
-                        retry = true;
+                        self.retry = true;
                     }
                 }
             }
         }
-    }
-}
 
-#[cfg(not(any(target_os = "macos", windows)))]
-mod program_return {
-    pub(super) fn nudge() {}
+        #[cfg(not(any(target_os = "macos", windows)))]
+        fn follow(&mut self) {}
+    }
 }
 
 /// The host talking to one guest alone (Talk held): the host's microphone (mono, at
@@ -429,7 +495,7 @@ mod talk {
 
 /// The sound sent back to guests, at 48 kHz: one tap on the audio engine per guest that hears
 /// something: the program without their own sound ([`Hears::Everyone`]: a true mix-minus) or the
-/// program itself ([`Hears::Program`]). Taken only while that guest exists.
+/// program itself ([`Hears::Program`]). Taken only while that guest is on the call (`watch`).
 mod returns {
     use super::*;
 
@@ -453,11 +519,6 @@ mod returns {
             Hears::Program => Some(crate::audio_host::tap_mix(0, send)),
             Hears::Silence => None,
         }
-    }
-
-    /// A guest exists: starts what it hears.
-    pub(super) fn hold(id: Id, hears: Hears) {
-        set(id, hears);
     }
 
     /// A guest's way of hearing changed.
