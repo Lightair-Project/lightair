@@ -120,6 +120,18 @@ impl Sink for Router {
         crate::bridge::sound(id, &refs, rate);
     }
 
+    /// Sound with the moment it's to be played: the mixer holds it to that moment (plus the
+    /// latency every stamped source has), lined up with the picture `lightair-guests` hands over
+    /// then.
+    fn audio_at(&self, key: &str, samples: &[f32], channels: u32, rate: u32, at: Option<std::time::Instant>) {
+        let Some(at) = at else { return self.audio(key, samples, channels, rate) };
+        let Some(slot) = id_of(key).and_then(crate::audio_host::slot_of) else { return };
+        // the moment on Lightair's clock (the pictures' too)
+        let now = std::time::Instant::now();
+        let ahead = if at >= now { (at - now).as_nanos() as i64 } else { -((now - at).as_nanos() as i64) };
+        slot.push_at(samples, channels, rate, crate::clock::now_ns() as i64 + ahead);
+    }
+
     fn changed(&self, _key: &str) {
         GENERATION.fetch_add(1, Ordering::Relaxed);
         // a guest came or went: whether the program's encoder for them runs
