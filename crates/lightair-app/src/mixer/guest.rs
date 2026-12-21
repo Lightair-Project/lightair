@@ -9,6 +9,7 @@ use std::cell::Cell;
 
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable, Sizable};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_host::guests::api::{Controls, EchoBy};
 use lightair_host::guests::{Hears, service};
@@ -65,7 +66,11 @@ impl MixerPanel {
                                 "Runs on their side: only their device can cancel their own speakers' echo. Off for headphones or music. Their page shows who changed it.",
                             )),
                     )
-                    .children(by.map(|b| div().min_w_0().truncate().text_size(px(10.)).text_color(tok::text_tertiary()).child(b))),
+                    // (while their sound clips, that's said here instead: it's what to act on)
+                    .map(|d| match self.guest_too_loud(source) {
+                        Some(loud) => d.child(loud),
+                        None => d.children(by.map(|b| div().min_w_0().truncate().text_size(px(10.)).text_color(tok::text_tertiary()).child(b))),
+                    }),
             )
             .child(ui::switch_small(("guest-echo", i), on).on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -128,7 +133,6 @@ impl MixerPanel {
                         "What they hear back. Everyone but them: the show without their own voice, so there's no echo. Change it only to send the program mix or silence.",
                     )),
             )
-            .children(self.guest_too_loud(source))
     }
 
     /// The strip's foot for a guest: their microphone (one of theirs, as their page lists them).
@@ -230,32 +234,21 @@ impl MixerPanel {
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |this, _, _, cx| stop(this, cx)))
     }
 
-    /// "Too loud" under Hears while their page says their sound clips (one line; the whole of it
+    /// "Too loud" under Echo cancellation while their page says their sound clips (one line; the whole of it
     /// on hover).
     pub(super) fn guest_too_loud(&self, source: &Source) -> Option<Stateful<Div>> {
         let loud = Facts::of(&source.id.to_string()).report.is_some_and(|r| r.too_loud);
         let words = format!("Too loud: ask {} to turn the mic down", first(source));
         loud.then(|| {
             div()
-                .id(("guest-too-loud", source.id.to_string().len()))
+                .id(SharedString::from(format!("guest-too-loud-{}", source.id)))
                 .flex()
                 .items_center()
                 .gap_1()
-                .px_1p5()
-                .h(px(22.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(tok::warn().opacity(0.5))
-                .bg(tok::warn().opacity(0.08))
-                .child(ui::icon("triangle-alert").size(px(11.)).text_color(tok::warn()).flex_none())
+                .min_w_0()
+                .child(ui::icon("triangle-alert").size(px(10.)).text_color(tok::warn()).flex_none())
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(10.5))
-                        .text_color(tok::warn())
-                        .child(words.clone()),
+                    div().flex_1().min_w_0().truncate().text_size(px(10.)).text_color(tok::warn()).child(words.clone()),
                 )
                 .tooltip(ui::tip(words))
         })
