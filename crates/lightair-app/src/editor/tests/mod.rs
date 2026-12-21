@@ -1,6 +1,7 @@
 //! The Editor's tests (docs/plans/editor-parity.md, phase G): the edits under the timeline's
-//! tools, the speed chips, the names undo and History give, the command keys and the Remote
-//! API's keys. Each works on a sequence made here, with made-up media (no files are read).
+//! tools, the speed chips, the names undo and History give, the command keys, the Remote API's
+//! keys, a track's look and the layouts track. Each works on a sequence made here, with made-up
+//! media (no files are read).
 //!
 //! What needs a running Editor (its session is an entity of the window and reads the Studio,
 //! which needs the engine) isn't reached from here: docs/plans/editor-parity-tests.md, Desktop.
@@ -10,6 +11,7 @@ mod linked;
 mod model;
 mod more;
 mod names;
+mod tracks;
 mod trim;
 
 use lightair_model::Id;
