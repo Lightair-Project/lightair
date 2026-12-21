@@ -103,6 +103,30 @@ impl Model {
         p.canvas(self.canvas).or_else(|| p.compound(self.canvas)).map(|c| c.name.clone())
     }
 
+    /// Following the speaker: each camera's sound track, in the canvas's camera order. A remote
+    /// guest's camera is heard on their own voice's track; the other cameras take the sound
+    /// tracks with clips that are left, in order.
+    pub(super) fn follow_mics(&self) -> Vec<Id> {
+        let Some(seq) = self.seq() else { return Vec::new() };
+        let with_sound: Vec<Id> = seq
+            .tracks
+            .iter()
+            .filter(|t| t.kind == lightair_render::sequence::TrackKind::Audio && !t.clips.is_empty())
+            .map(|t| t.id)
+            .collect();
+        let guest_of = |media: Id| self.medium(media).and_then(|m| m.guest()).map(|g| g.key);
+        let voice_of = |key: &str| {
+            seq.tracks
+                .iter()
+                .filter(|t| t.kind == lightair_render::sequence::TrackKind::Audio)
+                .find(|t| t.clips.iter().any(|c| !c.muted && guest_of(c.media).as_deref() == Some(key)))
+                .map(|t| t.id)
+        };
+        let theirs: Vec<Option<Id>> = seq.cameras().iter().map(|m| guest_of(*m).and_then(|k| voice_of(&k))).collect();
+        let mut rest = with_sound.into_iter().filter(|t| !theirs.contains(&Some(*t)));
+        theirs.iter().filter_map(|t| t.or_else(|| rest.next())).collect()
+    }
+
     /// A medium of the project.
     pub(super) fn medium(&self, id: Id) -> Option<&Media> {
         self.project.as_ref()?.media(id)

@@ -1345,12 +1345,8 @@ impl Model {
                     None => base.as_ref().and_then(|l| l.follow.clone()),
                     Some(false) => None,
                     Some(true) => {
-                        let mics: Vec<lightair_model::Id> = seq
-                            .tracks
-                            .iter()
-                            .filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty())
-                            .map(|t| t.id)
-                            .collect();
+                        // each camera on its own voice (a guest's camera on theirs)
+                        let mics = self.follow_mics();
                         let cuts = self
                             .owned()
                             .map(|o| lightair_render::speaker::follow(o.view(), &mics, start, end))
@@ -1396,12 +1392,7 @@ impl Model {
                             .any(|(_, sl)| sl.iter().any(|s| s.shows == lightair_render::edit::SlotShows::Speaker))
                     });
                 if l.follow.is_none() && speaker_slot {
-                    let mics: Vec<lightair_model::Id> = seq
-                        .tracks
-                        .iter()
-                        .filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty())
-                        .map(|t| t.id)
-                        .collect();
+                    let mics = self.follow_mics();
                     let cuts = self
                         .owned()
                         .map(|o| lightair_render::speaker::follow(o.view(), &mics, start, end))
