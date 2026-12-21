@@ -342,6 +342,9 @@ pub struct EncoderConfig {
     pub keyint_ms: Option<u32>,
     /// ProRes's flavour (ProRes only).
     pub prores: lightair_model::ProResFlavour,
+    /// Keeps the picture's transparency: HEVC with an alpha layer (VideoToolbox; macOS only),
+    /// whatever `video_encoder` says. A raw recording's sources drawn by the compositor.
+    pub alpha: bool,
 }
 
 impl EncoderConfig {
@@ -368,7 +371,7 @@ impl EncoderConfig {
             Some("rate control")
         } else if self.advanced.profile != other.advanced.profile || self.advanced.level != other.advanced.level {
             Some("profile")
-        } else if self.prores != other.prores {
+        } else if self.prores != other.prores || self.alpha != other.alpha {
             Some("codec")
         } else if self.fps_divisor != other.fps_divisor {
             Some("frame rate")
@@ -633,6 +636,7 @@ pub fn default_encoders(available: &[String], video_bitrate_kbps: u32, constant_
         advanced: Default::default(),
         keyint_ms: None,
         prores: Default::default(),
+        alpha: false,
     }
 }
 

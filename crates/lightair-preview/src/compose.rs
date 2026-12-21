@@ -507,6 +507,8 @@ struct View {
     drawer: Option<Drawer>,
     /// A size nothing could be made for (not tried again; the view isn't drawn).
     failed: Option<(u32, u32)>,
+    /// One source drawn alone for a raw recording (see-through, not counted as shown).
+    alone: bool,
 }
 
 impl View {
@@ -580,7 +582,12 @@ impl State {
         // a source shown alone (its projector) is drawn as a scene of its own, with its id
         let solos: Vec<Id> =
             asked.iter().map(|(_, v)| v.scene).filter(|id| prepared.sources.contains_key(id)).collect();
-        let base = self.doc.update(&prepared, &solos, &canvas);
+        // and a source a raw recording records alone, a scene of its own at its picture's size
+        let alone: Vec<(Id, program_source::Solo)> = program_source::scene_targets(self.canvas)
+            .into_iter()
+            .filter_map(|t| Some((t.scene, t.solo.filter(|s| prepared.sources.contains_key(&s.source))?)))
+            .collect();
+        let base = self.doc.update(&prepared, &solos, &alone, &canvas);
         // the scenes previews show in the program's place (those still in the document)
         let wanted: Vec<(Arc<Shared>, SceneView)> =
             asked.into_iter().filter(|(_, v)| base.scene(v.scene).is_some()).collect();
@@ -631,7 +638,8 @@ impl State {
         scenes.extend(overlays);
         // the views' scenes, in a steady order (the sources shown are worked out again when it
         // changes)
-        let mut viewed: BTreeSet<Id> = self.views.values().map(|v| v.scene).collect();
+        // (a source recorded alone doesn't count as shown: it's drawn while the program shows it)
+        let mut viewed: BTreeSet<Id> = self.views.values().filter(|v| !v.alone).map(|v| v.scene).collect();
         // (a transition looked at on a preview of the cued scene also draws the scene on air)
         let mixing = lightair_host::show::mix().filter(|m| m.preview && base.scene(m.from).is_some());
         viewed.extend(mixing.filter(|m| viewed.contains(&m.to)).map(|m| m.from));
@@ -842,6 +850,12 @@ impl State {
                     view.failed = Some(view.size);
                     continue;
                 }
+                // a source recorded alone keeps its transparency
+                if view.alone
+                    && let Some(d) = view.drawer.as_mut()
+                {
+                    d.renderer.compositor().set_transparent(true);
+                }
             }
             let Some(drawer) = view.drawer.as_mut() else { continue };
             let mut pictures = Ready { shots: &shots, stinger: None };
@@ -995,6 +1009,7 @@ impl State {
                 drawn: None,
                 drawer: None,
                 failed: None,
+                alone: false,
             });
             if view.generation != shown.generation {
                 view.generation = shown.generation;
@@ -1004,9 +1019,10 @@ impl State {
             view.size = size;
             view.period = period;
         }
-        // an output's scene: at the canvas's size, at most at its rate
-        let size = (canvas.width.max(2) & !1, canvas.height.max(2) & !1);
+        // an output's scene: at the canvas's size (a source alone: at its own), at most at its rate
+        let whole = (canvas.width.max(2) & !1, canvas.height.max(2) & !1);
         for t in targets {
+            let size = t.solo.map_or(whole, |s| (s.size.0.max(2) & !1, s.size.1.max(2) & !1));
             let (num, den) = (t.fps.0.max(1) as f64, t.fps.1.max(1) as f64);
             let period = Duration::from_secs_f64(den / num).max(tick);
             let view = self.views.entry(ViewKey::Output(t.key)).or_insert_with(|| View {
@@ -1018,6 +1034,7 @@ impl State {
                 drawn: None,
                 drawer: None,
                 failed: None,
+                alone: t.solo.is_some(),
             });
             if view.scene != t.scene {
                 view.scene = t.scene;
@@ -1344,6 +1361,8 @@ struct Doc {
     pins: Option<(Id, Vec<Pinned>)>,
     /// The sources `base` has a scene of their own for, and the canvas's size they're fitted to.
     solos: (Vec<Id>, u32, u32),
+    /// The sources recorded alone it has a scene for (the scene's id and the source).
+    alone: Vec<(Id, program_source::Solo)>,
 }
 
 impl Default for Doc {
@@ -1357,6 +1376,7 @@ impl Default for Doc {
             shown: None,
             pins: None,
             solos: (Vec::new(), 0, 0),
+            alone: Vec::new(),
         }
     }
 }
@@ -1364,10 +1384,18 @@ impl Default for Doc {
 impl Doc {
     /// The engine's workspace `ws` with the overlays' scene, and a scene for each source in
     /// `solos` showing it alone, fitted to `canvas` (the scene has the source's id).
-    fn update(&mut self, ws: &Arc<Workspace>, solos: &[Id], canvas: &Canvas) -> Arc<Workspace> {
+    fn update(
+        &mut self,
+        ws: &Arc<Workspace>,
+        solos: &[Id],
+        recorded: &[(Id, program_source::Solo)],
+        canvas: &Canvas,
+    ) -> Arc<Workspace> {
         let alone = (solos.to_vec(), canvas.width, canvas.height);
         match (&self.from, &self.base) {
-            (Some(from), Some(base)) if Arc::ptr_eq(from, ws) && self.solos == alone => base.clone(),
+            (Some(from), Some(base)) if Arc::ptr_eq(from, ws) && self.solos == alone && self.alone == recorded => {
+                base.clone()
+            }
             _ => {
                 // (a scene shown inside another is drawn as its objects)
                 let mut base = ws.expand_nested().unwrap_or_else(|| Workspace::clone(ws));
@@ -1378,7 +1406,11 @@ impl Doc {
                 for source in solos {
                     base.scenes.push(Arc::new(solo_scene(*source, canvas)));
                 }
+                for (scene, solo) in recorded {
+                    base.scenes.push(Arc::new(recorded_scene(*scene, solo, canvas)));
+                }
                 self.solos = alone;
+                self.alone = recorded.to_vec();
                 let base = Arc::new(base);
                 self.from = Some(ws.clone());
                 self.base = Some(base.clone());
@@ -1610,6 +1642,20 @@ fn solo_scene(source: Id, canvas: &Canvas) -> Scene {
     scene.id = source;
     scene.objects = vec![object];
     scene
+}
+
+/// A scene (with the id `scene`) showing `solo`'s source alone, laid out so that drawn at the
+/// solo's size it fills the frame: a box of that shape as wide as `canvas` (the renderer scales
+/// the canvas's width to the frame's).
+fn recorded_scene(scene: Id, solo: &program_source::Solo, canvas: &Canvas) -> Scene {
+    let w = canvas.width.max(1) as f32;
+    let h = w * solo.size.1.max(1) as f32 / solo.size.0.max(1) as f32;
+    let mut object = lightair_model::Object::new("", solo.source, [(canvas.id, Layout::boxed(0.0, 0.0, w, h))]);
+    object.id = scene;
+    let mut out = Scene::new("");
+    out.id = scene;
+    out.objects = vec![object];
+    out
 }
 
 /// `ws` with no effects on the sources not in `kept`: their pictures, if any, came with their

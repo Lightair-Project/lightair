@@ -1083,25 +1083,6 @@ impl Host {
 
     // ------------------------------------------------------------ avatars and face effects
 
-    /// The screens and cameras a Studio take records: those visible in the program, each once.
-    pub fn studio_take_sources(&self, workspace: &Workspace) -> Vec<(lightair_model::Source, Id)> {
-        let Some(scene) = workspace.program.and_then(|p| workspace.scene(p)) else { return Vec::new() };
-        let canvas = workspace.primary_canvas().id;
-        let mut out: Vec<(lightair_model::Source, Id)> = Vec::new();
-        for object in scene.flatten().objects {
-            let visible = object.layouts.get(&canvas).is_none_or(|l| l.visible);
-            let Some(source) = object.source.and_then(|i| workspace.sources.get(&i)) else { continue };
-            if !visible
-                || !matches!(source.kind.as_str(), lightair_model::kinds::SCREEN | lightair_model::kinds::CAMERA)
-                || out.iter().any(|(s, _)| s.id == source.id)
-            {
-                continue;
-            }
-            out.push(((**source).clone(), source.id));
-        }
-        out
-    }
-
     /// An avatar source's status (`None`: not an avatar).
     pub fn avatar_status(&self, source: Id) -> Option<AvatarStatus> {
         #[cfg(any(target_os = "macos", windows))]

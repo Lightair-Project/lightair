@@ -183,6 +183,8 @@ struct VideoKey {
     fast_scale: bool,
     /// AV1 in 10 bits (HEVC's is the codec's `main10`).
     av1_ten_bit: bool,
+    /// HEVC with an alpha layer: the picture's transparency kept (macOS).
+    alpha: bool,
     /// The GPU maker whose encoder the settings chose, as a PCI vendor id (Windows; 0: any).
     maker: u32,
     /// Its bitrate follows its outputs' connections: the slowest of them (streams with
@@ -2813,6 +2815,9 @@ impl State {
             (VideoCodec::ProRes(_), _) => VideoCodec::ProRes(prores_of(enc.prores)),
             (codec, _) => codec,
         };
+        // transparency kept: HEVC with alpha, 8 bits (VideoToolbox; macOS only)
+        let alpha = enc.alpha && cfg!(target_os = "macos") && track.is_none();
+        let codec = if alpha { VideoCodec::Hevc { main10: false } } else { codec };
         // the Advanced settings (a multitrack stream's track follows the plan instead)
         let own = track.is_none();
         let rate = adv.rate_control.filter(|_| own);
@@ -2855,11 +2860,13 @@ impl State {
             spatial_aq: track.as_ref().and_then(|t| t.tune.spatial_aq),
             fast_scale: track.as_ref().is_some_and(|t| t.tune.fast_scale),
             av1_ten_bit,
+            alpha,
             maker: pictures::maker_of(&enc.video_encoder),
             adapts: enc.adaptive,
             owner: if exclusive { next_id() } else { 0 },
             software: outputs::is_software(&enc.video_encoder),
-            color: colour_of(canvas, carry, codec),
+            // (an alpha layer is encoded from the compositor's BGRA as it is: BT.709, limited)
+            color: if alpha { Color::SRGB } else { colour_of(canvas, carry, codec) },
         };
         if let Some(p) = self.videos.iter().find(|p| p.matches(&key) && *p.canvas.lock() == canvas) {
             return Ok(p.clone());
@@ -2890,7 +2897,7 @@ impl State {
             av1_ten_bit: key.av1_ten_bit,
             quality: key.quality.map(|q| f32::from(q) / 100.0),
             spatial_aq: key.spatial_aq,
-            alpha: None,
+            alpha: key.alpha.then_some(lightair_encode::AlphaMode::Premultiplied),
             alpha_quality: None,
             // HDR10's metadata: mastered for the canvas's peak
             hdr: (key.color.transfer == 16).then(|| {
@@ -4435,6 +4442,7 @@ pub fn start_virtual_camera_scene(scene: Id, canvas: Id) -> Result<(), String> {
                 scene,
                 canvas,
                 fps: (shape.2, shape.3),
+                solo: None,
             });
             with(|st| {
                 st.camera = Some(id);
@@ -4570,6 +4578,7 @@ pub fn start_guest_return(
             },
             keyint_ms: None,
             prores: Default::default(),
+            alpha: false,
         };
         let video = st.video_pipe(canvas, &enc, false, true, Carry::Stream)?;
         let sink: Arc<dyn Sink> =
@@ -4671,6 +4680,7 @@ pub fn start_rtsp(canvas: Id) -> Result<(), String> {
                     advanced: Default::default(),
                     keyint_ms: None,
                     prores: Default::default(),
+                    alpha: false,
                 };
                 st.video_pipe(canvas, &enc, false, false, Carry::Stream)?
             }

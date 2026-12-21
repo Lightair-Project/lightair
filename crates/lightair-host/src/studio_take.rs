@@ -1,14 +1,20 @@
-//! A raw recording's video (docs/plans/screen-studio.md, 4.2): each screen and camera in the
-//! program recorded to a file of its own, picture only, at its own size, as fragmented MP4 (a
-//! recording that stops abruptly keeps what was written). On macOS and Windows: each source's frames as the
-//! compositor captures them (`crate::bridge::publish_capture`) go to a recording of Lightair's
-//! own, keyed by a feed of the take's.
+//! A raw recording's video (docs/plans/raw-recording.md): every source on air whose picture
+//! changes on its own recorded to a file of its own, picture only, at its own size, as fragmented
+//! MP4 (a recording that stops abruptly keeps what was written), from when it first shows
+//! (`lightair_store::raw_timeline` says which and when). On macOS and Windows.
 //!
-//! Screens are recorded as captured (no effects); so are cameras (their effects aren't in the
-//! file): a camera's background blur or removal is kept beside the file instead
-//! ([`background_of`], in `take.json`), so the Editor can change or turn it off. Its sound is
-//! only in its own files (the mixer strips whose raw REC is lit, and the master), started beside
-//! this.
+//! - **Screens and cameras**: their frames as the compositor captures them
+//!   (`crate::bridge::publish_capture`), with no effects: a camera's background blur or removal
+//!   is kept beside the file instead ([`background_of`], in `take.json`), so the Editor can change
+//!   or turn it off.
+//! - **Everything else** (browser sources and widgets, media, avatars, phone cameras, timers,
+//!   video feeds, guests…): drawn by the compositor alone, at its own picture's size, as on air
+//!   (its effects in it), into a feed of the take's (`crate::program::SceneTarget::solo`). Kept
+//!   see-through on macOS (HEVC with an alpha layer), so an overlay stays an overlay in the
+//!   Editor; a guest's, a phone camera's and a DSLR's pictures are opaque and recorded so.
+//!
+//! The sound is only in its own files (the mixer strips whose raw REC is lit, and the master),
+//! started beside this.
 
 use std::path::{Path, PathBuf};
 
@@ -38,24 +44,49 @@ pub fn effects_of(source: &Source) -> serde_json::Value {
 /// One recorded file.
 #[derive(Debug, Clone)]
 pub struct Track {
-    /// "Screen", "Camera", "Camera 2"…
+    /// "Screen", "Camera", "Camera 2", else the object's name.
     pub name: String,
-    /// A screen (else a camera): what it is, apart from its name.
+    /// A screen: what it is, apart from its name.
     pub screen: bool,
+    /// What it is, as `take.json` says: "screen", "camera", "guest" (a remote guest as on air)
+    /// or "video" (anything else).
+    pub kind: &'static str,
     pub source: Id,
+    /// Its source's kind.
+    pub source_kind: String,
     pub file: PathBuf,
     pub width: u32,
     pub height: u32,
     /// The rate it's recorded at (numerator, denominator).
     pub fps: (u32, u32),
+    /// When its file started, on the take's clock (ms).
+    pub start_ms: u64,
+    /// Keeps its transparency.
+    pub alpha: bool,
+}
+
+/// A source to record, with its object's name and its picture's size (`None`: not drawn yet).
+#[derive(Debug, Clone)]
+pub struct Want {
+    pub source: Source,
+    pub name: String,
+    pub size: Option<(u32, u32)>,
 }
 
 /// A take's per-source recordings, let go once they've all stopped.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct StudioTake {
     pub tracks: Vec<Track>,
     /// Each track's feed (its recording's key).
     keys: Vec<Id>,
+    /// The feeds drawn by the compositor (sources alone).
+    alone: Vec<Id>,
+    folder: PathBuf,
+    /// The canvas the sources are drawn in.
+    canvas: Id,
+    fps: (u32, u32),
+    screen_fps: Option<u32>,
+    encoders: Vec<String>,
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -96,56 +127,122 @@ fn size_of(buffer: &crate::buffers::Buffer) -> (u32, u32) {
     buffer.size()
 }
 
+/// The largest side a source drawn alone is recorded at.
+const LONGEST: u32 = 3840;
+
+/// What a source's file is, for `take.json`.
+fn kind_of(source: &Source) -> &'static str {
+    match source.kind.as_str() {
+        lightair_model::kinds::SCREEN => "screen",
+        lightair_model::kinds::CAMERA | crate::phone_camera::KIND | crate::dslr::KIND => "camera",
+        crate::guests::KIND => "guest",
+        _ => "video",
+    }
+}
+
+/// `name` as a file name: lower case, words joined by dashes, nothing a file system minds.
+fn file_stem(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let out = out.trim_end_matches('-').to_string();
+    if out.is_empty() { "picture".into() } else { out.chars().take(60).collect() }
+}
+
 impl StudioTake {
-    /// Starts recording `sources` (each with its id) into `folder`: cameras at `fps` (the
-    /// canvas's), screens at `screen_fps` when it's set (Live › Screen recording options ›
-    /// Frame rate; their captures already run at it), else at `fps`.
-    pub fn start(
-        sources: Vec<(Source, Id)>,
-        folder: &Path,
-        fps: (u32, u32),
-        screen_fps: Option<u32>,
+    /// A take recording into `folder`, its sources drawn in `canvas`: cameras and pictures at
+    /// `fps` (the canvas's), screens at `screen_fps` when it's set (Live › Screen recording
+    /// options › Frame rate; their captures already run at it), else at `fps`. Nothing is
+    /// recorded until sources are added.
+    pub fn new(folder: &Path, canvas: Id, fps: (u32, u32), screen_fps: Option<u32>, encoders: &[String]) -> StudioTake {
+        StudioTake {
+            tracks: Vec::new(),
+            keys: Vec::new(),
+            alone: Vec::new(),
+            folder: folder.to_path_buf(),
+            canvas,
+            fps,
+            screen_fps,
+            encoders: encoders.to_vec(),
+        }
+    }
+
+    /// Whether `source` has a file in this take.
+    pub fn records(&self, source: Id) -> bool {
+        self.tracks.iter().any(|t| t.source == source)
+    }
+
+    /// Starts a file for each of `wants` not recorded yet, from `at_ms` on the take's clock
+    /// (`paused`: the take is paused now, so the new file is too). The tracks started.
+    pub fn add(
+        &mut self,
+        wants: Vec<Want>,
+        at_ms: u64,
+        paused: bool,
         outputs: &mut crate::outputs_host::Outputs,
-        encoders: &[String],
-    ) -> Result<StudioTake, String> {
+    ) -> Result<Vec<Track>, String> {
         #[cfg(not(any(target_os = "macos", windows)))]
         {
-            let _ = (sources, folder, fps, screen_fps, outputs, encoders);
-            Err("Studio takes are recorded on macOS and Windows only.".into())
+            let _ = (wants, at_ms, paused, outputs);
+            Err("Raw recordings are recorded on macOS and Windows only.".into())
         }
         #[cfg(any(target_os = "macos", windows))]
         {
             use crate::outputs::{Container, RecordingConfig, default_encoders};
 
-            std::fs::create_dir_all(folder).map_err(|e| format!("Can't create the take's folder: {e}"))?;
-            let mut take = StudioTake::default();
-            let (mut screens, mut cameras) = (0, 0);
-            for (source, id) in sources {
-                let screen = source.kind == lightair_model::kinds::SCREEN;
-                // its size as captured now
-                let (w, h) = crate::bridge::captured(id)
-                    .map(|b| size_of(&b))
-                    .filter(|(w, h)| *w > 0 && *h > 0)
-                    .map_or((1920, 1080), |(w, h)| (even(w), even(h)));
+            std::fs::create_dir_all(&self.folder).map_err(|e| format!("Can't create the take's folder: {e}"))?;
+            let mut added = Vec::new();
+            for want in wants {
+                let source = want.source;
+                let id = source.id;
+                if self.records(id) {
+                    continue;
+                }
+                let kind = kind_of(&source);
+                let captured =
+                    matches!(source.kind.as_str(), lightair_model::kinds::SCREEN | lightair_model::kinds::CAMERA);
+                let screen = kind == "screen";
+                // its size: as captured now, else as the compositor last drew it
+                let picture = if captured {
+                    crate::bridge::captured(id).map(|b| size_of(&b))
+                } else {
+                    crate::show::picture_size(id).or(want.size)
+                };
+                let (w, h) = picture.filter(|(w, h)| *w > 0 && *h > 0).unwrap_or((1920, 1080));
+                // (no larger than 4K on its longest side)
+                let k = (LONGEST as f32 / w.max(h) as f32).min(1.0);
+                let (w, h) = (even((w as f32 * k).round() as u32), even((h as f32 * k).round() as u32));
                 let key = Id::new();
-                let fps = match screen_fps.filter(|f| screen && *f > 0) {
+                let fps = match self.screen_fps.filter(|f| screen && *f > 0) {
                     Some(f) => (f, 1),
-                    None => fps,
+                    None => self.fps,
                 };
                 crate::program::set_feed_shape(key, Some((w, h, fps.0.max(1), fps.1.max(1))));
-                let name = if screen {
-                    screens += 1;
-                    if screens == 1 { "Screen".to_string() } else { format!("Screen {screens}") }
+                let name = if captured {
+                    let n = self.tracks.iter().filter(|t| t.kind == kind && t.source_kind == source.kind).count() + 1;
+                    let word = if screen { "Screen" } else { "Camera" };
+                    if n == 1 { word.to_string() } else { format!("{word} {n}") }
                 } else {
-                    cameras += 1;
-                    if cameras == 1 { "Camera".to_string() } else { format!("Camera {cameras}") }
+                    want.name.clone()
                 };
-                let file = folder.join(format!("{}.mp4", name.to_lowercase().replace(' ', "-")));
+                let mut stem = file_stem(&name);
+                if self.tracks.iter().any(|t| t.file.file_stem().is_some_and(|f| f.to_string_lossy() == stem)) {
+                    stem = format!("{stem}-{}", self.tracks.len() + 1);
+                }
+                let file = self.folder.join(format!("{stem}.mp4"));
+                // see-through where the compositor draws it alone, but the opaque cameras
+                let alpha = cfg!(target_os = "macos") && !captured && !matches!(kind, "camera" | "guest");
                 // a generous bitrate: the Editor re-encodes from these
                 let kbps =
                     ((w as u64 * h as u64 * fps.0 as u64 / fps.1.max(1) as u64) / 40_000).clamp(6_000, 80_000) as u32;
-                let mut enc = default_encoders(encoders, kbps, false);
+                let mut enc = default_encoders(&self.encoders, kbps, false);
                 enc.keyint_sec = 1;
+                enc.alpha = alpha;
                 let cfg = RecordingConfig {
                     canvas: key,
                     path: file.clone(),
@@ -158,18 +255,45 @@ impl StudioTake {
                     // picture only: the take's sound is its own files (the mixer's strips)
                     sound: false,
                 };
-                feeds::FEEDS.lock().get_or_insert_with(Default::default).insert(id, key);
+                if captured {
+                    feeds::FEEDS.lock().get_or_insert_with(Default::default).insert(id, key);
+                } else {
+                    crate::program::add_scene_target(crate::program::SceneTarget {
+                        key,
+                        scene: Id::new(),
+                        canvas: self.canvas,
+                        fps,
+                        solo: Some(crate::program::Solo { source: id, size: (w, h) }),
+                    });
+                    self.alone.push(key);
+                }
                 if let Err(e) = outputs.start_recording(&cfg, Some(key)) {
-                    take.let_go();
+                    if added.is_empty() && self.tracks.is_empty() {
+                        self.let_go();
+                    }
                     return Err(e);
                 }
-                take.keys.push(key);
-                take.tracks.push(Track { name, screen, source: id, file, width: w, height: h, fps });
+                if paused {
+                    outputs.pause_recording(true);
+                }
+                self.keys.push(key);
+                let track = Track {
+                    name,
+                    screen,
+                    kind,
+                    source: id,
+                    source_kind: source.kind.clone(),
+                    file,
+                    width: w,
+                    height: h,
+                    fps,
+                    start_ms: at_ms,
+                    alpha,
+                };
+                self.tracks.push(track.clone());
+                added.push(track);
             }
-            if take.tracks.is_empty() {
-                return Err("The program has no screen or camera to record.".into());
-            }
-            Ok(take)
+            Ok(added)
         }
     }
 
@@ -187,6 +311,9 @@ impl StudioTake {
             if let Some(f) = feeds::FEEDS.lock().as_mut() {
                 f.retain(|source, key| !sources.contains(source) && !self.keys.contains(key));
             }
+        }
+        for key in self.alone.drain(..) {
+            crate::program::remove_scene_target(key);
         }
         for key in self.keys.drain(..) {
             crate::program::set_feed_shape(key, None);

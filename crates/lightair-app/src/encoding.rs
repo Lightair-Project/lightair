@@ -114,6 +114,7 @@ pub fn for_stream(caps: &[String], workspace: &Workspace, d: &Destination) -> En
         },
         keyint_ms: None,
         prores: Default::default(),
+        alpha: false,
     }
 }
 
@@ -180,6 +181,7 @@ pub fn for_recording(caps: &[String], settings: &RecordingSettings, canvas: &Can
         advanced: settings.advanced,
         keyint_ms: settings.keyframe_ms.map(|ms| ms.clamp(500, 10_000)),
         prores: settings.prores,
+        alpha: false,
     }
 }
 

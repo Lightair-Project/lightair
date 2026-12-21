@@ -56,6 +56,17 @@ pub struct SceneTarget {
     pub canvas: Id,
     /// The most frames a second it's drawn at (numerator, denominator).
     pub fps: (u32, u32),
+    /// One source drawn alone instead (a raw recording's file of it): `scene` is then the id of
+    /// a scene the compositor makes of it, not the document's.
+    pub solo: Option<Solo>,
+}
+
+/// A source drawn alone for an output, at its own picture's size, see-through where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Solo {
+    pub source: Id,
+    /// Its size (even).
+    pub size: (u32, u32),
 }
 
 static SCENE_TARGETS: Mutex<Vec<SceneTarget>> = Mutex::new(Vec::new());
@@ -139,7 +150,7 @@ pub mod privacy {
         }
         match cut.and_then(|c| c.slate).zip(super::primary_canvas()) {
             Some((scene, canvas)) => {
-                super::add_scene_target(super::SceneTarget { key: *SLATE_KEY, scene, canvas, fps: (30, 1) })
+                super::add_scene_target(super::SceneTarget { key: *SLATE_KEY, scene, canvas, fps: (30, 1), solo: None })
             }
             None => super::remove_scene_target(*SLATE_KEY),
         }
