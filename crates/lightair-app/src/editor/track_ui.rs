@@ -419,3 +419,175 @@ impl EditSession {
         )
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// reordering by the header's ⋮⋮
+
+/// Where a track being moved is, as the drag left it: the pointer's height in the tracks'
+/// own coordinates, and how far under its row's top it was grabbed.
+#[derive(Default)]
+pub struct TrackMove {
+    pub y: std::cell::Cell<f32>,
+    /// Each row's eased shift as the others make room.
+    pub shifts: std::cell::RefCell<crate::ui::motion::EasedMap<Id>>,
+}
+
+/// How the rows sit while track `from` is moved: each row's shift, where the white line is,
+/// where the lifted header is, and the slot it would go to.
+pub(super) struct MoveLayout {
+    pub from: usize,
+    pub to: usize,
+    pub shifts: Vec<f32>,
+    pub line_y: f32,
+    pub lifted_y: f32,
+}
+
+impl EditSession {
+    /// The pointer's height in the tracks' coordinates.
+    fn tracks_y(&self, pos: Point<Pixels>) -> f32 {
+        let top = self.timeline_bounds.borrow().map_or(0.0, |b| f32::from(b.origin.y));
+        f32::from(pos.y) - top - self.tracks_top() + self.scroll_y()
+    }
+
+    /// A press on track `ti`'s ⋮⋮: its move begins.
+    pub(super) fn begin_track_move(&mut self, ti: usize, pos: Point<Pixels>, row_top: f32, cx: &mut Context<Self>) {
+        let y = self.tracks_y(pos);
+        self.track_move.y.set(y);
+        self.begin_drag(Drag::TrackMove { from: ti, grab: y - row_top });
+        cx.notify();
+    }
+
+    pub(super) fn track_move_to(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.track_move.y.set(self.tracks_y(pos));
+        cx.notify();
+    }
+
+    /// The rows as they sit while a track is moved (None when none is).
+    pub(super) fn move_layout(&self) -> Option<MoveLayout> {
+        let Some(Drag::TrackMove { from, grab }) = self.drag else { return None };
+        let seq = self.seq()?;
+        let hs: Vec<f32> = seq.tracks.iter().map(|t| self.row_h(t)).collect();
+        let moving = seq.tracks.get(from)?;
+        let hf = hs[from];
+        let lifted_y = self.track_move.y.get() - grab;
+        let centre = lifted_y + hf / 2.0;
+        // the others in order, and where each one's middle is with the moved one taken out
+        let others: Vec<usize> = (0..hs.len()).filter(|i| *i != from).collect();
+        let (mut top, mut to) = (0.0, 0);
+        for &i in &others {
+            if top + hs[i] / 2.0 < centre {
+                to += 1;
+            }
+            top += hs[i];
+        }
+        // pictures stay above sound
+        let videos = others.iter().filter(|i| seq.tracks[**i].kind == TrackKind::Video).count();
+        to = match moving.kind {
+            TrackKind::Video => to.min(videos),
+            TrackKind::Audio => to.max(videos),
+        };
+        let mut order = others.clone();
+        order.insert(to, from);
+        let old_tops: Vec<f32> = hs
+            .iter()
+            .scan(0.0, |y, h| {
+                let t = *y;
+                *y += h;
+                Some(t)
+            })
+            .collect();
+        let mut shifts = vec![0.0; hs.len()];
+        let mut y = 0.0;
+        let mut line_y = 0.0;
+        for &i in &order {
+            if i == from {
+                line_y = y;
+            } else {
+                shifts[i] = y - old_tops[i];
+            }
+            y += hs[i];
+        }
+        Some(MoveLayout { from, to, shifts, line_y, lifted_y })
+    }
+
+    /// Row `ti`'s shift now (easing toward where the move puts it), and whether any row is still
+    /// easing.
+    pub(super) fn row_shift(&self, ti: usize, id: Id, layout: Option<&MoveLayout>) -> (f32, bool) {
+        let now = std::time::Instant::now();
+        let mut shifts = self.track_move.shifts.borrow_mut();
+        let target = layout.map_or(0.0, |l| l.shifts.get(ti).copied().unwrap_or(0.0));
+        if layout.is_none() {
+            shifts.jump(id, 0.0);
+            return (0.0, false);
+        }
+        let v = shifts.toward(id, target, now);
+        (v, shifts.moving(now))
+    }
+
+    /// The move let go: the track in its new place (one step to undo).
+    pub(super) fn end_track_move(&mut self, from: usize, cx: &mut Context<Self>) {
+        let to = self.move_layout().map(|l| l.to);
+        self.drag = None;
+        self.drag_before = None;
+        self.track_move.shifts.borrow_mut().clear();
+        if let Some(to) = to.filter(|to| *to != from) {
+            self.change(
+                |s| {
+                    if from < s.tracks.len() {
+                        let t = s.tracks.remove(from);
+                        let at = to.min(s.tracks.len());
+                        s.tracks.insert(at, t);
+                    }
+                },
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    /// The moved track's header, lifted over the rows where the pointer has it, and the white
+    /// line where it will go.
+    pub(super) fn track_move_overlay(&self, layout: &MoveLayout) -> Vec<AnyElement> {
+        let Some(seq) = self.seq() else { return Vec::new() };
+        let Some(t) = seq.tracks.get(layout.from) else { return Vec::new() };
+        let h = self.row_h(t).min(48.0);
+        let colour = track_colour(seq, layout.from);
+        vec![
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(layout.line_y - 1.0))
+                .h(px(2.0))
+                .bg(rgb(0xFFFFFF))
+                .into_any_element(),
+            div()
+                .absolute()
+                .left(px(4.0))
+                .top(px(layout.lifted_y))
+                .w(px(HEADER_W - 8.0))
+                .h(px(h))
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .pl(px(10.0))
+                .rounded(px(6.0))
+                .bg(tok::bg_raised())
+                .border_1()
+                .border_color(tok::border())
+                .shadow_lg()
+                .overflow_hidden()
+                .child(div().absolute().left_0().top_0().bottom_0().w(px(5.0)).bg(rgb(colour)))
+                .child(ui::icon("grip-vertical").size(px(12.)).text_color(tok::text_tertiary()))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(tok::text())
+                        .child(docked::track_name(seq, layout.from)),
+                )
+                .into_any_element(),
+        ]
+    }
+}

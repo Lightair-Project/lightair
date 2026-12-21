@@ -352,6 +352,9 @@ enum Drag {
     Bend { clip: Id, index: usize, y: f32, from: f32, rising: bool },
     /// A track's bottom edge: its height (from a window y, at a height).
     TrackHeight { track: usize, y: f32, from: f32 },
+    /// A track moved by its header's ⋮⋮ (editor/track_ui): from its place, grabbed this far
+    /// under its row's top.
+    TrackMove { from: usize, grab: f32 },
     /// A zoom block on the zoom track (its studio_take, its place in the studio_take's zooms, the clip it's
     /// over).
     Zoom { media: Id, index: usize, clip: Id, part: zooms::ZoomPart },
@@ -656,6 +659,8 @@ pub struct EditSession {
     picked_tracks: Vec<Id>,
     /// A track's name being typed (editor/track_ui).
     track_rename: Option<track_ui::TrackRename>,
+    /// A track being moved by its ⋮⋮: where the pointer is, and the rows' shifts.
+    track_move: track_ui::TrackMove,
     /// A transition held over the timeline from the Looks panel (editor/trans_ui).
     trans_ghost: std::cell::Cell<Option<trans_ui::TransGhost>>,
     /// The preview comes from a drag being held (not from the check driver).
@@ -1121,6 +1126,7 @@ impl EditSession {
             picked_transition: None,
             picked_tracks: Vec::new(),
             track_rename: None,
+            track_move: Default::default(),
             trans_ghost: Default::default(),
             trans_held: Default::default(),
             trans_only_favs: Default::default(),
@@ -2214,6 +2220,10 @@ impl EditSession {
                 cx.notify();
                 return;
             }
+            Drag::TrackMove { .. } => {
+                self.track_move_to(pos, cx);
+                return;
+            }
             Drag::TrackHeight { track, y, from } => {
                 // (dragged as drawn; kept at the height it is with the slider at its middle)
                 let h = ((from + f32::from(pos.y) - y) / self.rows_zoom).clamp(26.0, 220.0).round();
@@ -2319,6 +2329,11 @@ impl EditSession {
         self.snap_off = false;
         if matches!(drag, Drag::Scrub) {
             self.scrub_at = None;
+            return;
+        }
+        if let Drag::TrackMove { from, .. } = drag {
+            self.drag = Some(drag);
+            self.end_track_move(from, cx);
             return;
         }
         if matches!(drag, Drag::Keys { .. }) {
@@ -3323,15 +3338,27 @@ impl EditSession {
             self.trans_ghost.set(None);
         }
         let mut rows = div().flex().flex_col();
+        // a track being moved by its ⋮⋮: the others make room (editor/track_ui)
+        let move_layout = self.move_layout();
+        let (mut row_top, mut shifting) = (0.0f32, false);
         for (ti, track) in seq.tracks.iter().enumerate() {
             let h = self.row_h(track);
+            let (shift, eased) = self.row_shift(ti, track.id, move_layout.as_ref());
+            shifting |= eased;
+            let this_top = row_top;
+            row_top += h;
+            let lifted = move_layout.as_ref().is_some_and(|l| l.from == ti);
             // its clips' height (under them: their inner lanes, when a composition's are open)
             let base_h = self.base_row_h(track);
             // its name (or what it is: "Video 2", "Sound 1"; captions say so)
             let name = if track.captions { "Captions".to_string() } else { docked::track_name(seq, ti) };
             let toggle = |icon: &'static str, on: bool, id: usize, f: fn(&mut lightair_render::sequence::Track), cx: &mut Context<Self>| {
                 ui::icon_button(("ed-tr", ti * 4 + id), icon, if on { tok::text_tertiary() } else { tok::text_secondary() })
-                    .on_click(cx.listener(move |this, _, _, cx| this.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // (the header's own click picks the track: not this one)
+                        cx.stop_propagation();
+                        this.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx)
+                    }))
             };
             // M and S on a sound track: lit when on
             let letter = |label: &'static str, on: bool, id: usize, f: fn(&mut lightair_render::sequence::Track), cx: &mut Context<Self>| {
@@ -3348,7 +3375,11 @@ impl EditSession {
                     .when(on, |d| d.bg(tok::text()).text_color(tok::bg_app()))
                     .when(!on, |d| d.text_color(tok::text_secondary()).hover(|d| d.bg(tok::bg_selected())))
                     .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // (the header's own click picks the track: not this one)
+                        cx.stop_propagation();
+                        this.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx)
+                    }))
             };
             let level = self.levels.get(&track.id).copied();
             // picked by its header: lighter, its colour edge thicker, its name bold, its lane
@@ -3379,6 +3410,18 @@ impl EditSession {
                 .pr_1()
                 .when(picked, |d| d.bg(rgb(0x2A2A30)))
                 .child(div().absolute().left_0().top_0().bottom_0().w(px(if picked { 5.0 } else { 3.0 })).bg(rgb(tcolour)))
+                // its ⋮⋮: dragged to move it among its kind
+                .child(
+                    div()
+                        .id(("ed-track-grip", ti))
+                        .flex_none()
+                        .cursor(CursorStyle::OpenHand)
+                        .child(ui::icon("grip-vertical").size(px(12.)).text_color(tok::text_tertiary()))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.begin_track_move(ti, ev.position, this_top, cx);
+                        })),
+                )
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     if ev.click_count() >= 2 {
                         this.start_track_rename(ti, window, cx);
@@ -3401,7 +3444,9 @@ impl EditSession {
                         // (when there's room under the name)
                         .when(track.kind == TrackKind::Audio && h >= 34.0, |d| d.child(mixer::level_bar(level.unwrap_or((0.0, 0.0)), 48.0))),
                 )
-                .when(track.kind == TrackKind::Video && !track.captions, |d| d.child(self.track_fx_button(ti, track, cx)))
+                // a picture track's S: only it (and other soloed ones) drawn; its effects are in
+                // the Track Inspector
+                .when(track.kind == TrackKind::Video, |d| d.child(letter("S", track.solo, 3, |t| t.solo = !t.solo, cx)))
                 .when(track.kind == TrackKind::Video, |d| d.child(toggle(if track.hidden { "eye-off" } else { "eye" }, track.hidden, 0, |t| t.hidden = !t.hidden, cx)))
                 .when(track.kind == TrackKind::Audio, |d| d.child(letter("M", track.muted, 1, |t| t.muted = !t.muted, cx)).child(letter("S", track.solo, 3, |t| t.solo = !t.solo, cx)))
                 .child(toggle(if track.locked { "lock" } else { "lock-open" }, track.locked, 2, |t| t.locked = !t.locked, cx))
@@ -3820,6 +3865,8 @@ impl EditSession {
             rows = rows.child(
                 div()
                     .relative()
+                    .top(px(shift))
+                    .when(lifted, |d| d.opacity(0.0))
                     .flex()
                     .h(px(h))
                     .border_b_1()
@@ -3848,6 +3895,7 @@ impl EditSession {
         }
         // empty room under the last track, to start a box in
         let rows = rows.child(div().h(px(SPARE_H)).flex_none());
+        let rows = rows.children(move_layout.map(|l| self.track_move_overlay(&l)).unwrap_or_default()).child(ui::motion::ticking(shifting));
         // the lanes, in order: Zoom, Keys (a take shows its keys), Layouts, Pointer; in one tray
         let lanes: Vec<Div> =
             [self.zoom_lane(cx), self.keys_lane(cx), self.layout_lane(cx), self.pointer_lane(cx)].into_iter().flatten().collect();
@@ -3869,6 +3917,7 @@ impl EditSession {
             Some(Drag::TrimStart(_) | Drag::TrimEnd(_) | Drag::TransitionEdge { .. } | Drag::Ripple { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorStyle::ResizeLeftRight),
             Some(Drag::Volume { .. }) => Some(CursorStyle::ResizeUpDown),
             Some(Drag::TrackHeight { .. }) => Some(CursorStyle::ResizeRow),
+            Some(Drag::TrackMove { .. }) => Some(CursorStyle::ClosedHand),
             Some(Drag::Move { .. } | Drag::Zoom { part: zooms::ZoomPart::Body { .. }, .. }) => Some(CursorStyle::ClosedHand),
             Some(Drag::Zoom { .. }) => Some(CursorStyle::ResizeLeftRight),
             Some(Drag::Layout { part: layouts::LayoutPart::Body { .. }, .. }) => Some(CursorStyle::ClosedHand),
