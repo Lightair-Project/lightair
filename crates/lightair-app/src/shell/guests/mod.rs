@@ -1,56 +1,400 @@
-//! Remote guests in the Studio (docs/plans/remote-guests.md): Add › Guest, the Invite a guest
-//! sheet, the Guest section of the Inspector and the guest's dot in Layers. The server, the
-//! media and the return sound are `lightair_host::guests`; this is what the host sees and does:
-//! copy the link, admit or turn away who's waiting, choose the camera's and microphone's quality
-//! and what the guest hears, stop the link.
+//! Remote guests in the Studio (docs/plans/remote-guests.md, guests-relay-and-local-recording.md):
+//! what the host sees and does. The server, the media and the return sound are
+//! `lightair_host::guests` (and `lightair-guests` under it); here:
+//!
+//! - **Inviting** (`sheet`): a guest is a person with their own link that works every episode
+//!   (kept in the Keychain), chosen from the people invited before or new; a preset; the link,
+//!   Hide my address, the network check.
+//! - **The lobby** (`lobby`): who is asking to join, when and from where; Admit or Decline.
+//! - **Each guest's row and Inspector** (`row`, `inspector`): their state, connection, picture and
+//!   their own recording's upload. Their sound is on their mixer strip (`crate::mixer`'s guest
+//!   rows).
+//! - **Guests' recordings** (`uploads`): the overview from the toolbar, what's still coming
+//!   after the show, the warning on stopping with uploads coming.
+//! - **Settings › Guests** and Connect Cloudflare (`cloudflare`, and `settings/guests.rs`).
 //!
 //! While any guest asks for it, the program is drawn small a few times a second and sent to
 //! them as a JPEG (the picture in their page's corner).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::Sizable;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_host::guests as host;
 use lightair_host::guests::Phase;
+use lightair_host::guests::api::{CallStats, Echo, PageReport, Route, Status, UploadView};
 use lightair_model::{Command, Id, Source};
 use serde_json::{Value, json};
 
 use super::StudioWindow;
-use crate::ui::{self, tok};
+use crate::ui::tok;
 
-pub(super) const KIND: &str = host::KIND;
+pub(super) mod cloudflare;
+mod inspector;
+mod lobby;
+mod row;
+mod sheet;
+pub(super) mod store;
+mod uploads;
+
+pub(super) use row::{ROW_H, row_label, row_marks};
+pub(super) use sheet::GuestSheet;
+
+pub(crate) const KIND: &str = host::KIND;
 
 /// The program's width as guests see it.
 const PICTURE_WIDTH: usize = 480;
 
-pub(super) struct GuestSheet {
-    source: Id,
-    name: Entity<InputState>,
-    error: Option<String>,
-    copied: Option<Instant>,
-    _events: Subscription,
+/// The guests' side's own state in the window.
+#[derive(Default)]
+pub(super) struct GuestsUi {
+    /// The overview of guests' recordings is open, and where its toolbar button is.
+    pub overview: bool,
+    pub chip: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Stopping the recording with uploads coming: warned (for this recording), and the warning
+    /// open.
+    pub warned: Option<String>,
+    pub warning: bool,
+    /// Connect Cloudflare, while open.
+    pub connect: Option<cloudflare::Connect>,
+    /// Settings › Guests: each Test's result ("relay", "storage"), while one runs `None`.
+    pub tests: HashMap<&'static str, Option<Result<String, String>>>,
+    /// The recording guests record for now: its id, raw, its folder.
+    pub recording: Option<(String, bool, std::path::PathBuf)>,
 }
 
-/// The program drawn for guests while they ask for it.
-struct Pump {
-    #[cfg(any(target_os = "macos", windows))]
-    preview: lightair_preview::Preview,
-    seen: u64,
-    used: Instant,
-    encoding: bool,
+/// Whether a relay is set now, and storage for guests' recordings (as last applied).
+static RELAY_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STORAGE_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the host has a relay set (for Hide my address).
+pub(super) fn relay_set() -> bool {
+    RELAY_SET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether guests' recordings go to the host's storage now.
+pub(super) fn storage_set() -> bool {
+    STORAGE_SET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Sets the relay and the storage on the service (and remembers which are set).
+pub(super) fn set_relay_storage(relay: Option<Option<host::api::Relay>>, storage: Option<Option<host::api::Storage>>) {
+    if let Some(r) = relay {
+        RELAY_SET.store(r.is_some(), std::sync::atomic::Ordering::Relaxed);
+        host::service().set_relay(r);
+    }
+    if let Some(s) = storage {
+        STORAGE_SET.store(s.is_some(), std::sync::atomic::Ordering::Relaxed);
+        host::service().set_storage(s);
+    }
+    DIGEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// What the guests' side looks like, summed up: it changes when anything shown does.
+static DIGEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The guests' service, with this app's secret store (the Keychain) and Settings › Guests
+/// applied the first time.
+pub(crate) fn service() -> &'static host::api::Guests {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        host::api::set_secret_store(
+            Box::new(crate::secrets::guest_secret),
+            Box::new(|name, value| {
+                if let Err(e) = crate::secrets::set_guest_secret(name, value) {
+                    tracing::warn!(%e, "guests: couldn't keep a secret in the Keychain");
+                }
+            }),
+        );
+        store::load();
+        apply_settings();
+    });
+    host::service()
+}
+
+/// Settings › Guests applied to the service: where links point now; the relay's and the
+/// storage's keys read from the Keychain on a thread of their own.
+pub(super) fn apply_settings() {
+    let s = store::settings();
+    let base = match crate::secrets::hook_var("LIGHTAIR_CHECK_SIGNALLING") {
+        Some(stand_in) => Some(stand_in),
+        None => match s.signalling() {
+            store::Signalling::LightairApp => Some(host::api::LIGHTAIR_APP.to_string()),
+            store::Signalling::SameNetwork => None,
+        },
+    };
+    if let Err(e) = host::service().set_signalling(base.as_deref()) {
+        tracing::warn!(%e, "guests: signalling not set");
+    }
+    let (relay, storage) = (s.relay, s.dest() == store::Dest::R2);
+    std::thread::spawn(move || {
+        let relay = relay.then(cloudflare::kept_relay).flatten();
+        let storage = storage.then(cloudflare::kept_storage).flatten();
+        set_relay_storage(Some(relay), Some(storage));
+    });
+}
+
+// ------------------------------------------------------------------ what a guest's state is
+
+/// What the app knows of a guest now: from the service, or (test copies) made up for a check.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Facts {
+    pub status: Option<Status>,
+    pub report: Option<PageReport>,
+    pub stats: Option<CallStats>,
+    pub upload: Option<UploadView>,
+    pub echo: Option<Echo>,
 }
 
 thread_local! {
-    static PUMP: RefCell<Option<Pump>> = const { RefCell::new(None) };
+    /// Test copies: guests' states made up for a check (`guest-fake`), by key.
+    static FAKE: RefCell<HashMap<String, Facts>> = RefCell::new(HashMap::new());
+    /// Test copies: the network check's verdict made up for a check (`guest-net`).
+    static FAKE_NET: RefCell<Option<host::api::NetworkCheck>> = const { RefCell::new(None) };
+    /// When each guest started joining (a call that doesn't come up in 20 s can't connect).
+    static JOINING: RefCell<HashMap<String, Instant>> = RefCell::new(HashMap::new());
+    /// People's own links, as read from the Keychain (`None`: none kept), by person.
+    static LINKS: RefCell<HashMap<String, Option<String>>> = RefCell::new(HashMap::new());
+    /// Each guest's upload setting as last told to their page, and whether they were live then.
+    static UPLOAD_MODES: RefCell<HashMap<String, (String, bool)>> = RefCell::new(HashMap::new());
     static RUNNING: Cell<bool> = const { Cell::new(false) };
+    static PUMP: RefCell<Option<Pump>> = const { RefCell::new(None) };
 }
 
-fn with(settings: &Value, key: &str, value: Value) -> Value {
+impl Facts {
+    pub fn of(key: &str) -> Facts {
+        if let Some(f) = FAKE.with_borrow(|f| f.get(key).cloned()) {
+            return f;
+        }
+        let g = host::service();
+        Facts {
+            status: g.status(key),
+            report: g.report(key),
+            stats: g.stats(key),
+            upload: g.upload(key),
+            echo: g.echo(key),
+        }
+    }
+
+    pub fn phase(&self) -> Option<Phase> {
+        self.status.as_ref().map(|s| s.phase)
+    }
+
+    pub fn route(&self) -> Route {
+        self.stats.map(|s| s.route).or(self.status.as_ref().map(|s| s.route)).unwrap_or_default()
+    }
+}
+
+/// The network check (or, in a check, the one made up).
+pub(super) fn network() -> host::api::NetworkCheck {
+    FAKE_NET.with_borrow(|n| n.clone()).unwrap_or_else(|| host::service().network())
+}
+
+/// Where a guest is, as the host sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum State {
+    /// No link (stopped, or never made).
+    NoLink,
+    Waiting,
+    Asking,
+    Joining,
+    Live,
+    /// Live, but their call is losing pictures or sound.
+    Struggling,
+    /// Their network blocks direct calls (the lobby test failed, or the call never came up).
+    CantConnect,
+    Reconnecting,
+    /// Left the show (their page may stay to send the rest of their recording).
+    Left,
+    Ended,
+}
+
+pub(super) struct Look {
+    pub state: State,
+    /// The name they gave, else the source's.
+    pub who: String,
+    pub facts: Facts,
+}
+
+impl Look {
+    pub fn of(source: &Source) -> Look {
+        let key = source.id.to_string();
+        let facts = Facts::of(&key);
+        let who = facts
+            .status
+            .as_ref()
+            .and_then(|s| s.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| source.name.clone());
+        let blocked = facts.report.as_ref().is_some_and(|r| r.probe.as_ref().is_some_and(|p| !p.0));
+        let stuck = JOINING.with_borrow(|j| j.get(&key).is_some_and(|t| t.elapsed() > Duration::from_secs(20)));
+        let state = match facts.phase() {
+            None => State::NoLink,
+            Some(Phase::Waiting) => State::Waiting,
+            Some(Phase::Knocking) if blocked => State::CantConnect,
+            Some(Phase::Knocking) => State::Asking,
+            Some(Phase::Joining) if blocked || stuck => State::CantConnect,
+            Some(Phase::Joining) => State::Joining,
+            Some(Phase::Live) if facts.report.as_ref().is_some_and(|r| r.left_show) => State::Left,
+            Some(Phase::Live) if struggling(&facts) => State::Struggling,
+            Some(Phase::Live) => State::Live,
+            Some(Phase::Reconnecting) => State::Reconnecting,
+            Some(Phase::Left) => State::Left,
+            Some(Phase::Ended) => State::Ended,
+        };
+        Look { state, who, facts }
+    }
+
+    /// Its colour: the row's dot, the state's words.
+    pub fn colour(&self) -> Hsla {
+        match self.state {
+            State::Live => tok::ok(),
+            State::Asking | State::Struggling | State::Reconnecting => tok::warn(),
+            State::CantConnect => tok::error(),
+            _ => tok::text_tertiary(),
+        }
+    }
+
+    /// The picture as it arrives ("1080p 30fps"), once it does.
+    pub fn picture(&self) -> Option<String> {
+        let s = self.facts.stats.filter(|s| s.height > 0)?;
+        Some(if s.fps > 0.0 { format!("{}p {:.0}fps", s.height, s.fps) } else { format!("{}p", s.height) })
+    }
+
+    pub fn route(&self) -> Route {
+        self.facts.route()
+    }
+
+    /// Their recording's upload, as far as it's got (0–1).
+    pub fn uploaded(&self) -> Option<f32> {
+        let u = self.facts.upload.as_ref()?;
+        if u.complete {
+            return Some(1.0);
+        }
+        (u.total > 0).then(|| (u.here as f64 / u.total as f64).clamp(0.0, 1.0) as f32)
+    }
+
+    /// The line under their name in Layers.
+    pub fn line(&self) -> String {
+        let up = self.uploaded().filter(|f| *f < 1.0).map(|f| format!("uploading {:.0}%", f * 100.0));
+        match self.state {
+            State::NoLink => "No link".into(),
+            State::Waiting => "Waiting to join".into(),
+            State::Asking => "Asking to join…".into(),
+            State::Joining => "Joining…".into(),
+            State::CantConnect => "Their network blocks direct calls".into(),
+            State::Reconnecting => "Reconnecting…".into(),
+            State::Left => match up {
+                Some(u) => format!("Left · {u}"),
+                None => "Left".into(),
+            },
+            State::Ended => "Link revoked".into(),
+            State::Live | State::Struggling => {
+                let mut parts =
+                    vec![if self.state == State::Struggling { "Struggling".to_string() } else { "Guest".into() }];
+                if let Some(h) = self.facts.stats.map(|s| s.height).filter(|h| *h > 0) {
+                    parts.push(if h >= 2160 { "4K".into() } else { format!("{h}p") });
+                }
+                if self.route() == Route::Relayed {
+                    parts.push("relayed".into());
+                } else if let Some(ms) = self.facts.stats.map(|s| s.rtt_ms).filter(|m| *m > 0).or(self
+                    .facts
+                    .status
+                    .as_ref()
+                    .and_then(|s| s.rtt_ms))
+                {
+                    parts.push(format!("{ms} ms"));
+                }
+                parts.join(" · ")
+            }
+        }
+    }
+}
+
+/// A live call losing pictures or sound: loss, a long round trip, a starved picture.
+fn struggling(f: &Facts) -> bool {
+    let call = f.stats.is_some_and(|s| s.loss > 0.03 || s.rtt_ms > 200 || (s.fps > 0.0 && s.fps < 12.0));
+    let page = f.report.as_ref().is_some_and(|r| r.limited_by.as_deref() == Some("bandwidth"));
+    call || page
+}
+
+/// A person's initials, for their round badge.
+pub(super) fn initials(name: &str) -> String {
+    let mut words = name.split_whitespace().filter(|w| w.chars().next().is_some_and(char::is_alphanumeric));
+    let first = words.next().and_then(|w| w.chars().next());
+    let last = words.next_back().and_then(|w| w.chars().next());
+    match (first, last) {
+        (Some(a), Some(b)) => format!("{a}{b}").to_uppercase(),
+        (Some(a), None) => a.to_uppercase().to_string(),
+        _ => "?".into(),
+    }
+}
+
+/// A person's round badge: their initials on a colour of their own.
+pub(super) fn avatar(name: &str, size: f32) -> Div {
+    const COLOURS: [u32; 6] = [0x7C4DBA, 0x2F8A63, 0xC0622F, 0x3A6FB0, 0xB04A6F, 0x7A7A2E];
+    let n = name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) as usize;
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(COLOURS[n % COLOURS.len()]))
+        .text_size(px((size * 0.4).round()))
+        .font_weight(FontWeight::BOLD)
+        .text_color(gpui_kit::white())
+        .child(initials(name))
+}
+
+/// A preset's name and what it's for, in a line.
+pub(super) fn preset_words(p: host::api::Preset) -> (&'static str, &'static str) {
+    use host::api::Preset;
+    match p {
+        Preset::Podcast => ("Podcast", "1080p and a clear voice"),
+        Preset::Interview => ("Interview", "Picture first: a sharper 1080p"),
+        Preset::Music => ("Music", "Stereo sound first; echo cancellation off"),
+        Preset::Screen => ("Screen share", "Their screen, sharp for text"),
+        Preset::Voice => ("Voice only", "Sound, no picture"),
+        Preset::Max => ("Max quality", "The best their camera and network allow"),
+    }
+}
+
+pub(super) fn preset_of(source: &Source) -> host::api::Preset {
+    host::api::Preset::from_label(source.settings["preset"].as_str().unwrap_or("podcast"))
+}
+
+/// Who a Guest source is: the person whose link it has (their id; the source's own at first).
+pub(super) fn person_of(source: &Source) -> String {
+    source.settings["person"].as_str().map(str::to_string).unwrap_or_else(|| source.id.to_string())
+}
+
+/// A person's own link's secret, as the Keychain keeps it (read once, then from memory). Read
+/// from the guests' watcher and actions only, never while drawing.
+pub(super) fn kept_link(person: &str) -> Option<String> {
+    if let Some(k) = LINKS.with_borrow(|l| l.get(person).cloned()) {
+        return k;
+    }
+    let k = crate::secrets::guest_secret(&store::link_secret(person));
+    LINKS.with_borrow_mut(|l| l.insert(person.to_string(), k.clone()));
+    k
+}
+
+fn keep_link(person: &str, secret: Option<&str>) {
+    let _ = crate::secrets::set_guest_secret(&store::link_secret(person), secret.unwrap_or(""));
+    LINKS.with_borrow_mut(|l| l.insert(person.to_string(), secret.map(str::to_string)));
+}
+
+/// Whether a person's own link is in memory (drawing asks this, never the Keychain).
+pub(super) fn has_kept_link(person: &str) -> bool {
+    LINKS.with_borrow(|l| l.get(person).is_some_and(Option::is_some))
+}
+
+pub(super) fn with(settings: &Value, key: &str, value: Value) -> Value {
     let mut s = settings.clone();
     if !s.is_object() {
         s = json!({});
@@ -73,135 +417,149 @@ fn host_name() -> String {
     std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()
 }
 
-/// What a guest's state reads as: its dot, its line.
-fn state_line(source: &Source) -> (Hsla, String, Option<Phase>) {
-    let status = host::service().status(&source.id.to_string());
-    let label = source.name.as_str();
-    let Some(st) = status else { return (tok::text_tertiary(), "No link yet".into(), None) };
-    let who = st.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| label.to_string());
-    let line = match st.phase {
-        Phase::Waiting => format!("Waiting for {label} to open the link"),
-        Phase::Knocking => format!("{who} is waiting to join"),
-        Phase::Joining => format!("{who} is joining…"),
-        Phase::Live => {
-            let mut parts = vec![format!("{who} is here")];
-            if let Some(h) = host::picture_height(source.id) {
-                parts.push(format!("{h}p"));
-            }
-            if let Some(ms) = st.rtt_ms {
-                parts.push(format!("{ms} ms"));
-            }
-            parts.join(" · ")
+/// The program drawn for guests while they ask for it.
+struct Pump {
+    #[cfg(any(target_os = "macos", windows))]
+    preview: lightair_preview::Preview,
+    seen: u64,
+    used: Instant,
+    encoding: bool,
+}
+
+/// A digest of everything shown about guests (states, stats rounded, uploads, echo, too loud).
+fn look_digest(workspace: &lightair_model::Workspace) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for s in workspace.sources.values().filter(|s| s.kind == KIND) {
+        let look = Look::of(s);
+        s.id.to_string().hash(&mut h);
+        look.line().hash(&mut h);
+        (look.state as u8).hash(&mut h);
+        let f = &look.facts;
+        if let Some(st) = f.stats {
+            ((st.kbps_in / 100), (st.loss * 1000.0) as u32, st.height, st.fps as u32, st.rtt_ms / 2).hash(&mut h);
         }
-        Phase::Reconnecting => "Reconnecting…".to_string(),
-        Phase::Left => format!("{who} left"),
-        Phase::Ended => "This link has ended".to_string(),
-    };
-    let dot = match st.phase {
-        Phase::Live => tok::ok(),
-        Phase::Knocking | Phase::Reconnecting => tok::warn(),
-        _ => tok::text_tertiary(),
-    };
-    (dot, line, Some(st.phase))
+        if let Some(r) = &f.report {
+            (r.too_loud, r.left_show, r.cpu.clone(), r.battery.map(|b| (b.0 * 100.0) as u32), r.mic, r.camera)
+                .hash(&mut h);
+            r.devices.to_string().hash(&mut h);
+            r.recording.to_string().hash(&mut h);
+            r.country.hash(&mut h);
+            // "Just now", "2 min ago" on a lobby card
+            if look.state == State::Asking {
+                (chrono::Utc::now().timestamp_millis().max(0) as u64)
+                    .saturating_sub(r.knocked_at)
+                    .div_euclid(60_000)
+                    .hash(&mut h);
+            }
+        }
+        if let Some(u) = &f.upload {
+            (
+                u.state.clone(),
+                u.here / 1_000_000,
+                u.total / 1_000_000,
+                u.kbps / 100,
+                u.eta_s.map(|e| e / 30),
+                u.waiting_turn,
+                u.complete,
+            )
+                .hash(&mut h);
+        }
+        if let Some(e) = f.echo {
+            (e.on, e.seq).hash(&mut h);
+        }
+    }
+    host::generation().hash(&mut h);
+    h.finish()
 }
 
 impl StudioWindow {
-    /// Adds a Guest layer (with its sound's track), makes its link and opens the invite.
+    /// Add › Guest: the invite sheet, choosing who (nothing is added until someone is chosen).
     pub(super) fn add_guest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.studio.read(cx).workspace().sources.values().filter(|s| s.kind == KIND).count();
-        let name = if n == 0 { "Guest".to_string() } else { format!("Guest {}", n + 1) };
-        if let Some(source) =
-            self.add_placed_object(&name, KIND, host::default_settings(), (1280.0, 720.0), (0.5, 0.5), true, cx)
-        {
-            let error = self.make_guest_link(source, &name, &host::default_settings(), cx).err();
-            self.open_guest_sheet(source, window, cx);
-            if let Some(s) = &mut self.guest_sheet {
-                s.error = error;
-            }
+        self.add_menu = false;
+        self.open_guest_sheet(None, window, cx);
+    }
+
+    /// Adds a Guest layer for `person` (with its sound's track), its link made (their own link
+    /// again if one is kept). The source's id when it was added.
+    fn add_guest_source(&mut self, person: Option<store::Person>, name: &str, cx: &mut Context<Self>) -> Option<Id> {
+        let preset = person.as_ref().map_or("podcast".to_string(), |p| p.preset.clone());
+        let mut settings = host::default_settings();
+        settings["preset"] = json!(preset);
+        settings["reusable"] = json!(true);
+        settings["hide_address"] = json!(store::settings().hide_address && relay_set());
+        if let Some(p) = &person {
+            settings["person"] = json!(p.id);
         }
-    }
-
-    /// A new link for a guest source (any old one stops working).
-    fn make_guest_link(
-        &mut self,
-        source: Id,
-        name: &str,
-        settings: &Value,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let show = self.studio.read(cx).workspace().name.clone();
-        let guests = host::service();
-        guests.set_show(&show, &host_name());
-        let made = guests.invite(&source.to_string(), host::invite_settings(name, settings));
-        self.run_guests(cx);
-        cx.notify();
-        made
-    }
-
-    pub(super) fn open_guest_sheet(&mut self, source: Id, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.studio.read(cx).workspace().sources.get(&source).map(|s| s.name.clone()).unwrap_or_default();
-        let input = cx.new(|cx| InputState::new(window, cx));
-        input.update(cx, |s, cx| s.set_value(name, window, cx));
-        let events = cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                let typed = input.read(cx).value().trim().to_string();
-                this.rename_guest(source, &typed, cx);
-            }
+        let source = self.add_placed_object(name, KIND, settings.clone(), (1280.0, 720.0), (0.5, 0.5), true, cx)?;
+        let id = person.as_ref().map_or(source.to_string(), |p| p.id.clone());
+        if person.is_none() {
+            // their own id from now on
+            let s = with(&settings, "person", json!(id));
+            self.exec(Command::SetSourceSettings { source, settings: s }, cx);
+        }
+        store::keep(store::Person {
+            id: id.clone(),
+            name: name.to_string(),
+            preset,
+            last_ms: person.and_then(|p| p.last_ms),
         });
-        self.guest_sheet = Some(GuestSheet { source, name: input, error: None, copied: None, _events: events });
+        Some(source)
+    }
+
+    /// `source`'s link: their own again (as last time) if one is kept, else a new one, kept as
+    /// theirs. Ok(true) when it's the same link as last time.
+    pub(super) fn make_guest_link(&mut self, source: Id, cx: &mut Context<Self>) -> Result<bool, String> {
+        let workspace = self.studio.read(cx).workspace().clone();
+        let Some(s) = workspace.sources.get(&source) else { return Err("That guest isn't here any more.".into()) };
+        let guests = service();
+        guests.set_show(&workspace.name, &host_name());
+        let key = source.to_string();
+        let person = person_of(s);
+        let settings = host::invite_settings(&s.name, &s.settings);
+        let reused = match kept_link(&person) {
+            Some(secret) => guests.reinvite(&key, settings.clone(), &secret).is_ok(),
+            None => false,
+        };
+        if !reused {
+            guests.invite(&key, host::api::InviteSettings { reusable: true, ..settings })?;
+            keep_link(&person, guests.secret(&key).as_deref());
+        }
         self.run_guests(cx);
         cx.notify();
+        Ok(reused)
     }
 
-    pub(super) fn close_guest_sheet(&mut self, cx: &mut Context<Self>) {
-        if let Some(sheet) = self.guest_sheet.take() {
-            let typed = sheet.name.read(cx).value().trim().to_string();
-            self.rename_guest(sheet.source, &typed, cx);
+    /// Stops `source`'s link and forgets it: next time they get a new one.
+    pub(super) fn revoke_guest_link(&mut self, source: Id, cx: &mut Context<Self>) {
+        let workspace = self.studio.read(cx).workspace().clone();
+        service().revoke(&source.to_string());
+        if let Some(s) = workspace.sources.get(&source) {
+            keep_link(&person_of(s), None);
         }
         cx.notify();
     }
 
-    fn rename_guest(&mut self, source: Id, name: &str, cx: &mut Context<Self>) {
-        let workspace = self.studio.read(cx).workspace().clone();
-        let Some(s) = workspace.sources.get(&source) else { return };
-        if name.is_empty() || name == s.name {
-            return;
-        }
-        self.exec(Command::RenameSource { source, name: name.to_string() }, cx);
-        host::service().update(&source.to_string(), host::invite_settings(name, &s.settings));
-    }
-
-    fn copy_guest_link(&mut self, source: Id, cx: &mut Context<Self>) {
-        if let Some(link) = host::service().link(&source.to_string()) {
-            cx.write_to_clipboard(ClipboardItem::new_string(link));
-            if let Some(s) = self.guest_sheet.as_mut().filter(|s| s.source == source) {
-                s.copied = Some(Instant::now());
+    pub(super) fn copy_guest_link(&mut self, source: Id, cx: &mut Context<Self>) -> bool {
+        match service().link(&source.to_string()) {
+            Some(link) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(link));
+                true
             }
-            cx.notify();
+            None => false,
         }
     }
 
-    fn renew_guest_link(&mut self, source: Id, cx: &mut Context<Self>) {
-        let workspace = self.studio.read(cx).workspace().clone();
-        let Some(s) = workspace.sources.get(&source) else { return };
-        let made = self.make_guest_link(source, &s.name.clone(), &s.settings.clone(), cx);
-        if let Some(sheet) = self.guest_sheet.as_mut().filter(|x| x.source == source) {
-            sheet.error = made.err();
-        }
-    }
-
-    fn stop_guest_link(&mut self, source: Id, cx: &mut Context<Self>) {
-        host::service().revoke(&source.to_string());
-        cx.notify();
-    }
-
-    /// Keeps the guests' side up to date while any Guest source exists: redraws when a guest's
-    /// state changes, follows the sources' names and settings, ends links whose source is gone,
-    /// and draws the program for guests who ask for it. Ends itself once no Guest source is left.
+    /// Keeps the guests' side up to date while any Guest source exists: redraws when anything
+    /// shown about a guest changes (and the mixer, whose strips show their sound), follows the
+    /// sources' names and settings, brings back links people keep, ends links whose source is
+    /// gone, records guests along with the recording, and draws the program for guests who ask
+    /// for it. Ends itself once no Guest source is left.
     pub(super) fn run_guests(&mut self, cx: &mut Context<Self>) {
         if RUNNING.with(|r| r.replace(true)) {
             return;
         }
+        service();
         cx.spawn(async move |this, cx| {
             let mut generation = u64::MAX;
             let mut ticks = 0u64;
@@ -211,12 +569,21 @@ impl StudioWindow {
                 let go_on = this
                     .update(cx, |this, cx| {
                         let now = host::generation();
-                        if now != generation {
-                            generation = now;
-                            cx.notify();
+                        let mut changed = now != generation;
+                        generation = now;
+                        if ticks.is_multiple_of(10) {
+                            if !this.sync_guests(cx) {
+                                return false;
+                            }
+                            let workspace = this.studio.read(cx).workspace().clone();
+                            let d = look_digest(&workspace);
+                            if DIGEST.swap(d, std::sync::atomic::Ordering::Relaxed) != d {
+                                changed = true;
+                            }
                         }
-                        if ticks.is_multiple_of(10) && !this.sync_guests(cx) {
-                            return false;
+                        if changed {
+                            cx.notify();
+                            this.mixer.update(cx, |_, cx| cx.notify());
                         }
                         this.pump_picture(cx);
                         true
@@ -232,25 +599,85 @@ impl StudioWindow {
         .detach();
     }
 
-    /// Links follow their sources (names, quality); a link whose source is gone ends. False when
-    /// no Guest source is left.
+    /// Starts the watcher if the workspace has guests and it isn't running (drawing asks; it
+    /// starts after the frame).
+    pub(super) fn guests_wake(&self, cx: &mut Context<Self>) {
+        if RUNNING.with(Cell::get) {
+            return;
+        }
+        let any = self.studio.read(cx).workspace().sources.values().any(|s| s.kind == KIND);
+        if any {
+            let me = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = me.update(cx, |this, cx| this.run_guests(cx));
+            });
+        }
+    }
+
+    /// Links follow their sources (names, presets); a person's own link comes back after a
+    /// restart; a link whose source is gone ends; guests record along with the recording.
+    /// False when no Guest source is left.
     fn sync_guests(&mut self, cx: &mut Context<Self>) -> bool {
         let workspace = self.studio.read(cx).workspace().clone();
-        let guests = host::service();
+        let guests = service();
         let mut any = false;
         for s in workspace.sources.values().filter(|s| s.kind == KIND) {
             any = true;
             let key = s.id.to_string();
+            let person = person_of(s);
             if guests.invited(&key) {
                 guests.update(&key, host::invite_settings(&s.name, &s.settings));
+            } else if guests.status(&key).is_none()
+                && let Some(secret) = kept_link(&person)
+            {
+                // their own link, as it was before Lightair restarted
+                guests.set_show(&workspace.name, &host_name());
+                let _ = guests.reinvite(&key, host::invite_settings(&s.name, &s.settings), &secret);
+            }
+            // joining for how long; on a show today
+            let phase = guests.status(&key).map(|st| st.phase);
+            // their upload's setting, told again whenever they come in
+            let mode = s.settings["upload"].as_str().unwrap_or("auto").to_string();
+            let live = phase == Some(Phase::Live);
+            let told = UPLOAD_MODES.with_borrow_mut(|m| {
+                let was = m.insert(key.clone(), (mode.clone(), live));
+                was.as_ref() == Some(&(mode.clone(), live))
+            });
+            if !told && live && mode != "auto" {
+                guests.set_upload_mode(&key, host::api::UploadMode::from_label(&mode));
+            }
+            JOINING.with_borrow_mut(|j| match phase {
+                Some(Phase::Joining) => {
+                    j.entry(key.clone()).or_insert_with(Instant::now);
+                }
+                _ => {
+                    j.remove(&key);
+                }
+            });
+            if phase == Some(Phase::Live)
+                && let Some(mut p) = store::person(&person)
+            {
+                let today = chrono::Local::now().date_naive();
+                let last = p
+                    .last_ms
+                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .map(|t| t.with_timezone(&chrono::Local).date_naive());
+                if last != Some(today) || p.name != s.name {
+                    p.last_ms = Some(chrono::Utc::now().timestamp_millis());
+                    p.name = s.name.clone();
+                    store::keep(p);
+                }
             }
         }
         // links of guests whose source was removed (the source's id is the key)
-        for key in guests_keys(&workspace) {
-            guests.forget(&key);
+        for key in guests.keys() {
+            if host::id_of(&key).is_none_or(|id| !workspace.sources.contains_key(&id)) {
+                guests.forget(&key);
+            }
         }
         guests.set_show(&workspace.name, &host_name());
-        any || self.guest_sheet.is_some()
+        self.sync_guest_recording(cx);
+        any || self.guest_sheet.is_some() || self.guests_ui.connect.is_some()
     }
 
     /// The program for guests: drawn small a few times a second while any asks for it.
@@ -304,480 +731,203 @@ impl StudioWindow {
         let _ = cx;
     }
 
-    /// The check driver's guest commands (test copies only).
-    pub(super) fn guest_check(&mut self, cmd: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if cmd == "guest-add" {
-            self.add_guest(window, cx);
-            return;
-        }
-        let workspace = self.studio.read(cx).workspace().clone();
-        let Some(source) =
-            workspace.sources.values().find(|s| s.kind == KIND && (name.is_empty() || s.name == name)).cloned()
-        else {
-            tracing::warn!("CHECK no guest source");
-            return;
+    /// Everything the guests' side draws over the window: who's asking to join, the overview of
+    /// guests' recordings, the warning on stopping, Connect Cloudflare.
+    pub(super) fn guest_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.guests_wake(cx);
+        let mut out = Vec::new();
+        out.extend(self.lobby_cards(cx));
+        out.extend(self.guest_recordings_overview(cx));
+        out.extend(self.guest_stop_warning_overlay(cx));
+        out
+    }
+
+    /// Esc: closes what the guests' side has open over the window (true if it closed something).
+    pub(super) fn guests_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let ui = &mut self.guests_ui;
+        let closed = if ui.connect.is_some() {
+            ui.connect = None;
+            true
+        } else if ui.warning {
+            ui.warning = false;
+            true
+        } else if ui.overview {
+            ui.overview = false;
+            true
+        } else {
+            false
         };
-        let key = source.id.to_string();
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// The check driver's guest commands (test copies only).
+    pub(super) fn guest_check(&mut self, cmd: &str, rest: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.studio.read(cx).workspace().clone();
+        let named = |name: &str| {
+            workspace.sources.values().find(|s| s.kind == KIND && (name.is_empty() || s.name == name)).cloned()
+        };
         match cmd {
-            "guest-admit" => host::service().admit(&key),
-            "guest-decline" => host::service().decline(&key),
-            "guest-stop" => self.stop_guest_link(source.id, cx),
-            "guest-copy" => {
-                self.copy_guest_link(source.id, cx);
-                tracing::info!(link = ?host::service().link(&key), "CHECK guest link");
+            "guest-add" => self.add_guest(window, cx),
+            // a new guest, by name, chosen in the open sheet
+            "guest-new" => self.sheet_new_guest(rest.trim(), cx),
+            // the sheet open for a guest (by name)
+            "guest-sheet" => {
+                if let Some(s) = named(rest.trim()) {
+                    self.open_guest_sheet(Some(s.id), window, cx);
+                }
+            }
+            // a guest's state made up for a check: `guest-fake <name>|<json>` (no json: real again)
+            "guest-fake" => {
+                let (name, j) = rest.split_once('|').unwrap_or((rest, ""));
+                if let Some(s) = named(name.trim()) {
+                    let key = s.id.to_string();
+                    match serde_json::from_str::<Value>(j.trim()) {
+                        Ok(v) => FAKE.with_borrow_mut(|f| f.insert(key, fake_facts(&v))),
+                        Err(_) => FAKE.with_borrow_mut(|f| f.remove(&key)),
+                    };
+                    self.mixer.update(cx, |_, cx| cx.notify());
+                }
+            }
+            // the network check made up: lenient, strict, blocked (anything else: real again)
+            "guest-net" => FAKE_NET.with_borrow_mut(|n| {
+                use host::api::{Nat, NetworkCheck};
+                let nat = match rest.trim() {
+                    "lenient" => Some(Nat::Lenient),
+                    "strict" => Some(Nat::Strict),
+                    "blocked" => Some(Nat::Blocked),
+                    _ => None,
+                };
+                *n = nat.map(|nat| NetworkCheck { nat, ..NetworkCheck::default() });
+            }),
+            "guest-close" => {
+                self.settings_open = false;
+                self.guest_sheet = None;
+                self.guests_ui.connect = None;
+                self.guests_ui.overview = false;
+                self.guests_ui.warning = false;
+            }
+            "guest-overview" => {
+                self.guests_ui.overview = !self.guests_ui.overview;
+            }
+            "guest-stop-warning" => self.guests_ui.warning = true,
+            "guest-settings" => self.open_settings(super::settings::Page::Guests, cx),
+            "guest-connect" => self.open_connect_cloudflare(window, cx),
+            "guest-token" => self.connect_cloudflare_with(rest.trim(), window, cx),
+            "guest-test" => self.test_guest_setting(if rest.trim() == "relay" { "relay" } else { "storage" }, cx),
+            "guest-preset" => {
+                if let Some(sheet) = &self.guest_sheet
+                    && let Some(source) = sheet.source
+                    && let Some(s) = workspace.sources.get(&source)
+                {
+                    let preset = host::api::Preset::from_label(rest.trim());
+                    self.set_guest_preset(s.id, preset, cx);
+                }
             }
             _ => {
-                let (_, line, phase) = state_line(&source);
-                tracing::info!(?phase, line, height = ?host::picture_height(source.id), "CHECK guest state");
+                let Some(source) = named(rest.trim()) else {
+                    tracing::warn!("CHECK no guest source");
+                    return;
+                };
+                let key = source.id.to_string();
+                match cmd {
+                    "guest-admit" => service().admit(&key),
+                    "guest-decline" => service().decline(&key),
+                    "guest-stop" => self.revoke_guest_link(source.id, cx),
+                    "guest-copy" => {
+                        self.copy_guest_link(source.id, cx);
+                        tracing::info!(link = ?service().link(&key), "CHECK guest link");
+                    }
+                    _ => {
+                        let look = Look::of(&source);
+                        tracing::info!(state = ?look.state, line = look.line(), link = ?service().link(&key), "CHECK guest state");
+                    }
+                }
             }
         }
         cx.notify();
     }
+}
 
-    /// [`Self::segmented`] with labels made at run time.
-    fn labelled_segments(
-        &self,
-        id: &'static str,
-        options: Vec<(SharedString, Command, bool)>,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let mut row = div().flex().min_w_0().gap_0p5().p_0p5().rounded(px(6.)).bg(tok::bg_raised());
-        for (i, (label, cmd, on)) in options.into_iter().enumerate() {
-            row = row.child(
-                div()
-                    .id((id, i))
-                    .flex_auto()
-                    .px_2()
-                    .min_w_0()
-                    .truncate()
-                    .text_center()
-                    .py_1()
-                    .rounded(px(4.))
-                    .text_size(px(11.))
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(tok::bg_selected()).text_color(tok::text()))
-                    .when(!on, |d| d.text_color(tok::text_tertiary()).hover(|d| d.text_color(tok::text_secondary())))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !on {
-                            this.exec(cmd.clone(), cx)
-                        }
-                    })),
-            );
+/// A guest's state as a check makes it up (`guest-fake`): the phase, their name, the call's
+/// numbers, what their page reports, their upload.
+fn fake_facts(v: &Value) -> Facts {
+    let phase = match v["phase"].as_str().unwrap_or("live") {
+        "waiting" => Phase::Waiting,
+        "asking" => Phase::Knocking,
+        "joining" => Phase::Joining,
+        "reconnecting" => Phase::Reconnecting,
+        "left" => Phase::Left,
+        "ended" => Phase::Ended,
+        _ => Phase::Live,
+    };
+    let route = match v["route"].as_str().unwrap_or("direct") {
+        "local" => Route::Local,
+        "router" => Route::Router,
+        "relayed" => Route::Relayed,
+        _ => Route::Direct,
+    };
+    let num = |k: &str| v[k].as_f64().unwrap_or(0.0);
+    let stats = (phase == Phase::Live).then(|| CallStats {
+        kbps_in: num("kbps") as u32,
+        loss: num("loss") as f32,
+        width: num("h") as u32 * 16 / 9,
+        height: num("h") as u32,
+        fps: num("fps") as f32,
+        rtt_ms: num("rtt") as u32,
+        codec: "H264",
+        route,
+    });
+    let status = Status {
+        phase,
+        name: v["name"].as_str().map(str::to_string),
+        rtt_ms: v["rtt"].as_u64().map(|r| r as u32),
+        route,
+        expires_in: Duration::from_secs(3600),
+    };
+    let now = chrono::Utc::now().timestamp_millis() as u64;
+    let report = PageReport {
+        os: v["os"].as_str().unwrap_or("macOS").into(),
+        mobile: v["mobile"].as_bool().unwrap_or(false),
+        cpu: v["cpu"].as_str().map(str::to_string),
+        battery: v["battery"].as_f64().map(|b| (b as f32, false)),
+        too_loud: v["tooLoud"].as_bool().unwrap_or(false),
+        limited_by: v["limited"].as_str().map(str::to_string),
+        probe: v["blocked"].as_bool().filter(|b| *b).map(|_| (false, None, 15_000)),
+        country: v["country"].as_str().map(str::to_string),
+        knocked_at: now.saturating_sub(v["ago"].as_u64().unwrap_or(0) * 1000),
+        left_show: v["left"].as_bool().unwrap_or(false),
+        recording: v["rec"].clone(),
+        devices: v["devices"].clone(),
+        ..PageReport::default()
+    };
+    let upload = v["upload"].is_object().then(|| {
+        let u = &v["upload"];
+        UploadView {
+            rec: "rec".into(),
+            state: u["state"].as_str().unwrap_or("sending").into(),
+            reason: u["reason"].as_str().map(str::to_string),
+            here: u["here"].as_u64().unwrap_or(0),
+            total: u["total"].as_u64().unwrap_or(0),
+            kbps: u["kbps"].as_u64().unwrap_or(0) as u32,
+            eta_s: u["eta"].as_u64(),
+            granted_kbps: None,
+            waiting_turn: u["next"].as_bool().unwrap_or(false),
+            complete: u["done"].as_bool().unwrap_or(false),
         }
-        row
-    }
-
-    /// The Guest section of the Inspector.
-    pub(super) fn guest_section(&self, source: &Source, cx: &mut Context<Self>) -> AnyElement {
-        let id = source.id;
-        let s = source.settings.clone();
-        let (dot, line, phase) = state_line(source);
-        let label = |text: &'static str| {
-            div().w(px(84.)).flex_none().text_size(px(12.)).text_color(tok::text_secondary()).child(text)
-        };
-        let camera = s["camera"].as_str().unwrap_or("720p").to_string();
-        let mic = s["microphone"].as_str().unwrap_or("voice").to_string();
-        let hears = host::Hears::from_settings(&s);
-        let set = |key: &'static str, value: &'static str| Command::SetSourceSettings {
-            source: id,
-            settings: with(&s, key, json!(value)),
-        };
-        let everyone: SharedString = format!("Everyone but {}", source.name).into();
-        let linked = host::service().invited(&id.to_string());
-
-        let status = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(tok::text_secondary()).child(line))
-            .when(phase == Some(Phase::Knocking), |d| {
-                d.child(Button::new("guest-admit").label("Admit").xsmall().primary().on_click(cx.listener(
-                    move |_, _, _, cx| {
-                        host::service().admit(&id.to_string());
-                        cx.notify();
-                    },
-                )))
-                .child(Button::new("guest-decline").label("Decline").xsmall().ghost().on_click(
-                    cx.listener(move |_, _, _, cx| {
-                        host::service().decline(&id.to_string());
-                        cx.notify();
-                    }),
-                ))
-            });
-        let row = |name: &'static str, control: AnyElement, info: Option<(&'static str, SharedString)>| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(label(name))
-                .child(div().flex_1().min_w_0().child(control))
-                .children(info.map(|(i, t)| ui::info(i, t)))
-        };
-        let quality = self.segmented(
-            "guest-camera",
-            vec![
-                ("480p", set("camera", "480p"), camera == "480p"),
-                ("720p", set("camera", "720p"), camera == "720p"),
-                ("1080p", set("camera", "1080p"), camera == "1080p"),
-            ],
-            cx,
-        );
-        let microphone = self.segmented(
-            "guest-microphone",
-            vec![
-                ("Voice", set("microphone", "voice"), mic != "music"),
-                ("Music", set("microphone", "music"), mic == "music"),
-            ],
-            cx,
-        );
-        let hears_row = self.labelled_segments(
-            "guest-hears",
-            vec![
-                (everyone, set("hears", "everyone"), hears == host::Hears::Everyone),
-                ("Program".into(), set("hears", "program"), hears == host::Hears::Program),
-                ("Silence".into(), set("hears", "silence"), hears == host::Hears::Silence),
-            ],
-            cx,
-        );
-        let hears_tip: SharedString = format!(
-            "{0} hears the program and every other voice, but not their own, so there is no echo. This is set up for you; change it only to send something else, such as the program mix or silence.",
-            source.name
-        )
-        .into();
-        let actions = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .when(linked, |d| {
-                d.child(
-                    Button::new("guest-copy")
-                        .label("Copy link")
-                        .xsmall()
-                        .primary()
-                        .on_click(cx.listener(move |this, _, _, cx| this.copy_guest_link(id, cx))),
-                )
-            })
-            .when(!linked, |d| {
-                d.child(
-                    Button::new("guest-new-link")
-                        .label("New link")
-                        .xsmall()
-                        .primary()
-                        .on_click(cx.listener(move |this, _, _, cx| this.renew_guest_link(id, cx))),
-                )
-            })
-            .child(
-                Button::new("guest-invite")
-                    .label("Invite…")
-                    .xsmall()
-                    .ghost()
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_guest_sheet(id, window, cx))),
-            )
-            .child(div().flex_1())
-            .when(linked, |d| {
-                d.child(
-                    Button::new("guest-remove")
-                        .label(if matches!(phase, Some(Phase::Waiting) | None) { "Stop link" } else { "Remove" })
-                        .xsmall()
-                        .ghost()
-                        .on_click(cx.listener(move |this, _, _, cx| this.stop_guest_link(id, cx))),
-                )
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap_2p5()
-            .child(status)
-            .child(row(
-                "Camera",
-                quality.into_any_element(),
-                Some((
-                    "guest-camera-info",
-                    "The most the guest sends. Lower is steadier on a weak connection; the guest's browser lowers it by itself if the connection struggles.".into(),
-                )),
-            ))
-            .child(row(
-                "Microphone",
-                microphone.into_any_element(),
-                Some((
-                    "guest-mic-info",
-                    "Voice cleans up the sound and keeps it steady for talking. Music sends it as it is, for singing or an instrument.".into(),
-                )),
-            ))
-            // the choices' names are long: the row under its label, the whole width
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(label("Hears"))
-                            .child(div().flex_1())
-                            .child(ui::info("guest-hears-info", hears_tip)),
-                    )
-                    .child(hears_row),
-            )
-            .child(actions)
-            .into_any_element()
-    }
-
-    /// The Invite a guest sheet, while open.
-    pub(super) fn guest_sheet_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sheet = self.guest_sheet.as_ref()?;
-        let id = sheet.source;
-        let workspace = self.studio.read(cx).workspace();
-        let source = workspace.sources.get(&id)?.clone();
-        let s = source.settings.clone();
-        let (dot, line, phase) = state_line(&source);
-        let link = host::service().link(&id.to_string());
-        let camera = s["camera"].as_str().unwrap_or("720p").to_string();
-        let mic = s["microphone"].as_str().unwrap_or("voice").to_string();
-        let set = |key: &'static str, value: &'static str| Command::SetSourceSettings {
-            source: id,
-            settings: with(&s, key, json!(value)),
-        };
-        let joined = matches!(phase, Some(Phase::Joining | Phase::Live | Phase::Reconnecting | Phase::Knocking));
-        let copied = sheet.copied.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
-
-        let label = |text: &'static str| {
-            div().w(px(96.)).flex_none().text_size(px(12.5)).text_color(tok::text_secondary()).child(text)
-        };
-        let row = |name: &'static str, control: AnyElement, info: Option<(&'static str, &'static str)>| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .min_h(px(28.))
-                .child(label(name))
-                .child(div().flex_1().min_w_0().child(control))
-                .child(match info {
-                    Some((i, t)) => ui::info(i, t).into_any_element(),
-                    None => div().w(px(12.)).flex_none().into_any_element(),
-                })
-        };
-        let link_row = div()
-            .flex()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(32.))
-                    .flex()
-                    .items_center()
-                    .px_2()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(tok::border())
-                    .bg(tok::bg_raised())
-                    .font_family(crate::ui::MONO)
-                    .text_size(px(11.))
-                    .text_color(if link.is_some() { tok::text() } else { tok::text_tertiary() })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(link.clone().unwrap_or_else(|| "No link: this invite was stopped".into())),
-                    ),
-            )
-            .child(match link {
-                Some(_) => Button::new("guest-sheet-copy")
-                    .label(if copied { "Copied" } else { "Copy link" })
-                    .icon(ui::icon(if copied { "check" } else { "copy" }))
-                    .small()
-                    .primary()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy_guest_link(id, cx);
-                        // the label goes back by itself
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(Duration::from_millis(2100)).await;
-                            let _ = this.update(cx, |_, cx| cx.notify());
-                        })
-                        .detach();
-                    }))
-                    .into_any_element(),
-                None => Button::new("guest-sheet-new")
-                    .label("New link")
-                    .small()
-                    .primary()
-                    .on_click(cx.listener(move |this, _, _, cx| this.renew_guest_link(id, cx)))
-                    .into_any_element(),
-            });
-        let pill = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_h(px(28.))
-            .px(px(10.))
-            .py_1()
-            .rounded(px(6.))
-            .bg(tok::bg_app())
-            .child(div().flex_none().size(px(8.)).rounded_full().bg(dot))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(tok::text_secondary()).child(line))
-            .when(phase == Some(Phase::Knocking), |d| {
-                d.child(Button::new("guest-sheet-decline").label("Decline").xsmall().ghost().on_click(cx.listener(
-                    move |_, _, _, cx| {
-                        host::service().decline(&id.to_string());
-                        cx.notify();
-                    },
-                )))
-                .child(Button::new("guest-sheet-admit").label("Admit").xsmall().primary().on_click(
-                    cx.listener(move |_, _, _, cx| {
-                        host::service().admit(&id.to_string());
-                        cx.notify();
-                    }),
-                ))
-            });
-        let remove_label: SharedString =
-            if joined { format!("Remove {}", source.name).into() } else { "Stop invite".into() };
-        let footer = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .border_t_1()
-            .border_color(tok::border())
-            .when(link.is_some(), |d| {
-                d.child(
-                    Button::new("guest-sheet-stop")
-                        .label(remove_label)
-                        .small()
-                        .ghost()
-                        .on_click(cx.listener(move |this, _, _, cx| this.stop_guest_link(id, cx))),
-                )
-            })
-            .child(div().flex_1())
-            .child(
-                Button::new("guest-sheet-done")
-                    .label("Done")
-                    .small()
-                    .outline()
-                    .on_click(cx.listener(|this, _, _, cx| this.close_guest_sheet(cx))),
-            );
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .p_4()
-            .child(row(
-                "Name",
-                Input::new(&sheet.name).small().into_any_element(),
-                Some(("guest-sheet-name-info", "Shown to you in Layers and the mixer. The guest can change it on the joining page.")),
-            ))
-            .child(link_row)
-            .child(div().h(px(1.)).bg(tok::border()))
-            .child(row(
-                "Camera",
-                self.segmented(
-                    "guest-sheet-camera",
-                    vec![
-                        ("480p", set("camera", "480p"), camera == "480p"),
-                        ("720p", set("camera", "720p"), camera == "720p"),
-                        ("1080p", set("camera", "1080p"), camera == "1080p"),
-                    ],
-                    cx,
-                )
-                .into_any_element(),
-                Some((
-                    "guest-sheet-camera-info",
-                    "The most the guest sends. Lower is steadier on a weak connection; the guest's browser lowers it by itself if the connection struggles.",
-                )),
-            ))
-            .child(row(
-                "Microphone",
-                self.segmented(
-                    "guest-sheet-mic",
-                    vec![("Voice", set("microphone", "voice"), mic != "music"), ("Music", set("microphone", "music"), mic == "music")],
-                    cx,
-                )
-                .into_any_element(),
-                Some((
-                    "guest-sheet-mic-info",
-                    "Voice cleans up the sound and keeps it steady for talking. Music sends it as it is, for singing or an instrument.",
-                )),
-            ))
-            .child(pill)
-            .children(sheet.error.clone().map(|e| div().text_size(px(12.)).text_color(tok::error()).child(e)));
-        let header = div()
-            .h(px(48.))
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .px_4()
-            .border_b_1()
-            .border_color(tok::border())
-            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child("Invite a guest"))
-            .child(ui::info(
-                "guest-sheet-info",
-                "The guest opens the link in a browser on this network. From elsewhere, your router must forward TCP port 4470 and UDP ports 4471 to 4478 to this computer, and the link's address must be your public one. Their browser may warn that the page's certificate isn't from an authority: it's this computer's own, and they can go on to the page.",
-            ))
-            .child(div().flex_1())
-            .child(
-                ui::icon_button("guest-sheet-close", "x", tok::text_secondary())
-                    .on_click(cx.listener(|this, _, _, cx| this.close_guest_sheet(cx))),
-            );
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_center()
-                .items_start()
-                .pt(px(96.))
-                .bg(tok::scrim())
-                .occlude()
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_guest_sheet(cx)))
-                .child(
-                    div()
-                        .id("guest-sheet")
-                        .w(px(460.))
-                        .flex()
-                        .flex_col()
-                        .rounded(px(12.))
-                        .bg(tok::bg_panel())
-                        .border_1()
-                        .border_color(tok::border_strong())
-                        .shadow_lg()
-                        .overflow_hidden()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(header)
-                        .child(body)
-                        .child(footer),
-                )
-                .into_any_element(),
-        )
-    }
-}
-
-/// Keys of links whose source isn't in the workspace any more.
-fn guests_keys(workspace: &lightair_model::Workspace) -> Vec<String> {
-    host::service()
-        .keys()
-        .into_iter()
-        .filter(|k| host::id_of(k).is_none_or(|id| !workspace.sources.contains_key(&id)))
-        .collect()
-}
-
-/// A guest layer's state in Layers: a dot, its line on hover.
-pub(super) fn row_dot(source: &Source, i: usize) -> AnyElement {
-    let (dot, line, _) = state_line(source);
-    div()
-        .id(("guest-dot", i))
-        .flex_none()
-        .size(px(14.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().size(px(7.)).rounded_full().bg(dot))
-        .tooltip(ui::tip(line))
-        .into_any_element()
+    });
+    let echo = v["echo"].as_object().map(|e| Echo {
+        on: e.get("on").and_then(Value::as_bool).unwrap_or(true),
+        by: match e.get("by").and_then(Value::as_str) {
+            Some("guest") => host::api::EchoBy::Guest,
+            Some("host") => host::api::EchoBy::Host,
+            _ => host::api::EchoBy::Preset,
+        },
+        seq: 1,
+    });
+    Facts { status: Some(status), report: Some(report), stats, upload, echo }
 }
 
 #[cfg(any(target_os = "macos", windows))]

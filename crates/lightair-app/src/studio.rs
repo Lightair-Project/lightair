@@ -973,6 +973,19 @@ impl Studio {
     }
 
     // ------------------------------------------------------------ outputs
+    /// The recording running now, for guests to record their own along with it: its id (from
+    /// when it started), whether it's raw, and its folder (guests' files go under it, in
+    /// `guests/`): a raw recording's own folder, or a folder named after the recording's file.
+    pub fn guests_recording(&self) -> Option<(String, bool, PathBuf)> {
+        if let Some(t) = self.studio_take.as_ref().filter(|t| !t.stopping) {
+            return Some((format!("raw-{}", t.item.started_ms), true, t.folder.clone()));
+        }
+        let p = self.pending.as_ref().filter(|p| !p.stopped)?;
+        let file = p.item.files.first()?.path.clone();
+        let folder = file.with_extension("");
+        Some((format!("rec-{}", p.item.started_ms), false, folder))
+    }
+
     pub fn recording_folder(&self) -> PathBuf {
         self.workspace().outputs.recording.folder.clone().unwrap_or_else(lightair_platform::paths::recordings_dir)
     }

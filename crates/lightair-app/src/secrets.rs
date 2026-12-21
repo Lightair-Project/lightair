@@ -214,3 +214,37 @@ pub fn set_connection_token(service: &str, token: &str) -> Result<(), String> {
         entry.set_password(token).map_err(|e| e.to_string())
     }
 }
+
+const GUESTS: &str = "Lightair guests";
+
+/// Guests' secrets kept while the Keychain is off: this run's only.
+static RUN_GUESTS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// One of the guests' secrets, by name: this Mac's key for lightair.app (`guests-host-key`), a
+/// guest's own link (`link-<person>`), the relay's and the storage's keys, the Cloudflare token.
+pub fn guest_secret(name: &str) -> Option<String> {
+    if keychain_off() {
+        let all = RUN_GUESTS.lock().unwrap_or_else(|e| e.into_inner());
+        return all.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone());
+    }
+    keyring::Entry::new(GUESTS, name).ok()?.get_password().ok().filter(|v| !v.is_empty())
+}
+
+/// Keeps one of the guests' secrets (empty: forgets it).
+pub fn set_guest_secret(name: &str, value: &str) -> Result<(), String> {
+    if keychain_off() {
+        let mut all = RUN_GUESTS.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|(n, _)| n != name);
+        if !value.is_empty() {
+            all.push((name.to_string(), value.to_string()));
+        }
+        return Ok(());
+    }
+    let entry = keyring::Entry::new(GUESTS, name).map_err(|e| e.to_string())?;
+    if value.is_empty() {
+        let _ = entry.delete_credential();
+        Ok(())
+    } else {
+        entry.set_password(value).map_err(|e| e.to_string())
+    }
+}

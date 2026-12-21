@@ -57,7 +57,7 @@ mod crash_note;
 mod safe_mode_button;
 mod console_panel;
 mod canvas_sheet;
-mod guests;
+pub(crate) mod guests;
 mod storage_readout;
 mod plugin_activity_ui;
 mod plugin_panels;
@@ -691,6 +691,8 @@ pub struct StudioWindow {
     canvas_sheet: Option<canvas_sheet::CanvasSheet>,
     /// The Invite a guest sheet, while open.
     guest_sheet: Option<guests::GuestSheet>,
+    /// The guests' side: the overview of their recordings, Connect Cloudflare, Settings' tests.
+    guests_ui: guests::GuestsUi,
 }
 
 const HANDLE: f32 = 10.0;
@@ -1238,6 +1240,7 @@ impl StudioWindow {
             marquee: None,
             canvas_sheet: None,
             guest_sheet: None,
+            guests_ui: Default::default(),
             settings_open: false,
             settings_page: settings::Page::General,
             settings_search,
@@ -1555,6 +1558,8 @@ impl StudioWindow {
             || self.anchor_sheet.is_some()
             || self.canvas_sheet.is_some()
             || self.guest_sheet.is_some()
+            || self.guests_ui.connect.is_some()
+            || self.guests_ui.warning
             || self.outputs.read(cx).dialog_open()
             || self.cohost_window.read(cx).is_open()
             || self.cohost_window.read(cx).sheet().read(cx).is_open()
@@ -2931,6 +2936,9 @@ impl Render for StudioWindow {
             }))
             .on_action(cx.listener(|this, _: &Deselect, window, cx| {
                 // a sheet over everything is closed first (the destination sheet may ask to save)
+                if this.guests_escape(cx) {
+                    return;
+                }
                 if this.guest_sheet.is_some() {
                     this.close_guest_sheet(cx);
                     return;
@@ -3193,6 +3201,7 @@ impl Render for StudioWindow {
             .children(self.outputs.update(cx, |o, cx| o.dialog(cx)))
             .children(self.canvas_sheet_overlay(cx))
             .children(self.guest_sheet_overlay(cx))
+            .children(self.guest_overlays(cx))
             .children(self.go_live_overlay(cx))
             .children(self.package_export_overlay(cx))
             .children(self.full_access_overlay(cx))
@@ -3205,6 +3214,8 @@ impl Render for StudioWindow {
                 self.settings_arrived(window, cx);
                 self.settings_overlay(cx)
             })
+            // (over Settings too: it opens from Settings › Guests)
+            .children(self.connect_cloudflare_overlay(cx))
             .children(self.onboarding_overlay(cx))
             .children(self.palette_overlay(cx))
             .children(self.studio_take_countdown_overlay())
@@ -3475,8 +3486,18 @@ impl StudioWindow {
                         .flex()
                         .flex_col()
                         .child(div().font_weight(FontWeight::MEDIUM).child("Raw recording saved"))
-                        .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child("Screens, cameras, each track's sound and the pointer, in the Library")),
+                        .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(match self.guests_still_coming(cx) {
+                            // guests' own recordings, still on their way
+                            Some(coming) => format!("{coming} · their pages must stay open"),
+                            None => "Screens, cameras, each track's sound and the pointer, in the Library".into(),
+                        })),
                 )
+                // guests' recordings still coming: what's still coming from whom
+                .when(self.guests_still_coming(cx).is_some(), |d| {
+                    d.child(Button::new("take-card-guests").label("Guests' recordings").small().ghost().on_click(cx.listener(
+                        |this, _, _, cx| this.open_guest_recordings(cx),
+                    )))
+                })
                 .child(Button::new("take-card-library").label("Show").small().outline().on_click(cx.listener(|this, _, _, cx| {
                     this.studio.update(cx, |s, _| s.last_studio_take = None);
                     this.show_place(Place::Library, cx);
@@ -3491,6 +3512,10 @@ impl StudioWindow {
 
     /// The record button: starts what the mode says, stops whatever is recording.
     pub(crate) fn record_click(&mut self, cx: &mut Context<Self>) {
+        // stopping with guests' recordings still coming: warned once
+        if self.guests_stop_check(cx) {
+            return;
+        }
         let busy = {
             let s = self.studio.read(cx);
             s.is_taking() || s.is_recording()
@@ -3638,12 +3663,16 @@ impl StudioWindow {
             })
             .when(!tip.is_empty(), |d| d.tooltip(move |w, cx| Tooltip::new(tip).build(w, cx)))
             .on_click(cx.listener(|this, _, _, cx| this.record_click(cx)));
+        // guests' own recordings, while a show with guests records or they're still coming: the
+        // overview opens from this menu (which stays while recording then)
+        let guests = self.guest_recordings_count(cx);
+        let guests_label = guests.map(|(here, n)| format!("Guests' recordings — {here} of {n} here"));
         let chevron = Button::new("record-mode")
             .icon(ui::icon("chevron-down"))
             .xsmall()
             .ghost()
-            .disabled(active)
-            .tooltip("What Record records")
+            .disabled(active && guests.is_none())
+            .tooltip(if active { "Guests' recordings" } else { "What Record records" })
             .dropdown_menu(move |menu, _, _| {
                 // the mode is the workspace's (the mixer's REC buttons follow it)
                 let pick = |to_raw: bool| {
@@ -3663,12 +3692,22 @@ impl StudioWindow {
                         }
                     }
                 };
-                menu.min_w(px(260.))
-                    .item(PopupMenuItem::new("Record").icon(ui::icon("circle")).checked(!raw).on_click(pick(false)))
+                let mut menu = menu
+                    .min_w(px(260.))
+                    .item(PopupMenuItem::new("Record").icon(ui::icon("circle")).checked(!raw).disabled(active).on_click(pick(false)))
                     .label("The show as it's on air, its sound inside")
                     .separator()
-                    .item(PopupMenuItem::new("Record raw").icon(ui::icon("mouse-pointer-2")).checked(raw).on_click(pick(true)))
-                    .label("Each screen and camera on its own, for the Editor")
+                    .item(PopupMenuItem::new("Record raw").icon(ui::icon("mouse-pointer-2")).checked(raw).disabled(active).on_click(pick(true)))
+                    .label("Each screen and camera on its own, for the Editor");
+                if let Some(label) = guests_label.clone() {
+                    let me = me.clone();
+                    menu = menu.separator().item(PopupMenuItem::new(label).icon(ui::icon("upload")).on_click(move |_, _, cx| {
+                        if let Some(me) = me.upgrade() {
+                            me.update(cx, |this, cx| this.open_guest_recordings(cx));
+                        }
+                    }));
+                }
+                menu
             });
         div()
             .flex()
@@ -3678,11 +3717,18 @@ impl StudioWindow {
             .bg(tok::bg_panel())
             .border_1()
             .border_color(ui::motion::mix_color(tok::border(), tok::live(), t))
+            // (where it is: guests' recordings open under it)
+            .child({
+                let at = self.guests_ui.chip.clone();
+                canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+            })
+            .relative()
             .children(self.revealed("record-main", true, 0.0, false, true, main))
-            // what Record records: only while it doesn't (it shrinks away as recording starts)
+            // what Record records: only while it doesn't (it shrinks away as recording starts),
+            // unless guests' recordings are part of the show
             .children(self.revealed(
                 "record-mode",
-                !active,
+                !active || guests.is_some(),
                 0.0,
                 false,
                 true,

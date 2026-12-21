@@ -17,6 +17,7 @@ use crate::ui::{self, tok};
 use crate::ui::ScrollY;
 
 pub(super) mod search;
+mod guests_page;
 
 /// The canvas frame rates offered, as numerator and denominator: the broadcast ones are n/1001.
 const CANVAS_RATES: [(u32, u32); 10] = [
@@ -72,6 +73,7 @@ pub(crate) enum Page {
     Shortcuts,
     Midi,
     Remote,
+    Guests,
     Connections,
     Permissions,
     CoHost,
@@ -92,6 +94,7 @@ const PAGES: &[(Page, &str, &str)] = &[
     (Page::Shortcuts, "Shortcuts", "keyboard"),
     (Page::Midi, "MIDI", "piano"),
     (Page::Remote, "Remote control", "radio-tower"),
+    (Page::Guests, "Guests", "users"),
     (Page::Connections, "Connections", "plug"),
     (Page::Permissions, "Permissions", "shield-check"),
     (Page::Voices, "Voices", "megaphone"),
@@ -324,6 +327,7 @@ impl StudioWindow {
             Page::Shortcuts => self.shortcuts_page(cx),
             Page::Midi => self.midi_page(cx),
             Page::Remote => self.remote_page(cx),
+            Page::Guests => self.guests_page(cx),
             Page::Connections => self.connections_page(cx),
             Page::Permissions => self.permissions_page(cx),
             Page::CoHost => self.cohost_page(cx),
