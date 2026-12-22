@@ -952,6 +952,13 @@ impl VideoPipe {
         }
     }
 
+    /// A keyframe on the first picture at `at` or after, and the beat starts again from it (a
+    /// recording's encoder: not a multitrack stream's).
+    fn key_from(&self, at: i64) {
+        let _subs = self.subs.lock();
+        self.next_key_ns.store(at, Ordering::Release);
+    }
+
     fn others(&self, id: u64) -> usize {
         self.subs.lock().iter().filter(|(s, _)| *s != id).count()
     }
@@ -1597,6 +1604,10 @@ enum RecMsg {
     Audio(usize, Arc<Pkt>),
     Marker(i64, String),
     Pause(bool, i64),
+    /// A recording started held ([`hold`]) begins with the first keyframe at this time or after.
+    Begin(i64),
+    /// Nothing from this time on is written (the recording stops).
+    End(i64),
     Split,
     Stop,
 }
@@ -1643,6 +1654,15 @@ struct Writer {
     offset: i64,
     resume_at: i64,
     want_key: bool,
+    /// Nothing from this time on is written.
+    end_at: i64,
+    /// When its first picture is from (`i64::MIN`: none yet).
+    first_ns: Arc<AtomicI64>,
+    /// A raw recording's part: its status says when its own first picture is from. A video's says
+    /// when the recording began, so it stands for the parts beside it (`OutputsRuntime::recording`).
+    part: bool,
+    /// Waiting for [`Held::begin`].
+    waiting: bool,
     last_dts: Vec<i64>,
     failed: bool,
 }
@@ -1728,8 +1748,15 @@ impl Writer {
         }
     }
 
+    /// Whether `at` is in a pause going on, or after the end. (What was made before either is still on
+    /// its way out of the encoders when it's asked for.)
+    fn left_out(&self, at: i64) -> bool {
+        at >= self.end_at || self.paused_at.is_some_and(|t| at >= t)
+    }
+
     fn video(&mut self, p: Arc<Pkt>, format: Arc<VideoFormat>) {
-        if self.failed || self.paused_at.is_some() {
+        // (by when it's decoded: a picture others are made from is never left out of the middle)
+        if self.failed || self.waiting || self.left_out(p.dts) {
             return;
         }
         if self.want_key {
@@ -1743,9 +1770,11 @@ impl Writer {
                 return;
             }
             // (it began with this picture, not as its packet came out of the encoder)
+            self.first_ns.store(p.pts, Ordering::Release);
+            let began = if self.part || self.resume_at == i64::MIN { p.pts } else { p.pts.min(self.resume_at) };
             runtime().update(self.key, |s| {
                 if let OutputState::Active { since } = &mut s.state {
-                    *since = crate::clock::instant_of(p.pts);
+                    *since = crate::clock::instant_of(began);
                 }
             });
             let layout = if format.codec.is_nal() { NalLayout::LengthPrefixed } else { NalLayout::Raw };
@@ -1778,7 +1807,7 @@ impl Writer {
     }
 
     fn audio(&mut self, track: usize, p: Arc<Pkt>) {
-        if self.failed || self.paused_at.is_some() || p.pts < self.resume_at {
+        if self.failed || self.waiting || p.pts < self.resume_at || self.left_out(p.pts) {
             return;
         }
         if self.recorder.is_none() {
@@ -1830,6 +1859,17 @@ impl Writer {
         }
     }
 
+    /// A held recording begins at `at`: its encoder makes a keyframe there ([`VideoPipe::key_from`]).
+    fn begin(&mut self, at: i64) {
+        self.waiting = false;
+        self.resume_at = at;
+        self.want_key = true;
+        // (told late: that keyframe may have gone by)
+        if now_ns() > at {
+            self.request_keyframe();
+        }
+    }
+
     fn finish(&mut self) {
         if let Some(r) = self.recorder.take() {
             match r.finish() {
@@ -1861,6 +1901,8 @@ impl Writer {
                 RecMsg::Audio(track, p) => self.audio(track, p),
                 RecMsg::Marker(at, title) => self.marker(at, title),
                 RecMsg::Pause(pause, at) => self.pause(pause, at),
+                RecMsg::Begin(at) => self.begin(at),
+                RecMsg::End(at) => self.end_at = at,
                 RecMsg::Split => {
                     if self.recorder.is_some() {
                         self.split = true;
@@ -1883,6 +1925,9 @@ struct RecordingOut {
     bytes: Arc<AtomicU64>,
     frames: Arc<AtomicU64>,
     stopping: bool,
+    /// Waiting for [`Held::begin`].
+    held: bool,
+    first_ns: Arc<AtomicI64>,
     /// The canvas's dropped and the encoder's skipped frames when it began.
     skipped_base: u32,
 }
@@ -3132,6 +3177,8 @@ pub fn start_recording(cfg: &RecordingConfig, canvas: Id) -> Result<(), String> 
         let sink: Arc<dyn Sink> = Arc::new(RecordingSink { tx: tx.clone() });
         let bytes = Arc::new(AtomicU64::new(0));
         let frames = Arc::new(AtomicU64::new(0));
+        let first_ns = Arc::new(AtomicI64::new(i64::MIN));
+        let held = HOLDING.load(Ordering::Acquire);
         let folder = cfg.path.parent().map(Path::to_path_buf).unwrap_or_default();
         let writer = Writer {
             key,
@@ -3154,6 +3201,10 @@ pub fn start_recording(cfg: &RecordingConfig, canvas: Id) -> Result<(), String> 
             offset: 0,
             resume_at: i64::MIN,
             want_key: false,
+            end_at: i64::MAX,
+            first_ns: first_ns.clone(),
+            part: crate::studio_take::is_part(cfg.canvas),
+            waiting: held,
             last_dts: Vec::new(),
             failed: false,
         };
@@ -3186,22 +3237,113 @@ pub fn start_recording(cfg: &RecordingConfig, canvas: Id) -> Result<(), String> 
         let skipped_base = dropped_of(canvas) + video.skipped.load(Ordering::Relaxed);
         st.recordings.insert(
             cfg.canvas,
-            RecordingOut { video, audio, sub, tx, thread: Some(thread), bytes, frames, stopping: false, skipped_base },
+            RecordingOut {
+                video,
+                audio,
+                sub,
+                tx,
+                thread: Some(thread),
+                bytes,
+                frames,
+                stopping: false,
+                held,
+                first_ns,
+                skipped_base,
+            },
         );
         tracing::info!(path = %cfg.path.display(), "own outputs: recording");
         Ok(())
     })
 }
 
-/// Stops every recording Lightair makes itself.
+/// Whether recordings that start now wait for [`Held::begin`].
+static HOLDING: AtomicBool = AtomicBool::new(false);
+
+/// Recordings that begin together, whatever order they're started in: from [`hold`] to
+/// [`Held::begin`], each one started waits with its encoder running. Dropped without beginning, they
+/// begin then.
+#[must_use]
+pub struct Held(());
+
+/// Recordings started from now on wait to begin together.
+pub fn hold() -> Held {
+    HOLDING.store(true, Ordering::Release);
+    Held(())
+}
+
+impl Held {
+    /// How long before they begin their encoders need to know when.
+    pub const AHEAD_NS: i64 = 60_000_000;
+
+    /// They all begin at `at_ns` (Lightair's clock, [`Held::AHEAD_NS`] away or more): each file's first
+    /// picture is its first at that time or after, and its sound begins there too.
+    pub fn begin(self, at_ns: i64) {
+        Self::let_go(at_ns);
+        std::mem::forget(self);
+    }
+
+    fn let_go(at_ns: i64) {
+        HOLDING.store(false, Ordering::Release);
+        with(|st| {
+            for r in st.recordings.values_mut() {
+                if std::mem::take(&mut r.held) {
+                    r.video.key_from(at_ns);
+                    let _ = r.tx.send(RecMsg::Begin(at_ns));
+                }
+            }
+        });
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        Self::let_go(now_ns() + Self::AHEAD_NS);
+    }
+}
+
+/// When recording `key`'s first picture is from, once it has one (while it runs).
+pub fn recording_began(key: Id) -> Option<Instant> {
+    let first = with(|st| st.recordings.get(&key).map(|r| r.first_ns.load(Ordering::Acquire)))?;
+    (first != i64::MIN).then(|| crate::clock::instant_of(first))
+}
+
+/// Stops every recording Lightair makes itself, all at one moment: the videos, a raw recording's
+/// parts and the mixer's sound files hold the same time to the frame.
 pub fn stop_recordings() {
+    let ids: Vec<Id> = with(|st| running_recordings(st).into_iter().map(|(id, _)| id).collect());
+    stop_these(&ids, true);
+}
+
+/// Stops only the recordings of `keys`, all at one moment; anything else recording goes on.
+pub fn stop_recordings_of(keys: &[Id]) {
+    stop_these(keys, false);
+}
+
+fn stop_these(keys: &[Id], sound: bool) {
+    let running = with(|st| running_recordings(st));
+    let these: Vec<_> = running.into_iter().filter(|(id, _)| keys.contains(id)).collect();
+    if these.is_empty() {
+        return;
+    }
+    let at = now_ns();
+    if sound {
+        crate::audio_host::end_multitrack_at(at as u64);
+    }
+    for (_, tx) in &these {
+        let _ = tx.send(RecMsg::End(at));
+    }
+    // the pictures from before that moment on their way to the encoders get there first (they
+    // are flushed one after another, which takes longer for the last)
+    std::thread::sleep(LAST_PICTURES);
     with(|st| {
-        let ids: Vec<Id> = st.recordings.keys().copied().collect();
-        for id in ids {
+        for (id, _) in these {
             st.stop_recording(id);
         }
     });
 }
+
+/// How long a picture may take from its moment to its encoder.
+const LAST_PICTURES: Duration = Duration::from_millis(50);
 
 fn running_recordings(st: &State) -> Vec<(Id, Sender<RecMsg>)> {
     st.recordings.iter().filter(|(_, r)| !r.stopping).map(|(id, r)| (*id, r.tx.clone())).collect()
@@ -3228,9 +3370,11 @@ pub fn pause_recordings(pause: bool) -> Option<bool> {
     Some(true)
 }
 
-/// Every recording goes on in a new file from its next keyframe. Whether any will.
+/// Every recording goes on in a new file from its next keyframe, but a raw recording's parts, which
+/// stay whole. Whether any will.
 pub fn split_recordings() -> bool {
-    let running = with(|st| running_recordings(st));
+    let mut running = with(|st| running_recordings(st));
+    running.retain(|(id, _)| !crate::studio_take::is_part(*id));
     for (_, tx) in &running {
         let _ = tx.send(RecMsg::Split);
     }

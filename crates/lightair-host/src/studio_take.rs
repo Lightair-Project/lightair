@@ -146,6 +146,8 @@ pub struct StudioTake {
     canvas: Id,
     fps: (u32, u32),
     encoders: Vec<String>,
+    /// What couldn't be recorded since last taken: its name, and why.
+    pub failed: Vec<(String, String)>,
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -157,6 +159,14 @@ mod feeds {
 
     /// The take's sources and the feeds their frames go to.
     pub(super) static FEEDS: Mutex<Option<HashMap<Id, Id>>> = Mutex::new(None);
+}
+
+/// The recordings that are a take's parts, by key.
+static PARTS: parking_lot::Mutex<Vec<Id>> = parking_lot::Mutex::new(Vec::new());
+
+/// Whether recording `key` is a raw recording's part, not a finished video. Any thread.
+pub fn is_part(key: Id) -> bool {
+    PARTS.lock().contains(&key)
 }
 
 /// The canvas a take is recording what's on air in.
@@ -267,6 +277,7 @@ impl StudioTake {
             canvas,
             fps,
             encoders: encoders.to_vec(),
+            failed: Vec::new(),
         }
     }
 
@@ -284,7 +295,8 @@ impl StudioTake {
     }
 
     /// Starts a file for each of `wants` not recorded yet, from `at_ms` on the take's clock
-    /// (`paused`: the take is paused now, so the new file is too): `tracks` has them after.
+    /// (`paused`: the take is paused now, so the new file is too): `tracks` has them after. One that
+    /// can't be recorded is in `failed`; the others go on.
     pub fn add(
         &mut self,
         wants: Vec<Want>,
@@ -295,11 +307,11 @@ impl StudioTake {
         #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (wants, at_ms, paused, outputs);
-            Err("Raw recordings are recorded on macOS and Windows only.".into())
+            Err("Raw works on macOS and Windows only.".into())
         }
         #[cfg(any(target_os = "macos", windows))]
         {
-            std::fs::create_dir_all(&self.folder).map_err(|e| format!("Can't create the take's folder: {e}"))?;
+            std::fs::create_dir_all(&self.folder).map_err(|e| format!("its folder can't be made ({e})"))?;
             // (nothing showed the canvas until now, so its screens and cameras weren't captured: their
             // files are as large as their first pictures, a moment away)
             let bare = [lightair_model::kinds::SCREEN, lightair_model::kinds::CAMERA];
@@ -356,7 +368,11 @@ impl StudioTake {
                 } else {
                     self.draw(key, Id::new(), fps, crate::program::Sheet::of(id, (w, h)));
                 }
-                self.start(key, &file, kbps((w, h), fps), false, paused, outputs)?;
+                if let Err(e) = self.start(key, &file, kbps((w, h), fps), false, paused, outputs) {
+                    self.forget(key);
+                    self.failed.push((name, e));
+                    continue;
+                }
                 self.tracks.push(Track {
                     name,
                     screen,
@@ -439,7 +455,9 @@ impl StudioTake {
             self.sheets.push(sheet);
             if let Err(e) = self.start(key, &file, bits.min(MOST_KBPS), true, paused, outputs) {
                 self.sheets.pop();
-                return Err(e);
+                self.forget(key);
+                self.failed.extend(places.iter().filter_map(|(i, _)| Some((new[*i].take()?.1, e.clone()))));
+                continue;
             }
             for (i, at) in places {
                 if let Some((source, name, own)) = new[i].take() {
@@ -539,10 +557,11 @@ impl StudioTake {
             // picture only: the take's sound is its own files (the mixer's strips)
             sound: false,
         };
+        PARTS.lock().push(key);
         if let Err(e) = outputs.start_recording(&cfg, Some(key)) {
-            if self.tracks.is_empty() {
-                self.let_go();
-            }
+            // (its failure is the take's to tell, not a recording's)
+            crate::outputs::mark_idle(crate::outputs::OutputKey::Recording(key));
+            PARTS.lock().retain(|k| *k != key);
             return Err(e);
         }
         if paused {
@@ -550,6 +569,19 @@ impl StudioTake {
         }
         self.keys.push(key);
         Ok(())
+    }
+
+    /// The feed `key`, whose recording didn't start, let go.
+    #[cfg(any(target_os = "macos", windows))]
+    fn forget(&mut self, key: Id) {
+        if let Some(f) = feeds::FEEDS.lock().as_mut() {
+            f.retain(|_, k| *k != key);
+        }
+        if let Some(i) = self.alone.iter().position(|k| *k == key) {
+            self.alone.remove(i);
+            crate::program::remove_scene_target(key);
+        }
+        crate::program::set_feed_shape(key, None);
     }
 
     /// Whether every file has stopped (the take can be let go).
@@ -570,14 +602,20 @@ impl StudioTake {
         for key in self.alone.drain(..) {
             crate::program::remove_scene_target(key);
         }
+        PARTS.lock().retain(|k| !self.keys.contains(k));
         for key in self.keys.drain(..) {
             crate::program::set_feed_shape(key, None);
+            // (nothing of a part is left among the recordings' statuses)
+            crate::outputs::mark_idle(crate::outputs::OutputKey::Recording(key));
         }
     }
 }
 
 impl Drop for StudioTake {
     fn drop(&mut self) {
+        // (its parts stop with it; a video beside them goes on)
+        #[cfg(any(target_os = "macos", windows))]
+        crate::own_outputs::stop_recordings_of(&self.keys);
         *CANVAS.lock() = None;
         #[cfg(any(target_os = "macos", windows))]
         crate::take_views::stop();

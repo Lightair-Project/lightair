@@ -472,6 +472,64 @@ impl ListenRt {
 struct StemsRt {
     files: Vec<MultitrackRt>,
     ratios: rtrb::Producer<f64>,
+    times: StemsTimes,
+}
+
+/// Which blocks the multitrack files take, by their times on Lightair's clock: the same moments the
+/// video files begin, pause and end at, to half a block, and no further off after any number of pauses.
+struct StemsTimes {
+    /// Nothing from before this.
+    from: u64,
+    /// When the first block taken was from.
+    first: Option<u64>,
+    /// Paused since then.
+    paused: Option<u64>,
+    /// Not before this (the last pause's end), less the pauses so far.
+    resumed: u64,
+    gaps: u64,
+    /// How much the files hold.
+    kept_ns: f64,
+}
+
+impl StemsTimes {
+    fn new(from: u64) -> StemsTimes {
+        StemsTimes { from, first: None, paused: None, resumed: 0, gaps: 0, kept_ns: 0.0 }
+    }
+
+    fn pause(&mut self, pause: bool, at: u64) {
+        match (pause, self.paused) {
+            (true, None) => self.paused = Some(at),
+            (false, Some(since)) => {
+                self.paused = None;
+                self.gaps += at.saturating_sub(since);
+                self.resumed = at;
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the block at `ts`, `len_ns` long, goes in.
+    fn takes(&mut self, ts: u64, len_ns: f64) -> bool {
+        let half = len_ns / 2.0;
+        if (ts as f64) + half < self.from as f64
+            || ts >= STEMS_END_NS.load(Ordering::Relaxed)
+            || self.paused.is_some_and(|p| ts >= p)
+            || (ts as f64) + len_ns < self.resumed as f64
+        {
+            return false;
+        }
+        let first = *self.first.get_or_insert_with(|| {
+            STEMS_START_NS.store(ts, Ordering::Relaxed);
+            ts
+        });
+        // (after a pause: from the block nearest to where the files are)
+        let due = ts as f64 - first as f64 - self.gaps as f64;
+        if self.gaps > 0 && due + half < self.kept_ns {
+            return false;
+        }
+        self.kept_ns += len_ns;
+        true
+    }
 }
 
 /// The monitoring device on the audio thread: what it plays, its ring, and its clock (the
@@ -516,7 +574,8 @@ enum ToRt {
     /// Start these files on the next block (all on the same one: sample-aligned).
     StartMultitrack(StemsRt),
     StopMultitrack,
-    PauseMultitrack(bool),
+    /// (from when, on Lightair's clock)
+    PauseMultitrack(bool, u64),
     /// What the monitor plays (a mix, or the program), its ring and its clock; `None`: no direct
     /// monitor.
     Monitor(Option<(la::NodeId, rtrb::Producer<f32>, Arc<crate::devices::OutputClock>)>),
@@ -587,6 +646,25 @@ pub static STEMS_RUNNING: AtomicBool = AtomicBool::new(false);
 /// When the first sample of the current multitrack files was played (Lightair's clock, ns; 0:
 /// not yet).
 static STEMS_START_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// When the multitrack files started next begin (0: at once), and when those running end
+/// (`u64::MAX`: not yet).
+static STEMS_FROM_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STEMS_END_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+/// The time of the block mixed last.
+static MIXED_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The multitrack files started next begin at `at_ns` (Lightair's clock), as the videos beside them
+/// do (`crate::own_outputs::Held::begin`).
+pub fn begin_multitrack_at(at_ns: u64) {
+    STEMS_FROM_NS.store(at_ns, Ordering::Relaxed);
+}
+
+/// The multitrack files running end at `at_ns`, as the videos beside them do. They're still to be
+/// stopped ([`AudioHost::stop_multitrack`]).
+pub fn end_multitrack_at(at_ns: u64) {
+    // (the first to say when counts)
+    let _ = STEMS_END_NS.compare_exchange(u64::MAX, at_ns, Ordering::Relaxed, Ordering::Relaxed);
+}
 /// Samples dropped because a file's writer fell behind (never expected).
 pub static STEM_OVERRUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -606,8 +684,6 @@ fn rt_loop(
     let mut extras: Vec<ExtraRt> = Vec::new();
     let mut listens: Vec<ListenRt> = Vec::with_capacity(16);
     let mut taps: Vec<MixTapRt> = Vec::with_capacity(MOST_TAPS);
-    let mut multitrack_paused = false;
-    let mut multitrack_started = false;
     let period = Duration::from_secs_f64(block as f64 / sample_rate as f64);
     let period_ns = period.as_nanos() as f64;
     // real-time scheduling (Mach time constraint on macOS, MMCSS "Pro Audio" on Windows): without
@@ -653,14 +729,17 @@ fn rt_loop(
                     if let Some(old) = stems.replace(new) {
                         let _ = garbage.push(FromRt::Multitrack(old));
                     }
-                    (multitrack_paused, multitrack_started) = (false, false);
                 }
                 ToRt::StopMultitrack => {
                     if let Some(old) = stems.take() {
                         let _ = garbage.push(FromRt::Multitrack(old));
                     }
                 }
-                ToRt::PauseMultitrack(p) => multitrack_paused = p,
+                ToRt::PauseMultitrack(p, at) => {
+                    if let Some(st) = &mut stems {
+                        st.times.pause(p, at);
+                    }
+                }
                 ToRt::Monitor(m) => {
                     let new = m.map(|(src, ring, device)| MonitorRt {
                         src,
@@ -829,11 +908,9 @@ fn rt_loop(
         }
         // multitrack files: this block of each, interleaved, then its ratio (all or none: they
         // stay aligned)
-        if let Some(st) = stems.as_mut().filter(|_| !multitrack_paused) {
-            if !multitrack_started {
-                STEMS_START_NS.store(ts, Ordering::Relaxed);
-                multitrack_started = true;
-            }
+        if let Some(st) = &mut stems
+            && st.times.takes(ts, period_ns / ratio)
+        {
             let room = st.ratios.slots() > 0 && st.files.iter().all(|f| f.ring.slots() >= block * f.channels as usize);
             if !room {
                 STEM_OVERRUNS.fetch_add(block as u64, Ordering::Relaxed);
@@ -869,6 +946,7 @@ fn rt_loop(
                 let _ = st.ratios.push(ratio);
             }
         }
+        MIXED_NS.store(ts, Ordering::Release);
         // how busy the thread is (time mixing per block's worth of time)
         let busy = crate::clock::now_ns().saturating_sub(now) as f64 / period_ns;
         load += (busy - load) * 0.01;
@@ -1226,10 +1304,13 @@ impl AudioHost {
         self.devices.keys().copied()
     }
 
-    /// Starts recording these multitrack files, sample-aligned, until [`Self::stop_multitrack`].
+    /// Starts recording these multitrack files, sample-aligned, until [`Self::stop_multitrack`]
+    /// (from [`begin_multitrack_at`]'s moment, when one was given). Refused while others are being
+    /// recorded: one set at a time, and starting another never ends one.
     pub fn start_multitrack(&mut self, specs: Vec<TrackFileSpec>) -> Result<(), String> {
+        let from = STEMS_FROM_NS.swap(0, Ordering::Relaxed);
         if self.recorder.is_some() {
-            self.stop_multitrack();
+            return Err("sound files are being recorded already".into());
         }
         let sample_rate = self.sample_rate;
         let block = self.block;
@@ -1254,9 +1335,10 @@ impl AudioHost {
             files.push(spec.path.clone());
         }
         STEMS_START_NS.store(0, Ordering::Relaxed);
+        STEMS_END_NS.store(u64::MAX, Ordering::Relaxed);
         // a ratio per block: ten seconds of slack, as the files have
         let (ratios, mut ratios_in) = rtrb::RingBuffer::new(sample_rate as usize * 10 / self.block + 16);
-        if self.commands.push(ToRt::StartMultitrack(StemsRt { files: rts, ratios })).is_err() {
+        if self.commands.push(ToRt::StartMultitrack(StemsRt { files: rts, ratios, times: StemsTimes::new(from) })).is_err() {
             return Err("the audio engine is busy".into());
         }
         STEMS_RUNNING.store(true, Ordering::Relaxed);
@@ -1269,12 +1351,25 @@ impl AudioHost {
                 let mut out = vec![0f32; (block * 2 + 64) * 2];
                 // block by block: each file's block, brought to the system clock by that block's
                 // ratio, every file alike
-                let mut drain = |writers: &mut Vec<TrackFileWriter>, frames: &mut u64| -> Result<(), String> {
-                    while let Ok(ratio) = ratios_in.pop() {
+                // (`last`: the end, with what the resamplers still hold: `due` frames in all)
+                let mut due = 0f64;
+                let mut drain = |writers: &mut Vec<TrackFileWriter>, frames: &mut u64, last: bool| -> Result<(), String> {
+                    let mut tail = if last { 2 } else { 0 };
+                    loop {
+                        let (ratio, blank) = match ratios_in.pop() {
+                            Ok(ratio) => (ratio, false),
+                            Err(_) if tail > 0 => (1.0, true),
+                            Err(_) => break,
+                        };
+                        match blank {
+                            true => tail -= 1,
+                            false => due += block as f64 / ratio,
+                        }
+                        let room = (due.round() as u64).saturating_sub(*frames) as usize;
                         for (k, (w, ring, float, to_system)) in writers.iter_mut().enumerate() {
                             let ch = w.spec().channels as usize;
                             let want = block * ch;
-                            let n = ring.slots().min(want);
+                            let n = if blank { 0 } else { ring.slots().min(want) };
                             if n > 0 {
                                 let chunk = ring.read_chunk(n).map_err(|e| e.to_string())?;
                                 let (a, b) = chunk.as_slices();
@@ -1287,7 +1382,7 @@ impl AudioHost {
                             if out.len() < (block * 2 + 64) * ch {
                                 out.resize((block * 2 + 64) * ch, 0.0);
                             }
-                            let m = to_system.available(ratio).min(out.len() / ch);
+                            let m = to_system.available(ratio).min(out.len() / ch).min(room);
                             let made = to_system.produce_interleaved(ratio, &mut out, m);
                             for &v in &out[..made * ch] {
                                 if *float {
@@ -1305,12 +1400,20 @@ impl AudioHost {
                     Ok(())
                 };
                 let mut writers = writers;
+                // (each file says how long it is every few seconds: one cut short opens to there)
+                let mut said = std::time::Instant::now();
                 while !s.load(Ordering::Relaxed) {
-                    drain(&mut writers, &mut frames)?;
+                    drain(&mut writers, &mut frames, false)?;
+                    if said.elapsed() >= Duration::from_secs(2) {
+                        said = std::time::Instant::now();
+                        for (w, _, _, _) in &mut writers {
+                            w.flush().map_err(|e| e.to_string())?;
+                        }
+                    }
                     std::thread::sleep(Duration::from_millis(40));
                 }
                 // the audio thread has stopped feeding: take the rest
-                drain(&mut writers, &mut frames)?;
+                drain(&mut writers, &mut frames, true)?;
                 for (w, _, _, _) in writers {
                     w.finalize().map_err(|e| e.to_string())?;
                 }
@@ -1321,16 +1424,23 @@ impl AudioHost {
         Ok(())
     }
 
-    /// Pauses or resumes the multitrack files (no gap: the files just don't get those blocks).
+    /// Pauses or resumes the multitrack files now (no gap: the files just don't get those blocks).
     pub fn pause_multitrack(&mut self, pause: bool) {
         if self.recorder.is_some() {
-            let _ = self.commands.push(ToRt::PauseMultitrack(pause));
+            let _ = self.commands.push(ToRt::PauseMultitrack(pause, crate::clock::now_ns()));
         }
     }
 
     /// Stops the multitrack files and finishes writing them.
     pub fn stop_multitrack(&mut self) -> Option<MultitrackReport> {
         let rec = self.recorder.take()?;
+        // up to now, or to when the videos beside them ended: what's mixed is from a moment ago
+        end_multitrack_at(crate::clock::now_ns());
+        let end = STEMS_END_NS.load(Ordering::Relaxed);
+        let waited = std::time::Instant::now();
+        while MIXED_NS.load(Ordering::Acquire) < end && waited.elapsed() < Duration::from_millis(250) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         let _ = self.commands.push(ToRt::StopMultitrack);
         // let the audio thread see it (two blocks), then the writer takes the rest
         std::thread::sleep(Duration::from_millis(15));
