@@ -551,3 +551,6 @@ impl Drop for StudioTake {
         self.let_go();
     }
 }
+
+#[cfg(test)]
+mod tests;

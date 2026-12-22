@@ -90,7 +90,6 @@ fn moving_a_take_and_what_covers_it_is_one_undo_step() {
 }
 
 #[test]
-#[ignore = "fails: the magnet takes the clip back to where it was and its cover back as far from where it stayed, which keep_covered takes for a cover the person moved off: the cut shows"]
 fn a_takes_picture_dragged_without_its_links_and_brought_back_by_the_magnet_is_still_covered() {
     let dir = folder();
     let (mut m, media) = opened(&dir, &[(0, 10_000)], true);

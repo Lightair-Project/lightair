@@ -1388,7 +1388,6 @@ mod round_trip {
     }
 
     #[test]
-    #[ignore = "fails: edits.fetch only looks for Face blur, so a project with a take's privacy cut goes, with the take's real files, to a phone that doesn't say it keeps cuts hidden"]
     fn a_project_with_a_privacy_cut_goes_only_to_a_phone_that_keeps_it_hidden() {
         let (ws, _, _, _) = workspace();
         let (sync, _) = sync_for(&ws);
