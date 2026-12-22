@@ -845,6 +845,10 @@ impl Host {
         master: bool,
     ) -> Result<Vec<(std::path::PathBuf, String, &'static str, Option<serde_json::Value>)>, String> {
         let settings = &workspace.outputs.recording;
+        // (a show without any sound: there's none to keep, and nothing to say)
+        if raw && self.audio.is_none() && workspace.tracks.is_empty() {
+            return Ok(Vec::new());
+        }
         let host = self.audio.as_mut().ok_or("the audio engine isn't running")?;
         let float = settings.multitrack_format == lightair_model::MultitrackFormat::Float32;
         let lit = |record: bool, record_raw: bool| if raw { record_raw } else { record };

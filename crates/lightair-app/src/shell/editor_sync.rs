@@ -661,7 +661,7 @@ impl EditorSync {
             .ok_or_else(|| invalid("`edit` (the edit.json document) is needed"))?;
         serde_json::from_value::<lightair_render::edit::Edit>(edit.clone())
             .map_err(|e| invalid(format!("not an edit: {e}")))?;
-        let folder = take_folder(&item).ok_or_else(|| ApiError::state("Only a studio take has an edit."))?;
+        let folder = take_folder(&item).ok_or_else(|| ApiError::state("Only a raw recording has an edit."))?;
         let path = folder.join("edit.json");
         let base = p.get("base_revision").and_then(Value::as_str).unwrap_or("");
         let current = revision(&path);

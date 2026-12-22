@@ -1210,6 +1210,8 @@ impl StudioWindow {
         let mut v = output_json(None);
         v["active"] = studio.is_recording().into();
         v["paused"] = status.paused.into();
+        v["raw"] = self.studio.read(cx).workspace().outputs.recording.raw.into();
+        v["keeping_parts"] = studio.is_taking().into();
         v["path"] = status.path.as_ref().map(|p| p.to_string_lossy().into_owned()).into();
         v["bytes"] = status.bytes.into();
         v["folder"] = studio.recording_folder().to_string_lossy().into_owned().into();

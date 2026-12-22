@@ -46,7 +46,7 @@ impl EditSession {
             return Err("already looking for stretches to speed up".into());
         }
         let c = self.seq().and_then(|s| s.clip(clip)).cloned().ok_or("no such clip")?;
-        let m = self.speedup_take(&c).ok_or("only a studio take with an input log can be sped up")?;
+        let m = self.speedup_take(&c).ok_or("only a raw recording that kept its keys and pointer can be sped up")?;
         self.speedup.opts = opts;
         self.speedup.busy = Some(clip);
         self.speedup.result = None;

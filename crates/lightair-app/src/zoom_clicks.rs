@@ -395,7 +395,7 @@ pub(crate) fn panel<V: Host>(state: &State<V>, subject: Subject, change: Change<
             .child(shapes)
             .child(row(
                 "Sound",
-                "Plays a sound at each click when a raw take plays or exports. It isn't written into the take's files.",
+                "Plays a sound at each click when a recording's parts play or export in the Editor. It isn't written into its files.",
                 left(on),
             ))
             .child(details)
@@ -410,7 +410,7 @@ pub(crate) fn panel<V: Host>(state: &State<V>, subject: Subject, change: Change<
         "Keys",
         open,
         if k.on { which(k.which).into() } else { "Off".into() },
-        "Draws the keys you press over the screen, so viewers can follow your shortcuts. Keys typed into password fields are never shown or recorded. A raw take keeps its keys, so how they look can be changed in the Editor.",
+        "Draws the keys you press over the screen, so viewers can follow your shortcuts. Keys typed into password fields are never shown or recorded. With Raw on, a recording keeps its keys, so how they look can be changed in the Editor.",
         cx,
     ));
     let on = d.switch("zc-keys-on", k.on, d.with(|l| l.keys.on = !k.on), cx);

@@ -220,6 +220,7 @@ impl Job {
             if self.has_parts()
                 && let Some(p) = self.project()
             {
+                parts_read(p).ok()?;
                 return Film::of(p)?.picture(outside_zooms(p, at), STILL);
             }
             let video = self.video()?;
@@ -306,6 +307,10 @@ impl Job {
     /// The video is made and proven: it's kept in the folder's mark, and in the Library with the parts.
     fn file(&self, video: &Path) {
         let mark = Mark::change(&self.folder, |m| m.video = Some(video.to_path_buf()));
+        // (the recording says which video is its own, as Record's do: added to a Library again, it's one item)
+        if let Some(name) = video.file_name() {
+            say_video(&self.folder, &name.to_string_lossy());
+        }
         let Some((workspace, id)) = mark.and_then(|m| Some((m.workspace?, m.item?))) else { return };
         let still = self.still().and_then(|s| {
             let dir = thumbnails_dir(&workspace);
@@ -315,7 +320,7 @@ impl Job {
         });
         change_item(&workspace, id, |i| {
             if !i.files.iter().any(|f| f.path == video) {
-                i.files.push(File { track: Some("Video".into()), ..File::new(video.to_path_buf()) });
+                i.files.push(File { program: true, ..File::new(video.to_path_buf()) });
             }
             if still.is_some() {
                 i.thumbnail = still;
@@ -360,7 +365,7 @@ impl Job {
             // (first, so the Library never has an item without its files)
             change_item(workspace, id, |i| {
                 i.kind = Kind::Recording;
-                i.files = vec![File::new(video.clone())];
+                i.files = vec![File { program: true, ..File::new(video.clone()) }];
             });
         }
         match std::fs::remove_dir_all(&self.folder) {
@@ -411,6 +416,19 @@ fn project_in(folder: &Path, video: Option<PathBuf>) -> Option<Project> {
     let mut p = project_of(&item, None)?;
     style::mark(&mut p, folder);
     Some(p)
+}
+
+/// Names the finished video in the recording's `take.json`.
+fn say_video(folder: &Path, name: &str) {
+    let at = folder.join("take.json");
+    let read = std::fs::read(&at).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let Some(mut take) = read.filter(serde_json::Value::is_object) else { return };
+    take["program"] = serde_json::json!([{ "file": name }]);
+    let part = folder.join("take.part");
+    let written = serde_json::to_vec_pretty(&take).map_err(std::io::Error::from).and_then(|b| std::fs::write(&part, b));
+    if let Err(e) = written.and_then(|()| std::fs::rename(&part, &at)) {
+        tracing::warn!(%e, "quick record: the recording couldn't say which video is its own");
+    }
 }
 
 /// Whether the recording's screen can be read: without it, or from a damaged file, the video would be

@@ -649,9 +649,9 @@ fn with_or_without(settings: &Value, key: &str, value: Option<Value>) -> Value {
     s
 }
 
-/// "Raw take", as the Capture section's labels.
+/// "Raw", as the Capture section's labels.
 fn take_label() -> Div {
-    div().flex_none().w(px(CAPTURE_LABEL_W)).text_size(px(12.)).text_color(tok::text_secondary()).child("Raw take")
+    div().flex_none().w(px(CAPTURE_LABEL_W)).text_size(px(12.)).text_color(tok::text_secondary()).child("Raw")
 }
 
 /// The fastest refresh rate of the displays (Hz; 0 when none is known), looked at again at most
@@ -1003,7 +1003,7 @@ impl StudioWindow {
         if offers_120 {
             rates.push(("120", Some(120)));
         }
-        let mut about = "How often a raw take records this screen. Canvas follows the canvas's rate. 120 needs a 120 Hz display, and makes bigger files and more work for the Mac. Cameras record at their own rate.".to_string();
+        let mut about = "How often a recording with Raw on keeps this screen. Canvas follows the canvas's rate. 120 needs a 120 Hz display, and makes bigger files and more work for the Mac. Cameras record at their own rate.".to_string();
         if !offers_120 && fastest > 0.0 {
             about += &format!(" This display runs at {fastest:.0} Hz, so 120 isn't offered.");
         }
@@ -1038,7 +1038,7 @@ impl StudioWindow {
             .child(take_label())
             .child(ui::switch_small("background-take", on).on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx))))
             .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(tok::text()).child(if on { "Can be changed later" } else { "Recorded as it is" }))
-            .child(ui::info("background-take-info", "On: a raw take keeps this camera's background blur or removal apart, so it can be changed in the Editor. Off: the camera is recorded as it is."));
+            .child(ui::info("background-take-info", "On: a recording with Raw on keeps this camera's background blur or removal apart, so it can be changed in the Editor. Off: the camera is recorded as it is."));
         Some(self.section("Background", None, cx).child(row).into_any_element())
     }
 

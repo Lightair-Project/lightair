@@ -3766,6 +3766,8 @@ impl StudioWindow {
         let rec_status = runtime().recording();
         let rec = rec_status.state.clone();
         let recording = matches!(rec, OutputState::Active { .. }) || taking;
+        // (its videos go on in a new file every so often)
+        let splits = workspace.outputs.recording.split_minutes.is_some() || workspace.outputs.recording.split_gb.is_some();
         // what fits: each side's width, roughly, against half of what the switcher leaves
         let streaming_now = runtime().any_stream_running();
         // (the switcher: Library · Live · Editor, about 160 wide)
@@ -3781,7 +3783,7 @@ impl StudioWindow {
             }
             // what's on the right, as wide as each is drawn (the frame rate is in the footer now)
             let live = if streaming_now { 130.0 } else { 76.0 };
-            let tools = if recording { 84.0 } else { 0.0 };
+            let tools = if !recording { 0.0 } else if splits { 84.0 } else { 56.0 };
             // "● Record ⌄" about 100 wide, just "● ⌄" 58; recording, its time and no ⌄
             let record = if recording { 106.0 } else if compact { 58.0 } else { 104.0 };
             // [shield Privacy | ⌄]
@@ -3800,6 +3802,7 @@ impl StudioWindow {
         let record = self.record_control(&rec_status, compact, cx);
         let paused = if taking { take_paused } else { rec_status.paused };
         let recording_tools = {
+            let splits = splits && self.studio.read(cx).is_recording_video();
             div()
                 .flex()
                 .items_center()
@@ -3815,14 +3818,14 @@ impl StudioWindow {
                         .tooltip(|w, cx| Tooltip::new(crate::ui::keys_label("Add marker (⌘M)").into_owned()).build(w, cx))
                         .on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, cx| s.add_marker(cx)))),
                 )
-                // (only a video goes on in a new file: parts stay whole)
-                .when(self.studio.read(cx).is_recording_video(), |d| d.child(
+                // (only where the recording is split into files at all; else the menu and the shortcut have it)
+                .when(splits, |d| d.child(
                     ui::icon_button("rec-split", "split", tok::text_secondary())
                         .tooltip(|w, cx| Tooltip::new("Continue in a new file").build(w, cx))
                         .on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, cx| s.split_recording(cx)))),
                 ))
         };
-        // Pause, marker and split grow in beside Record while it records, and shrink away after
+        // Pause and marker (and split) grow in beside Record while it records, and shrink away after
         let recording_tools = self.revealed("rec-tools", recording, 12.0, true, false, recording_tools);
 
         let live_since = runtime().stream_since();

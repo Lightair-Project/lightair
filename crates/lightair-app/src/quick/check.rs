@@ -33,7 +33,7 @@ use super::surfaces::{self, Piece, Placed};
 use super::{Allowed, Quick, global, home, look};
 use crate::permissions::State as Permission;
 
-const SIZE: (f64, f64) = (900.0, 600.0);
+const SIZE: (f64, f64) = (900.0, 780.0);
 const MENU_BAR: f64 = 26.0;
 const DOCK: f64 = 58.0;
 

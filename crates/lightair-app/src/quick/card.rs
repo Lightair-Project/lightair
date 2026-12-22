@@ -31,6 +31,8 @@ const BUTTON: f64 = 32.0;
 /// The picture's height, whatever its shape.
 const LEAST: f64 = 120.0;
 const MOST: f64 = 222.0;
+/// The row with its length and the way to close it, when there's no picture.
+const BARE: f64 = 32.0;
 /// What's between the picture and the buttons, with the room under it.
 const LINE: f32 = 12.0;
 const WORDS: f32 = 48.0;
@@ -78,6 +80,8 @@ pub struct Card {
     /// The disk was full: no video is made by itself.
     full: bool,
     picture: Option<Arc<RenderImage>>,
+    /// It has none: the recording's screen can't be read.
+    bare: bool,
     /// The picture's own size.
     size: (u32, u32),
     /// Off the screen for another recording.
@@ -104,6 +108,9 @@ impl Card {
     }
 
     fn picture_high(&self) -> f64 {
+        if self.bare {
+            return BARE;
+        }
         (PICTURE / self.aspect()).clamp(LEAST, MOST).round()
     }
 
@@ -212,6 +219,7 @@ impl Quick {
             early,
             full,
             picture: None,
+            bare: false,
             size: (16, 9),
             away: true,
             slide: Eased::new(0.0).with(motion::SLOW, Curve::Out),
@@ -238,13 +246,14 @@ impl Quick {
                 }
             };
             let _ = this.update(cx, |q, cx| {
-                if let Some(c) = q.cards.iter_mut().find(|c| c.id == id)
-                    && let Some(mut px) = still
-                {
-                    c.size = px.dimensions();
-                    let (w, h) = c.size;
-                    px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
-                    c.picture = image(px.into_raw(), w, h);
+                if let Some(c) = q.cards.iter_mut().find(|c| c.id == id) {
+                    c.bare = still.is_none();
+                    if let Some(mut px) = still {
+                        c.size = px.dimensions();
+                        let (w, h) = c.size;
+                        px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+                        c.picture = image(px.into_raw(), w, h);
+                    }
                 }
                 q.card_in(id, cx);
             });
@@ -696,8 +705,7 @@ impl Cards {
             .w_full()
             .h(px(high))
             .rounded(px(8.))
-            .bg(rgb(0x121214))
-            .overflow_hidden()
+            .when(!c.bare, |d| d.bg(rgb(0x121214)).overflow_hidden())
             .when(ready, |d| d.cursor_grab())
             .on_mouse_down(MouseButton::Left, move |e, _, cx| {
                 quick.update(cx, |q, cx| {
@@ -713,8 +721,8 @@ impl Cards {
                 dark()
                     .id(("quick-card-close", id))
                     .absolute()
-                    .left(px(7.))
-                    .top(px(7.))
+                    .left(px(if c.bare { 0. } else { 7. }))
+                    .top(px(if c.bare { 2. } else { 7. }))
                     .size(px(24.))
                     .rounded_full()
                     .cursor_pointer()
@@ -727,7 +735,7 @@ impl Cards {
                 dark()
                     .absolute()
                     .right(px(7.))
-                    .top(px(9.))
+                    .top(px(if c.bare { 4. } else { 9. }))
                     .h(px(20.))
                     .px(px(7.))
                     .rounded(px(5.))
