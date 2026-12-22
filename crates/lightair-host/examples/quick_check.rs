@@ -408,7 +408,7 @@ mod record {
     /// Made-up pictures, `fps` a second: a camera's, or a screen's.
     fn film(hub: Arc<Hub>, size: (u32, u32), fps: u64, stop: Arc<AtomicBool>) {
         std::thread::spawn(move || {
-            let mut film = super::draw::Film::new(size, 0, 10);
+            let mut film = super::draw::Film::new(size, 0, 24);
             let began = Instant::now();
             let mut n = 0u64;
             while !stop.load(Ordering::Relaxed) {

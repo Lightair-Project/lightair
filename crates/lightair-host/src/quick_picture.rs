@@ -522,21 +522,18 @@ pub(crate) fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> Result<Jo
     std::thread::Builder::new().name(name.into()).spawn(f).map_err(|e| format!("Couldn't start a thread ({e})."))
 }
 
-/// The most pixels a second a file is encoded in H.264 with: 2560×1440 at 60.
-const H264_PIXELS: u64 = 2560 * 1440 * 60;
-
 /// The time of the picture encoded before the recording starts.
 const WARM_NS: i64 = -10_000_000_000;
 
 fn settings(size: (u32, u32), fps: u32) -> VideoSettings {
     use crate::own_outputs::{Carry, encoded_colour};
-    // a Mac's media engine does about 500 million pixels a second in H.264, all it's asked for
-    // together: a 4K screen at 60 alone is that. In HEVC it does more.
-    let pixels = size.0 as u64 * size.1 as u64 * fps as u64;
-    let large = cfg!(target_os = "macos") && pixels > H264_PIXELS;
-    let codec = if large { VideoCodec::Hevc { main10: false } } else { VideoCodec::H264 };
+    // a Mac's media engine is shared by everything that encodes, and does the least in H.264: beside a
+    // stream, or at 4K 60 alone, pictures were lost that HEVC in its faster mode kept
+    let mac = cfg!(target_os = "macos");
+    let codec = if mac { VideoCodec::Hevc { main10: false } } else { VideoCodec::H264 };
     // (no reordering: the first picture is out at once)
     let mut s = VideoSettings::streaming(codec, size.0, size.1, fps, kbps(size, fps));
+    s.realtime = !mac;
     s.keyframe_interval_s = 1.0;
     s.color = encoded_colour(Default::default(), Carry::File { range: None }, true);
     s
