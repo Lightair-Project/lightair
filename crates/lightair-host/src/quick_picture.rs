@@ -476,6 +476,9 @@ impl PictureFile {
                 next_key: 0,
                 waits: None,
                 put_at: Instant::now(),
+                phase: 0.0,
+                gap: 1.0,
+                came: None,
                 passed: 0,
                 slowest: Duration::ZERO,
             };
@@ -563,6 +566,11 @@ struct Pictures {
     /// `latest` isn't in the file: it came during a pause, or after its place was taken.
     waits: Option<Waits>,
     put_at: Instant,
+    /// Where between two frames of the grid pictures come (frames), how far apart they are, and when
+    /// the last one did.
+    phase: f64,
+    gap: f64,
+    came: Option<f64>,
     /// Pictures another took the place of: the screen is drawn faster than the file.
     passed: u64,
     /// The longest the encoder took to take one.
@@ -618,24 +626,32 @@ impl Pictures {
         }
     }
 
-    /// Puts the latest picture, captured `t` into the file.
+    /// Puts the latest picture, captured `t` into the file, on the frame it's nearest: by where
+    /// pictures have been coming between two frames lately, not the grid's own beat. A screen drawn at
+    /// the file's rate, but half a frame off its grid, would else miss and double frames by turns.
     fn place(&mut self, t: i64) {
         let at = self.frames_in(t);
+        if let Some(before) = self.came.replace(at) {
+            self.gap += ((at - before).clamp(0.0, 2.0) - self.gap) * 0.1;
+        }
+        // (one drawn faster than the file has no place between frames to keep)
+        let fast = self.gap < 0.75;
+        let phase = if fast { 0.0 } else { self.phase };
+        let nearest = (at - phase).round() as i64;
         let slot = match self.last {
-            None => at.round() as i64,
-            Some(last) => {
-                let ahead = at - (last + 1) as f64;
-                // near enough to the next frame it's that one: a screen drawn at the file's own
-                // rate, half a frame off its grid, would else miss and double frames by turns
-                if ahead < -0.6 {
-                    // drawn faster than the file is: the next one takes this one's place
+            Some(last) if nearest <= last => {
+                // two on one frame: the next one, unless that runs ahead of the picture's own time
+                let ahead = at - phase - (last + 1) as f64;
+                if ahead < if fast { -0.6 } else { -1.1 } {
                     self.waits = Some(Waits::Behind);
                     self.passed += 1;
                     return;
                 }
-                if ahead < 0.7 { last + 1 } else { at.round() as i64 }
+                last + 1
             }
+            _ => nearest.max(0),
         };
+        self.phase = (self.phase + (at - slot as f64 - self.phase) * 0.05).clamp(-0.25, 0.25);
         self.put(slot);
     }
 

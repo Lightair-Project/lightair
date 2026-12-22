@@ -183,6 +183,7 @@ mod draw {
 #[cfg(all(target_os = "macos", feature = "test-hooks"))]
 mod window {
     use std::cell::RefCell;
+    use std::ffi::c_void;
     use std::io::BufRead;
     use std::sync::mpsc::{Receiver, channel};
 
@@ -197,6 +198,36 @@ mod window {
     unsafe extern "C" {}
     #[link(name = "QuartzCore", kind = "framework")]
     unsafe extern "C" {}
+
+    #[link(name = "CoreVideo", kind = "framework")]
+    unsafe extern "C" {
+        fn CVDisplayLinkCreateWithActiveCGDisplays(link: *mut *mut c_void) -> i32;
+        fn CVDisplayLinkSetOutputCallback(link: *mut c_void, f: Drawn, context: *mut c_void) -> i32;
+        fn CVDisplayLinkStart(link: *mut c_void) -> i32;
+    }
+
+    type Drawn = extern "C" fn(*mut c_void, *const c_void, *const c_void, u64, *mut u64, *mut c_void) -> i32;
+
+    /// The display is about to draw: a new frame, sixty times a second at most.
+    extern "C" fn drawn(
+        _: *mut c_void,
+        _: *const c_void,
+        _: *const c_void,
+        _: u64,
+        _: *mut u64,
+        _: *mut c_void,
+    ) -> i32 {
+        static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        use std::sync::atomic::Ordering::Relaxed;
+        let now = lightair_host::clock::now_ns();
+        if now - LAST.load(Relaxed) > 12_500_000 {
+            LAST.store(now, Relaxed);
+            dispatch2::DispatchQueue::main().exec_async(|| {
+                STATE.with_borrow_mut(|s| s.as_mut().map(State::tick));
+            });
+        }
+        0
+    }
 
     struct State {
         film: Film,
@@ -298,17 +329,10 @@ mod window {
             let id: isize = msg_send![&*window, windowNumber];
             println!("{id} {scale}");
             STATE.set(Some(State { film, n: 0, window, layer, told, still: false, high }));
-            // sixty times a second by the clock (a display link would stop under other windows)
-            std::thread::spawn(|| {
-                let began = std::time::Instant::now();
-                for n in 1u64..u64::MAX {
-                    let due = began + std::time::Duration::from_nanos(n * 1_000_000_000 / 60);
-                    std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
-                    dispatch2::DispatchQueue::main().exec_async(|| {
-                        STATE.with_borrow_mut(|s| s.as_mut().map(State::tick));
-                    });
-                }
-            });
+            let mut link = std::ptr::null_mut();
+            CVDisplayLinkCreateWithActiveCGDisplays(&mut link);
+            CVDisplayLinkSetOutputCallback(link, drawn, std::ptr::null_mut());
+            CVDisplayLinkStart(link);
             let _: () = msg_send![&*app, run];
         }
     }
