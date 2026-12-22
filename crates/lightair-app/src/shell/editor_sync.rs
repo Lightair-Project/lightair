@@ -505,6 +505,12 @@ impl EditorSync {
         if effects.any(|e| e.kind == lightair_render::face_blur::KIND) {
             must_hide(p, "face_blur", "faces blurred with Face blur")?;
         }
+        // (a take's cut: its cover's in the document, and its files have the real picture under it)
+        let mut clips = project.canvases.iter().chain(&project.compounds).flat_map(|c| &c.sequence.tracks);
+        let cut = |m: &lightair_render::sequence::Media| !lightair_render::covers::covered(m).is_empty();
+        if clips.any(|t| t.clips.iter().any(|c| c.cover.is_some())) || project.media.iter().any(cut) {
+            must_hide(p, "privacy_cut", "a privacy cut")?;
+        }
         let proxies_only = p.get("proxies_only").and_then(Value::as_bool) == Some(true);
         let mut files: Vec<(String, PathBuf)> = vec![("project.json".into(), path.clone())];
         let mut about: HashMap<String, Value> = HashMap::new();
