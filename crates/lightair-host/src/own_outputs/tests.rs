@@ -112,7 +112,7 @@ fn run(times: &[i64], fps: (u32, u32), picture: &Buffer) -> Vec<(i64, i64)> {
     let pipes: Consumers = Arc::new(Mutex::new(vec![pushed.clone() as Arc<dyn Consumer>]));
     let thread = std::thread::spawn(move || run_canvas(rx, pipes, fps, Arc::default()));
     for t in times {
-        tx.send((Frame(picture.clone()), *t)).unwrap();
+        tx.send((Frame(picture.clone()), *t, None)).unwrap();
     }
     drop(tx);
     thread.join().unwrap();
