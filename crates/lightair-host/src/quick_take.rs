@@ -373,7 +373,7 @@ impl Drop for QuickTake {
 /// What's captured, over every run.
 struct Sources {
     screen: Captured,
-    /// A window's: the pixels of the display it was on as it was made ready.
+    /// The pixels of the display it was on as it was made ready.
     display: Option<(u32, u32)>,
     fps: u32,
     camera: Option<(Captured, u32)>,
@@ -482,8 +482,7 @@ fn open(setup: &mut Setup) -> Result<(Sources, Option<CameraSetup>), String> {
         };
         let picture = picture.map_err(|e| plain(&e, what))?;
         let kept = kept.filter(|_| camera.is_some());
-        let on = matches!(target, Target::Window(_)).then(|| screen::display_of(target)).flatten();
-        let display = on.map(|d| d.pixel_size);
+        let display = screen::display_of(target).map(|d| d.pixel_size);
         Ok((Sources { screen: picture, display, fps, camera, mic, system, wrong }, kept))
     })
 }

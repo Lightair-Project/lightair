@@ -30,10 +30,9 @@ use crate::buffers::Buffer;
 use crate::clock::now_ns;
 use crate::quick_clock::{At, FileClock};
 
-/// The largest side a picture is recorded at: what HEVC takes on a Mac and on every graphics card
-/// that has it, and H.264 anywhere.
-const LONGEST: u32 = 8192;
-const LONGEST_H264: u32 = 3840;
+/// The largest side a screen is recorded at. Encoders take more, but don't keep up with it at 60: on
+/// an M4 Pro a 5K screen lost an eighth of its pictures and a 6K one a third, where 4K lost none.
+const LONGEST: u32 = 3840;
 /// Pictures waiting for the encoder at most, through a moment when it has much else to do (a capture
 /// has eight buffers in all: the newest, and those the encoder works on, are the others).
 const QUEUED: usize = 5;
@@ -188,18 +187,10 @@ fn even((w, h): (u32, u32)) -> (u32, u32) {
     (w.max(2) & !1, h.max(2) & !1)
 }
 
-/// The largest side a picture can be recorded at here.
-fn longest() -> u32 {
-    #[cfg(windows)]
-    if !lightair_encode::windows::hardware_encoders(VideoCodec::Hevc { main10: false }).is_ok_and(|e| !e.is_empty()) {
-        return LONGEST_H264;
-    }
-    LONGEST
-}
-
-/// `size` as it's recorded: even, and whole wherever the encoder takes it.
+/// A screen of `size` as it's recorded: even, its longest side at most [`LONGEST`] (scaled as it's
+/// captured; a camera is asked for the lines wanted, and recorded as it comes).
 fn recorded_size(size: (u32, u32)) -> (u32, u32) {
-    let k = (longest() as f64 / size.0.max(size.1).max(1) as f64).min(1.0);
+    let k = (LONGEST as f64 / size.0.max(size.1).max(1) as f64).min(1.0);
     even(((size.0 as f64 * k).round() as u32, (size.1 as f64 * k).round() as u32))
 }
 
@@ -208,8 +199,7 @@ pub struct Captured {
     pub hub: Arc<Hub>,
     /// The size its pictures are recorded at.
     pub size: (u32, u32),
-    /// What was captured in its own pixels, when it began: more than `size` only where the encoder
-    /// takes no more.
+    /// What was captured in its own pixels, when it began: more than `size` past [`LONGEST`].
     pub native: (u32, u32),
     _capture: Running,
 }
@@ -254,15 +244,14 @@ pub fn camera(id: &str, height: Option<u32>, fps: f64) -> Result<(Captured, f64)
     let capture = CameraCapture::start(id, &config, Sink::new(&hub))?;
     let first = hub.first(|_| true).map_err(lightair_capture::Error::Failed)?;
     let rate = capture.fps();
-    let captured =
-        Captured { size: recorded_size(first.size), native: first.size, hub, _capture: Running::Camera(capture) };
+    let captured = Captured { size: even(first.size), native: first.size, hub, _capture: Running::Camera(capture) };
     Ok((captured, rate))
 }
 
 /// Pictures someone else makes ([`Hub::give`]), once the first is there.
 pub fn fed(hub: Arc<Hub>) -> Result<Captured, lightair_capture::Error> {
     let first = hub.first(|_| true).map_err(lightair_capture::Error::Failed)?;
-    Ok(Captured { size: recorded_size(first.size), native: first.size, hub, _capture: Running::Fed })
+    Ok(Captured { size: even(first.size), native: first.size, hub, _capture: Running::Fed })
 }
 
 // ---------------------------------------------------------------- encoders
@@ -549,8 +538,7 @@ fn settings(size: (u32, u32), fps: u32) -> VideoSettings {
     // a Mac's media engine is shared by everything that encodes, and does the least in H.264: beside a
     // stream, or at 4K 60 alone, pictures were lost that HEVC in its faster mode kept
     let mac = cfg!(target_os = "macos");
-    let codec =
-        if mac || size.0.max(size.1) > LONGEST_H264 { VideoCodec::Hevc { main10: false } } else { VideoCodec::H264 };
+    let codec = if mac { VideoCodec::Hevc { main10: false } } else { VideoCodec::H264 };
     // (no reordering: the first picture is out at once)
     let mut s = VideoSettings::streaming(codec, size.0, size.1, fps, kbps(size, fps));
     s.realtime = !mac;

@@ -1,7 +1,7 @@
 //! A quick recording's folder: an ordinary raw take's, which the Library and the Editor read as they
 //! read any take. Its document is a small workspace made up for it, never opened or saved: one scene
-//! with the screen and, when it's on, the camera, on a canvas as large as the screen: a display's or an
-//! area's own pixels, or, for a window, the display it's on, the window in the middle at its own size.
+//! with the screen and, when it's on, the camera. The canvas is what's recorded, in its own pixels; a
+//! window or an area with a camera is in the middle of one as large as its display.
 //!
 //! `take.json` and `timeline.json` are written as it begins and every few seconds after, so one that
 //! stops abruptly opens. What its zooms do is worked out from its clicks when it ends, by the
@@ -23,7 +23,7 @@ use lightair_store::views::{self, Views};
 
 use crate::quick_clock::FileClock;
 
-/// Where the camera is on what's recorded (not the canvas around a window), and its shape.
+/// Where the camera is on what's recorded (not on the canvas around that), and its shape.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bubble {
     /// Its box's middle, shares of the picture's width and height.
@@ -57,19 +57,18 @@ pub struct Laid {
     pub picture: (f32, f32, f32, f32),
 }
 
-/// Where a picture of `size` (its own pixels) goes: a window (`display`: the pixels of the one it's
-/// on) in the middle of a canvas as large as its display, at its own size, smaller only when it
-/// doesn't fit; anything else is the canvas.
-pub fn laid(size: (u32, u32), display: Option<(u32, u32)>) -> Laid {
+/// Where a picture of `size` (its own pixels) goes: it's the canvas, or (`around`: a display's pixels)
+/// in the middle of a canvas that large, at its own size, smaller only when it doesn't fit.
+pub fn laid(size: (u32, u32), around: Option<(u32, u32)>) -> Laid {
     let even = |(w, h): (u32, u32)| (w.max(2) & !1, h.max(2) & !1);
-    let canvas = even(display.unwrap_or(size));
+    let canvas = even(around.unwrap_or(size));
     let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
-    if display.is_none() {
+    if around.is_none() {
         return Laid { canvas, picture: (0.0, 0.0, cw, ch) };
     }
     let k = (cw / size.0.max(1) as f32).min(ch / size.1.max(1) as f32).min(1.0);
     let (w, h) = (size.0 as f32 * k, size.1 as f32 * k);
-    // (on whole pixels, so a window at its own size stays sharp)
+    // (on whole pixels, so one at its own size stays sharp)
     Laid { canvas, picture: (((cw - w) / 2.0).floor(), ((ch - h) / 2.0).floor(), w, h) }
 }
 
@@ -78,7 +77,7 @@ pub struct Made<'a> {
     pub target: &'a Target,
     /// Its picture, in the pixels it was captured from.
     pub size: (u32, u32),
-    /// A window's: the pixels of the display it's on.
+    /// The pixels of the display it's on.
     pub display: Option<(u32, u32)>,
     pub fps: u32,
     pub look: &'a ScreenZoomPointer,
@@ -93,7 +92,7 @@ pub struct Document {
     pub object: Id,
     pub screen: Id,
     pub camera: Option<Id>,
-    /// The picture's own pixels, and the display's of a window.
+    /// The picture's own pixels, and its display's.
     size: (u32, u32),
     display: Option<(u32, u32)>,
 }
@@ -115,7 +114,9 @@ fn settings_of(target: &Target) -> serde_json::Value {
 
 pub fn document(m: &Made<'_>) -> Document {
     let mut ws = Workspace::new("Quick recording");
-    let laid = laid(m.size, m.display);
+    // room around a window or an area only for a camera
+    let around = m.display.filter(|_| m.camera.is_some() && !matches!(m.target, Target::Display(_)));
+    let laid = laid(m.size, around);
     let (w, h) = laid.canvas;
     let canvas =
         Canvas { width: w, height: h, fps_num: m.fps, fps_den: 1, name: "Screen".into(), ..Canvas::landscape() };
@@ -271,9 +272,8 @@ impl Sidecars {
             "duration_ms": duration_ms,
             // (made by itself, not from a show)
             "quick": true,
-            // a window: its own size and its display's (the canvas), in pixels, for a finished video on
-            // either
-            "window": self.document.display.map(|_| [self.document.size.0, self.document.size.1]),
+            // what was recorded and the display it was on, in their own pixels, whichever the canvas is
+            "picture": [self.document.size.0, self.document.size.1],
             "display": self.document.display.map(|d| [d.0, d.1]),
             "video": self.videos.iter().map(video).collect::<Vec<_>>(),
             "audio": self.sounds.iter().filter_map(|s| name_of(&s.file)).collect::<Vec<_>>(),

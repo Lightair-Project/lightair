@@ -42,7 +42,7 @@ mod read {
         let seq = &p.canvases[0].sequence;
         let take: serde_json::Value =
             serde_json::from_slice(&std::fs::read(folder.join("take.json")).expect("a take")).expect("a take");
-        println!("canvas {:?}, window {}, display {}", seq.size, take["window"], take["display"]);
+        println!("canvas {:?}, picture {}, display {}", seq.size, take["picture"], take["display"]);
         for t in &seq.tracks {
             for c in &t.clips {
                 let m = p.media.iter().find(|m| m.id == c.media);
