@@ -3295,6 +3295,13 @@ impl StudioWindow {
 
     /// Takes the Library's stills: a program preview, kept until it has drawn a few frames.
     fn take_thumbnails(&mut self, cx: &mut Context<Self>) {
+        // (never what a privacy cut hides: the still waits for the cut's end)
+        if self.privacy_on() {
+            if let Some((_, waiting)) = self.thumbnail_shot.take() {
+                self.studio.update(cx, |s, _| s.thumbnails.extend(waiting));
+            }
+            return;
+        }
         let wanted = self.studio.update(cx, |s, _| std::mem::take(&mut s.thumbnails));
         if !wanted.is_empty() {
             let shot = self.thumbnail_shot.get_or_insert_with(|| {

@@ -2420,6 +2420,7 @@ impl EditSession {
             if let Some(s) = self.sequence_mut() {
                 s.tidy();
             }
+            self.keep_covered(&before);
             if self.version().as_ref() != Some(&before) {
                 self.undo.push(before);
                 self.redo.clear();
@@ -3222,7 +3223,7 @@ impl EditSession {
                 }
                 let tab = if tabs.iter().any(|t| t.1 == self.tab) { self.tab } else { InspectorTab::Text };
                 let icon = if matches!(c.content, Some(Content::Shape(_))) { "shapes" } else { "type" };
-                head = Some(self.inspector_head(icon, c.content.as_ref().map(looks::content_name).unwrap_or_default(), format!("{name} · {}", short(c.len_ms()))));
+                head = Some(self.inspector_head(icon, self.view().map(|v| docked::clip_name(&v, &c)).unwrap_or_default(), format!("{name} · {}", short(c.len_ms()))));
                 tab_row = Some(self.tab_bar(&tabs, tab, cx));
                 body = match tab {
                     InspectorTab::Video => self.transform_section(&c, body, cx),
@@ -3572,6 +3573,8 @@ impl EditSession {
                 let colour = match (track.kind, &c.content, m.and_then(|m| m.studio_take.as_ref())) {
                     (TrackKind::Audio, _, _) => rgb(0x1E4E8C),
                     _ if c.adjustment => rgb(0x52525B),
+                    // a privacy cut: near black, as what it shows
+                    _ if c.cover.is_some() => rgb(0x27272A),
                     _ if c.angle.is_some() => rgb(0x0369A1),
                     (_, Some(Content::Text(_)), _) => rgb(0xB45309),
                     (_, Some(Content::Shape(_)), _) => rgb(0xBE185D),
@@ -3587,9 +3590,11 @@ impl EditSession {
                 let linked = !partners.is_empty();
                 // (its partner at the same time: a file cut in pieces, a guest's around a pause,
                 // has partners elsewhere that aren't out of step)
-                let slip: Option<i64> = partners.iter().find(|p| p.media == c.media && p.start_ms < c.end_ms() && c.start_ms < p.end_ms()).map(|p| (c.start_ms as i64 - (c.in_ms as f64 / c.speed.max(0.05) as f64) as i64) - (p.start_ms as i64 - (p.in_ms as f64 / p.speed.max(0.05) as f64) as i64)).filter(|d| d.abs() > 20);
+                let of_file = c.content.is_none() && c.compound.is_none();
+                let slip: Option<i64> = partners.iter().filter(|_| of_file).find(|p| p.media == c.media && p.start_ms < c.end_ms() && c.start_ms < p.end_ms()).map(|p| (c.start_ms as i64 - (c.in_ms as f64 / c.speed.max(0.05) as f64) as i64) - (p.start_ms as i64 - (p.in_ms as f64 / p.speed.max(0.05) as f64) as i64)).filter(|d| d.abs() > 20);
                 let title = match (&c.content, m) {
                     _ if c.adjustment => "Adjustment layer".to_string(),
+                    _ if c.cover.is_some() => lightair_render::covers::NAME.to_string(),
                     // a multicam cut: the multicam and the angle it shows
                     _ if c.angle.is_some() => self.angle_name(c).unwrap_or_else(|| "Multicam".into()),
                     (Some(content), _) => looks::content_name(content),

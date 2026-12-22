@@ -149,12 +149,24 @@ impl EditSession {
         let pps = self.pps();
         let first = ((-left).max(0.0) / tw).floor() * tw;
         let end = width.min(4000.0 - left);
+        // (nothing of what a cover hides, nor a picture from inside a privacy cut the clip leaves out)
+        let covers: Vec<(u64, u64)> = self.seq().map(lightair_render::covers::covers).unwrap_or_default();
+        let at = |s: f32| c.start_ms as f32 + (s - c.in_ms as f32) / c.speed.max(0.05);
+        let hidden = |x: f32, i: usize| {
+            let sample = (i as u64 * strip.every_ms) as f32;
+            let (from, to) = (c.start_ms as f32 + x / pps * 1000.0, c.start_ms as f32 + (x + tw) / pps * 1000.0);
+            let over = |t: f32| covers.iter().any(|(a, b)| (*a as f32..*b as f32).contains(&t));
+            covers.iter().any(|(a, b)| (*a as f32) < to && *b as f32 > from)
+                || over(at(sample))
+                || ((sample < c.in_ms as f32 || sample >= c.out_ms as f32)
+                    && m.is_some_and(|m| lightair_render::covers::is_covered(m, sample as u64)))
+        };
         let mut tiles = div().absolute().top_0().left_0().w(px(width)).h(px(height)).overflow_hidden();
         let mut x = first;
         while x < end {
             let source = c.in_ms as f32 + x / pps * 1000.0 * c.speed;
             let i = ((source / strip.every_ms as f32) as usize).min(strip.images.len().saturating_sub(1));
-            if let Some(image) = strip.images.get(i) {
+            if let Some(image) = strip.images.get(i).filter(|_| !hidden(x, i)) {
                 tiles = tiles.child(img(ImageSource::Render(image.clone())).absolute().left(px(x)).top_0().w(px(tw)).h(px(height)).object_fit(ObjectFit::Cover));
             }
             x += tw;

@@ -352,6 +352,10 @@ impl EditSession {
                 let still = cx
                     .background_executor()
                     .spawn(async move {
+                        // (nothing a privacy cut hid)
+                        if Media::from_file(&file).is_ok_and(|m| lightair_render::covers::is_covered(&m, at)) {
+                            return None;
+                        }
                         let mut px = lightair_render::media::frame_at(&file, at, STILL).ok()?;
                         for p in px.as_chunks_mut::<4>().0 {
                             p.swap(0, 2);

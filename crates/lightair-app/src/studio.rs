@@ -68,6 +68,9 @@ struct StudioTakeRun {
     bytes: u64,
     /// What was on air and when (`timeline.json`), followed with every change to the document.
     timeline: Option<lightair_store::raw_timeline::TimelineRecorder>,
+    /// The privacy cuts during it, and the slates sent (`privacy.json`): its files keep the real
+    /// picture all through them.
+    cuts: Option<lightair_store::privacy_cuts::CutsRecorder>,
     /// The chat's last event before it began: the take keeps what comes after (`events.json`).
     chat_from: u64,
     /// The widgets shown so far, by source: the widget (its id in the widget server) kept as data
@@ -76,6 +79,16 @@ struct StudioTakeRun {
 }
 
 impl StudioTakeRun {
+    /// Widget `source` is recorded as its picture from now, and why.
+    fn kept_as_picture(&mut self, source: Id, name: String, why: String) {
+        if let Some(cuts) = &mut self.cuts {
+            cuts.kept_as_picture(source, name.clone(), why.clone());
+        }
+        if let Some(timeline) = &mut self.timeline {
+            timeline.kept_as_picture(source, name, why);
+        }
+    }
+
     fn paused(&self) -> bool {
         self.pauses.last().is_some_and(|p| p.1.is_none())
     }
@@ -1449,24 +1462,36 @@ impl Studio {
             return;
         }
         let mut timeline = lightair_store::raw_timeline::TimelineRecorder::new(&workspace, &folder);
+        // (a privacy cut on already covers it from its start: said before anything is recorded)
+        let mut cuts = lightair_store::privacy_cuts::CutsRecorder::new(&folder);
+        let cut = lightair_host::program::privacy::get();
+        if let Err(e) = cuts.note(cut.map(|c| c.slate), &workspace, 0) {
+            let _ = std::fs::remove_dir_all(&folder);
+            self.issue = Some(format!("The raw recording didn't start: its privacy cut can't be kept ({e})").into());
+            cx.notify();
+            return;
+        }
         // the widgets that are kept as data, with no picture (their recording starts with the take)
         let mut data = Vec::new();
         let mut widgets = std::collections::HashMap::new();
-        for (source, name) in lightair_store::raw_timeline::showing(&workspace) {
+        for (source, name) in take_showing(&workspace, &cuts) {
             let Some(kept) = widget_data(&source) else { continue };
             match kept.and_then(|k| self.widgets.is_some().then_some(k).ok_or("Lightair's widgets aren't running".into())) {
                 Ok(k) => {
                     timeline.kept_as_data(source.id, widget_folder(source.id), k.effects.clone());
+                    cuts.kept_as_data(source.id, widget_folder(source.id), k.effects.clone());
                     widgets.insert(source.id, Some(k.id.clone()));
                     data.push((source, name, k));
                 }
                 Err(why) => {
+                    cuts.kept_as_picture(source.id, name.clone(), why.clone());
                     timeline.kept_as_picture(source.id, name, why);
                     widgets.insert(source.id, None);
                 }
             }
         }
         timeline.note(&workspace, 0);
+        cuts.changed(&workspace, 0);
         // only a take with nothing at all is refused: no object on air and no sound in the mixer
         if timeline.is_empty() && workspace.tracks.is_empty() {
             let _ = std::fs::remove_dir_all(&folder);
@@ -1474,7 +1499,7 @@ impl Studio {
             cx.notify();
             return;
         }
-        let wants = take_wants(&workspace, &timeline);
+        let wants = take_wants(&workspace, &timeline, &cuts);
         let canvas = workspace.primary_canvas().id;
         let (f, caps) = (folder.clone(), self.engine.capabilities.encoders.clone());
         let started = self.engine.call(move |s| {
@@ -1562,6 +1587,7 @@ impl Studio {
             zoom,
             bytes: 0,
             timeline: Some(timeline),
+            cuts: Some(cuts),
             chat_from: self.chat.history().last().map_or(0, |e| e.id),
             widgets,
         });
@@ -1602,6 +1628,10 @@ impl Studio {
         let duration_ms = t.item.duration_ms.unwrap_or(0);
         if let Some(timeline) = t.timeline.take() {
             timeline.finish(duration_ms);
+        }
+        if let Some(Err(e)) = t.cuts.take().map(|c| c.finish(duration_ms)) {
+            tracing::warn!(%e, "raw recording: its privacy cuts");
+            self.issue = Some(format!("The raw recording's privacy cuts couldn't all be written ({e}): check it before you share it.").into());
         }
         let events: Vec<serde_json::Value> = chat
             .since(t.chat_from)
@@ -1744,6 +1774,9 @@ impl Studio {
         t.item.files.push(ItemFile::new(t.folder.join("input.bin")));
         t.item.files.push(ItemFile::new(studio_take_json));
         t.item.files.push(ItemFile::new(timeline_json));
+        for f in [lightair_store::privacy_cuts::FILE, lightair_store::privacy_cuts::SLATE_FILE] {
+            t.item.files.push(ItemFile::new(t.folder.join(f)));
+        }
         t.item.files.push(ItemFile::new(events_json));
         if edit_saved {
             t.item.files.push(ItemFile::new(edit_json));
@@ -1762,7 +1795,8 @@ impl Studio {
         // widgets that show for the first time: kept as data, or their picture recorded; and one
         // whose data can't go on: its picture from now
         let mut new = Vec::new();
-        for (source, name) in lightair_store::raw_timeline::showing(&workspace) {
+        let Some(cuts) = &t.cuts else { return };
+        for (source, name) in take_showing(&workspace, cuts) {
             if let Some(Some(id)) = t.widgets.get(&source.id) {
                 let Some(why) = self.widgets.as_ref().and_then(|w| w.recording_failed(id)) else { continue };
                 let (length, pauses) = (t.elapsed().as_millis() as u64, t.file_pauses());
@@ -1770,9 +1804,7 @@ impl Studio {
                     let _ = w.finish_recording(id, length, pauses, Some(why.clone()));
                 }
                 t.widgets.insert(source.id, None);
-                if let Some(timeline) = &mut t.timeline {
-                    timeline.kept_as_picture(source.id, name, why);
-                }
+                t.kept_as_picture(source.id, name, why);
             } else if !t.widgets.contains_key(&source.id)
                 && let Some(kept) = widget_data(&source)
             {
@@ -1780,9 +1812,7 @@ impl Studio {
                     Ok(k) => new.push((source, name, k)),
                     Err(why) => {
                         t.widgets.insert(source.id, None);
-                        if let Some(timeline) = &mut t.timeline {
-                            timeline.kept_as_picture(source.id, name, why);
-                        }
+                        t.kept_as_picture(source.id, name, why);
                     }
                 }
             }
@@ -1793,12 +1823,13 @@ impl Studio {
         let Some(t) = &mut self.studio_take else { return };
         let at = t.elapsed().as_millis() as u64;
         let paused = t.paused();
-        let Some(timeline) = &mut t.timeline else { return };
+        let (Some(timeline), Some(cuts)) = (&mut t.timeline, &mut t.cuts) else { return };
         timeline.note(&workspace, at);
+        cuts.changed(&workspace, at);
         let have: Vec<Id> = t.tracks.iter().filter(|k| k.until_ms.is_none()).map(|k| k.source).collect();
-        let showing: Vec<Id> = lightair_store::raw_timeline::showing(&workspace).iter().map(|(s, _)| s.id).collect();
+        let showing: Vec<Id> = take_showing(&workspace, cuts).iter().map(|(s, _)| s.id).collect();
         let wants: Vec<_> =
-            take_wants(&workspace, timeline).into_iter().filter(|w| !have.contains(&w.source.id)).collect();
+            take_wants(&workspace, timeline, cuts).into_iter().filter(|w| !have.contains(&w.source.id)).collect();
         if wants.is_empty() {
             // (what shows, for the places overlays share)
             self.engine.post(move |s| {
@@ -1828,6 +1859,21 @@ impl Studio {
         }
     }
 
+    /// The privacy cut went on, off or to another slate: a raw take running keeps when, and what
+    /// the slate shows.
+    pub fn note_privacy(&mut self) {
+        let cut = lightair_host::program::privacy::get();
+        let workspace = self.workspace().clone();
+        let Some(t) = &mut self.studio_take else { return };
+        let at = t.elapsed().as_millis() as u64;
+        let Some(cuts) = t.cuts.as_mut().filter(|_| !t.stopping) else { return };
+        if let Err(e) = cuts.note(cut.map(|c| c.slate), &workspace, at) {
+            tracing::warn!(%e, "raw recording: a privacy cut couldn't be written yet");
+        }
+        // (what the slate shows is recorded too)
+        self.note_take();
+    }
+
     /// Starts keeping `source`'s widget as data in the running take; where it can't be, its
     /// picture is recorded (with the next note of what's on air) and the take says why.
     fn record_widget(&mut self, source: &lightair_model::Source, name: &str, kept: WidgetData) {
@@ -1852,15 +1898,20 @@ impl Studio {
             Some(_) => Ok(()),
             None => self.widgets.as_ref().map_or(Err("Lightair's widgets aren't running".into()), |w| w.record(&kept.id, &setup)),
         };
-        let Some(timeline) = &mut t.timeline else { return };
         match begun {
             Ok(()) => {
-                timeline.kept_as_data(source.id, widget_folder(already.unwrap_or(source.id)), kept.effects);
+                let folder = widget_folder(already.unwrap_or(source.id));
+                if let Some(cuts) = &mut t.cuts {
+                    cuts.kept_as_data(source.id, folder.clone(), kept.effects.clone());
+                }
+                if let Some(timeline) = &mut t.timeline {
+                    timeline.kept_as_data(source.id, folder, kept.effects);
+                }
                 t.widgets.insert(source.id, Some(kept.id));
             }
             Err(why) => {
                 tracing::warn!(%why, name, "raw recording: a widget is recorded as its picture");
-                timeline.kept_as_picture(source.id, name.to_string(), why);
+                t.kept_as_picture(source.id, name.to_string(), why);
                 t.widgets.insert(source.id, None);
                 self.recheck_take = true;
             }
@@ -2912,14 +2963,33 @@ fn widget_data(source: &lightair_model::Source) -> Option<Result<WidgetData, Str
     }))
 }
 
-/// The sources on air whose pictures a raw take records (each with its object's name and its
+/// The sources a raw take keeps now, each once with its object's name: what's on air, and what the
+/// privacy cut's slate shows.
+fn take_showing(
+    workspace: &Workspace,
+    cuts: &lightair_store::privacy_cuts::CutsRecorder,
+) -> Vec<(std::sync::Arc<lightair_model::Source>, String)> {
+    let mut out = lightair_store::raw_timeline::showing(workspace);
+    let slate = cuts.slate().map(|s| lightair_store::privacy_cuts::CutsRecorder::showing(workspace, s));
+    for (source, name) in slate.into_iter().flatten() {
+        if !out.iter().any(|(s, _)| s.id == source.id) {
+            out.push((source, name));
+        }
+    }
+    out
+}
+
+/// The sources on air (and in the privacy cut's slate) whose pictures a raw take records (each with its object's name and its
 /// box's size, for when the compositor hasn't drawn it yet).
 fn take_wants(
     workspace: &Workspace,
     timeline: &lightair_store::raw_timeline::TimelineRecorder,
+    cuts: &lightair_store::privacy_cuts::CutsRecorder,
 ) -> Vec<lightair_host::studio_take::Want> {
-    let mut out: Vec<lightair_host::studio_take::Want> = timeline
-        .recorded_showing()
+    let mut showing = timeline.recorded_showing();
+    let slate = cuts.recorded_showing().into_iter().filter(|s| !showing.iter().any(|x| x.0 == s.0)).collect::<Vec<_>>();
+    showing.extend(slate);
+    let mut out: Vec<lightair_host::studio_take::Want> = showing
         .into_iter()
         .filter_map(|(id, name, size)| {
             let source = workspace.sources.get(&id)?;

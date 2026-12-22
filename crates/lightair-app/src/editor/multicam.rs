@@ -307,6 +307,14 @@ impl EditSession {
             let image = m.as_ref().zip(source).and_then(|(m, s)| {
                 let strip = self.strips.get(&m.path)?.clone()?;
                 let n = ((s / strip.every_ms) as usize).min(strip.images.len().saturating_sub(1));
+                // (nothing a privacy cut's cover hides)
+                let covers = lightair_render::covers::covers(view.seq);
+                let sample = n as u64 * strip.every_ms;
+                if covers.iter().any(|(a, b)| (*a..*b).contains(&t))
+                    || (lightair_render::covers::is_covered(m, sample) && !lightair_render::covers::is_covered(m, s))
+                {
+                    return None;
+                }
                 strip.images.get(n).cloned()
             });
             let aspect = m.as_ref().map_or(16.0 / 9.0, |m| m.width.max(1) as f32 / m.height.max(1) as f32);

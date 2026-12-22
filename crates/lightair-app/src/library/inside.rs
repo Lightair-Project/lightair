@@ -23,6 +23,41 @@ pub(super) fn guests_folder(item: &Item) -> Option<PathBuf> {
     }
 }
 
+/// Whether `part`'s file can't be handed out as it is: it has the real picture under a privacy
+/// cut, or is a place in a video shared with others.
+fn needs_making(part: &Part) -> bool {
+    part.media.as_ref().is_some_and(|m| {
+        m.kind == lightair_render::sequence::MediaKind::Video
+            && (m.path.extension().is_some_and(|e| e == lightair_render::slots::EXTENSION)
+                || !lightair_render::covers::covered(m).is_empty())
+    })
+}
+
+/// `part`'s picture alone at its own size, black where a privacy cut hid it, written beside `out`
+/// (see-through where it is). `None`: its file is that already.
+fn made_alone(part: &Part, out: &Path) -> Option<Result<PathBuf, String>> {
+    use lightair_render::exporter::{ExportSettings, PRESETS};
+    use lightair_render::sequence::{Clip, SeqRef, Sequence};
+    if !needs_making(part) {
+        return None;
+    }
+    let m = part.media.clone()?;
+    let mut seq = Sequence::new((m.width.max(2) & !1, m.height.max(2) & !1), 30);
+    seq.fps = lightair_render::media::probe(&m.path).ok().map(|p| p.fps).filter(|f| *f > 1.0).unwrap_or(30.0);
+    let mut clip = Clip::new(m.id, 0, m.duration_ms.max(1));
+    clip.muted = true;
+    seq.tracks[0].clips.push(clip);
+    lightair_render::covers::cover_medium(&mut seq, &m);
+    let clear = cfg!(target_os = "macos") && m.premultiplied();
+    let see_through = PRESETS.iter().find(|p| p.0 == "HEVC (transparent)").filter(|_| clear);
+    let settings = ExportSettings { audio: None, ..see_through.map_or_else(ExportSettings::default, |p| p.2) };
+    let media = [m];
+    let view = SeqRef::new(&media, &seq);
+    let made = lightair_render::seqrender::SequenceRenderer::new(view)
+        .and_then(|mut r| r.export_with(out, &settings, (0, seq.duration_ms()), |_| true));
+    Some(made.map_err(|e| e.to_string()))
+}
+
 /// A part's icon.
 pub(crate) fn part_icon(p: &Part) -> &'static str {
     use lightair_render::sequence::PartKind as K;
@@ -468,7 +503,8 @@ impl Library {
         cx.notify();
     }
 
-    /// Copies a part's file into a folder the user picks.
+    /// Exports a part's file into a folder the user picks: a copy, or made again where its file
+    /// has what viewers didn't see ([`made_alone`]).
     fn export_part(&mut self, part: Part, cx: &mut Context<Self>) {
         let Some(file) = part.file().map(Path::to_path_buf) else { return };
         let picked = cx.prompt_for_paths(PathPromptOptions {
@@ -486,7 +522,15 @@ impl Library {
                 .map(|n| if n == 1 { dir.join(format!("{base}.{ext}")) } else { dir.join(format!("{base} {n}.{ext}")) })
                 .find(|p| !p.exists())
                 .unwrap_or_else(|| dir.join(format!("{base}.{ext}")));
-            let r = cx.background_executor().spawn(async move { std::fs::copy(&file, &out).map(|_| out) }).await;
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    match made_alone(&part, &out) {
+                        Some(made) => made,
+                        None => std::fs::copy(&file, &out).map(|_| out).map_err(|e| e.to_string()),
+                    }
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.note = Some(match r {
                     Ok(p) => format!("Exported {}", p.display()).into(),

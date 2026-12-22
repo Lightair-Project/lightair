@@ -63,6 +63,9 @@ impl StudioWindow {
         let cut = on.then(|| Cut { slate: self.privacy_slate(&w), mute: self.prefs.privacy.mute });
         let was = privacy::get();
         privacy::set(cut);
+        if was != cut {
+            self.studio.update(cx, |s, _| s.note_privacy());
+        }
         if was.map(|c| c.mute) != cut.map(|c| c.mute) {
             self.studio.read(cx).engine().post(|s| s.reconciler.privacy_changed());
         }

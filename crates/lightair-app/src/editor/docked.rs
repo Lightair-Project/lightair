@@ -25,6 +25,9 @@ pub(super) fn clip_name(s: &SeqRef, c: &Clip) -> String {
     if c.adjustment {
         return "Adjustment layer".to_string();
     }
+    if c.cover.is_some() {
+        return lightair_render::covers::NAME.to_string();
+    }
     if let Some(name) = super::multicam_name(s, c) {
         return name;
     }

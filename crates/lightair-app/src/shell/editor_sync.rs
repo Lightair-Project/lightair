@@ -107,6 +107,17 @@ fn in_folder(folder: &Path, file: &Path) -> String {
     format!("{dir}/{name}")
 }
 
+/// Refuses to send a raw recording's real pictures to a phone that doesn't say (`hides`) it keeps
+/// `what` hidden: one from before it could would show them.
+fn must_hide(p: &Value, what: &str, name: &str) -> Result<(), ApiError> {
+    if p["hides"].as_array().is_some_and(|h| h.iter().any(|h| h == what)) {
+        return Ok(());
+    }
+    Err(ApiError::state(format!(
+        "It has {name}, which this version of Lightair Editor can't keep hidden. Update Lightair Editor on your phone to open it."
+    )))
+}
+
 /// The files directly in a folder (no partial downloads, no hidden ones).
 fn files_in(folder: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(folder)
@@ -171,14 +182,24 @@ fn thumbnail_of(ws: &Path, item: &Item) -> Option<PathBuf> {
     if made.is_file() {
         return Some(made);
     }
-    let video = match take_folder(item) {
-        Some(folder) => files_in(&folder).into_iter().find(|f| is_video(f)),
+    let folder = take_folder(item);
+    let video = match &folder {
+        Some(folder) => files_in(folder).into_iter().find(|f| is_video(f)),
         None => item.files.iter().map(|f| f.path.clone()).find(|p| is_video(p) && p.is_file()),
     }?;
     let probe = lightair_render::media::probe(&video).ok()?;
     let width = 320u32.min(probe.width.max(2)) & !1;
     let height = ((probe.height as u64 * width as u64 / probe.width.max(1) as u64) as u32).max(2) & !1;
     let at = (probe.duration_ms / 2).min(1_000);
+    // (never from under a privacy cut: just after it, or none)
+    let at = match folder.as_ref().and_then(|_| lightair_render::sequence::Media::from_file(&video).ok()) {
+        Some(m) => {
+            let hidden = lightair_render::covers::covered(&m);
+            let clear = |t: u64| t < probe.duration_ms.max(1) && !hidden.iter().any(|(a, b)| (*a..*b).contains(&t));
+            std::iter::once(at).chain(hidden.iter().map(|h| h.1)).find(|t| clear(*t))?
+        }
+        None => at,
+    };
     let rgba = lightair_render::media::frame_at(&video, at, (width, height)).ok()?;
     let img = image::RgbaImage::from_raw(width, height, rgba)?;
     std::fs::create_dir_all(made.parent()?).ok()?;
@@ -425,6 +446,9 @@ impl EditorSync {
         // a proxy's entry also names what it stands in for (its in-folder name and path)
         let mut stands_for: HashMap<String, Value> = HashMap::new();
         if let Some(folder) = take_folder(&item) {
+            if !lightair_render::covers::windows(&folder).is_empty() {
+                must_hide(p, "privacy_cut", "a privacy cut")?;
+            }
             for f in files_in(&folder) {
                 let proxy = is_video(&f).then(|| proxy_of(&f)).flatten();
                 if let Some(px) = &proxy {

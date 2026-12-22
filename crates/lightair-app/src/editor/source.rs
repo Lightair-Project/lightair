@@ -84,6 +84,8 @@ fn source_doc(m: &Media, canvas: &Sequence) -> (Vec<Media>, Sequence) {
     seq.fps = canvas.fps;
     let t = if m.kind == MediaKind::Audio { 1 } else { 0 };
     seq.tracks[t].clips.push(Clip::new(m.id, 0, source_len(m)));
+    // (what a privacy cut hid stays hidden here)
+    lightair_render::covers::cover_medium(&mut seq, m);
     (vec![m.clone()], seq)
 }
 

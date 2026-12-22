@@ -280,8 +280,10 @@ impl Model {
         if self.read_only() {
             return false;
         }
+        let Some(before) = self.version() else { return false };
         let Some(p) = &mut self.project else { return false };
         f(p);
+        self.keep_covered(&before);
         true
     }
 
@@ -294,11 +296,21 @@ impl Model {
         self.redo.clear();
     }
 
+    /// What a raw recording's privacy cuts covered `before` an edit, and what the edit brought,
+    /// is covered still (`lightair_render::covers`): part of the same step.
+    pub(super) fn keep_covered(&mut self, before: &Version) {
+        let was = lightair_render::covers::Before { canvases: &before.canvases, compounds: &before.compounds };
+        if self.project.as_mut().is_some_and(|p| p.keep_covered(&was)) {
+            tracing::info!("a privacy cut's cover kept over what an edit moved or added");
+        }
+    }
+
     /// The undo step for a change from `before`, if something changed.
     fn step(&mut self, before: Version) -> bool {
         if self.same_as(&before) {
             return false;
         }
+        self.keep_covered(&before);
         if self.field_before.is_none() {
             self.undo.push(before);
             self.redo.clear();

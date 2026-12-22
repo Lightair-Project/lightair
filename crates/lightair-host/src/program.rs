@@ -106,7 +106,9 @@ pub fn publish_scene(key: Id, frame: &crate::buffers::Buffer) {
         privacy::keep_slate(frame);
         return;
     }
-    if privacy::get().is_some() {
+    // (a raw recording's own pictures aren't sent: they're recorded as they are, and the take
+    // keeps when the cut was on: `lightair_store::privacy_cuts`)
+    if privacy::get().is_some() && !SCENE_TARGETS.lock().iter().any(|t| t.key == key && t.sheet.is_some()) {
         frames::to_outputs(key, &privacy::black_for(key));
         return;
     }
