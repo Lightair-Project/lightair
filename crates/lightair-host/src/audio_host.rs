@@ -1551,3 +1551,6 @@ impl Drop for AudioHost {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

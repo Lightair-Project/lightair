@@ -332,3 +332,6 @@ impl Keeper {
         Some(n as u16)
     }
 }
+
+#[cfg(test)]
+mod tests;

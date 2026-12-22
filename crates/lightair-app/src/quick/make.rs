@@ -613,3 +613,6 @@ pub fn carry_on(pending: &[PathBuf]) -> Vec<Arc<Job>> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

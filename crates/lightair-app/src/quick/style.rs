@@ -344,3 +344,6 @@ pub fn edited(p: &Project, opened: bool, cx: &mut App) {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

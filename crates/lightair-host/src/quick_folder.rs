@@ -376,3 +376,6 @@ fn pointer_track(log: &Log) -> Vec<(u64, f32, f32)> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests;

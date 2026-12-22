@@ -159,3 +159,6 @@ impl FileClock {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests;

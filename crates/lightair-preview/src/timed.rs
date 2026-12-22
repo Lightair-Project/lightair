@@ -947,3 +947,6 @@ fn run(gpu: &Gpu, pass: &Pass, target: &wgpu::Texture, draws: &[Draw]) {
     }
     gpu.queue().submit([encoder.finish()]);
 }
+
+#[cfg(test)]
+mod tests;

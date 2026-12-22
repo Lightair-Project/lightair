@@ -20,16 +20,16 @@ fn find(bgra: &mut [u8], w: usize, h: usize, stride: usize) -> Option<Vec<face_b
 }
 
 /// A folder of the test's own, gone with it.
-struct Dir(PathBuf);
+pub(crate) struct Dir(PathBuf);
 
 impl Dir {
-    fn new(suffix: &str) -> Dir {
+    pub(crate) fn new(suffix: &str) -> Dir {
         let dir = std::env::temp_dir().join(format!("lightair-raw-test-{}{suffix}", Id::new()));
         std::fs::create_dir_all(&dir).unwrap();
         Dir(dir)
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -38,6 +38,51 @@ impl Drop for Dir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// A video written to `to`: 6 s at 10 a second, each picture one grey, as `grey` gives it at a time in ms.
+/// False without an encoder.
+pub(crate) fn film(to: &Path, grey: impl Fn(i64) -> u8) -> bool {
+    use lightair_encode::encoder::{EncodedVideo, VideoOutput, VideoSettings};
+    use lightair_encode::software::vp9;
+    use lightair_encode::{Container, Recorder, RecorderOptions, TrackFormat, TrackSpec, VideoCodec};
+    let (w, h) = (320u32, 180u32);
+    let got: Arc<Mutex<Vec<EncodedVideo>>> = Arc::default();
+    let sink = got.clone();
+    let settings = VideoSettings::streaming(VideoCodec::Vp9, w, h, 10, 1_000);
+    let options = vp9::Options { cpu_used: 8, threads: 0, tile_columns: 0, lag_in_frames: 0, pass: Default::default() };
+    let packet = Box::new(move |o| {
+        if let VideoOutput::Packet(p) = o {
+            sink.lock().unwrap().push(p);
+        }
+    });
+    if lightair_render::shared_gpu().is_err() {
+        eprintln!("no GPU here; skipping");
+        return false;
+    }
+    let Ok(enc) = vp9::Encoder::new(settings, options, packet, None) else {
+        eprintln!("no VP9 encoder in this build; skipping");
+        return false;
+    };
+    let grey_plane = vec![128u8; (w * h / 4) as usize];
+    for i in 0..60i64 {
+        // (limited range)
+        let y = vec![(16.0 + grey(i * 100) as f32 * 219.0 / 255.0).round() as u8; (w * h) as usize];
+        let (u, v) = (&grey_plane, &grey_plane);
+        let f = vp9::Frame::I420 { y: &y, u, v, y_stride: w as usize, uv_stride: (w / 2) as usize };
+        enc.encode(f, i * 100_000_000, false).unwrap();
+    }
+    enc.finish().unwrap();
+    let packets = got.lock().unwrap().clone();
+    let format = packets[0].format.clone().unwrap();
+    let spec = TrackSpec::new(TrackFormat::Video((*format).clone()));
+    let options = RecorderOptions::default();
+    let mut rec = Recorder::create(to, Container::Mp4, vec![spec], options).unwrap();
+    for p in &packets {
+        rec.write(0, p.packet()).unwrap();
+    }
+    rec.finish().unwrap();
+    true
 }
 
 struct Take {
@@ -71,50 +116,9 @@ impl Take {
         std::fs::write(self.folder.join("privacy.json"), cuts).unwrap();
     }
 
-    /// Its video: 6 s at 10 a second, each picture one grey, as `grey` gives it at a time in ms.
-    /// False without an encoder.
+    /// Its video ([`film`]).
     fn film(&self, grey: impl Fn(i64) -> u8) -> bool {
-        use lightair_encode::encoder::{EncodedVideo, VideoOutput, VideoSettings};
-        use lightair_encode::software::vp9;
-        use lightair_encode::{Container, Recorder, RecorderOptions, TrackFormat, TrackSpec, VideoCodec};
-        let (w, h) = (320u32, 180u32);
-        let got: Arc<Mutex<Vec<EncodedVideo>>> = Arc::default();
-        let sink = got.clone();
-        let settings = VideoSettings::streaming(VideoCodec::Vp9, w, h, 10, 1_000);
-        let options =
-            vp9::Options { cpu_used: 8, threads: 0, tile_columns: 0, lag_in_frames: 0, pass: Default::default() };
-        let packet = Box::new(move |o| {
-            if let VideoOutput::Packet(p) = o {
-                sink.lock().unwrap().push(p);
-            }
-        });
-        if lightair_render::shared_gpu().is_err() {
-            eprintln!("no GPU here; skipping");
-            return false;
-        }
-        let Ok(enc) = vp9::Encoder::new(settings, options, packet, None) else {
-            eprintln!("no VP9 encoder in this build; skipping");
-            return false;
-        };
-        let grey_plane = vec![128u8; (w * h / 4) as usize];
-        for i in 0..60i64 {
-            // (limited range)
-            let y = vec![(16.0 + grey(i * 100) as f32 * 219.0 / 255.0).round() as u8; (w * h) as usize];
-            let (u, v) = (&grey_plane, &grey_plane);
-            let f = vp9::Frame::I420 { y: &y, u, v, y_stride: w as usize, uv_stride: (w / 2) as usize };
-            enc.encode(f, i * 100_000_000, false).unwrap();
-        }
-        enc.finish().unwrap();
-        let packets = got.lock().unwrap().clone();
-        let format = packets[0].format.clone().unwrap();
-        let spec = TrackSpec::new(TrackFormat::Video((*format).clone()));
-        let options = RecorderOptions::default();
-        let mut rec = Recorder::create(self.folder.join("Game.mp4"), Container::Mp4, vec![spec], options).unwrap();
-        for p in &packets {
-            rec.write(0, p.packet()).unwrap();
-        }
-        rec.finish().unwrap();
-        true
+        film(&self.folder.join("Game.mp4"), grey)
     }
 
     /// Its stills made now, in order: their file names' ends and the grey in their middle.

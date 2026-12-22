@@ -156,4 +156,4 @@ pub fn hides(item: &Item) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
