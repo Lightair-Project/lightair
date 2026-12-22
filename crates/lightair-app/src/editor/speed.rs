@@ -96,24 +96,34 @@ impl EditSession {
     /// Filmstrips for the videos on video tracks, read on threads (once per file).
     pub(super) fn want_strips(&mut self) {
         let Some(seq) = self.view() else { return };
-        let mut wanted: Vec<Media> = Vec::new();
+        use lightair_render::face_blur;
+        let mut wanted: Vec<(Media, Option<lightair_render::sequence::ClipEffect>)> = Vec::new();
         // (a multicam's every angle: the Angles panel shows them)
-        let angles: Vec<Id> = seq
+        let angles: Vec<(Id, _)> = seq
             .tracks
             .iter()
             .flat_map(|t| t.clips.iter())
-            .filter_map(|c| c.angle)
-            .filter_map(|r| seq.multicams.iter().find(|m| m.id == r.multicam))
-            .flat_map(|m| m.angles.iter().map(|a| a.media))
+            .filter_map(|c| Some((c.angle?, face_blur::on(&c.effects).cloned())))
+            .filter_map(|(r, blur)| Some((seq.multicams.iter().find(|m| m.id == r.multicam)?, blur)))
+            .flat_map(|(m, blur)| m.angles.iter().map(move |a| (a.media, blur.clone())))
             .collect();
-        let clips = seq.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| t.clips.iter()).map(|c| c.media);
-        for media in clips.chain(angles) {
-            if let Some(m) = seq.media(media).filter(|m| m.kind == MediaKind::Video && !self.strips.contains_key(&m.path) && !wanted.iter().any(|w| w.path == m.path)) {
-                wanted.push(m.clone());
+        let tracks = seq.tracks.iter().filter(|t| t.kind == TrackKind::Video);
+        let clips = tracks.flat_map(|t| t.clips.iter().map(move |c| (c.media, face_blur::on(&c.effects).or_else(|| face_blur::on(&t.effects)).cloned())));
+        for (media, blur) in clips.chain(angles) {
+            // (with Face blur on it: once its faces are found, and none where they can't be told
+            // apart in time)
+            let ready = |m: &Media| blur.is_none() || (m.guest().is_none() && face_blur::studied(m));
+            if let Some(m) = seq.media(media).filter(|m| {
+                m.kind == MediaKind::Video
+                    && !self.strips.contains_key(&(m.path.clone(), blur.is_some()))
+                    && !wanted.iter().any(|(w, b)| w.path == m.path && b.is_some() == blur.is_some())
+                    && ready(m)
+            }) {
+                wanted.push((m.clone(), blur));
             }
         }
-        for m in wanted {
-            self.strips.insert(m.path.clone(), None);
+        for (m, blur) in wanted {
+            self.strips.insert((m.path.clone(), blur.is_some()), None);
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 // about 400 along the whole video, at most two a second
@@ -131,12 +141,17 @@ impl EditSession {
                 let strip = made.ok().map(|(frames, size)| {
                     let images = frames
                         .into_iter()
+                        .enumerate()
+                        .map(|(i, f)| match &blur {
+                            Some(b) => face_blur::still(b, &m, i as u64 * every, 300, &f, size).unwrap_or_else(|| vec![0; f.len()]),
+                            None => f,
+                        })
                         .filter_map(|f| image::RgbaImage::from_raw(size.0, size.1, f))
                         .map(|b| Arc::new(RenderImage::new([image::Frame::new(b)])))
                         .collect();
                     Arc::new(Strip { every_ms: every, aspect, images })
                 });
-                let _ = tx.send(Done::Strip(m.path, strip));
+                let _ = tx.send(Done::Strip((m.path, blur.is_some()), strip));
             });
         }
     }
@@ -144,7 +159,9 @@ impl EditSession {
     /// Thumbnails tiled along a video clip's visible part (`left`, `width`: its place in the
     /// lane; `height`: the clip's).
     pub(super) fn filmstrip(&self, c: &lightair_render::sequence::Clip, m: Option<&Media>, left: f32, width: f32, height: f32) -> Option<AnyElement> {
-        let strip = self.strips.get(&m?.path)?.clone()?;
+        let blurred = lightair_render::face_blur::on(&c.effects).is_some()
+            || self.seq().and_then(|s| s.find(c.id).map(|(t, _)| lightair_render::face_blur::on(&s.tracks[t].effects).is_some())).unwrap_or(false);
+        let strip = self.strips.get(&(m?.path.clone(), blurred))?.clone()?;
         let tw = (height * strip.aspect).max(8.0);
         let pps = self.pps();
         let first = ((-left).max(0.0) / tw).floor() * tw;

@@ -574,6 +574,9 @@ impl EditSession {
                 ))
             }
         };
+        if lightair_render::face_blur::wanted(owned.view()).iter().any(|m| !lightair_render::face_blur::studied(m)) {
+            return Err(Refusal::State("the faces to blur are still being found: try again in a moment".into()));
+        }
         let size = owned.seq.size;
         let source = compositions::source();
         let pixels = pumping(std::time::Duration::from_secs(60), move || {

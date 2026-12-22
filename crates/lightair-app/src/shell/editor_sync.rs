@@ -184,7 +184,11 @@ fn thumbnail_of(ws: &Path, item: &Item) -> Option<PathBuf> {
     }
     let folder = take_folder(item);
     let video = match &folder {
-        Some(folder) => files_in(folder).into_iter().find(|f| is_video(f)),
+        // (not one whose faces were blurred live: its file has them as they are)
+        Some(folder) => files_in(folder).into_iter().filter(|f| is_video(f)).find(|f| {
+            let m = lightair_render::sequence::Media::from_file(f);
+            m.is_ok_and(|m| lightair_render::face_blur::was_on(&m).is_none())
+        }),
         None => item.files.iter().map(|f| f.path.clone()).find(|p| is_video(p) && p.is_file()),
     }?;
     let probe = lightair_render::media::probe(&video).ok()?;
@@ -449,6 +453,9 @@ impl EditorSync {
             if !lightair_render::covers::windows(&folder).is_empty() {
                 must_hide(p, "privacy_cut", "a privacy cut")?;
             }
+            if lightair_render::face_blur::in_take(&folder) {
+                must_hide(p, "face_blur", "faces blurred with Face blur")?;
+            }
             for f in files_in(&folder) {
                 let proxy = is_video(&f).then(|| proxy_of(&f)).flatten();
                 if let Some(px) = &proxy {
@@ -503,6 +510,11 @@ impl EditorSync {
         let path = lightair_render::sequence::Project::dir(&ws).join(format!("{key}.json"));
         let bytes = std::fs::read(&path).map_err(|_| ApiError::not_found(format!("no project {key}")))?;
         let project: lightair_render::sequence::Project = serde_json::from_slice(&bytes).map_err(failed)?;
+        let effects = project.canvases.iter().chain(&project.compounds).flat_map(|c| &c.sequence.tracks);
+        let mut effects = effects.flat_map(|t| t.effects.iter().chain(t.clips.iter().flat_map(|c| &c.effects)));
+        if effects.any(|e| e.kind == lightair_render::face_blur::KIND) {
+            must_hide(p, "face_blur", "faces blurred with Face blur")?;
+        }
         let proxies_only = p.get("proxies_only").and_then(Value::as_bool) == Some(true);
         let mut files: Vec<(String, PathBuf)> = vec![("project.json".into(), path.clone())];
         let mut about: HashMap<String, Value> = HashMap::new();

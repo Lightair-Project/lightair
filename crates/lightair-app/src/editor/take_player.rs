@@ -32,6 +32,8 @@ struct Shared {
     time: u64,
     /// Played to the end.
     ended: bool,
+    /// Why a picture with Face blur on is hidden whole, while it is.
+    hidden: Option<SharedString>,
 }
 
 pub(crate) struct TakePlayer {
@@ -47,8 +49,11 @@ pub(crate) struct TakePlayer {
     duration: u64,
     /// A frame being made for a seek: the Library draws until then.
     seeking_until: Option<std::time::Instant>,
-    /// Answered once it's read (or couldn't be).
+    /// Answered once it's read (or couldn't be), and once the faces to blur are found.
     read: Option<futures_channel::oneshot::Receiver<()>>,
+    found: Option<futures_channel::oneshot::Receiver<()>>,
+    /// Set when it's closed: nothing more is looked for.
+    closed: Arc<AtomicBool>,
 }
 
 impl TakePlayer {
@@ -58,6 +63,9 @@ impl TakePlayer {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let into = shared.clone();
         let (read_tx, read) = futures_channel::oneshot::channel();
+        let (found_tx, found) = futures_channel::oneshot::channel();
+        let closed = Arc::new(AtomicBool::new(false));
+        let stop = closed.clone();
         std::thread::spawn(move || {
             let made = compose(&item, looks.as_deref()).and_then(|owned| {
                 let mut r = SequenceRenderer::new_with(owned.view(), Some(PREVIEW)).ok()?;
@@ -70,15 +78,61 @@ impl TakePlayer {
             let mut s = into.lock().unwrap();
             match made {
                 Some((owned, r, first)) => {
-                    s.ready = Some((owned, r));
+                    s.ready = Some((owned.clone(), r.clone()));
                     s.picture = first;
+                    let faces = lightair_render::face_blur::wanted(owned.view());
+                    if faces.iter().any(|m| !lightair_render::face_blur::studied(m)) {
+                        s.hidden =
+                            Some("Finding the faces to blur. The whole picture is hidden until they're found.".into());
+                        drop(s);
+                        let _ = read_tx.send(());
+                        Self::find_faces(&into, &owned, &r, &stop);
+                        let _ = found_tx.send(());
+                        return;
+                    }
                 }
                 None => s.failed = true,
             }
             drop(s);
             let _ = read_tx.send(());
         });
-        TakePlayer { shared, playing: None, speaker: None, autoplay: true, at: 0, duration: 0, seeking_until: None, read: Some(read) }
+        TakePlayer { shared, playing: None, speaker: None, autoplay: true, at: 0, duration: 0, seeking_until: None, read: Some(read), found: Some(found), closed }
+    }
+
+    /// Finds the faces the take's Face blur hides, then shows the frame it's at again.
+    fn find_faces(
+        shared: &Mutex<Shared>,
+        owned: &Owned,
+        renderer: &Mutex<Option<SequenceRenderer>>,
+        stop: &AtomicBool,
+    ) {
+        let found = lightair_render::face_blur::prepare(owned.view(), || !stop.load(Ordering::Relaxed));
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let t = {
+            let mut s = shared.lock().unwrap();
+            s.hidden = found.err().map(|e| format!("{e} Its whole picture is hidden.").into());
+            s.time
+        };
+        let picture = renderer.lock().unwrap().as_mut().and_then(|r| {
+            let size = r.out_size();
+            Picture::of(r.shown(t), size)
+        });
+        let mut s = shared.lock().unwrap();
+        if s.time == t && picture.is_some() {
+            s.picture = picture;
+        }
+    }
+
+    /// Answered once the faces to blur are found (asked once).
+    pub(crate) fn when_found(&mut self) -> Option<futures_channel::oneshot::Receiver<()>> {
+        self.found.take()
+    }
+
+    /// Why pictures are hidden whole, while they are.
+    pub(crate) fn hidden(&self) -> Option<SharedString> {
+        self.shared.lock().unwrap().hidden.clone()
     }
 
     /// Answered once it's read (or couldn't be): asked once, by whoever draws it.
@@ -242,6 +296,7 @@ impl TakePlayer {
 
 impl Drop for TakePlayer {
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::Relaxed);
         self.halt();
     }
 }

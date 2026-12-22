@@ -73,12 +73,50 @@ struct StudioTakeRun {
     cuts: Option<lightair_store::privacy_cuts::CutsRecorder>,
     /// The chat's last event before it began: the take keeps what comes after (`events.json`).
     chat_from: u64,
+    /// Face blur on each source whose file has the picture without it (a screen, a camera, a
+    /// guest's own recording), as it was from each moment it changed (the files' clock).
+    blurs: std::collections::HashMap<Id, Vec<(u64, serde_json::Value)>>,
     /// The widgets shown so far, by source: the widget (its id in the widget server) kept as data
     /// (`lightair_widgets::take`), or `None` where its picture is recorded.
     widgets: std::collections::HashMap<Id, Option<String>>,
 }
 
+/// `source`'s Face blur as it is now, for a take to keep: on or off, and its settings.
+fn face_blur_of(source: &lightair_model::Source) -> serde_json::Value {
+    let on = source.effects.iter().rev().filter(|e| e.kind == lightair_render::face_blur::KIND).max_by_key(|e| e.enabled);
+    match on {
+        Some(e) => serde_json::json!({"on": e.enabled, "settings": e.settings}),
+        None => serde_json::json!({"on": false}),
+    }
+}
+
 impl StudioTakeRun {
+    /// How Face blur was on `source` (a guest's key, a source's id), when it ever was on.
+    fn blurs_json(&self, source: &str) -> Option<Vec<serde_json::Value>> {
+        let all = self.blurs.iter().find(|(id, _)| id.to_string() == source)?.1;
+        all.iter().any(|(_, e)| e["on"] == true).then(|| {
+            all.iter()
+                .map(|(at, e)| serde_json::json!({"at_ms": at, "on": e["on"], "settings": e["settings"]}))
+                .collect()
+        })
+    }
+
+    /// Keeps Face blur on the take's sources as it is in `workspace` at `at_ms`, where it changed.
+    fn note_blurs(&mut self, workspace: &Workspace, at_ms: u64) {
+        let bare = [lightair_model::kinds::SCREEN, lightair_model::kinds::CAMERA];
+        let tracks = self.tracks.iter().filter(|k| bare.contains(&k.source_kind.as_str())).map(|k| k.source);
+        // (a guest's own recording comes whether they were on air or not)
+        let guests = workspace.sources.values().filter(|s| s.kind == lightair_host::guests::KIND).map(|s| s.id);
+        for id in tracks.chain(guests) {
+            let Some(source) = workspace.sources.get(&id) else { continue };
+            let now = face_blur_of(source);
+            let was = self.blurs.entry(id).or_default();
+            if was.last().is_none_or(|(_, v)| *v != now) {
+                was.push((if was.is_empty() { 0 } else { at_ms }, now));
+            }
+        }
+    }
+
     /// Widget `source` is recorded as its picture from now, and why.
     fn kept_as_picture(&mut self, source: Id, name: String, why: String) {
         if let Some(cuts) = &mut self.cuts {
@@ -1589,8 +1627,12 @@ impl Studio {
             timeline: Some(timeline),
             cuts: Some(cuts),
             chat_from: self.chat.history().last().map_or(0, |e| e.id),
+            blurs: Default::default(),
             widgets,
         });
+        if let Some(t) = &mut self.studio_take {
+            t.note_blurs(&workspace, 0);
+        }
         for (source, name, kept) in data {
             self.record_widget(&source, &name, kept);
         }
@@ -1718,6 +1760,9 @@ impl Studio {
                 },
                 // the camera's other picture effects as they were live (not baked), for the
                 // Editor to draw as the same effects
+                // Face blur, which isn't in its file: on or off, with its settings, from each moment
+                // it changed (the take's clock)
+                "face_blur": (k.kind != "guest").then(|| t.blurs_json(&k.source.to_string())).flatten(),
                 "effects": if bare_camera {
                     workspace.sources.get(&k.source).map(|s| lightair_host::studio_take::effects_of(s))
                 } else {
@@ -1738,6 +1783,8 @@ impl Studio {
                 "key": key,
                 "name": name,
                 "colour": colour,
+                // (on their picture on air; their own recording comes without it)
+                "face_blur": t.blurs_json(key),
             })).collect::<Vec<_>>(),
             "audio_start_ns": report.as_ref().map(|r| r.start_ns),
             "sample_rate": report.as_ref().map(|r| r.sample_rate),
@@ -1826,6 +1873,8 @@ impl Studio {
         let (Some(timeline), Some(cuts)) = (&mut t.timeline, &mut t.cuts) else { return };
         timeline.note(&workspace, at);
         cuts.changed(&workspace, at);
+        t.note_blurs(&workspace, at);
+        let (Some(timeline), Some(cuts)) = (&mut t.timeline, &mut t.cuts) else { return };
         let have: Vec<Id> = t.tracks.iter().filter(|k| k.until_ms.is_none()).map(|k| k.source).collect();
         let showing: Vec<Id> = take_showing(&workspace, cuts).iter().map(|(s, _)| s.id).collect();
         let wants: Vec<_> =
@@ -1851,6 +1900,7 @@ impl Studio {
             Ok(tracks) => {
                 t.tracks = tracks;
                 t.settle_starts();
+                t.note_blurs(&workspace, at);
                 let new: Vec<ItemFile> =
                     track_files(&t.tracks).into_iter().filter(|f| !t.item.files.iter().any(|x| x.path == f.path)).collect();
                 t.item.files.extend(new);

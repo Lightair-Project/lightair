@@ -188,12 +188,22 @@ impl EditSession {
             cx.notify();
             return;
         }
+        // (with its faces hidden, when they are on the clip)
+        let blur = lightair_render::face_blur::on(&clip.effects).cloned();
+        if blur.is_some() && !lightair_render::face_blur::studied(&media) {
+            self.note = Some("The faces to blur are still being found. Freeze the frame once they are.".into());
+            cx.notify();
+            return;
+        }
         let tx = self.tx.clone();
         self.note = Some("Freezing the frame…".into());
         std::thread::spawn(move || {
             let r = (|| {
                 let size = (media.width.max(2) & !1, media.height.max(2) & !1);
-                let rgba = lightair_render::media::frame_at(&media.path, at, size).map_err(|e| e.to_string())?;
+                let mut rgba = lightair_render::media::frame_at(&media.path, at, size).map_err(|e| e.to_string())?;
+                if let Some(b) = &blur {
+                    rgba = lightair_render::face_blur::still(b, &media, at, 60, &rgba, size).ok_or("its faces couldn't be blurred")?;
+                }
                 let dir = ws.join("edits").join("frames");
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let out = dir.join(format!("{} {at}.png", media.name.replace(['/', ':', '\\'], "-")));

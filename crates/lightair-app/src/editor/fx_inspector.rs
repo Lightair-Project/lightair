@@ -452,10 +452,21 @@ impl EditSession {
         }
         let mut out = div().flex().flex_col().child(head);
         // a face look: its camera's faces being studied (once), or why they couldn't be
+        // (Face blur's: every face; all of the picture is hidden until they're found)
+        let blur = |e: &lightair_render::sequence::ClipEffect| e.kind == lightair_render::face_blur::KIND;
         if let FxRow::Effect(id) = row
-            && c.effects.iter().any(|e| e.id == id && super::face_study::FACE_LOOKS.contains(&e.kind.as_str()))
+            && let Some(e) = c.effects.iter().find(|e| e.id == id)
+            && (blur(e) || super::face_study::FACE_LOOKS.contains(&e.kind.as_str()))
         {
-            let (going, failed) = self.face_study_state(c.media);
+            let (going, failed) = match blur(e) {
+                true => {
+                    let (going, failed) = self.blur_study_state(c.media);
+                    let cant = lightair_render::face_blur::cant(c, self.medium(c.media)).map(String::from);
+                    (going, cant.or(failed))
+                }
+                false => self.face_study_state(c.media),
+            };
+            let finding = if blur(e) { "Finding the faces" } else { "Finding the face" };
             if let Some(f) = going {
                 out = out.child(
                     div()
@@ -468,7 +479,7 @@ impl EditSession {
                         .h(px(26.))
                         .rounded(px(6.))
                         .bg(tok::bg_app())
-                        .child(div().flex_none().text_size(px(11.5)).text_color(tok::text()).child("Finding the face"))
+                        .child(div().flex_none().text_size(px(11.5)).text_color(tok::text()).child(finding))
                         .child(div().flex_1().h(px(4.)).rounded_full().bg(tok::border()).child(
                             div().h_full().rounded_full().bg(tok::accent_primary()).w(relative(f.clamp(0.0, 1.0))),
                         ))
@@ -560,6 +571,12 @@ impl EditSession {
         div().relative().w_full().child(measure).child(button).children(popover).into_any_element()
     }
 
+    /// Whether the selected clip can have Face blur: what has faces to find, a video or a picture.
+    fn face_blur_fits(&self) -> bool {
+        let c = self.selected.and_then(|c| self.seq()?.clip(c)).filter(|c| c.content.is_none());
+        c.and_then(|c| self.medium(c.media)).is_some_and(lightair_render::face_blur::studyable)
+    }
+
     fn toggle_fx_catalogue(&mut self, target: FxTarget, window: &mut Window, cx: &mut Context<Self>) {
         self.end_fx_preview();
         if self.fx.add.as_ref().is_some_and(|a| a.target == target) {
@@ -567,10 +584,14 @@ impl EditSession {
         } else if self.fx.closed_at.take().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(300)) {
             // (the click that closed it, outside it, was on this button)
         } else {
-            // what the catalogue shows this target: a clip also gets the built-ins and the Studio's
-            // three looks; a track, the shader effects and the colour grade
-            let count =
-                thumbs::effects().len() + if matches!(target, FxTarget::Clip(_)) { Builtin::ALL.len() + 3 } else { 1 };
+            // what the catalogue shows this target: a clip also gets the built-ins, the Studio's
+            // three looks and Face blur where it can have it; a track, the shader effects and the
+            // colour grade
+            let more = match target {
+                FxTarget::Clip(_) => Builtin::ALL.len() + 3 + usize::from(self.face_blur_fits()),
+                _ => 1,
+            };
+            let count = thumbs::effects().len() + more;
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(format!("Search {count} effects")));
             input.update(cx, |s, cx| s.focus(window, cx));
             let events = cx.subscribe_in(&input, window, |_, _, ev: &InputEvent, _, cx| {
@@ -652,10 +673,12 @@ impl EditSession {
             (lightair_render::studio_grade::KIND, "Colour", "ed-fxc-studio-grade"),
             ("studio.beauty", "Camera", "ed-fxc-studio-beauty"),
             ("studio.light", "Camera", "ed-fxc-studio-light"),
+            (lightair_render::face_blur::KIND, "Camera", "ed-fxc-face-blur"),
         ] {
             let face = kind != lightair_render::studio_grade::KIND;
             if let Some(d) = catalog::def(kind)
                 && (clip_target || !face)
+                && (kind != lightair_render::face_blur::KIND || self.face_blur_fits())
                 && matches(d.name, chip)
             {
                 shown += 1;

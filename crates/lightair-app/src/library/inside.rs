@@ -24,16 +24,18 @@ pub(super) fn guests_folder(item: &Item) -> Option<PathBuf> {
 }
 
 /// Whether `part`'s file can't be handed out as it is: it has the real picture under a privacy
-/// cut, or is a place in a video shared with others.
+/// cut, or faces that were blurred live, or is a place in a video shared with others.
 fn needs_making(part: &Part) -> bool {
     part.media.as_ref().is_some_and(|m| {
         m.kind == lightair_render::sequence::MediaKind::Video
             && (m.path.extension().is_some_and(|e| e == lightair_render::slots::EXTENSION)
-                || !lightair_render::covers::covered(m).is_empty())
+                || !lightair_render::covers::covered(m).is_empty()
+                || lightair_render::face_blur::was_on(m).is_some())
     })
 }
 
-/// `part`'s picture alone at its own size, black where a privacy cut hid it, written beside `out`
+/// `part`'s picture alone at its own size, black where a privacy cut hid it and its faces blurred
+/// where they were, written beside `out`
 /// (see-through where it is). `None`: its file is that already.
 fn made_alone(part: &Part, out: &Path) -> Option<Result<PathBuf, String>> {
     use lightair_render::exporter::{ExportSettings, PRESETS};
@@ -46,6 +48,7 @@ fn made_alone(part: &Part, out: &Path) -> Option<Result<PathBuf, String>> {
     seq.fps = lightair_render::media::probe(&m.path).ok().map(|p| p.fps).filter(|f| *f > 1.0).unwrap_or(30.0);
     let mut clip = Clip::new(m.id, 0, m.duration_ms.max(1));
     clip.muted = true;
+    clip.effects.extend(lightair_render::face_blur::was_on(&m));
     seq.tracks[0].clips.push(clip);
     lightair_render::covers::cover_medium(&mut seq, &m);
     let clear = cfg!(target_os = "macos") && m.premultiplied();

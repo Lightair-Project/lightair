@@ -97,6 +97,78 @@ impl EditSession {
     }
 }
 
+impl EditSession {
+    /// Media under a clip with Face blur on (and the source viewer's), not studied yet: every
+    /// face in them found. Until then those clips' whole pictures are hidden.
+    pub(super) fn want_blur_studies(&mut self, cx: &mut Context<Self>) {
+        use lightair_render::face_blur;
+        let mut wanted = self.view().map(face_blur::wanted).unwrap_or_default();
+        wanted.extend(self.source_media().filter(|m| face_blur::was_on(m).is_some()).cloned());
+        for m in wanted {
+            if self.blur_studies.jobs.contains_key(&m.id)
+                || self.blur_studies.failed.contains_key(&m.id)
+                || !face_blur::studyable(&m)
+                || face_blur::studied(&m)
+            {
+                continue;
+            }
+            let stop = Arc::new(AtomicBool::new(false));
+            self.blur_studies.jobs.insert(m.id, (0.0, stop.clone()));
+            self.note = Some(format!("Hidden while its faces are found: “{}”", m.name).into());
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let mut shown = 0u32;
+                let r = face_blur::study(&m, |f| {
+                    let pct = (f * 100.0) as u32;
+                    if pct > shown {
+                        shown = pct;
+                        let _ = tx.send(Done::BlurStudying(m.id, f));
+                    }
+                    !stop.load(Ordering::Relaxed)
+                });
+                let _ = tx.send(Done::BlurStudied(m.id, r));
+            });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn take_blur_studying(&mut self, media: Id, f: f32, cx: &mut Context<Self>) {
+        if let Some(j) = self.blur_studies.jobs.get_mut(&media) {
+            j.0 = f;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn take_blur_studied(&mut self, media: Id, r: Result<(), String>, cx: &mut Context<Self>) {
+        self.blur_studies.jobs.remove(&media);
+        let name = self.medium(media).map(|m| m.name.clone()).unwrap_or_default();
+        match r {
+            Ok(()) => {
+                self.note = Some(format!("The faces in “{name}” are blurred.").into());
+                // drawn again with them, and its filmstrip
+                self.seq_stale = true;
+                self.request(self.playhead);
+                self.source_again();
+                self.want_strips();
+            }
+            Err(e) if e.is_empty() => {}
+            Err(e) => {
+                tracing::warn!(%e, name, "Face blur");
+                let why = format!("{e} Its whole picture stays hidden while Face blur is on.");
+                self.note = Some(why.clone().into());
+                self.blur_studies.failed.insert(media, why);
+            }
+        }
+        cx.notify();
+    }
+
+    /// How far finding every face in clip `media` has got (`None`: not being done), or why it
+    /// couldn't be.
+    pub(super) fn blur_study_state(&self, media: Id) -> (Option<f32>, Option<String>) {
+        (self.blur_studies.jobs.get(&media).map(|j| j.0), self.blur_studies.failed.get(&media).cloned())
+    }
+}
+
 /// The whole of `m` studied: each frame at its own rate given to the face tracker and what it
 /// found written down. `progress(fraction)` as it goes.
 fn run(m: &Media, stop: &AtomicBool, mut progress: impl FnMut(f32)) -> Result<(), String> {

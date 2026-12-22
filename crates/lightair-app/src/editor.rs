@@ -187,7 +187,7 @@ enum Done {
     /// A proxy being made, and made (its original file).
     ProxyProgress(f32),
     /// A video's filmstrip.
-    Strip(PathBuf, Option<Arc<speed::Strip>>),
+    Strip((PathBuf, bool), Option<Arc<speed::Strip>>),
     Proxied(PathBuf, Result<(), String>),
     /// The looks' thumbnails made.
     Thumbs(Result<(), String>),
@@ -215,6 +215,9 @@ enum Done {
     /// A medium's faces being studied for the looks (editor/face_study): how far; done.
     FacesStudying(Id, f32),
     FacesStudied(Id, Result<(), String>),
+    /// Face blur's: every face of a medium being found.
+    BlurStudying(Id, f32),
+    BlurStudied(Id, Result<(), String>),
     CameraStudied(Id, Result<(u64, u64), String>),
     Stabilised(Id, Result<(u64, u64), String>),
     /// A clip being studied for auto-reframe (how far it's got), then studied (the stretch), or
@@ -616,6 +619,8 @@ pub struct EditSession {
     camera_bg: camera_bg::CameraBg,
     /// The faces studied for the looks (editor/face_study).
     face_studies: face_study::FaceStudies,
+    /// The same, for Face blur (every face in the picture).
+    blur_studies: face_study::FaceStudies,
     /// The Copy to another shape sheet, and the clips being studied to follow their subject (`reframe.rs`).
     reframing: reframe::Reframing,
     /// Speed up typing and idle (`speedup.rs`).
@@ -627,7 +632,8 @@ pub struct EditSession {
     proxying: Option<(SharedString, f32)>,
     proxy_failed: Vec<PathBuf>,
     /// Filmstrips by file (`None`: being read).
-    strips: std::collections::HashMap<PathBuf, Option<Arc<speed::Strip>>>,
+    /// (with `true`: its faces hidden, for clips with Face blur on)
+    strips: std::collections::HashMap<(PathBuf, bool), Option<Arc<speed::Strip>>>,
     /// Frames shown while playing, and when the first was (for measuring).
     shown: u64,
     shown_since: Option<std::time::Instant>,
@@ -1140,6 +1146,7 @@ impl EditSession {
             stabilising: Default::default(),
             camera_bg: Default::default(),
             face_studies: Default::default(),
+            blur_studies: Default::default(),
             reframing: Default::default(),
             speedup: Default::default(),
             highlights: Default::default(),
@@ -1390,6 +1397,8 @@ impl EditSession {
                             Done::CameraStudying(c, f) => this.take_camera_studying(c, f, cx),
                             Done::FacesStudying(m, f) => this.take_faces_studying(m, f, cx),
                             Done::FacesStudied(m, r) => this.take_faces_studied(m, r, cx),
+                            Done::BlurStudying(m, f) => this.take_blur_studying(m, f, cx),
+                            Done::BlurStudied(m, r) => this.take_blur_studied(m, r, cx),
                             Done::CameraStudied(c, r) => this.take_camera_studied(c, r, cx),
                             Done::Reframing(c, f) => this.take_reframing(c, f, cx),
                             Done::Reframed(c, r) => this.take_reframed(c, r, cx),
@@ -1691,6 +1700,7 @@ impl EditSession {
         self.want_duck_curve();
         self.want_camera_studies(cx);
         self.want_face_studies(cx);
+        self.want_blur_studies(cx);
         cx.notify();
     }
 

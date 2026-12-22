@@ -125,6 +125,9 @@ pub fn run() {
     // Chromium's library before any other thread exists (lightair_web::preload)
     lightair_web::preload();
     // `lightair render …`: a project or a composition rendered with no window (lightair-compose)
+    // (the faces the Editor's Face blur hides, found by Windows' own finder; by Apple's elsewhere)
+    #[cfg(windows)]
+    lightair_render::face_blur::set_finder(lightair_host::vision::find);
     if std::env::args().nth(1).as_deref() == Some("render") {
         // (its mix runs plugin effects as the app's does)
         lightair_render::plugin_host::set_loader(lightair_host::plugins::load_for_editor);

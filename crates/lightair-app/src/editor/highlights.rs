@@ -353,10 +353,16 @@ impl EditSession {
                     .background_executor()
                     .spawn(async move {
                         // (nothing a privacy cut hid)
-                        if Media::from_file(&file).is_ok_and(|m| lightair_render::covers::is_covered(&m, at)) {
+                        let m = Media::from_file(&file).ok()?;
+                        if lightair_render::covers::is_covered(&m, at) {
                             return None;
                         }
+                        // (nor faces that were blurred live)
+                        let blur = lightair_render::face_blur::was_on(&m);
                         let mut px = lightair_render::media::frame_at(&file, at, STILL).ok()?;
+                        if let Some(b) = blur {
+                            px = lightair_render::face_blur::still(&b, &m, at, 100, &px, STILL)?;
+                        }
                         for p in px.as_chunks_mut::<4>().0 {
                             p.swap(0, 2);
                         }

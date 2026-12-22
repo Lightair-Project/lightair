@@ -305,7 +305,7 @@ impl EditSession {
             probe.angle = Some(multicam::AngleRef { multicam: mc.id, angle: i });
             let source = multicam::picture_source(view, &probe, t);
             let image = m.as_ref().zip(source).and_then(|(m, s)| {
-                let strip = self.strips.get(&m.path)?.clone()?;
+                let strip = self.strips.get(&(m.path.clone(), lightair_render::face_blur::on(&c.effects).is_some()))?.clone()?;
                 let n = ((s / strip.every_ms) as usize).min(strip.images.len().saturating_sub(1));
                 // (nothing a privacy cut's cover hides)
                 let covers = lightair_render::covers::covers(view.seq);

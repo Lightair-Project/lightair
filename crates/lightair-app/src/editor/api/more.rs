@@ -564,7 +564,11 @@ impl Model {
                 let allowed: Vec<&'static EffectDef> = if sound {
                     lightair_render::sound::SOUND_EFFECTS.iter().filter_map(|k| catalog::def(k)).collect()
                 } else {
-                    lightair_render::thumbs::effects()
+                    let media = self.clip_now(clip)?.media;
+                    let faces = self.medium(media).is_some_and(lightair_render::face_blur::studyable);
+                    let mut all = lightair_render::thumbs::effects();
+                    all.extend(catalog::def(lightair_render::face_blur::KIND).filter(|_| faces));
+                    all
                 };
                 let def =
                     allowed.iter().find(|d| d.kind == kind || same_name(d.name, kind)).copied().ok_or_else(|| {

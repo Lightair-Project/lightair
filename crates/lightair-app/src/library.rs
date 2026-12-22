@@ -486,7 +486,7 @@ impl Library {
         let take = crate::editor::take_player::TakePlayer::open(item, looks);
         let mut take = Box::new(take);
         // drawn again once it's read (it then plays)
-        if let Some(read) = take.when_read() {
+        for read in [take.when_read(), take.when_found()].into_iter().flatten() {
             cx.spawn(async move |this, cx| {
                 if read.await.is_ok() {
                     let _ = this.update(cx, |_, cx| cx.notify());
@@ -1255,7 +1255,7 @@ impl Library {
         let fraction = if duration_ms > 0 { (time_ms as f32 / duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
         let bar = p.bar.clone();
         // the picture: a file's straight from its player; a take's as the Editor draws it
-        let (picture, sound_only, note): (Option<AnyElement>, bool, Option<&str>) = match &p.source {
+        let (picture, sound_only, note): (Option<AnyElement>, bool, Option<SharedString>) = match &p.source {
             Source::File { player, preview } => {
                 // the preview follows the picture's shape
                 let (w, h) = player.size();
@@ -1277,7 +1277,10 @@ impl Library {
                 (picture, sound_only, None)
             }
             Source::Take(t) => {
-                let note = if t.failed() { Some("Its files couldn't be read (moved? Locate them).") } else { None };
+                let note = match t.failed() {
+                    true => Some("Its files couldn't be read (moved? Locate them).".into()),
+                    false => t.hidden(),
+                };
                 (t.element(), false, note)
             }
         };
@@ -1327,7 +1330,11 @@ impl Library {
                                 .justify_center()
                                 .when(sound_only, |d| d.child(ui::icon("audio-lines").size(px(40.)).text_color(tok::text_tertiary())))
                                 .children(picture)
-                                .when_some(note, |d, n| d.child(div().text_size(px(12.)).text_color(tok::text_secondary()).child(n))),
+                                .when_some(note, |d, n| {
+                                    // (over the picture, where there is one)
+                                    let n = div().relative().px_3().py_1p5().rounded(px(8.)).bg(tok::bg_panel()).child(n);
+                                    d.child(n.max_w(px(560.)).text_size(px(12.)).text_color(tok::text()))
+                                }),
                         )
                         .child(
                             div()

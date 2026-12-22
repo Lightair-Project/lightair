@@ -83,7 +83,10 @@ fn source_doc(m: &Media, canvas: &Sequence) -> (Vec<Media>, Sequence) {
     let mut seq = Sequence::new(canvas.size, 30);
     seq.fps = canvas.fps;
     let t = if m.kind == MediaKind::Audio { 1 } else { 0 };
-    seq.tracks[t].clips.push(Clip::new(m.id, 0, source_len(m)));
+    let mut clip = Clip::new(m.id, 0, source_len(m));
+    // (nor are faces that were blurred live shown)
+    clip.effects.extend(lightair_render::face_blur::was_on(m));
+    seq.tracks[t].clips.push(clip);
     // (what a privacy cut hid stays hidden here)
     lightair_render::covers::cover_medium(&mut seq, m);
     (vec![m.clone()], seq)
@@ -171,9 +174,17 @@ impl EditSession {
         self.src.playhead = self.rate().floor(at.min(source_len(&m)));
         self.src.focused = true;
         self.source_request(self.src.playhead);
+        self.want_blur_studies(cx);
         // the Source panel forward: where it is, opened in its place, or in a window of its own
         self.show_pane(super::panels::Pane::Source.name(), cx);
         cx.notify();
+    }
+
+    /// The source's frame made again (its faces have been found).
+    pub(super) fn source_again(&mut self) {
+        if self.src.open.is_some() {
+            self.source_request(self.src.playhead);
+        }
     }
 
     /// The source's frame at `t` (its own time), made on a thread.

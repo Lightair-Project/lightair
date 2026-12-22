@@ -146,7 +146,7 @@ impl EditSession {
             for (id, _, _) in &grown {
                 if let Some(was) = self.medium(*id).map(|m| m.path.clone()) {
                     self.peaks.retain(|k, _| k.0 != was);
-                    self.strips.remove(&was);
+                    self.strips.retain(|k, _| k.0 != was);
                 }
             }
             let changed = self.model.apply_unrecorded(|p| {
@@ -169,7 +169,7 @@ impl EditSession {
             for path in [Some(m.path.clone()), was].into_iter().flatten() {
                 self.cant_read.forget(&path);
                 self.peaks.retain(|k, _| k.0 != path);
-                self.strips.remove(&path);
+                self.strips.retain(|k, _| k.0 != path);
             }
             self.media_list.asked.remove(id);
         }

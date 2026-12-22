@@ -508,6 +508,7 @@ fn run_inner(a: &Args, say: &Say) -> Result<i32, (i32, String)> {
         let mut r = SequenceRenderer::new(seq).map_err(|e| (1, e.to_string()))?;
         r.set_frame_source(Some(Arc::new(source.clone())));
         if let Some(t) = a.still {
+            lightair_render::face_blur::prepare(seq, || true).map_err(|e| (1, e))?;
             let rgba = r.frame(t);
             let size = seq.seq.size;
             let out = if out.extension().is_none() { out.with_extension("png") } else { out };

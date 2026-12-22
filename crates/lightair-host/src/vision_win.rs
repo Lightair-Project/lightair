@@ -18,8 +18,14 @@ thread_local! {
 /// The faces in `bgra` (`width` × `height`, rows `stride` bytes apart): each one's box (x, y,
 /// width, height, 0–1 from the top left). None when Windows has no face detector.
 pub fn faces(bgra: &mut [u8], width: usize, height: usize, stride: usize) -> Vec<[f32; 4]> {
+    find(bgra, width, height, stride).unwrap_or_default()
+}
+
+/// [`faces`], or `None` when they couldn't be looked for (none found is an empty list): the
+/// Editor's Face blur hides the whole picture then.
+pub fn find(bgra: &mut [u8], width: usize, height: usize, stride: usize) -> Option<Vec<[f32; 4]>> {
     if width < 16 || height < 16 || bgra.len() < stride * (height - 1) + width * 4 {
-        return Vec::new();
+        return None;
     }
     DETECTOR.with(|d| {
         let mut d = d.borrow_mut();
@@ -30,8 +36,7 @@ pub fn faces(bgra: &mut [u8], width: usize, height: usize, stride: usize) -> Vec
                 tracing::warn!(%e, "no face detector on this PC: Face blur and Auto-frame don't find faces");
             }).ok();
         }
-        let Some(detector) = d.as_ref() else { return Vec::new() };
-        detect(detector, bgra, width, height, stride).unwrap_or_default()
+        detect(d.as_ref()?, bgra, width, height, stride).ok()
     })
 }
 

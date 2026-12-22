@@ -56,8 +56,6 @@ pub(crate) fn mask_source(e: &Effect) -> Option<Id> {
 
 /// The copy of the picture the face detector looks at is at most this wide.
 const WATCH_WIDTH: usize = 320;
-/// The most faces blurred.
-const FACES: usize = 6;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// The most copies a delay keeps (half a second at 60 frames a second, and a little more).
@@ -71,10 +69,8 @@ struct Out {
 
 struct P {
     offset: vec2<f32>, wrap: f32, opacity: f32, scale: f32, gain: f32, pad: vec2<f32>,
-    // face blur: on (1), the block's size in pixels, pixelate (0) or blur (1)
+    // object mask: on (2), brightness (block 1), inverted (style 1)
     mode: f32, block: f32, style: f32, pad2: f32,
-    texel: vec2<f32>, pad3: vec2<f32>,
-    faces: array<vec4<f32>, 6>,
 };
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var picture: texture_2d<f32>;
@@ -91,27 +87,6 @@ fn vs(@builtin(vertex_index) i: u32) -> Out {
     return o;
 }
 
-fn inside_of(uv: vec2<f32>, face: vec4<f32>) -> f32 {
-    if (face.z <= 0.0) { return 0.0; }
-    let c = face.xy + face.zw * 0.5;
-    let d = (uv - c) / max(face.zw * 0.5, vec2<f32>(0.0001));
-    return 1.0 - smoothstep(0.85, 1.0, length(d));
-}
-
-fn hidden(uv: vec2<f32>) -> vec4<f32> {
-    let b = p.texel * p.block;
-    if (p.style < 0.5) {
-        return textureSampleLevel(picture, linear, (floor(uv / b) + 0.5) * b, 0.0);
-    }
-    var sum = vec4<f32>(0.0);
-    for (var x = -3; x <= 3; x++) {
-        for (var y = -3; y <= 3; y++) {
-            sum += textureSampleLevel(picture, linear, uv + vec2<f32>(f32(x), f32(y)) * b * 0.5, 0.0);
-        }
-    }
-    return sum / 49.0;
-}
-
 @fragment
 fn fs(v: Out) -> @location(0) vec4<f32> {
     if (p.mode > 1.5) {
@@ -125,15 +100,6 @@ fn fs(v: Out) -> @location(0) vec4<f32> {
             a = 1.0 - a;
         }
         return textureSampleLevel(picture, linear, v.uv, 0.0) * a;
-    }
-    if (p.mode > 0.5) {
-        var inside = 0.0;
-        for (var i = 0; i < 6; i++) {
-            inside = max(inside, inside_of(v.uv, p.faces[i]));
-        }
-        let orig = textureSampleLevel(picture, linear, v.uv, 0.0);
-        if (inside <= 0.0) { return orig; }
-        return mix(orig, hidden(v.uv), inside);
     }
     var uv = (v.uv - vec2<f32>(0.5)) / p.scale + vec2<f32>(0.5) + p.offset;
     if (p.wrap > 0.5) {
@@ -276,13 +242,9 @@ struct Draw<'a> {
     /// Bigger about its middle (1: as it is), and brighter (1: as it is).
     scale: f32,
     gain: f32,
-    /// Face blur: the faces (x, y, w, h, 0..1; none: nothing hidden), the block's size in
-    /// pixels and the style (0 pixelate, 1 blur), and one pixel in uv.
-    faces: Option<[[f32; 4]; FACES]>,
+    /// An object mask's picture (block: brightness; style: inverted).
     block: f32,
     style: f32,
-    texel: (f32, f32),
-    /// An object mask's picture (block: brightness; style: inverted).
     mask: Option<&'a wgpu::Texture>,
 }
 
@@ -297,10 +259,8 @@ impl<'a> Draw<'a> {
             over: false,
             scale: 1.0,
             gain: 1.0,
-            faces: None,
             block: 1.0,
             style: 0.0,
-            texel: (0.0, 0.0),
             mask: None,
         }
     }
@@ -462,6 +422,7 @@ pub(crate) struct Timed {
     pass: Option<Pass>,
     post: Option<crate::post::Post>,
     stickers: Option<crate::stickers::Stickers>,
+    face_blur: Option<lightair_render::face_blur::Pass>,
     states: HashMap<Id, State>,
 }
 
@@ -638,23 +599,11 @@ impl Timed {
                     let faces = watch.faces();
                     bridge::set_face_seen(source.id, !faces.is_empty());
                     if e.kind == FACE_BLUR {
-                        // each face's box, grown (hair, ears, chin)
-                        let g = 1.0 + num("grow", 0.3).clamp(0.0, 1.0) as f32;
-                        let strength = num("strength", 0.6).clamp(0.0, 1.0) as f32;
-                        let mut boxes = [[0.0f32; 4]; FACES];
-                        for (b, [x, y, fw, fh]) in boxes.iter_mut().zip(&faces) {
-                            let (cx, cy) = (x + fw / 2.0, y + fh / 2.0);
-                            let (gw, gh) = (fw * g * 1.1, fh * g * 1.25);
-                            *b = [cx - gw / 2.0, cy - gh / 2.0, gw, gh];
-                        }
-                        let draw = Draw {
-                            faces: Some(boxes),
-                            block: 4.0 + strength * (size.0.min(size.1) as f32 / 18.0),
-                            style: num("style", 0.0) as f32,
-                            texel: (1.0 / size.0.max(1) as f32, 1.0 / size.1.max(1) as f32),
-                            ..Draw::copy(&current)
-                        };
-                        run(gpu, pass, &out, &[draw]);
+                        // (the Editor's: drawn alike)
+                        use lightair_render::face_blur::{Hide, Look, Pass};
+                        let look = e.settings.as_object().map(Look::of).unwrap_or_else(|| Look::of(&Default::default()));
+                        let pass = self.face_blur.get_or_insert_with(|| Pass::new(device, FORMAT));
+                        pass.draw(device, gpu.queue(), &current, &out, &Hide::Faces(faces, look), 1.0);
                     } else {
                         // the biggest face (the person in front)
                         let face = faces.into_iter().max_by(|a, b| (a[2] * a[3]).total_cmp(&(b[2] * b[3])));
@@ -751,7 +700,7 @@ fn run(gpu: &Gpu, pass: &Pass, target: &wgpu::Texture, draws: &[Draw]) {
     let groups: Vec<wgpu::BindGroup> = draws
         .iter()
         .map(|d| {
-            let mut values = vec![
+            let values = [
                 d.offset.0,
                 d.offset.1,
                 if d.wrap { 1.0 } else { 0.0 },
@@ -762,20 +711,13 @@ fn run(gpu: &Gpu, pass: &Pass, target: &wgpu::Texture, draws: &[Draw]) {
                 0.0,
                 if d.mask.is_some() {
                     2.0
-                } else if d.faces.is_some() {
-                    1.0
                 } else {
                     0.0
                 },
                 d.block,
                 d.style,
                 0.0,
-                d.texel.0,
-                d.texel.1,
-                0.0,
-                0.0,
             ];
-            values.extend(d.faces.unwrap_or_default().iter().flatten());
             let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("timed"),
