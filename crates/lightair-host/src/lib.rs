@@ -69,6 +69,18 @@ pub mod player;
 pub mod playlists;
 pub mod plugins;
 pub mod pointer;
+#[cfg(any(target_os = "macos", windows))]
+pub mod quick_clock;
+#[cfg(any(target_os = "macos", windows))]
+pub mod quick_folder;
+#[cfg(any(target_os = "macos", windows))]
+pub mod quick_input;
+#[cfg(any(target_os = "macos", windows))]
+pub mod quick_picture;
+#[cfg(any(target_os = "macos", windows))]
+pub mod quick_sound;
+#[cfg(any(target_os = "macos", windows))]
+pub mod quick_take;
 pub mod rtsp;
 pub mod safe_mode;
 pub mod shared_video;

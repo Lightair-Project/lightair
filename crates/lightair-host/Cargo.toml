@@ -36,6 +36,7 @@ lightair-web.workspace = true
 # which widgets are held to their bridge (host.rs)
 lightair-widgets.workspace = true
 lightair-render.workspace = true
+lightair-store.workspace = true
 # live media sources and stingers read by Lightair's own reader
 lightair-media.workspace = true
 # live media's sound resampled as the reader resamples
