@@ -4252,7 +4252,7 @@ impl EditSession {
     fn library_thumb(&self, item: &Item) -> Option<PathBuf> {
         match self.library_thumbs.get(&item.id) {
             Some(t) => t.clone(),
-            None => item.thumbnail.clone().filter(|t| t.exists()),
+            None => crate::take_stills::shown(self.workspace.as_deref()?, item),
         }
     }
 
@@ -4273,7 +4273,7 @@ impl EditSession {
             let ws = ws.clone();
             async move {
                 let items = Index::load(&ws).newest_first().into_iter().cloned().collect::<Vec<Item>>();
-                let thumbs = items.iter().map(|i| (i.id, i.thumbnail.clone().filter(|t| t.exists()))).collect();
+                let thumbs = items.iter().map(|i| (i.id, crate::take_stills::shown(&ws, i))).collect();
                 (items, thumbs)
             }
         });

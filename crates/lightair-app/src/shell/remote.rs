@@ -689,7 +689,8 @@ impl StudioWindow {
             let (thumbnail, duration) = cx
                 .background_executor()
                 .spawn(async move {
-                    let thumbnail = f.as_ref().and_then(|i| i.thumbnail.clone()).and_then(|t| small_jpeg(&t, 240));
+                    let still = f.as_ref().zip(workspace.as_ref()).and_then(|(i, w)| crate::take_stills::shown(w, i));
+                    let thumbnail = still.and_then(|t| small_jpeg(&t, 240));
                     let duration = match (&f, &p) {
                         (Some(i), _) if i.duration_ms.is_some() => i.duration_ms,
                         (_, Some(p)) => lightair_store::recordings::mp4_duration_ms(p),

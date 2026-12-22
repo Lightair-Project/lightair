@@ -175,6 +175,10 @@ fn thumbnail(path: Option<&PathBuf>) -> Value {
 /// An item's thumbnail: the one made as it was recorded, else (a take or clip copied in) a frame
 /// of its first video a second in, made once and kept with the Library's thumbnails.
 fn thumbnail_of(ws: &Path, item: &Item) -> Option<PathBuf> {
+    // (a take that hides something: only a still with that hidden)
+    if crate::take_stills::hides(item) {
+        return crate::take_stills::shown(ws, item).or_else(|| crate::take_stills::make_now(ws, item));
+    }
     if let Some(t) = item.thumbnail.as_ref().filter(|t| t.is_file()) {
         return Some(t.clone());
     }
@@ -182,28 +186,14 @@ fn thumbnail_of(ws: &Path, item: &Item) -> Option<PathBuf> {
     if made.is_file() {
         return Some(made);
     }
-    let folder = take_folder(item);
-    let video = match &folder {
-        // (not one whose faces were blurred live: its file has them as they are)
-        Some(folder) => files_in(folder).into_iter().filter(|f| is_video(f)).find(|f| {
-            let m = lightair_render::sequence::Media::from_file(f);
-            m.is_ok_and(|m| lightair_render::face_blur::was_on(&m).is_none())
-        }),
+    let video = match take_folder(item) {
+        Some(folder) => files_in(&folder).into_iter().find(|f| is_video(f)),
         None => item.files.iter().map(|f| f.path.clone()).find(|p| is_video(p) && p.is_file()),
     }?;
     let probe = lightair_render::media::probe(&video).ok()?;
     let width = 320u32.min(probe.width.max(2)) & !1;
     let height = ((probe.height as u64 * width as u64 / probe.width.max(1) as u64) as u32).max(2) & !1;
     let at = (probe.duration_ms / 2).min(1_000);
-    // (never from under a privacy cut: just after it, or none)
-    let at = match folder.as_ref().and_then(|_| lightair_render::sequence::Media::from_file(&video).ok()) {
-        Some(m) => {
-            let hidden = lightair_render::covers::covered(&m);
-            let clear = |t: u64| t < probe.duration_ms.max(1) && !hidden.iter().any(|(a, b)| (*a..*b).contains(&t));
-            std::iter::once(at).chain(hidden.iter().map(|h| h.1)).find(|t| clear(*t))?
-        }
-        None => at,
-    };
     let rgba = lightair_render::media::frame_at(&video, at, (width, height)).ok()?;
     let img = image::RgbaImage::from_raw(width, height, rgba)?;
     std::fs::create_dir_all(made.parent()?).ok()?;

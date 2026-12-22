@@ -361,7 +361,8 @@ impl EditSession {
                         let blur = lightair_render::face_blur::was_on(&m);
                         let mut px = lightair_render::media::frame_at(&file, at, STILL).ok()?;
                         if let Some(b) = blur {
-                            px = lightair_render::face_blur::still(&b, &m, at, 100, &px, STILL)?;
+                            use lightair_render::face_blur;
+                            px = face_blur::still(&b, &m, at, 100, &px, STILL).or_else(|| face_blur::covered_still(&px, STILL))?;
                         }
                         for p in px.as_chunks_mut::<4>().0 {
                             p.swap(0, 2);

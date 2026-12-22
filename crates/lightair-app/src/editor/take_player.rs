@@ -301,6 +301,50 @@ impl Drop for TakePlayer {
     }
 }
 
+/// A take opened to make one picture of it ([`crate::take_stills`]).
+pub(crate) struct Still(Owned);
+
+impl Still {
+    pub(crate) fn open(item: &Item, looks: &Path) -> Option<Still> {
+        let mut take = compose(item, Some(looks))?;
+        // (a card is small, and a face in few blocks shows more in it: all the blur there is)
+        let inside = take.compounds.iter_mut().flat_map(|c| c.sequence.tracks.iter_mut());
+        for t in take.seq.tracks.iter_mut().chain(inside) {
+            let effects = t.effects.iter_mut().chain(t.clips.iter_mut().flat_map(|c| c.effects.iter_mut()));
+            for e in effects.filter(|e| e.kind == lightair_render::face_blur::KIND) {
+                e.settings.insert("strength".into(), 1.0.into());
+            }
+        }
+        Some(Still(take))
+    }
+
+    pub(crate) fn duration_ms(&self) -> u64 {
+        self.0.seq.duration_ms()
+    }
+
+    /// Whether some of it has Face blur on.
+    pub(crate) fn blurred(&self) -> bool {
+        !lightair_render::face_blur::wanted(self.0.view()).is_empty()
+    }
+
+    /// Finds the faces to blur in the picture at `t`; false when some couldn't be.
+    pub(crate) fn find_faces(&self, t: u64) -> bool {
+        lightair_render::face_blur::prepare_at(self.0.view(), t)
+    }
+
+    /// The picture at `t`, 480 pixels wide.
+    pub(crate) fn picture(&self, t: u64) -> Option<image::RgbaImage> {
+        let (w, h) = self.0.seq.size;
+        let size = (480, ((480.0 * h as f32 / w.max(1) as f32).round() as u32).max(2) & !1);
+        let mut r = SequenceRenderer::new_with(self.0.view(), Some(size)).ok()?;
+        r.set_frame_source(super::compositions::source());
+        let mut px = r.frame(t);
+        let out = r.out_size();
+        px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+        image::RgbaImage::from_raw(out.0, out.1, px)
+    }
+}
+
 /// The take as a project of its own: one canvas the size of its scene, its parts placed as
 /// "Open in Editor" places them, its zooms on the zoom track.
 fn compose(item: &Item, looks: Option<&Path>) -> Option<Owned> {

@@ -697,7 +697,9 @@ impl EditSession {
 /// The canvas's frame at `at`, at most 1280 wide, as a JPEG beside the exports (a thumbnail).
 fn still(o: &super::Owned, at: u64) -> Option<PathBuf> {
     // (a picture that goes out: its faces found first)
-    lightair_render::face_blur::prepare(o.view(), || true).ok()?;
+    if !lightair_render::face_blur::prepare_at(o.view(), at) {
+        return None;
+    }
     let mut r = lightair_render::seqrender::SequenceRenderer::new(o.view()).ok()?;
     let px = r.frame(at);
     let (w, h) = r.out_size();

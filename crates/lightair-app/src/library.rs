@@ -452,7 +452,7 @@ impl Library {
         }
         seen.1
             .entry((workspace.to_path_buf(), item.id))
-            .or_insert_with(|| (!item.missing().is_empty(), item.thumbnail.clone().filter(|t| t.exists())))
+            .or_insert_with(|| (!item.missing().is_empty(), crate::take_stills::shown(workspace, item)))
             .clone()
     }
 

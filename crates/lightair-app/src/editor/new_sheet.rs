@@ -94,7 +94,9 @@ fn make_poster(t: Template, tx: std::sync::mpsc::Sender<Done>) {
         let size = (320, ((320.0 * h as f32 / w.max(1) as f32).round() as u32).max(2));
         let mut r = SequenceRenderer::new_with(owned.view(), Some(size)).ok()?;
         r.set_frame_source(super::compositions::source());
-        let mut px = r.frame(c.sequence.duration_ms() / 3);
+        let at = c.sequence.duration_ms() / 3;
+        lightair_render::face_blur::prepare_at(owned.view(), at);
+        let mut px = r.frame(at);
         let out = r.out_size();
         for p in px.as_chunks_mut::<4>().0 {
             p.swap(0, 2);

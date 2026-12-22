@@ -2004,6 +2004,18 @@ impl Studio {
         }
     }
 
+    /// Puts the stills made of raw recordings that hide something in their Library entries; the
+    /// picture taken of the program while one recorded goes.
+    fn take_made_stills(&mut self) {
+        for (workspace, id, still) in crate::take_stills::made() {
+            let Some(mut item) = Index::load(&workspace).get(id).cloned() else { continue };
+            if let Some(old) = item.thumbnail.replace(still.clone()).filter(|old| *old != still) {
+                let _ = std::fs::remove_file(old);
+            }
+            self.index_add(&workspace, item);
+        }
+    }
+
     /// Follows the take: its source log to disk every second, the still, and its Library entry
     /// once its files have stopped.
     fn track_studio_take(&mut self) {
@@ -2594,6 +2606,7 @@ impl Studio {
         self.track_recording();
         self.watch_recording(cx);
         self.track_studio_take();
+        self.take_made_stills();
         let stats = lightair_host::read_stats();
         self.recent_lagged = stats.lagged_frames.saturating_sub(self.stats.lagged_frames);
         self.stats = stats;

@@ -87,7 +87,7 @@ impl EditSession {
         let existing = seq.tracks.iter().position(|tr| tr.id == landed.id);
         let media = s.media(c.media).cloned();
         let thumb = match &drag.source {
-            MediaSource::Item(item) => item.thumbnail.clone().filter(|t| t.exists()),
+            MediaSource::Item(item) => self.library_thumb(item),
             _ => media.as_ref().filter(|m| m.kind == MediaKind::Image).map(|m| m.path.clone()),
         };
         Some(Ghost { track: existing, kind: landed.kind, start: c.start_ms, len: c.len_ms(), label: drag.label.clone(), clip: c.clone(), media, thumb })

@@ -77,6 +77,7 @@ mod storage;
 mod stream_panel;
 mod rec_watch;
 mod studio;
+mod take_stills;
 #[cfg(target_os = "macos")]
 mod system_effects;
 #[cfg(windows)]
