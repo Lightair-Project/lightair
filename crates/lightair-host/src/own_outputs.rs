@@ -1649,10 +1649,13 @@ struct Writer {
     /// Markers made before the first picture.
     markers: Vec<(i64, String)>,
     split: bool,
-    paused_at: Option<i64>,
-    /// Time spent paused, taken off every packet's times after it.
-    offset: i64,
-    resume_at: i64,
+    /// Nothing from before this is written (a recording that began at a set moment).
+    from: i64,
+    /// Its pauses, each from and to when (the last may still go on). What comes after one has its time
+    /// taken off.
+    pauses: Vec<(i64, Option<i64>)>,
+    /// Pictures from this time on wait for a keyframe.
+    key_from: i64,
     want_key: bool,
     /// Nothing from this time on is written.
     end_at: i64,
@@ -1718,8 +1721,9 @@ impl Writer {
     }
 
     fn write(&mut self, track: usize, p: &Pkt, layout: NalLayout) {
+        let offset = self.paused_before(p.pts);
         let Some(r) = self.recorder.as_mut() else { return };
-        let (mut pts, mut dts) = (p.pts - self.offset, p.dts - self.offset);
+        let (mut pts, mut dts) = (p.pts - offset, p.dts - offset);
         // times after a pause may meet the ones before it: kept rising
         let last = self.last_dts[track];
         if dts <= last {
@@ -1748,19 +1752,24 @@ impl Writer {
         }
     }
 
-    /// Whether `at` is in a pause going on, or after the end. (What was made before either is still on
-    /// its way out of the encoders when it's asked for.)
+    /// The time spent paused before `at`.
+    fn paused_before(&self, at: i64) -> i64 {
+        self.pauses.iter().take_while(|p| p.0 <= at).map(|&(a, b)| b.unwrap_or(at).min(at) - a).sum()
+    }
+
+    /// Whether what's from `at` isn't recorded: from before the beginning, after the end or in a pause.
+    /// (By its own time, not when it comes: pictures are a moment in the encoders. None from before such
+    /// a moment is made from one after it, as a keyframe comes there: [`VideoPipe::key_from`].)
     fn left_out(&self, at: i64) -> bool {
-        at >= self.end_at || self.paused_at.is_some_and(|t| at >= t)
+        at < self.from || at >= self.end_at || self.pauses.iter().any(|&(a, b)| at >= a && b.is_none_or(|b| at < b))
     }
 
     fn video(&mut self, p: Arc<Pkt>, format: Arc<VideoFormat>) {
-        // (by when it's decoded: a picture others are made from is never left out of the middle)
-        if self.failed || self.waiting || self.left_out(p.dts) {
+        if self.failed || self.waiting || self.left_out(p.pts) {
             return;
         }
-        if self.want_key {
-            if !p.key || p.pts < self.resume_at {
+        if self.want_key && p.pts >= self.key_from {
+            if !p.key {
                 return;
             }
             self.want_key = false;
@@ -1771,7 +1780,7 @@ impl Writer {
             }
             // (it began with this picture, not as its packet came out of the encoder)
             self.first_ns.store(p.pts, Ordering::Release);
-            let began = if self.part || self.resume_at == i64::MIN { p.pts } else { p.pts.min(self.resume_at) };
+            let began = if self.part || self.from == i64::MIN { p.pts } else { self.from };
             runtime().update(self.key, |s| {
                 if let OutputState::Active { since } = &mut s.state {
                     *since = crate::clock::instant_of(began);
@@ -1807,7 +1816,7 @@ impl Writer {
     }
 
     fn audio(&mut self, track: usize, p: Arc<Pkt>) {
-        if self.failed || self.waiting || p.pts < self.resume_at || self.left_out(p.pts) {
+        if self.failed || self.waiting || self.left_out(p.pts) {
             return;
         }
         if self.recorder.is_none() {
@@ -1838,7 +1847,7 @@ impl Writer {
     }
 
     fn marker(&mut self, at: i64, title: String) {
-        let at = at - self.offset;
+        let at = at - self.paused_before(at);
         match self.recorder.as_mut() {
             Some(r) => r.add_marker(at, title),
             None => self.markers.push((at, title)),
@@ -1846,24 +1855,21 @@ impl Writer {
     }
 
     fn pause(&mut self, pause: bool, at: i64) {
-        if pause {
-            if self.paused_at.is_none() {
-                self.paused_at = Some(at);
+        match (pause, self.pauses.last_mut()) {
+            (true, last) if last.as_ref().is_none_or(|p| p.1.is_some()) => self.pauses.push((at, None)),
+            (false, Some(last)) if last.1.is_none() => {
+                last.1 = Some(at.max(last.0));
+                (self.want_key, self.key_from) = (true, at);
             }
-        } else if let Some(since) = self.paused_at.take() {
-            self.offset += (at - since).max(0);
-            self.resume_at = at;
-            // pictures go on from a keyframe
-            self.want_key = true;
-            self.request_keyframe();
+            _ => {}
         }
     }
 
     /// A held recording begins at `at`: its encoder makes a keyframe there ([`VideoPipe::key_from`]).
     fn begin(&mut self, at: i64) {
         self.waiting = false;
-        self.resume_at = at;
-        self.want_key = true;
+        self.from = at;
+        (self.want_key, self.key_from) = (true, at);
         // (told late: that keyframe may have gone by)
         if now_ns() > at {
             self.request_keyframe();
@@ -3197,9 +3203,9 @@ pub fn start_recording(cfg: &RecordingConfig, canvas: Id) -> Result<(), String> 
             held: VecDeque::new(),
             markers: Vec::new(),
             split: false,
-            paused_at: None,
-            offset: 0,
-            resume_at: i64::MIN,
+            from: i64::MIN,
+            pauses: Vec::new(),
+            key_from: i64::MIN,
             want_key: false,
             end_at: i64::MAX,
             first_ns: first_ns.clone(),
@@ -3329,6 +3335,8 @@ fn stop_these(keys: &[Id], sound: bool) {
     if sound {
         crate::audio_host::end_multitrack_at(at as u64);
     }
+    // (a keyframe there: the pictures before it need none after)
+    with(|st| st.recordings.iter().filter(|(id, _)| keys.contains(id)).for_each(|(_, r)| r.video.key_from(at)));
     for (_, tx) in &these {
         let _ = tx.send(RecMsg::End(at));
     }
@@ -3356,6 +3364,9 @@ pub fn pause_recordings(pause: bool) -> Option<bool> {
         return None;
     }
     let at = now_ns();
+    // (a keyframe either side: the pictures before a pause need none in it, and it goes on with the first
+    // one after)
+    with(|st| st.recordings.values().filter(|r| !r.stopping).for_each(|r| r.video.key_from(at)));
     for (canvas, tx) in running {
         let _ = tx.send(RecMsg::Pause(pause, at));
         runtime().update(OutputKey::Recording(canvas), |s| {

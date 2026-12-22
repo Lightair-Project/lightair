@@ -33,6 +33,7 @@ struct Began {
 
 /// `why` as the end of a sentence.
 fn sentence(why: &str) -> String {
+    let why = ["The recording stopped: ", "The recording couldn't start: "].iter().find_map(|p| why.strip_prefix(p)).unwrap_or(why);
     format!("{}.", why.trim().trim_end_matches('.'))
 }
 
