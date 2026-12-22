@@ -475,6 +475,10 @@ impl Quick {
     fn try_again(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(c) = self.cards.iter_mut().find(|c| c.id == id) else { return };
         c.touched = Instant::now();
+        // (its files read again: what was wrong with them may be put right)
+        if let Some(fresh) = Job::of(&c.job.folder, None) {
+            c.job = fresh;
+        }
         c.job.make();
         self.redraw(&[Piece::Cards], cx);
     }

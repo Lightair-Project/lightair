@@ -2195,7 +2195,7 @@ impl EditSession {
     /// How far down the tracks can scroll: to the empty room under the last one.
     fn max_scroll_y(&self) -> f32 {
         let Some(b) = *self.timeline_bounds.borrow() else { return 0.0 };
-        let rows: f32 = self.seq().map_or(0.0, |s| s.tracks.iter().map(|t| self.row_h(t)).sum::<f32>()) + SPARE_H;
+        let rows: f32 = self.seq().map_or(0.0, |s| s.tracks.iter().map(|t| self.row_h(t)).sum::<f32>()) + self.scene_sound_h() + SPARE_H;
         let room = f32::from(b.size.height) - self.tracks_top();
         (rows - room).max(0.0)
     }

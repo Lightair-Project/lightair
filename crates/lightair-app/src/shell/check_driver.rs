@@ -322,6 +322,7 @@ impl StudioWindow {
             }
             // the Editor shown; files added to its project ("editor-add <paths…>")
             "editor" => self.show_place(super::Place::Editor, cx),
+            "editor-tracks" => self.editor.update(cx, |e, cx| e.check_tracks(rest.trim().parse().unwrap_or(0.0), cx)),
             "live" => self.show_place(super::Place::Live, cx),
             // the picked clips copied, or pasted at a time (ms): `editor-clipboard copy`, `… paste 4000`
             "editor-clipboard" => {

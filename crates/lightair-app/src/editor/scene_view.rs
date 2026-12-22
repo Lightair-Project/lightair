@@ -94,6 +94,12 @@ pub(super) fn glyph(scene: &Canvas, at: u64, size: f32) -> Div {
 }
 
 impl EditSession {
+    /// For checks: the timeline's tracks scrolled this far down.
+    pub fn check_tracks(&mut self, down: f32, cx: &mut Context<Self>) {
+        self.scroll_y = down;
+        cx.notify();
+    }
+
     /// The small picture for scene clip `c`.
     pub(super) fn scene_glyph(&self, c: &Clip, size: f32) -> Option<Div> {
         let k = c.is_scene().then_some(c.compound).flatten().and_then(|id| self.project.as_ref()?.compound(id))?;
@@ -223,6 +229,11 @@ impl EditSession {
     }
 
     // ------------------------------------------------------------ inside a scene
+
+    /// How high that row is (0: not inside a scene).
+    pub(super) fn scene_sound_h(&self) -> f32 {
+        if self.outer_scene().is_some() { SOUND_H } else { 0.0 }
+    }
 
     /// The recording's sound, as a row to look at under a scene's own tracks.
     pub(super) fn scene_sound(&self) -> Option<Div> {
