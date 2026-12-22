@@ -150,6 +150,11 @@ bool face_tracker_copy_mask(face_tracker_t *ft, bool person, uint64_t *serial, u
 /* Running stats for the log: mean analysis time (ms) and fraction of frames re-detected. */
 void face_tracker_stats(face_tracker_t *ft, float *mean_ms, float *detect_ratio);
 
+/* macOS: the app's lock, held around each of Vision's person segmentations (two at once in a
+ * process crash inside Vision, and the app runs its own too). Given once, before any tracker is
+ * made; without it the trackers only keep out of each other's way. */
+void face_tracker_set_segmentation_lock(void (*lock)(void), void (*unlock)(void));
+
 #ifdef __cplusplus
 }
 #endif

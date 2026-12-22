@@ -176,7 +176,7 @@ public:
 												      options:@{}];
 			BOOL ok;
 			{
-				std::lock_guard<std::mutex> g(beauty::vision_segmentation_lock());
+				std::lock_guard<beauty::VisionSegmentationLock> g(beauty::vision_segmentation_lock());
 				ok = [handler performRequests:@[seg_request] error:nil];
 			}
 			CVPixelBufferRelease(buf);

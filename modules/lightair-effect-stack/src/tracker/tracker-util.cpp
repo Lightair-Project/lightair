@@ -15,10 +15,36 @@ void tracker_log(const char *fmt, ...)
 	fprintf(stderr, "[effect-stack] %s\n", msg);
 }
 
-std::mutex &vision_segmentation_lock()
+static std::mutex own_segmentation_lock;
+static void (*app_segmentation_lock)() = nullptr;
+static void (*app_segmentation_unlock)() = nullptr;
+
+void VisionSegmentationLock::lock()
 {
-	static std::mutex m;
-	return m;
+	if (app_segmentation_lock)
+		app_segmentation_lock();
+	else
+		own_segmentation_lock.lock();
+}
+
+void VisionSegmentationLock::unlock()
+{
+	if (app_segmentation_unlock)
+		app_segmentation_unlock();
+	else
+		own_segmentation_lock.unlock();
+}
+
+VisionSegmentationLock &vision_segmentation_lock()
+{
+	static VisionSegmentationLock l;
+	return l;
 }
 
 } // namespace beauty
+
+extern "C" void face_tracker_set_segmentation_lock(void (*lock)(void), void (*unlock)(void))
+{
+	beauty::app_segmentation_lock = lock;
+	beauty::app_segmentation_unlock = unlock;
+}

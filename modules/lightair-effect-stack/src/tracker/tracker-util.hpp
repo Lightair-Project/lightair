@@ -18,8 +18,13 @@ void tracker_log(const char *fmt, ...)
 /* Held around every Vision person segmentation request, by all trackers in the process: Vision's
  * segmentation sets up shared state when a request runs, and two requests running at once (two
  * cameras with a background effect, or a new tracker starting while another runs) crash inside
- * Vision. */
-std::mutex &vision_segmentation_lock();
+ * Vision. The app segments too, outside this library, so it gives its own lock
+ * (face_tracker_set_segmentation_lock) and this is that one; without it, one of this library's. */
+struct VisionSegmentationLock {
+	void lock();
+	void unlock();
+};
+VisionSegmentationLock &vision_segmentation_lock();
 
 /* Runs f, catching whatever it throws (C++ exceptions, and Objective-C ones, which the runtime
  * throws as C++ exceptions), so nothing escapes a worker thread into the app: false, logged,

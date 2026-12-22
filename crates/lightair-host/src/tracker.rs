@@ -135,12 +135,28 @@ fn lib() -> Option<&'static Lib> {
             };
             #[cfg(windows)]
             windows_setup(&folder_of(&path));
+            #[cfg(target_os = "macos")]
+            share_segmentation_lock(&lib);
             tracing::info!(path = %path.display(), "trackers loaded");
             return Some(lib);
         }
         None
     })
     .as_ref()
+}
+
+/// macOS: the trackers' person segmentations take turns with lightair-render's (two at once crash
+/// inside Vision), before any tracker is made.
+#[cfg(target_os = "macos")]
+fn share_segmentation_lock(lib: &Lib) {
+    use lightair_render::reframe::vision::{segmentation_lock, segmentation_unlock};
+    type SetLock = unsafe extern "C" fn(extern "C" fn(), extern "C" fn());
+    // SAFETY: the symbol has the type face-tracker.h gives it, and the two functions live as long
+    // as the app.
+    match unsafe { lib._lib.get::<SetLock>(b"face_tracker_set_segmentation_lock\0") } {
+        Ok(set) => unsafe { set(segmentation_lock, segmentation_unlock) },
+        Err(e) => tracing::error!(%e, "trackers: an older library, its segmentations don't take turns with the app's"),
+    }
 }
 
 /// The folder the library is in.
