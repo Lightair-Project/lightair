@@ -1,39 +1,37 @@
 # Lightair vs OBS benchmark
 
-The same streamer scenario built and measured in Lightair and in a vanilla OBS Studio, both
-driven through the same obs-websocket v5 requests (OBS's own server; Lightair's compatible
-one). Results and findings: [docs/benchmarks/lightair-vs-obs.md](../../docs/benchmarks/lightair-vs-obs.md).
+The same scenes, canvas, encoder, bitrate, keyframes, sound and preview size in Lightair and in a
+vanilla OBS Studio, both driven through the same obs-websocket v5 requests (OBS's own server;
+Lightair's compatible one). Results and findings: `lightair-docs/lightair/docs/benchmarks/`.
 
-Needs: macOS, OBS 33 in /Applications, ffmpeg, a release bundle (`cargo xtask bundle --release`).
+Needs: macOS, OBS 33 in /Applications, ffmpeg, Python with Pillow, a release bundle
+(`cargo xtask bundle --release`), Lightair Travel and Stream Check built beside this repo.
 
 ```sh
-python3 tools/bench/bench.py prepare          # OBS copy, clean OBS settings, media → target/bench
-./target/bench/obs-swap.sh in                 # clean OBS settings in place of yours (renamed, kept)
-python3 tools/bench/bench.py setup obs        # builds the six scenes in OBS (once)
-python3 tools/bench/bench.py startup obs 5
-python3 tools/bench/bench.py run obs base
-./target/bench/obs-swap.sh out                # your OBS settings back
-python3 tools/bench/bench.py setup lightair   # the same scenes in a scratch Lightair workspace
-python3 tools/bench/bench.py startup lightair 5
-python3 tools/bench/bench.py run lightair base
+python3 tools/bench/bench.py prepare        # OBS's copy and its own home, the media
+python3 tools/bench/bench.py prove          # OBS once, briefly: your own settings aren't used or changed
+python3 tools/bench/bench.py plan 3         # what three rounds do, and how long they take
+python3 tools/bench/bench.py rounds 3       # the comparison, then the verdicts (target/bench/rounds/verdict.md)
+python3 tools/bench/bench.py case obs live  # one case in one app, to try it
+python3 tools/bench/bench.py whole before   # Lightair alone, everything it does (whole.py)
 ```
 
-macOS OBS has no portable mode (it ignores `--portable`), so a vanilla OBS means swapping its
-settings folder: `obs-swap.sh in` renames yours to `obs-studio.lightair-bench-backup` and puts
-the clean one in its place; `out` puts yours back. Lightair runs on port 4466 with its own
-workspace (`target/bench/la-ws`), never yours.
-
-- Lightair runs quietly: in the background (it never comes in front of what you're doing) and
-  with the Keychain off (`LIGHTAIR_NO_KEYCHAIN=1`, its remote API password given at launch,
-  `BENCH_PASSWORD`), so no Keychain prompt appears. The release bundle is signed with your
-  Apple Development identity, so camera and screen permissions granted once stay granted across
-  rebuilds.
-- `quick APP TAG`: 30 s idle with Gameplay on air (for iterating on a change); `BENCH_SCENE`
-  picks another scene. It reports CPU energy (`power_mw`) and instructions (`instr_g`): compare
-  those, not CPU %, which counts time on any core at any clock.
-- `profile APP TAG`: macOS `sample` of the main process; `prof.py` and the call graph show
-  where the time goes per thread.
-- Results land in `target/bench` as JSON (`startup-*.json`, `run-*.json`).
+- **Your own OBS is never touched.** OBS runs from a copy with a home folder of its own
+  (`CFFIXED_USER_HOME`, `target/bench/obs-home`). Each command that starts it takes the fingerprint of your
+  settings folder (names, sizes, times, SHA-256) before and after, and stops if anything differs.
+  Lightair runs with a home, a workspace and a port of its own, the Keychain off. Nothing starts while
+  your own Lightair or OBS runs.
+- **`rounds` takes over the screen.** Both windows come to the front, and the game is full screen for
+  some cases; leave the Mac alone meanwhile. The order of the two turns round each round.
+- **A verdict per number:** better or worse only when every round of one app is past every round of
+  the other by more than a person or a battery would notice (`LEAST`); else equal.
+- Compare energy (`mw`, the kernel's estimate) and instructions (`ginstr`), not CPU %, which counts time
+  on any core at any clock.
+- OBS uses its default renderer (OpenGL on macOS; Metal is its experimental choice: `Renderer=Metal` in
+  `obs_home`).
+- **Not compared:** a real camera and microphone (films stand in for both), a real streaming service
+  (Stream Check stands in), VMAF (Homebrew's ffmpeg has no libvmaf: SSIM and PSNR instead).
+- Where the time goes: `wakes.py PID` (which threads wake, how often), `prof.py` on a `sample` file.
 
 ## Windows
 

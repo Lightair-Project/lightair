@@ -666,6 +666,13 @@ impl Library {
 }
 
 impl Library {
+    /// The search holding this text (the check driver).
+    pub(crate) fn check_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_string();
+        self.search.update(cx, |s, cx| s.set_value(text, window, cx));
+        cx.notify();
+    }
+
     /// For the check driver: the newest recording of the open workspace played, opened in the Editor, or
     /// asked about before it goes to the Trash.
     pub(crate) fn check_newest(&mut self, what: &str, cx: &mut Context<Self>) {

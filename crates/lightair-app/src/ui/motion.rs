@@ -79,7 +79,9 @@ pub fn init(cx: &mut App) {
     // Windows: `SPI_GETCLIENTAREAANIMATION` needs the `windows` crate's
     // `Win32_UI_WindowsAndMessaging` feature, which lightair-app doesn't enable yet; until then
     // the setting is not read there.
-    if std::env::var_os("LIGHTAIR_UI_FRAMES").is_some() {
+    if counting() {
+        #[cfg(target_os = "macos")]
+        busy::watch();
         cx.background_executor()
             .spawn(async {
                 loop {
@@ -95,9 +97,81 @@ pub fn init(cx: &mut App) {
                     if !counts.is_empty() {
                         tracing::info!("UI frames/s: {}", counts.join(", "));
                     }
+                    #[cfg(target_os = "macos")]
+                    busy::log();
                 }
             })
             .detach();
+    }
+}
+
+/// Whether this copy counts what the window does (`LIGHTAIR_UI_FRAMES`).
+pub fn counting() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("LIGHTAIR_UI_FRAMES").is_some());
+    *ON
+}
+
+/// How long the main thread works each time it wakes (a window's draw, an event, a timer), from
+/// its run loop: the UI's frame time, with `LIGHTAIR_UI_FRAMES` set.
+#[cfg(target_os = "macos")]
+mod busy {
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    /// `kCFRunLoopBeforeWaiting`, `kCFRunLoopAfterWaiting`.
+    const BEFORE: usize = 1 << 5;
+    const AFTER: usize = 1 << 6;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopCommonModes: *const c_void;
+        fn CFRunLoopGetMain() -> *mut c_void;
+        fn CFRunLoopObserverCreate(
+            allocator: *const c_void,
+            activities: usize,
+            repeats: u8,
+            order: isize,
+            call: extern "C" fn(*mut c_void, usize, *mut c_void),
+            context: *mut c_void,
+        ) -> *mut c_void;
+        fn CFRunLoopAddObserver(run_loop: *mut c_void, observer: *mut c_void, mode: *const c_void);
+    }
+
+    /// When it last woke, and the milliseconds of each stretch of work this second.
+    static WORK: Mutex<(Option<Instant>, Vec<f32>)> = Mutex::new((None, Vec::new()));
+
+    extern "C" fn turned(_: *mut c_void, activity: usize, _: *mut c_void) {
+        let mut w = WORK.lock().unwrap_or_else(|e| e.into_inner());
+        if activity == AFTER {
+            w.0 = Some(Instant::now());
+        } else if let Some(t) = w.0.take() {
+            w.1.push(t.elapsed().as_secs_f32() * 1000.0);
+        }
+    }
+
+    pub(super) fn watch() {
+        // SAFETY: the main run loop lives as long as the process; the observer is kept by it, and
+        // its callback has no context.
+        unsafe {
+            let observer = CFRunLoopObserverCreate(std::ptr::null(), BEFORE | AFTER, 1, 0, turned, std::ptr::null_mut());
+            if !observer.is_null() {
+                CFRunLoopAddObserver(CFRunLoopGetMain(), observer, kCFRunLoopCommonModes);
+            }
+        }
+    }
+
+    pub(super) fn log() {
+        let mut ms = std::mem::take(&mut WORK.lock().unwrap_or_else(|e| e.into_inner()).1);
+        ms.sort_by(f32::total_cmp);
+        let Some(longest) = ms.last() else { return };
+        tracing::info!(
+            wakes = ms.len(),
+            busy_ms = format!("{:.1}", ms.iter().sum::<f32>()),
+            longest_ms = format!("{longest:.1}"),
+            over_8 = ms.iter().filter(|m| **m > 8.0).count(),
+            "UI thread"
+        );
     }
 }
 

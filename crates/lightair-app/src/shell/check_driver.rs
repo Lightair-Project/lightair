@@ -463,6 +463,30 @@ impl StudioWindow {
                 })
                 .detach();
             }
+            // the wheel turned at a place, a step a frame: `wheel 600,500 -40 60 [cmd|alt|shift]`
+            // (the point, points a step, steps)
+            "wheel" => {
+                let words: Vec<&str> = rest.split_whitespace().collect();
+                let at = words.first().and_then(|w| w.split_once(',')).and_then(|(x, y)| Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?)));
+                let (Some((x, y)), Some(step)) = (at, words.get(1).and_then(|n| n.parse::<f32>().ok())) else { return };
+                let steps = words.get(2).and_then(|n| n.parse::<u32>().ok()).unwrap_or(1);
+                let held = words.get(3).copied().unwrap_or_default();
+                let modifiers = Modifiers { platform: held == "cmd", alt: held == "alt", shift: held == "shift", ..Modifiers::default() };
+                cx.spawn_in(window, async move |_, cx| {
+                    let executor = cx.background_executor().clone();
+                    for _ in 0..steps {
+                        let e = PlatformInput::Scroll(ScrollEvent {
+                            position: point(px(x), px(y)),
+                            delta: ScrollDelta::Pixels(point(px(0.), px(step))),
+                            modifiers,
+                            ..Default::default()
+                        });
+                        let _ = cx.update(|window, cx| window.dispatch_event(e, cx));
+                        executor.timer(Duration::from_millis(16)).await;
+                    }
+                })
+                .detach();
+            }
             // a double-click in the window, in points: `double-click 600,300`
             "double-click" => {
                 let nums: Vec<f32> = rest.split(',').filter_map(|n| n.trim().parse().ok()).collect();
@@ -848,6 +872,8 @@ impl StudioWindow {
                 self.show_place(super::Place::Library, cx);
                 self.library.update(cx, |l, cx| l.check_newest(rest.trim(), cx));
             }
+            // the Library's search holding this text (empty: cleared), as typing it does
+            "library-search" => self.library.update(cx, |l, cx| l.check_search(rest.trim(), window, cx)),
             // quitting while live or recording: the ⌘Q question, and its two answers
             "quit-request" => self.open_quit_sheet(cx),
             "quit-keep" => self.quit_sheet_answer(false, cx),
