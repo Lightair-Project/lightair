@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use lightair_engine::gpu::Gpu;
 use lightair_host::bridge;
+use lightair_host::show::ScreenDrawn;
 use lightair_model::{Effect, Id, Source};
 use lightair_render::media::Picture;
 use lightair_render::scene::Shot;
@@ -320,6 +321,9 @@ struct State {
     /// Face blur's pictures whose faces are still being looked for, and when it last showed one.
     held: VecDeque<Held>,
     shown: Option<Instant>,
+    /// When the picture it shows was captured.
+    shown_taken: Option<i64>,
+    shown_drawn: Option<ScreenDrawn>,
     view: Option<[f32; 4]>,
     framed: Option<Instant>,
     /// The face the stickers and landmarks follow, and when the stickers' animations started.
@@ -361,6 +365,10 @@ struct Held {
     needs: u64,
     /// The part of the source's picture it shows (x, y, w, h, 0..1): a screen zoomed in.
     view: [f32; 4],
+    /// When it was captured.
+    taken: Option<i64>,
+    /// How it was drawn, when it's a screen's.
+    drawn: Option<ScreenDrawn>,
 }
 
 /// The most pictures that wait.
@@ -511,9 +519,40 @@ pub(crate) struct Timed {
     stickers: Option<crate::stickers::Stickers>,
     face_blur: Option<lightair_render::face_blur::Pass>,
     states: HashMap<Id, State>,
+    /// When each source's picture given for this frame was captured, and the one Face blur shows of it.
+    taken: HashMap<Id, i64>,
+    showing: HashMap<Id, i64>,
+    /// How the screen a key is of was drawn for this frame, and how the picture Face blur shows of it was.
+    drawing: HashMap<Id, ScreenDrawn>,
+    drawn: HashMap<Id, ScreenDrawn>,
 }
 
 impl Timed {
+    /// A frame begins: when each captured source's picture in it was captured.
+    pub(crate) fn begin(&mut self, taken: HashMap<Id, i64>) {
+        self.taken = taken;
+        self.showing.clear();
+        self.drawing.clear();
+        self.drawn.clear();
+    }
+
+    /// The screen kept by `key` is drawn so in this frame (its zoom and pointer).
+    pub(crate) fn drawing(&mut self, key: Id, drawn: ScreenDrawn) {
+        self.drawing.insert(key, drawn);
+    }
+
+    /// How the picture this frame shows of the screen kept by `key` was drawn, while Face blur keeps it a
+    /// few frames behind.
+    pub(crate) fn drawn(&self, key: Id) -> Option<&ScreenDrawn> {
+        self.drawn.get(&key)
+    }
+
+    /// When the picture of `source` this frame shows was captured, while Face blur keeps it a few frames
+    /// behind.
+    pub(crate) fn showing(&self, source: Id) -> Option<i64> {
+        self.showing.get(&source).copied()
+    }
+
     /// Lets go of the states not in `shown` (a frozen source shown again freezes anew).
     pub(crate) fn keep(&mut self, shown: &HashSet<Id>) {
         self.states.retain(|id, _| shown.contains(id));
@@ -713,7 +752,13 @@ impl Timed {
                             run(gpu, pass, &picture, &[Draw::copy(&current)]);
                             let needs = watch.given + u64::from(!looked);
                             state.held.retain(|h| (h.picture.width(), h.picture.height()) == size);
-                            state.held.push_back(Held { picture, needs, view });
+                            state.held.push_back(Held {
+                                picture,
+                                needs,
+                                view,
+                                taken: self.taken.get(&source.id).copied(),
+                                drawn: self.drawing.get(&key).cloned(),
+                            });
                             let done = watch.done();
                             let there = state.held.iter().take_while(|h| h.needs <= done).count();
                             let over = state.held.len().saturating_sub(MOST_HELD);
@@ -722,7 +767,7 @@ impl Timed {
                             }
                             ready = state.held.pop_front_if(|h| h.needs <= done);
                         }
-                        if let Some(Held { picture, needs, view: [x, y, w, h] }) = ready {
+                        if let Some(Held { picture, needs, view: [x, y, w, h], taken, drawn }) = ready {
                             let inside = |f: [f32; 4]| [(f[0] - x) / w, (f[1] - y) / h, f[2] / w, f[3] / h];
                             let hide = watch
                                 .and_then(|w| w.around(needs))
@@ -730,12 +775,18 @@ impl Timed {
                             blur.draw(device, gpu.queue(), &picture, &out, &hide, 1.0);
                             state.spare.push(picture);
                             state.shown = Some(now);
+                            state.shown_taken = taken;
+                            state.shown_drawn = drawn;
                         } else if state.shown.is_none_or(|t| now.duration_since(t) > LOOK_LASTS) {
                             // none was looked at yet, or not for too long: all of it is hidden
                             state.shown = None;
+                            state.shown_taken = None;
+                            state.shown_drawn = None;
                             blur.draw(device, gpu.queue(), &current, &out, &Hide::All, 1.0);
                         }
                         // (else the last one shown stays)
+                        self.showing.extend(state.shown_taken.map(|at| (source.id, at)));
+                        self.drawn.extend(state.shown_drawn.clone().map(|d| (key, d)));
                     } else if watch.is_none() {
                         continue;
                     } else {

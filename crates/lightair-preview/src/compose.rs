@@ -143,6 +143,11 @@ const RECENT: usize = 2;
 /// How soon after a frame the next may be drawn, as a part of the canvas's frame interval, when a
 /// new captured picture wakes the compositor (a little under one, for the capture's jitter).
 const EARLY: f64 = 0.9;
+/// The fastest a capture followed may be, as a part of the canvas's frame rate: a faster one always
+/// has a new picture, so the canvas keeps its own beat.
+const FASTEST: f64 = 1.1;
+/// How often the captures' rates are worked out.
+const RATED: Duration = Duration::from_millis(500);
 /// Following a capture, how long the compositor waits for its next picture before drawing
 /// without it, as a part of the canvas's frame interval.
 const LATE: f64 = 1.5;
@@ -373,13 +378,19 @@ fn run(canvas: Id, stop: &AtomicBool) {
         views: HashMap::new(),
         handover: None,
         drawn_captures: HashMap::new(),
+        rates: HashMap::new(),
+        rated: Instant::now(),
+        followed: None,
     };
     let mut next = Instant::now();
-    // the last frame was drawn for a new captured picture: the beat follows the capture
+    // the last frame was drawn for a new captured picture: the beat follows the capture. One of them
+    // alone: with several, each at moments of its own, there'd always be a new one of some, and frames
+    // would be drawn as soon as they may be, on no beat at all
     let mut locked = false;
     while !stop.load(Ordering::Acquire) {
         let drawn_at = Instant::now();
         let period = state.tick();
+        state.follow(period);
         // following a capture, the beat is only for when it's late (so a picture arriving a
         // little after a frame's interval isn't beaten to it by a frame without it); otherwise
         // the canvas's own beat
@@ -478,6 +489,12 @@ struct State {
     handover: Option<Handover>,
     /// The captured pictures last drawn: each source's serial.
     drawn_captures: HashMap<Id, u64>,
+    /// Each capture's newest picture (its serial) when their rates were last worked out, and its
+    /// pictures a second then; when that was.
+    rates: HashMap<Id, (u64, f64)>,
+    rated: Instant,
+    /// The capture whose new pictures frames are drawn for as they come.
+    followed: Option<Id>,
 }
 
 /// Whose a view is.
@@ -763,6 +780,9 @@ impl State {
             picked: lightair_host::clock::now_ns() as i64,
         });
         self.drawn_captures = captured.iter().map(|(id, c)| (*id, c.serial)).collect();
+        if let Some(native) = self.native.as_mut() {
+            native.timed.begin(captured.iter().map(|(id, c)| (*id, c.shown_ns)).collect());
+        }
         // the sources a provider makes (web pages, NDI, Syphon…), told what's shown here
         let shown_sources: Vec<&Source> = shown.iter().filter_map(|id| base.sources.get(id).map(|s| &**s)).collect();
         crate::providers::want(canvas.id, &shown_sources);
@@ -860,7 +880,9 @@ impl State {
         let ws = self.crop_ghost(ws, canvas.id, &shots, &mut own);
         // the cameras shrinking with a screen's zoom, and what's told of the frame
         let shrunk = self.shrink(&placed.shrinks, now);
-        let pictures = captured.iter().map(|(id, c)| (*id, c.shown_ns)).collect();
+        // (one with Face blur shows the picture whose faces are found, a few frames old)
+        let late = |id: &Id| self.native.as_ref().and_then(|n| n.timed.showing(*id));
+        let pictures = captured.iter().map(|(id, c)| (*id, late(id).unwrap_or(c.shown_ns))).collect();
         let beyond = self.tell_drawn(&placed, &shrunk, (canvas.width, canvas.height), pictures);
         // a stinger switch: the renderer is given the stinger it plays (the scene's own, or the
         // workspace's) and its frame now, held until the GPU is done with it
@@ -1046,7 +1068,17 @@ impl State {
     ) -> Arc<lightair_host::show::Drawn> {
         let looked = placed.objects.iter().filter(|o| o.style.is_some());
         let screens: Vec<_> = match &self.native {
-            Some(n) => looked.filter_map(|o| n.pointers.drawn(o.object)).collect(),
+            Some(n) => looked
+                .filter_map(|o| {
+                    let now = n.pointers.drawn(o.object)?;
+                    // (with Face blur: as the picture shown was, a few frames ago)
+                    let shown = n.pointers.key(o.object).and_then(|k| n.timed.drawn(k)).cloned();
+                    Some(match shown {
+                        Some(d) => lightair_host::show::ScreenDrawn { view: d.view, pointer: d.pointer, ..now },
+                        None => now,
+                    })
+                })
+                .collect(),
             None => Vec::new(),
         };
         let shrunk = shrunk.iter().map(|(o, s)| (*o, *s)).collect();
@@ -1057,9 +1089,35 @@ impl State {
 
     /// Whether a screen or camera drawn here has a picture newer than the one last drawn.
     fn fresh_capture(&self) -> bool {
-        self.captures.as_ref().is_some_and(|plans| {
-            plans.keys().any(|id| capture::serial(*id).is_some_and(|s| self.drawn_captures.get(id) != Some(&s)))
+        self.followed.is_some_and(|id| {
+            capture::serial(id).is_some_and(|s| self.drawn_captures.get(&id) != Some(&s))
         })
+    }
+
+    /// Picks the capture the beat follows: the one with the most pictures a second, of those not faster
+    /// than the canvas (a frame each `period`).
+    fn follow(&mut self, period: Duration) {
+        let past = self.rated.elapsed();
+        if past < RATED {
+            return;
+        }
+        self.rated = Instant::now();
+        let captured = self.captures.iter().flat_map(|plans| plans.keys());
+        self.rates = captured
+            .filter_map(|id| {
+                let now = capture::serial(*id)?;
+                let before = self.rates.get(id).map_or(now, |r| r.0);
+                Some((*id, (now, now.saturating_sub(before) as f64 / past.as_secs_f64())))
+            })
+            .collect();
+        let most = FASTEST / period.as_secs_f64().max(1e-6);
+        let rate = |id: &Id| self.rates.get(id).map(|r| r.1).filter(|r| *r > 0.0 && *r <= most);
+        let best = self.rates.keys().filter_map(|id| Some((*id, rate(id)?))).max_by(|a, b| a.1.total_cmp(&b.1));
+        // (the one it follows stays, unless another is clearly quicker)
+        let stays = self.followed.and_then(|id| rate(&id)).zip(best).is_some_and(|(now, b)| now >= b.1 * 0.85);
+        if !stays {
+            self.followed = best.map(|b| b.0);
+        }
     }
 
     /// Draws nothing: the camera looks let go, the outputs given no picture, nothing shown.
@@ -1943,7 +2001,11 @@ fn with_looks(
             None => {
                 let Native { pointers, gpu, .. } = &mut *native;
                 let pointed = pointers.draw(gpu, object, source, buffer).unwrap_or_else(|| shot.clone());
-                let view = native.pointers.drawn(object).map_or(WHOLE, |d| d.view);
+                let how = native.pointers.drawn(object);
+                let view = how.as_ref().map_or(WHOLE, |d| d.view);
+                if let Some(how) = how {
+                    native.timed.drawing(key, how);
+                }
                 let drawn = with_timed(Some(native), key, source, Some(buffer), pointed, masks, view);
                 done.insert(key, drawn.clone());
                 drawn
