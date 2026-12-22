@@ -169,6 +169,11 @@ pub fn records_canvas(canvas: Id) -> bool {
     *CANVAS.lock() == Some(canvas)
 }
 
+/// Whether `key`'s frames are a captured source's, for a take's own file of it.
+pub(crate) fn feeds(key: Id) -> bool {
+    feeds::FEEDS.lock().as_ref().is_some_and(|f| f.values().any(|k| *k == key))
+}
+
 /// A source's newest captured frame (the compositor's capture): to its take's recording, when a
 /// take records it, captured at `at_ns` (`crate::clock`). Any thread.
 #[cfg(any(target_os = "macos", windows))]
@@ -510,10 +515,18 @@ impl StudioTake {
         paused: bool,
         outputs: &mut crate::outputs_host::Outputs,
     ) -> Result<(), String> {
-        use crate::outputs::{Container, RecordingConfig, default_encoders};
+        use crate::outputs::{Container, HEVC_ENCODERS, RecordingConfig, default_encoders, first_available};
         let mut enc = default_encoders(&self.encoders, kbps, false);
         enc.keyint_sec = 1;
         enc.alpha = alpha;
+        // a Mac's media engine is shared by everything that encodes and does the least in H.264, which lost
+        // pictures beside a stream or another recording: HEVC, in its faster mode (`own_outputs`)
+        if cfg!(target_os = "macos")
+            && feeds(key)
+            && let Some(hevc) = first_available(&self.encoders, HEVC_ENCODERS)
+        {
+            enc.video_encoder = hevc;
+        }
         let cfg = RecordingConfig {
             canvas: key,
             path: file.to_path_buf(),

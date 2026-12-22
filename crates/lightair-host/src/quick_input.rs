@@ -10,7 +10,7 @@ use lightair_capture::Rect;
 use lightair_capture::screen::{self, Target};
 use lightair_model::Id;
 use lightair_platform::input::{self, Event, Recorder, Sample};
-use lightair_store::input_log::{self, Entry, Record};
+use lightair_store::input_log::{self, Entry, Record, Rests};
 use lightair_store::views;
 
 use crate::clock::now_ns;
@@ -19,10 +19,6 @@ use crate::quick_picture::Hub;
 
 /// How often a display is looked for (it doesn't move, but it can go).
 const DISPLAY_EVERY: Duration = Duration::from_millis(500);
-
-/// How often the pointer is looked at, and how long without a move it's resting.
-const SAMPLE: Duration = Duration::from_millis(8);
-const STILL: Duration = Duration::from_millis(25);
 
 pub struct Input {
     clock: Arc<FileClock>,
@@ -44,7 +40,7 @@ pub struct Input {
     /// it goes on.
     held: (Option<Entry>, Option<Entry>),
     /// The last place of the pointer written, and when.
-    rested: Option<(Duration, Entry)>,
+    rests: Rests,
     flushed: Instant,
 }
 
@@ -74,7 +70,7 @@ impl Input {
             gone: None,
             framed: false,
             held: (None, None),
-            rested: None,
+            rests: Rests::default(),
             flushed: Instant::now(),
         })
     }
@@ -174,27 +170,8 @@ impl Input {
                 [self.held.0.take(), self.held.1.take()].into_iter().flatten().map(|entry| Record { at, entry }),
             );
         }
-        let out = self.with_rests(out);
+        let out = self.rests.told(out);
         self.log.write(&out)
-    }
-
-    /// `records` with where the pointer rested until just before it moved again: a reader draws a
-    /// straight line from one place to the next, however long it was still between them (or a pause
-    /// hid it going there).
-    fn with_rests(&mut self, records: Vec<Record>) -> Vec<Record> {
-        let mut out = Vec::with_capacity(records.len());
-        for r in records {
-            if let Entry::Move { .. } = r.entry {
-                if let Some((at, entry)) = self.rested
-                    && r.at > at + STILL
-                {
-                    out.push(Record { at: r.at - SAMPLE, entry });
-                }
-                self.rested = Some((r.at, r.entry));
-            }
-            out.push(r);
-        }
-        out
     }
 
     /// The recording has ended: what's left of it.

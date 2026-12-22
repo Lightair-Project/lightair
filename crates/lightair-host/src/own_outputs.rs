@@ -2931,7 +2931,8 @@ impl State {
             max_bitrate_kbps: if key.cbr { None } else { key.peak.map(|p| p.max(key.kbps)) },
             constant_bitrate: key.cbr,
             keyframe_interval_s,
-            realtime: true,
+            // (a raw take's own files aren't watched as they're made)
+            realtime: !(cfg!(target_os = "macos") && crate::studio_take::feeds(canvas)),
             allow_reordering: key.reorder,
             input: input_for(codec, &key.color),
             // the canvas's colour as this output carries it

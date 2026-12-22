@@ -58,6 +58,8 @@ struct StudioTakeRun {
     views: Option<lightair_store::views::Writer>,
     #[cfg(any(target_os = "macos", windows))]
     keeper: lightair_host::take_views::Keeper,
+    /// Where the pointer rested between its moves, for the input log.
+    rests: lightair_store::input_log::Rests,
     /// Its clock starts with its files' first picture: found once one has it. What's kept by that clock
     /// is written from then on.
     clocked: bool,
@@ -1741,6 +1743,7 @@ impl Studio {
             views,
             #[cfg(any(target_os = "macos", windows))]
             keeper: lightair_host::take_views::Keeper::new(fps),
+            rests: Default::default(),
             clocked: false,
             timeline_saved: now,
             tracks,
@@ -1822,6 +1825,7 @@ impl Studio {
         }
         if let Some(r) = t.recorder.take() {
             let rest = t.records(r.stop());
+            let rest = t.rests.told(rest);
             if let Some(w) = &mut t.log {
                 let _ = w.write(&rest);
                 let _ = w.flush();
@@ -2156,6 +2160,7 @@ impl Studio {
         }
         if let Some(r) = t.recorder.as_ref().filter(|_| t.clocked) {
             let records = t.records(r.take());
+            let records = t.rests.told(records);
             if let Some(w) = &mut t.log {
                 let _ = w.write(&records);
                 let _ = w.flush();
