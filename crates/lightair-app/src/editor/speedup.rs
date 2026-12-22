@@ -119,14 +119,19 @@ impl EditSession {
                 // a scene: on its own time, each stretch at one speed (its objects are drawn on the canvas)
                 let scene = self.seq().and_then(|s| s.clip(clip)).filter(|c| c.is_scene()).cloned();
                 let ease = if scene.is_some() { 0 } else { opts.ease_ms };
-                let found = scene.map(|c| self.in_scene(&c, &found)).unwrap_or(found);
+                let mut found = scene.map(|c| self.in_scene(&c, &found)).unwrap_or(found);
+                // (those of the recording this clip has none of aren't its own)
+                let has = self.seq().and_then(|s| s.clip(clip)).map(|c| (c.in_ms, c.out_ms));
+                found.retain(|f| has.is_none_or(|(a, b)| f.start_ms < b && a < f.end_ms));
                 let group = self.seq().map(|s| s.linked(clip)).unwrap_or_else(|| vec![clip]);
                 let before = self.seq().map_or(0, |s| s.duration_ms());
                 let mut made = 0;
                 // one undo step; the magnet closes the gaps as for any edit
                 self.change(|s| made = speedup::apply(s, &group, &found, ease), cx);
                 let saved = before.saturating_sub(self.seq().map_or(0, |s| s.duration_ms()));
-                let message = if made == 0 {
+                let message = if found.is_empty() {
+                    "No typing or idle stretches long enough to speed up.".to_string()
+                } else if made == 0 {
                     "Nothing changed: the clip is already sped up or ramped there.".to_string()
                 } else {
                     format!(

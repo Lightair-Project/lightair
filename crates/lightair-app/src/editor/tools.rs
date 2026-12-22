@@ -207,7 +207,7 @@ impl EditSession {
         // (a frame a privacy cut's cover hides would be a picture of its own, with no cover)
         let hidden = self.view().is_some_and(|s| lightair_render::covers::hidden(s, &clip).iter().any(|(a, b)| (*a..*b).contains(&at)));
         if hidden {
-            self.note = Some("A privacy cut hides this frame. Remove the cut here first to freeze it.".into());
+            self.note = Some("A privacy cut hides this frame: remove it first.".into());
             cx.notify();
             return;
         }
@@ -255,7 +255,7 @@ impl EditSession {
         use lightair_render::covers;
         // (under a cover on the canvas or in the scene, or where one would have to be)
         if on(covers::hidden(o.view(), &clip), at) || on(covers::covers(&o.seq), t) || on(covers::covers(&scene.sequence), at) {
-            self.note = Some("A privacy cut hides this frame. Remove the cut here first to freeze it.".into());
+            self.note = Some("A privacy cut hides this frame: remove it first.".into());
             cx.notify();
             return;
         }
@@ -480,6 +480,12 @@ impl EditSession {
             |s| {
                 // new links for the copies, so they don't go with the originals
                 let mut links: std::collections::HashMap<Id, Id> = Default::default();
+                // (their tracks as they are before any is added, and those added in the same order)
+                let tracks: Vec<Id> = s.tracks.iter().map(|t| t.id).collect();
+                let mut above = 0;
+                let mut copied = copied;
+                copied.sort_by_key(|c| c.track);
+                let mut added: std::collections::HashMap<usize, Id> = Default::default();
                 for c in copied {
                     let mut clip = c.clip.clone();
                     clip.id = Id::new();
@@ -491,15 +497,20 @@ impl EditSession {
                         s.add_media(m.clone());
                     }
                     let len = clip.len_ms();
-                    let kind = s.tracks.get(c.track).map_or(TrackKind::Video, |t| t.kind);
-                    let track = if s.tracks.get(c.track).is_some_and(|t| !t.locked && t.free(clip.start_ms, clip.start_ms + len, None)) {
-                        c.track
+                    let on = |id: Option<&Id>| s.tracks.iter().position(|t| Some(&t.id) == id);
+                    let own = on(tracks.get(c.track));
+                    let kind = own.map_or(TrackKind::Video, |t| s.tracks[t].kind);
+                    let free = |t: &usize| !s.tracks[*t].locked && s.tracks[*t].free(clip.start_ms, clip.start_ms + len, None);
+                    let track = if let Some(t) = own.filter(free).or_else(|| on(added.get(&c.track)).filter(free)) {
+                        t
                     } else {
                         let t = lightair_render::sequence::Track::empty(kind);
+                        added.insert(c.track, t.id);
                         match kind {
                             TrackKind::Video => {
-                                s.tracks.insert(0, t);
-                                0
+                                s.tracks.insert(above, t);
+                                above += 1;
+                                above - 1
                             }
                             TrackKind::Audio => {
                                 s.tracks.push(t);

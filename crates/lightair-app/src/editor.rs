@@ -2039,7 +2039,7 @@ impl EditSession {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (r, tx, from, flag, pending) = (self.renderer.clone(), self.tx.clone(), self.playhead, stop.clone(), self.pending.clone());
         self.playing = Some(stop);
-        self.speaker = if sound { self.view().and_then(|s| speaker::Speaker::start(s, from)) } else { None };
+        self.speaker = if sound { self.heard(|s| speaker::Speaker::start(s, from)) } else { None };
         let clock = self.speaker.as_ref().map(|s| s.clock());
         // the meters, from a level-only mix beside the sound
         if let Some(c) = &clock {
@@ -2450,7 +2450,7 @@ impl EditSession {
             return;
         }
         self.scrub_at = Some(t);
-        let Some(sp) = self.view().and_then(|s| speaker::Speaker::snippet(s, t, 110)) else { return };
+        let Some(sp) = self.heard(|s| speaker::Speaker::snippet(s, t, 110)) else { return };
         sp.clock().start();
         let began = std::time::Instant::now();
         self.scrub = Some((sp, began));
@@ -3502,6 +3502,7 @@ impl EditSession {
                     .border_l_1()
                     .border_color(tok::border())
                     .pl_1()
+                    .whitespace_nowrap()
                     .text_size(px(10.))
                     .text_color(tok::text_tertiary())
                     // (between whole seconds, the line alone)

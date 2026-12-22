@@ -11,7 +11,7 @@ use gpui_kit::*;
 use lightair_model::Id;
 use lightair_render::scene_clips;
 use lightair_render::seqrender::{SequenceRenderer, Shown};
-use lightair_render::sequence::{Canvas, Clip, Sequence, TakeRole, TrackKind};
+use lightair_render::sequence::{Canvas, Clip, SeqRef, Sequence, TakeRole, TrackKind};
 
 use super::speed::Strip;
 use super::{Done, EditSession, HEADER_W, Owned, RULER_H};
@@ -41,6 +41,14 @@ impl super::model::Model {
     /// The sequence the recording's sound is on: the canvas's own, also inside one of its scenes.
     pub(super) fn sound_seq(&self) -> Option<&Sequence> {
         self.outer_scene().map(|(outer, _)| outer).or_else(|| self.seq())
+    }
+
+    /// What's heard of the sequence shown: inside a scene, with the recording's sound under it.
+    pub(super) fn heard<R>(&self, f: impl FnOnce(SeqRef<'_>) -> Option<R>) -> Option<R> {
+        if self.outer_scene().is_some() {
+            return f(self.owned()?.view());
+        }
+        f(self.view()?)
     }
 
     /// How much later the show's clock is than the sequence shown: a scene's keeps the show's.
