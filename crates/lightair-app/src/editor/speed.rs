@@ -92,6 +92,15 @@ pub(super) struct Strip {
 /// Thumbnail height in pixels (drawn at about half that, on a Retina screen).
 const STRIP_H: u32 = 80;
 
+/// A picture's one thumbnail, the same all along its clip.
+fn picture_strip(file: &std::path::Path) -> Option<Strip> {
+    let full = image::ImageReader::open(file).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let aspect = full.width().max(1) as f32 / full.height().max(1) as f32;
+    let mut small = full.thumbnail_exact(((STRIP_H as f32 * aspect).round().max(2.0)) as u32, STRIP_H).to_rgba8();
+    small.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    Some(Strip { every_ms: u64::MAX, aspect, images: vec![Arc::new(RenderImage::new([image::Frame::new(small)]))] })
+}
+
 impl EditSession {
     /// The Speed tab: one speed, a ramp, and a take's typing and quiet stretches made faster.
     pub(super) fn speed_section(&self, c: &lightair_render::sequence::Clip, mut body: Div, cx: &mut Context<Self>) -> Div {
@@ -142,7 +151,8 @@ impl EditSession {
             // apart in time)
             let ready = |m: &Media| blur.is_none() || (m.guest().is_none() && face_blur::studied(m));
             if let Some(m) = seq.media(media).filter(|m| {
-                m.kind == MediaKind::Video
+                // (a picture, a frozen frame among them, is one thumbnail; not with Face blur on it, whose faces aren't looked for here)
+                (m.kind == MediaKind::Video || (m.kind == MediaKind::Image && blur.is_none()))
                     && !self.strips.contains_key(&(m.path.clone(), blur.is_some()))
                     && !wanted.iter().any(|(w, b)| w.path == m.path && b.is_some() == blur.is_some())
                     && ready(m)
@@ -154,6 +164,11 @@ impl EditSession {
             self.strips.insert((m.path.clone(), blur.is_some()), None);
             let tx = self.tx.clone();
             std::thread::spawn(move || {
+                if m.kind == MediaKind::Image {
+                    let strip = picture_strip(&m.path).map(Arc::new);
+                    let _ = tx.send(Done::Strip((m.path, false), strip));
+                    return;
+                }
                 // about 400 along the whole video, at most two a second
                 let every = (m.duration_ms / 400).max(500);
                 let aspect = m.width.max(1) as f32 / m.height.max(1) as f32;
