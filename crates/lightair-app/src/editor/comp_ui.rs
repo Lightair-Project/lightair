@@ -515,6 +515,13 @@ impl EditSession {
             let tx = self.tx.clone();
             std::thread::spawn(move || {
                 let mut f = Facts { hash, ..Facts::default() };
+                // a widget from a raw take: its page isn't written as a composition; what can be
+                // wrong is its recorded data
+                if let Some(folder) = index.parent().filter(|d| d.join(lightair_widgets::take::FILE).is_file()) {
+                    (f.error, f.problems) = recorded_widget_trouble(folder);
+                    let _ = tx.send(Done::Comp(CompDone::Facts(id, f)));
+                    return;
+                }
                 match comp::open(&index) {
                     Ok(c) => f.elements = c.elements,
                     Err(e) => f.error = Some(e.to_string()),
@@ -1975,5 +1982,25 @@ impl EditSession {
             _ => tracing::warn!(cmd, "check driver: no such editor-comp command"),
         }
         cx.notify();
+    }
+}
+
+/// What keeps a raw take's widget from being drawn as it was on air: why it can't be drawn at all,
+/// or the pictures that weren't saved with it.
+fn recorded_widget_trouble(folder: &Path) -> (Option<String>, Vec<comp::Problem>) {
+    let problem = |severity, rule, message: String| comp::Problem { severity, rule, message, line: 0, element: None, file: None };
+    match lightair_widgets::take::Replay::open(folder, &Default::default()) {
+        Err(e) => {
+            let e = format!("This widget can't be drawn again: {e}.");
+            (Some(e.clone()), vec![problem(comp::Severity::Error, "recorded-widget", e)])
+        }
+        Ok(r) => {
+            let missing = match r.doc.missing.len() {
+                0 => Vec::new(),
+                1 => vec!["A picture couldn't be saved with the recording, so it's left out.".to_string()],
+                n => vec![format!("{n} pictures couldn't be saved with the recording, so they're left out.")],
+            };
+            (None, missing.into_iter().map(|m| problem(comp::Severity::Warning, "recorded-widget", m)).collect())
+        }
     }
 }

@@ -614,14 +614,19 @@ fn compare_with(
             .collect()
     };
     let mut recorded = lightair_render::media::Stream::new(video, size, fps);
-    const LAGS: usize = 16;
-    let mut drawn: std::collections::VecDeque<Vec<u8>> = Default::default();
+    const LAGS: usize = 6;
+    // (a large widget: every so many frames, the comparing being what takes the time)
+    let every = ((size.0 as usize * size.1 as usize * n) / 60_000_000).max(1);
+    let mut drawn: std::collections::VecDeque<Arc<[u8]>> = Default::default();
     let mut apart: Vec<Vec<(f64, f64, usize)>> = vec![Vec::new(); LAGS];
     for i in 0..n {
         let req = FrameRequest { media, values: &values, time_s: i as f64 / fps, size, preview: false };
         let Some(f) = source.frame(&req) else { return Err((1, format!("frame {i} wasn't drawn"))) };
-        drawn.push_front(grey(&f, false));
+        drawn.push_front(f);
         drawn.truncate(LAGS);
+        if i % every != 0 {
+            continue;
+        }
         let ms = (i as f64 + 0.5) * 1000.0 / fps - began;
         if ms < 0.0 {
             continue;
@@ -629,6 +634,7 @@ fn compare_with(
         let ms = ms as u64;
         let Some(v) = recorded.frame(ms).map(|v| grey(&v, true)) else { continue };
         for (lag, d) in drawn.iter().enumerate() {
+            let d = grey(d, false);
             let (mut sum, mut far) = (0u64, 0u64);
             for (a, b) in d.as_chunks::<3>().0.iter().zip(v.as_chunks::<3>().0) {
                 let x = (0..3).map(|k| a[k].abs_diff(b[k]) as u64).max().unwrap_or(0);
@@ -732,6 +738,10 @@ fn check(
         let n =
             ((m.duration_ms as f64 / 1000.0) * info.fps.0 as f64 / info.fps.1.max(1) as f64).round().max(1.0) as usize;
         let times: Vec<f64> = (0..n).map(|i| i as f64 * info.fps.1.max(1) as f64 / info.fps.0.max(1) as f64).collect();
+        // (a recorded widget's page is loaded again for every step back: frames spread over it)
+        let every = if recorded { n.div_ceil(120) } else { 1 };
+        let times: Vec<f64> = times.into_iter().step_by(every).collect();
+        let n = times.len();
         let a = crate::Renderer::open(&spec, size, 2).map_err(|e| (1, e.to_string()))?;
         let mut first: Vec<Option<Signature>> = vec![None; n];
         // (a recorded widget's are kept whole, packed, to say how far apart two pixels are)

@@ -336,6 +336,10 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Lint problems of a composition medium, as the API returns them.
 pub fn lint(m: &Media) -> Vec<serde_json::Value> {
+    // (a recorded widget's page isn't written as one)
+    if m.is_recorded_widget() {
+        return Vec::new();
+    }
     let index = m.composition.as_ref().map(|c| m.path.join(&c.index)).unwrap_or_else(|| m.path.clone());
     comp::lint_path(&index)
         .map(|ps| ps.into_iter().map(|p| serde_json::to_value(p).unwrap_or_default()).collect())
