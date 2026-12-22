@@ -23,6 +23,9 @@ pub(super) const COLOUR: u32 = 0x0F6E6E;
 const SOUND_H: f32 = 36.0;
 /// How many pictures a scene's strip has at most, and how high they're made.
 const ALONG: u64 = 24;
+/// Points of a scene's clip to each of its pictures: under half a tile, so every tile shows the picture
+/// of its own moment, not the one before.
+const APART: f32 = 22.0;
 const STRIP_H: u32 = 80;
 
 impl super::model::Model {
@@ -165,11 +168,40 @@ impl EditSession {
 
     // ------------------------------------------------------------ on the timeline
 
-    /// Pictures along each scene, drawn as the player draws them, one scene after the other on a thread
-    /// of its own and never while something plays.
+    /// How many pictures `c`'s strip has room for on the timeline as it's zoomed (a power of two, so
+    /// zooming asks for more now and then, not all along); one while it's out of sight.
+    fn scene_room(&self, c: &Clip) -> u64 {
+        let width = c.len_ms() as f32 / 1000.0 * self.pps();
+        let left = self.x_of(c.start_ms);
+        if left > self.shown_w() || left + width < 0.0 {
+            return 1;
+        }
+        ((width / APART).ceil().max(1.0) as u64).next_power_of_two().min(ALONG)
+    }
+
+    /// The pictures every scene has room for now: the strips are asked for again when it changes.
+    pub(super) fn scene_rooms(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for c in self.seq().into_iter().flat_map(|s| &s.tracks).flat_map(|t| &t.clips).filter(|c| c.is_scene()) {
+            self.scene_room(c).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Pictures along each scene, as many as there's room for, drawn as the player draws them, one scene
+    /// after the other on a thread of its own and never while something plays. (Every one means decoding
+    /// all the scene's videos up to it: all of them for a long recording took minutes of the media engine.)
     pub(super) fn want_scene_strips(&mut self) {
+        // what's still being made was for how it was: started again with what's wanted now
+        let run = self.scene_strips_run.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        for k in std::mem::take(&mut self.scene_strips_asked) {
+            if self.comp_strips.get(&k).is_some_and(|s| s.is_none()) {
+                self.comp_strips.remove(&k);
+            }
+        }
         let Some(p) = &self.project else { return };
-        let mut wanted: Vec<(u64, Id, Owned)> = Vec::new();
+        let mut wanted: Vec<(u64, u64, Owned)> = Vec::new();
         let mut of: Vec<(Id, u64)> = Vec::new();
         let clips = self.seq().into_iter().flat_map(|s| &s.tracks).flat_map(|t| &t.clips).filter(|c| c.is_scene());
         for c in clips {
@@ -179,12 +211,15 @@ impl EditSession {
             for m in k.sequence.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| p.media(c.media)) {
                 serde_json::to_string(m).unwrap_or_default().hash(&mut h);
             }
+            let length = k.sequence.duration_ms().max(1);
+            let every = (length / self.scene_room(c)).max(length / ALONG).max(700);
+            every.hash(&mut h);
             let key = h.finish();
             of.push((c.id, key));
             if !self.comp_strips.contains_key(&key) && !wanted.iter().any(|w| w.0 == key) {
                 wanted.push((
                     key,
-                    k.id,
+                    every,
                     Owned {
                         media: p.media.clone(),
                         seq: k.sequence.clone(),
@@ -207,18 +242,29 @@ impl EditSession {
             return;
         }
         wanted.iter().for_each(|w| drop(self.comp_strips.insert(w.0, None)));
-        let (tx, busy) = (self.tx.clone(), self.strips_wait.clone());
+        self.scene_strips_asked = wanted.iter().map(|w| w.0).collect();
+        let (tx, busy, runs) = (self.tx.clone(), self.strips_wait.clone(), self.scene_strips_run.clone());
+        let given_up = move || runs.load(std::sync::atomic::Ordering::Relaxed) != run;
+        let turn = self.scene_strips_turn.clone();
         let _ = std::thread::Builder::new().name("scene-strips".into()).spawn(move || {
-            for (key, _, o) in wanted {
+            // (once zooming has settled, and after the one before has stopped)
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+            if given_up() {
+                return;
+            }
+            for (key, every, o) in wanted {
                 let length = o.seq.duration_ms().max(1);
-                let every = (length / ALONG).max(700);
                 let (w, h) = (o.seq.size.0.max(1) as f32, o.seq.size.1.max(1) as f32);
                 let wide = (STRIP_H as f32 * w / h).round().max(2.0) as u32;
                 let mut images = Vec::new();
                 if let Ok(mut r) = SequenceRenderer::new_with(o.view(), Some((wide, STRIP_H))) {
                     for t in (0..length).step_by(every as usize) {
-                        while busy.load(std::sync::atomic::Ordering::Relaxed) {
+                        while busy.load(std::sync::atomic::Ordering::Relaxed) && !given_up() {
                             std::thread::sleep(std::time::Duration::from_millis(200));
+                        }
+                        if given_up() {
+                            return;
                         }
                         let size = r.out_size();
                         let px = match r.shown(t) {

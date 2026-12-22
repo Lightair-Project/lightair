@@ -69,7 +69,7 @@ fn read_templates(ws: &std::path::Path) -> Vec<Template> {
 }
 
 /// A template's poster: its first canvas a third of the way in, drawn small, kept in the cache.
-fn make_poster(t: Template, tx: std::sync::mpsc::Sender<Done>) {
+fn make_poster(t: Template, tx: super::Told) {
     let made = (|| {
         let stamp =
             std::fs::metadata(&t.file).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();

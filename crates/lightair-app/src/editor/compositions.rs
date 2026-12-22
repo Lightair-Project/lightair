@@ -383,11 +383,11 @@ pub fn source() -> Option<std::sync::Arc<dyn lightair_render::FrameSource>> {
 /// The player's source: Chromium's, saying when the player starts waiting for a composition
 /// frame that isn't in the frame cache, and when it has it (the canvas's "Rendering…" line).
 pub(super) fn player_source(
-    tx: std::sync::mpsc::Sender<super::Done>,
+    tx: super::Told,
 ) -> Option<std::sync::Arc<dyn lightair_render::FrameSource>> {
     struct Player {
         inner: std::sync::Arc<lightair_compose::CompositionSource>,
-        tx: std::sync::Mutex<std::sync::mpsc::Sender<super::Done>>,
+        tx: std::sync::Mutex<super::Told>,
     }
     impl lightair_render::FrameSource for Player {
         fn frame(&self, req: &lightair_render::FrameRequest<'_>) -> Option<std::sync::Arc<[u8]>> {
@@ -420,7 +420,7 @@ pub fn watch(folder: &Path) {
 
 /// Starts the watcher (once): each folder's files looked at twice a second, a change sent to
 /// `tx`; every 5 s, a `BakeTick`.
-pub(super) fn start_watcher(tx: std::sync::mpsc::Sender<super::Done>) {
+pub(super) fn start_watcher(tx: super::Told) {
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;

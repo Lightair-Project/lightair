@@ -1206,6 +1206,29 @@ impl Library {
             .into_any_element()
     }
 
+    /// Stands in for a card far out of sight, as large as it was; come near after all (a long jump of the
+    /// scroll), it asks for a frame with the card.
+    fn far_card(&self, workspace: &Path, id: Id, was: Size<Pixels>, height: Pixels) -> AnyElement {
+        let (bounds, key) = (self.card_bounds.clone(), (workspace.to_path_buf(), id));
+        div()
+            .flex_none()
+            .w(was.width)
+            .h(was.height)
+            .child(
+                canvas(
+                    move |b, window, _| {
+                        if b.bottom() > px(0.) && b.top() < height {
+                            window.request_animation_frame();
+                        }
+                        bounds.borrow_mut().insert(key.clone(), b);
+                    },
+                    |_, _, _, _| {},
+                )
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
     fn empty(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
@@ -1484,8 +1507,10 @@ fn trash_name() -> &'static str {
 
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // the cards drawn this time say where they are
-        self.card_bounds.borrow_mut().clear();
+        // the cards drawn this time say where they are; where they were last time says which are far
+        // out of sight now
+        let were = std::mem::take(&mut *self.card_bounds.borrow_mut());
+        let height = window.viewport_size().height;
         if self.seen_version != Some(self.studio.read(cx).library_version) {
             self.reload_later(cx);
         }
@@ -1562,7 +1587,14 @@ impl Render for Library {
                 );
                 day = d;
             }
-            row.push(self.card(dir, item, n, cx));
+            // (a card far out of sight is an empty box of its size: with hundreds of them, building them
+            // all made each frame of a scroll twice as long as it may be)
+            let was = were.get(&(dir.clone(), item.id));
+            row.push(match was {
+                Some(b) if b.bottom() < -height || b.top() > height * 2. => self.far_card(dir, item.id, b.size, height),
+                None if n >= NEW_CARDS => self.far_card(dir, item.id, gpui_kit::size(px(240.), px(CARD_H)), height),
+                _ => self.card(dir, item, n, cx),
+            });
         }
         if !row.is_empty() {
             body = body.child(div().flex().flex_wrap().gap_3().children(row));
@@ -1659,6 +1691,10 @@ impl Render for Library {
     }
 }
 
+/// Cards drawn at once when it isn't known yet where they go; the rest once they're near.
+const NEW_CARDS: usize = 40;
+/// About how tall a card is, until it's drawn.
+const CARD_H: f32 = 205.;
 /// The selection bar's and the note bar's heights (what they are when fully shown).
 const PICKED_BAR_H: f32 = 37.;
 const NOTE_BAR_H: f32 = 34.;

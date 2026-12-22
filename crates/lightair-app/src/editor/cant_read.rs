@@ -111,7 +111,7 @@ fn file_name(path: &Path) -> String {
 impl EditSession {
     /// Imports and drops: the files read are made into media (sent as `put` says); the others
     /// go into the note, with why. Runs on a thread.
-    pub(super) fn read_files(paths: Vec<PathBuf>, put: super::Put, tx: std::sync::mpsc::Sender<Done>) {
+    pub(super) fn read_files(paths: Vec<PathBuf>, put: super::Put, tx: super::Told) {
         let mut parts = Vec::new();
         let mut rejected = Vec::new();
         for p in &paths {

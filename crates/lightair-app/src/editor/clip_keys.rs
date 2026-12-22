@@ -118,17 +118,30 @@ pub(super) fn level_y(v: f32, head: f32, body: f32) -> f32 {
     head + (1.0 - v.clamp(0.0, 2.0) / 2.0) * body
 }
 
-/// The envelope of `c`, `width` px wide at `pps`, under a header `head` tall in a part `body` tall.
-pub(super) fn envelope(c: &Clip, width: f32, pps: f32, head: f32, body: f32) -> Envelope {
+/// The envelope of `c`, `width` px wide at `pps`, under a header `head` tall in a part `body` tall; its
+/// line only from `seen.0` to `seen.1` (px along the clip: what the timeline shows of it).
+pub(super) fn envelope(c: &Clip, width: f32, pps: f32, head: f32, body: f32, seen: (f32, f32)) -> Envelope {
     let y = |v: f32| level_y(v, head, body);
     let at = |x: f32| c.start_ms + (x.max(0.0) / pps * 1000.0) as u64;
-    let mut line = Vec::new();
-    let mut x = 0.0;
-    while x < width {
-        line.push((x, y(c.volume_at(at(x)))));
+    let mut line: Vec<(f32, f32)> = Vec::new();
+    // (a level that stays is one stretch of line, not a point every few px)
+    let mut add = |q: (f32, f32)| {
+        if let [.., a, b] = line[..]
+            && a.1 == b.1
+            && b.1 == q.1
+        {
+            line.pop();
+        }
+        line.push(q);
+    };
+    let mut x = (seen.0.max(0.0) / 3.0).floor() * 3.0;
+    let to = seen.1.min(width);
+    while x < to {
+        add((x, y(c.volume_at(at(x)))));
         x += 3.0;
     }
-    line.push((width, y(c.volume_at(at(width).min(c.end_ms().saturating_sub(1))))));
+    let to = to.max(0.0);
+    add((to, y(c.volume_at(at(to).min(c.end_ms().saturating_sub(1))))));
     let kx = |k: &VolumeKey| k.at_ms as f32 / 1000.0 * pps;
     let dots = c.volume_keys.iter().map(|k| (kx(k), y(k.volume))).collect();
     let handles = c

@@ -164,6 +164,7 @@ impl Pane {
                     | Pane::Angles
                     | Pane::Scopes
             ),
+            Tick::Picture => self == Pane::Canvas,
             Tick::Hover => self == Pane::Timeline,
             // the looks' grids, and the inspector's Animation
             Tick::Cards => matches!(self, Pane::Looks | Pane::Inspector | Pane::Transitions),
@@ -178,6 +179,8 @@ impl Pane {
 pub enum Tick {
     /// A frame for the player, the meters, or the playhead dragged.
     Play,
+    /// A frame for the player between those.
+    Picture,
     /// The preview axis's moment under the pointer.
     Hover,
     /// A look's card playing under the pointer.

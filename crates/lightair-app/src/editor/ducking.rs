@@ -291,7 +291,7 @@ impl EditSession {
         let curve = self.duck.curve.as_ref()?;
         let amount = self.seq().map_or(12.0, |s| s.ducking.amount_db).max(1.0);
         let pps = self.pps();
-        let (from, to) = ((-left).max(0.0), width.min(4000.0 - left));
+        let (from, to) = ((-left).max(0.0), width.min(self.shown_w() - left));
         let mut pts: Vec<(f32, f32)> = Vec::new();
         let mut x = (from / 2.0).floor() * 2.0;
         while x <= to {

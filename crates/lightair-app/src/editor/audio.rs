@@ -94,7 +94,7 @@ impl EditSession {
             return None;
         }
         let pps = self.pps();
-        let (from, to) = ((-left).max(0.0), width.min(4000.0 - left));
+        let (from, to) = ((-left).max(0.0), width.min(self.shown_w() - left));
         let mut bars: Vec<(f32, f32)> = Vec::new();
         let mut x = (from / 2.0).floor() * 2.0;
         while x < to {

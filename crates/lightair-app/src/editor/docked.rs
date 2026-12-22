@@ -342,6 +342,12 @@ impl EditSession {
         }
         // what the clips want read (once per change, not on every draw)
         let key = self.project.as_ref().map(|p| (p.id, self.canvas, self.revision));
+        // (zoomed in or scrolled: more pictures along the scenes in sight)
+        let rooms = self.scene_rooms();
+        if key == self.wants_for && rooms != self.scene_rooms_for {
+            self.want_scene_strips();
+        }
+        self.scene_rooms_for = rooms;
         if key.is_some() && key != self.wants_for {
             self.wants_for = key;
             self.want_peaks();

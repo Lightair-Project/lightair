@@ -264,7 +264,7 @@ impl EditSession {
         let tw = (height * strip.aspect).max(8.0);
         let pps = self.pps();
         let first = ((-left).max(0.0) / tw).floor() * tw;
-        let end = width.min(4000.0 - left);
+        let end = width.min(self.shown_w() - left);
         // (nothing of a privacy cut the person hasn't uncovered, in the clip's own time)
         let covers: Vec<(u64, u64)> = self.view().map(|v| lightair_render::covers::hidden(v, c)).unwrap_or_default();
         let x_of = |s: f32| (s - c.in_ms as f32) / c.speed.max(0.05) / 1000.0 * pps;

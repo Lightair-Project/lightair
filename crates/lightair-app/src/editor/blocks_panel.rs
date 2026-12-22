@@ -113,7 +113,7 @@ fn blank_media() -> Media {
 
 /// Makes the posters that aren't in the cache yet (one thread, one after another): those there
 /// are sent first, so the panel fills at once with what's known.
-fn make_posters(blocks: Vec<Block>, tx: std::sync::mpsc::Sender<Done>) {
+fn make_posters(blocks: Vec<Block>, tx: super::Told) {
     let dir = lightair_platform::paths::data_dir().join("cache").join("blocks");
     let _ = std::fs::create_dir_all(&dir);
     let mut missing = Vec::new();

@@ -3264,6 +3264,7 @@ impl StudioWindow {
         self.swap_floating(dock_windows::DockPlace::of(self.place), dock_windows::DockPlace::of(place), cx);
         self.place = place;
         self.refresh_window_menu(cx);
+        self.editor.update(cx, |e, _| e.in_view = place == Place::Editor);
         if place == Place::Editor {
             self.editor.update(cx, |e, cx| e.show(cx));
         }

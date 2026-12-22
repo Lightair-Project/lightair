@@ -30,6 +30,9 @@ pub(super) struct Playback {
     shown: VecDeque<Instant>,
     drops: VecDeque<Instant>,
     started: Option<Instant>,
+    /// Where this play began, and the times the player drew a new picture (`LIGHTAIR_UI_FRAMES`).
+    pub from: u64,
+    pub seen: u64,
     last: Option<Instant>,
     /// Auto's own choice while it has lowered the quality (`None`: not lowered).
     pub auto: Option<PlaybackQuality>,
@@ -149,6 +152,16 @@ impl EditSession {
             self.request(self.playhead);
         }
         cx.notify();
+    }
+
+    /// A play ended: the pictures due, made and drawn, in the log of a copy that counts them.
+    pub(super) fn playback_note(&self) {
+        if self.playing.is_none() || !crate::ui::motion::counting() {
+            return;
+        }
+        let ms = self.playhead.saturating_sub(self.playback.from);
+        let due = ms as f64 * self.seq().map_or(30.0, |s| s.fps) / 1000.0;
+        tracing::info!(ms, due = due.round() as u64, made = self.playback.shown_total, dropped = self.playback.dropped, drawn = self.playback.seen, "Editor: played");
     }
 
     /// While playing: a frame was shown (Auto goes back up after a calm stretch).

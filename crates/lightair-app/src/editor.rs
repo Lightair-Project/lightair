@@ -659,6 +659,8 @@ pub struct EditSession {
     versions: versions::Versions,
     naming: Option<(Option<Id>, Entity<InputState>)>,
     watching: bool,
+    /// The moment last sought and when, until its picture comes (`LIGHTAIR_UI_FRAMES`).
+    sought: Option<(u64, std::time::Instant)>,
     /// The canvas is in a window of its own (its tab's menu or the Window menu put it there, as
     /// Live's).
     pub canvas_away: bool,
@@ -783,6 +785,13 @@ pub struct EditSession {
     comp_strip_of: std::collections::HashMap<Id, u64>,
     /// Which of those a scene's clip shows (editor/scene_view).
     scene_strip_of: std::collections::HashMap<Id, u64>,
+    /// The scenes' strips asked for last, which asking that was (an earlier one stops), and the room
+    /// there was for them.
+    scene_strips_asked: Vec<u64>,
+    scene_strips_run: Arc<std::sync::atomic::AtomicU64>,
+    /// Held by the thread drawing them: one at a time.
+    scene_strips_turn: Arc<std::sync::Mutex<()>>,
+    scene_rooms_for: u64,
     /// How the show's timeline was zoomed and scrolled before a scene of it was opened.
     scene_view: Vec<(f32, f32)>,
     /// Thumbnails wait while this is set (the player playing or making a frame, an export
@@ -798,9 +807,50 @@ pub struct EditSession {
     ghost_key: Option<GhostFor>,
     /// The compositions' screens' state (editor/comp_ui).
     comp: comp_ui::CompUi,
-    tx: mpsc::Sender<Done>,
+    tx: Told,
     rx: mpsc::Receiver<Done>,
+    /// Rings when something was told ([`Told`]); the watch loop's, once it runs.
+    bell: Option<futures_channel::mpsc::UnboundedReceiver<()>>,
+    /// The Editor is the place on screen.
+    pub in_view: bool,
+    /// When every panel that follows the playhead was last told to.
+    told_all: std::time::Instant,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A clip on the timeline no wider than this shows nothing of its header (its border and the header's
+/// padding take it all).
+const UNSEEN_W: f32 = 10.0;
+
+/// Where the Editor's threads tell it what they did: each word wakes the Editor, so a picture shows
+/// when it's made, and nothing looks for one while there's none.
+#[derive(Clone)]
+pub(crate) struct Told {
+    tx: mpsc::Sender<Done>,
+    bell: futures_channel::mpsc::UnboundedSender<()>,
+    /// Rung and not yet answered.
+    rung: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Told {
+    fn new() -> (Told, mpsc::Receiver<Done>, futures_channel::mpsc::UnboundedReceiver<()>) {
+        let (tx, rx) = mpsc::channel();
+        let (bell, rings) = futures_channel::mpsc::unbounded();
+        (Told { tx, bell, rung: Default::default() }, rx, rings)
+    }
+
+    fn send(&self, done: Done) -> Result<(), mpsc::SendError<Done>> {
+        self.tx.send(done)?;
+        if !self.rung.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let _ = self.bell.unbounded_send(());
+        }
+        Ok(())
+    }
+
+    /// The next ring is heard again (before what was told is read, so nothing told is missed).
+    fn heard(&self) {
+        self.rung.store(false, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// A canvas's sequence with the project's media, owned (for the threads that read it).
@@ -1074,7 +1124,7 @@ impl std::ops::DerefMut for EditSession {
 
 impl EditSession {
     pub fn new(studio: Entity<Studio>) -> Self {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx, bell) = Told::new();
         compositions::start_watcher(tx.clone());
         // cleaned voices are kept with the app's data
         lightair_render::sound::set_cache(lightair_platform::paths::data_dir().join("cache").join("sound"));
@@ -1186,6 +1236,10 @@ impl EditSession {
             comp_strips: Default::default(),
             comp_strip_of: Default::default(),
             scene_strip_of: Default::default(),
+            scene_strips_asked: Vec::new(),
+            scene_strips_run: Default::default(),
+            scene_strips_turn: Default::default(),
+            scene_rooms_for: 0,
             scene_view: Vec::new(),
             strips_wait: Default::default(),
             shown: 0,
@@ -1198,6 +1252,7 @@ impl EditSession {
             versions: Default::default(),
             naming: None,
             watching: false,
+            sought: None,
             canvas_away: false,
             levels: Default::default(),
             master_level: (0.0, 0.0),
@@ -1266,6 +1321,9 @@ impl EditSession {
             comp: Default::default(),
             tx,
             rx,
+            bell: Some(bell),
+            in_view: false,
+            told_all: std::time::Instant::now(),
             _subscriptions: Vec::new(),
         }
     }
@@ -1329,10 +1387,18 @@ impl EditSession {
             return;
         }
         self.watching = true;
+        let Some(mut bell) = self.bell.take() else { return };
         cx.spawn(async move |this, cx| {
+            use futures_util::StreamExt;
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
+                // at once when something was told; else now and then, for what waits its turn
+                let Ok(wait) = this.read_with(cx, |this, _| if this.in_view { 100 } else { 1000 }) else { break };
+                {
+                    let look = std::pin::pin!(crate::pace::every(wait, cx.background_executor()));
+                    futures_util::future::select(look, bell.next()).await;
+                }
                 let alive = this.update(cx, |this, cx| {
+                    this.tx.heard();
                     let busy = this.playing.is_some() || this.shuttle.is_some() || this.exporting.is_some() || this.busy;
                     this.strips_wait.store(busy, std::sync::atomic::Ordering::Relaxed);
                     // a frame or the meters: only the panels that show them (a Tick)
@@ -1350,6 +1416,9 @@ impl EditSession {
                         match done {
                             Done::Frame(t, image, placed) => {
                                 this.busy = false;
+                                if let Some((_, at)) = this.sought.take_if(|(want, _)| *want == t) {
+                                    tracing::info!(ms = at.elapsed().as_millis() as u64, "Editor: the picture sought");
+                                }
                                 this.scopes.link.set_playing(this.playing.is_some());
                                 if this.playing.is_none() {
                                     this.placed = placed;
@@ -1463,6 +1532,7 @@ impl EditSession {
                                 this.comp_strips.insert(k, s);
                             }
                             Done::Ended => {
+                                this.playback_note();
                                 this.playing = None;
                                 this.speaker = None;
                                 this.shuttle = None;
@@ -1495,14 +1565,28 @@ impl EditSession {
                     // the frames-ready bars on composition clips, after a change (at most ten
                     // times a second while frames arrive; nothing at rest)
                     this.want_ready();
+                    if ticked && this.playing.is_some() {
+                        this.playback.seen += 1;
+                    }
                     if changed {
                         cx.notify();
                     } else if ticked {
-                        cx.emit(Tick::Play);
+                        // (playing, the picture moves with every frame; the playhead, values, words and
+                        // meters thirty times a second)
+                        let all = this.playing.is_none() || this.told_all.elapsed() >= std::time::Duration::from_millis(28);
+                        if all {
+                            this.told_all = std::time::Instant::now();
+                        }
+                        cx.emit(if all { Tick::Play } else { Tick::Picture });
                     }
+                    this.playing.is_some()
                 });
-                if alive.is_err() {
-                    break;
+                match alive {
+                    Err(_) => break,
+                    // (what threads tell in a rush, thumbnails or progress, is taken together; a
+                    // playing picture never waits)
+                    Ok(false) => cx.background_executor().timer(std::time::Duration::from_millis(12)).await,
+                    Ok(true) => {}
                 }
             }
         })
@@ -2046,6 +2130,7 @@ impl EditSession {
             self.meter_while_playing(from, flag.clone(), c.clone());
         }
         let step = (1000.0 / self.seq().map_or(30.0, |s| s.fps.max(1.0))).round() as u64;
+        (self.playback.from, self.playback.seen) = (from, 0);
         // frames are made ahead on one thread and shown in time on another
         let (made, ready) = std::sync::mpsc::sync_channel::<(u64, Option<Picture>)>(4);
         let render_flag = flag.clone();
@@ -2142,6 +2227,7 @@ impl EditSession {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
+        self.playback_note();
         if let Some(s) = self.playing.take() {
             s.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -2158,6 +2244,9 @@ impl EditSession {
     fn seek(&mut self, t: u64, cx: &mut Context<Self>) {
         self.stop(cx);
         self.playhead = t;
+        if crate::ui::motion::counting() {
+            self.sought = Some((t, std::time::Instant::now()));
+        }
         self.request(t);
         cx.notify();
     }
@@ -2204,6 +2293,13 @@ impl EditSession {
     }
 
     /// How far the timeline can scroll along time (px): to half a view past the end.
+    /// How far to the right anything on the timeline is drawn (points from its left end): its width as
+    /// last laid out and a little more, so a window being widened isn't a frame behind.
+    fn shown_w(&self) -> f32 {
+        // (asked for each clip: nothing here may look through them all)
+        self.timeline_bounds.borrow().map_or(4000.0, |b| (f32::from(b.size.width) - HEADER_W + 200.0).clamp(400.0, 4000.0))
+    }
+
     fn max_scroll_x(&self) -> f32 {
         let Some((l, _, r, _)) = self.lanes_rect() else { return 0.0 };
         let shown = (r - l) / self.pps() * 1000.0;
@@ -3465,54 +3561,18 @@ impl EditSession {
 
     }
 
-    fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The timeline's tracks, their headers and clips.
+    fn timeline_rows(&self, cx: &mut Context<Self>) -> AnyElement {
         let ed = cx.entity().downgrade();
         let pps = self.pps();
-        let bounds = self.timeline_bounds.clone();
         let media: &[Media] = self.project.as_ref().map_or(&[], |p| &p.media);
-        let Some(seq) = self.seq() else {
-            return div().h(px(200.)).flex().items_center().justify_center().text_color(tok::text_tertiary()).child("Make a project to start editing.").into_any_element();
-        };
+        let Some(seq) = self.seq() else { return div().into_any_element() };
         // the clips by their link (each one's linked partners found once a draw)
         let mut by_link: std::collections::HashMap<Id, Vec<&lightair_render::sequence::Clip>> = Default::default();
         for c in seq.tracks.iter().flat_map(|t| t.clips.iter()) {
             if let Some(link) = c.link {
                 by_link.entry(link).or_default().push(c);
             }
-        }
-        // the ruler: a label every ~90 px
-        let step_s = [0.5f32, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0].into_iter().find(|s| s * pps >= 90.0).unwrap_or(600.0);
-        let mut ruler = div().relative().h(px(RULER_H)).flex_1().overflow_hidden();
-        let first = (self.scroll_ms / 1000.0 / step_s).floor() as i64;
-        let from = self.clock_from();
-        for k in first..first + 60 {
-            // (inside a scene, at the show's own whole times)
-            let shown = ((k as f64 * step_s as f64 * 1000.0) as i64 + from).div_euclid((step_s * 1000.0) as i64) * (step_s * 1000.0) as i64;
-            let Ok(own) = u64::try_from(shown - from) else { continue };
-            let x = self.x_of(own);
-            if x > 4000.0 {
-                break;
-            }
-            ruler = ruler.child(
-                div()
-                    .absolute()
-                    .left(px(x))
-                    .top_0()
-                    .h_full()
-                    .border_l_1()
-                    .border_color(tok::border())
-                    .pl_1()
-                    .whitespace_nowrap()
-                    .text_size(px(10.))
-                    .text_color(tok::text_tertiary())
-                    // (between whole seconds, the line alone)
-                    .children((shown % 1000 == 0).then(|| short(shown.max(0) as u64))),
-            );
-        }
-        // a transition held over a lane and let go somewhere else: its preview goes
-        if self.trans_held.get() && !cx.has_active_drag() {
-            self.trans_held.set(false);
-            self.trans_ghost.set(None);
         }
         let mut rows = div().flex().flex_col();
         // the take's cameras, A first (their tracks say which they are)
@@ -3675,7 +3735,7 @@ impl EditSession {
                 let m = lightair_render::sequence::media_of(media, c.media);
                 let left = self.x_of(c.start_ms);
                 let width = (c.len_ms() as f32 / 1000.0 * pps).max(4.0);
-                if left > 4000.0 || left + width < 0.0 {
+                if left > self.shown_w() || left + width < 0.0 {
                     continue;
                 }
                 let selected = self.is_picked(c.id);
@@ -3813,7 +3873,7 @@ impl EditSession {
                 // a sound clip's volume envelope: its line, and on the picked clip its dots and
                 // bend handles
                 if is_audio && !broken && arriving.is_none() {
-                    extras.push(clip_keys::envelope_canvas(clip_keys::envelope(c, width, pps, CLIP_HEAD, body_h), selected && !locked, colour));
+                    extras.push(clip_keys::envelope_canvas(clip_keys::envelope(c, width, pps, CLIP_HEAD, body_h, (-left, self.shown_w() - left)), selected && !locked, colour));
                 }
                 // the edges trim (with the select tool, on tracks that aren't locked)
                 if !locked && self.tool == tools::Tool::Select {
@@ -3887,6 +3947,9 @@ impl EditSession {
                                 .items_center()
                                 .gap_2()
                                 .whitespace_nowrap()
+                                // (nothing in it can be seen in a clip this narrow: not made, for hundreds of
+                                // them zoomed out)
+                                .when(width > UNSEEN_W, |d| d
                                 .when(broken, |d| d.items_center().child(ui::icon("triangle-alert").flex_none().size(px(12.)).text_color(tok::error())))
                                 .when(linked, |d| d.child(ui::icon("link").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFD0))))
                                 // a composition: its lint pill, the chevron opening its lanes, `code`
@@ -3917,7 +3980,7 @@ impl EditSession {
                                 .child(div().flex_1())
                                 .children(summary.map(|(_, n)| div().flex_none().text_size(px(10.5)).opacity(0.85).child(format!("◆ {n}"))))
                                 .when(c.fade_in_ms > 0 || c.fade_out_ms > 0, |d| d.child(ui::icon("audio-waveform").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFA0))))
-                                .when(c.voice.is_some(), |d| d.child(ui::icon("mic-vocal").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFA0)))),
+                                .when(c.voice.is_some(), |d| d.child(ui::icon("mic-vocal").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFA0))))),
                         )
                         .when(!diamonds.is_empty(), |d| d.child(clip_keys::diamonds(diamonds, CLIP_HEAD + body_h / 2.0, selected)))
                         .children(extras)
@@ -3995,7 +4058,7 @@ impl EditSession {
                                             return;
                                         }
                                     } else if was {
-                                        let env = clip_keys::envelope(&clip, width, pps, CLIP_HEAD, body_h);
+                                        let env = clip_keys::envelope(&clip, width, pps, CLIP_HEAD, body_h, (0.0, 0.0));
                                         if let Some(i) = env.dots.iter().position(|(dx, dy)| (dx - inside).abs() < reach && (dy - top).abs() < reach) {
                                             if ev.click_count >= 2 {
                                                 this.remove_volume_key(cid, i, cx);
@@ -4132,12 +4195,59 @@ impl EditSession {
         let rows = rows.children(self.scene_sound());
         // empty room under the last track, to start a box in
         let rows = rows.child(div().h(px(SPARE_H)).flex_none());
-        let rows = rows.children(move_layout.map(|l| self.track_move_overlay(&l)).unwrap_or_default()).child(ui::motion::ticking(shifting));
+        // (drawn on while tracks make room, or inner lanes open or close)
+        let rows = rows
+            .children(move_layout.map(|l| self.track_move_overlay(&l)).unwrap_or_default())
+            .child(ui::motion::ticking(shifting || self.lanes_moving()));
+        let scroll_y = self.scroll_y();
+        div().relative().size_full().overflow_hidden().child(rows.absolute().left_0().right_0().top(px(-scroll_y))).into_any_element()
+    }
+
+    fn timeline(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ed = cx.entity().downgrade();
+        let pps = self.pps();
+        let bounds = self.timeline_bounds.clone();
+        let Some(seq) = self.seq() else {
+            return div().h(px(200.)).flex().items_center().justify_center().text_color(tok::text_tertiary()).child("Make a project to start editing.").into_any_element();
+        };
+        // the ruler: a label every ~90 px
+        let step_s = [0.5f32, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0].into_iter().find(|s| s * pps >= 90.0).unwrap_or(600.0);
+        let mut ruler = div().relative().h(px(RULER_H)).flex_1().overflow_hidden();
+        let first = (self.scroll_ms / 1000.0 / step_s).floor() as i64;
+        let from = self.clock_from();
+        for k in first..first + 60 {
+            // (inside a scene, at the show's own whole times)
+            let shown = ((k as f64 * step_s as f64 * 1000.0) as i64 + from).div_euclid((step_s * 1000.0) as i64) * (step_s * 1000.0) as i64;
+            let Ok(own) = u64::try_from(shown - from) else { continue };
+            let x = self.x_of(own);
+            if x > 4000.0 {
+                break;
+            }
+            ruler = ruler.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top_0()
+                    .h_full()
+                    .border_l_1()
+                    .border_color(tok::border())
+                    .pl_1()
+                    .whitespace_nowrap()
+                    .text_size(px(10.))
+                    .text_color(tok::text_tertiary())
+                    // (between whole seconds, the line alone)
+                    .children((shown % 1000 == 0).then(|| short(shown.max(0) as u64))),
+            );
+        }
+        // a transition held over a lane and let go somewhere else: its preview goes
+        if self.trans_held.get() && !cx.has_active_drag() {
+            self.trans_held.set(false);
+            self.trans_ghost.set(None);
+        }
         // the lanes, in order: Zoom, Keys (a take shows its keys), Layouts, Pointer; in one tray
         let lanes: Vec<Div> =
             [self.zoom_lane(cx), self.keys_lane(cx), self.layout_lane(cx), self.pointer_lane(cx)].into_iter().flatten().collect();
         let tray = self.lanes_tray(lanes, cx);
-        let scroll_y = self.scroll_y();
         let head = HEADER_W + self.x_of(self.playhead);
         // markers on the ruler; the moment under the pointer (preview axis)
         // (each in its colour, a stretch shaded to its end)
@@ -4198,7 +4308,7 @@ impl EditSession {
             // the lanes tray, under the ruler: its bar, then the lanes it holds (editor/lanes_tray)
             .children(tray)
             // the tracks, scrolled up and down under the ruler and the zoom track
-            .child(div().relative().flex_1().min_h_0().overflow_hidden().child(rows.absolute().left_0().right_0().top(px(-scroll_y))))
+            .child(div().relative().flex_1().min_h_0().overflow_hidden().child(self.timeline_rows(cx)))
             .children(self.scene_ends())
             // in and out: the range between them shaded on the ruler, a bracket at each
             .children(self.marks_overlay())
