@@ -1963,9 +1963,9 @@ fn with_timed(
     shot: Shot,
     masks: &HashMap<Id, wgpu::Texture>,
 ) -> Shot {
-    let Some(native) = native else { return shot };
-    let Native { timed, gpu, .. } = native;
-    timed.draw(gpu, key, source, &shot, buffer, masks).unwrap_or(shot)
+    let drawn = native.and_then(|Native { timed, gpu, .. }| timed.draw(gpu, key, source, &shot, buffer, masks));
+    // (Face blur that couldn't be drawn hides the picture whole: never a face it didn't look at)
+    drawn.unwrap_or_else(|| if crate::timed::hides_faces(source) { crate::timed::hidden(shot.size) } else { shot })
 }
 
 /// `ws` with the effects in `off` (source, effect; `catalog::STUDIO_ID`: its looks) switched

@@ -129,6 +129,31 @@ pub(crate) fn is_timed(e: &Effect) -> bool {
     )
 }
 
+/// Whether `source` has Face blur on.
+pub(crate) fn hides_faces(source: &Source) -> bool {
+    source.effects.iter().any(|e| e.enabled && e.kind == FACE_BLUR)
+}
+
+/// What's shown for a picture of `size` whose faces couldn't be hidden: plain grey.
+pub(crate) fn hidden(size: (u32, u32)) -> Shot {
+    Shot::rgba([0x30, 0x30, 0x34, 0xFF].repeat(size.0 as usize * size.1 as usize), size)
+}
+
+/// For checks (test copies only): the face finder failing (1) or hanging (2), or the picture not
+/// readable (3); 0: as it is.
+#[cfg(feature = "test-hooks")]
+pub static FACES_CHECK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(feature = "test-hooks")]
+fn check_says(what: u8) -> bool {
+    FACES_CHECK.load(std::sync::atomic::Ordering::Relaxed) == what
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn check_says(_: u8) -> bool {
+    false
+}
+
 /// The pipelines, made once: a plain copy and one blended over what's there (premultiplied).
 struct Pass {
     copy: wgpu::RenderPipeline,
@@ -332,7 +357,10 @@ impl Watch {
             .name("lightair-faces".into())
             .spawn(move || {
                 while let Ok((mut bytes, w, h, given)) = from.recv() {
-                    let faces = lightair_host::vision::find(&mut bytes, w, h, w * 4);
+                    while check_says(2) {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    let faces = lightair_host::vision::find(&mut bytes, w, h, w * 4).filter(|_| !check_says(1));
                     *into.lock() = Some(Looked { faces, given, done: Instant::now() });
                 }
             })
@@ -476,6 +504,9 @@ impl Timed {
         }
         if effects.is_empty() {
             self.states.remove(&key);
+            return None;
+        }
+        if check_says(3) {
             return None;
         }
         let device = gpu.device();

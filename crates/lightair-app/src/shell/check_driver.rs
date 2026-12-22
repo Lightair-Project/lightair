@@ -478,6 +478,12 @@ impl StudioWindow {
                     _ => {}
                 }
             }
+            // Face blur's finder: `faces ok|fail|hang|unread`
+            #[cfg(feature = "test-hooks")]
+            "faces" => {
+                let n = ["ok", "fail", "hang", "unread"].iter().position(|w| *w == rest.trim()).unwrap_or(0);
+                lightair_preview::FACES_CHECK.store(n as u8, std::sync::atomic::Ordering::Relaxed);
+            }
             // the program as it's composed, recorded to a file beside a raw take (which stops it), to
             // compare the two: `canvas-tap <path>`
             #[cfg(feature = "test-hooks")]

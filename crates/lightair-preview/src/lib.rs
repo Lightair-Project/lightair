@@ -26,6 +26,8 @@ mod buffer_gpu;
 mod pointer;
 #[cfg(any(target_os = "macos", windows))]
 mod timed;
+#[cfg(feature = "test-hooks")]
+pub use timed::FACES_CHECK;
 #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 mod pace;
 #[cfg(any(target_os = "macos", windows))]
