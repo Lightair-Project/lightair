@@ -1325,7 +1325,11 @@ pub fn strip_settings(t: &lightair_model::Track) -> serde_json::Value {
     let effects: Vec<serde_json::Value> = t
         .effects
         .iter()
-        .map(|e| serde_json::json!({ "id": e.id, "kind": e.kind, "name": e.name, "enabled": e.enabled, "settings": e.settings }))
+        .map(|e| {
+            let mut settings = e.settings.clone();
+            lightair_model::secrets::clean_effect(&mut settings);
+            serde_json::json!({ "id": e.id, "kind": e.kind, "name": e.name, "enabled": e.enabled, "settings": settings })
+        })
         .collect();
     serde_json::json!({
         "trim_db": t.trim_db,

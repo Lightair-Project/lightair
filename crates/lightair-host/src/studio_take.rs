@@ -42,7 +42,11 @@ pub fn effects_of(source: &Source) -> serde_json::Value {
         .iter()
         .filter(|e| e.kind != lightair_render::face_blur::KIND)
         .filter(|e| !e.kind.starts_with("audio.") && !lightair_render::cam_background::KINDS.contains(&e.kind.as_str()))
-        .map(|e| serde_json::json!({"kind": e.kind, "on": e.enabled, "settings": e.settings}))
+        .map(|e| {
+            let mut settings = e.settings.clone();
+            lightair_model::secrets::clean_effect(&mut settings);
+            serde_json::json!({"kind": e.kind, "on": e.enabled, "settings": settings})
+        })
         .collect();
     serde_json::Value::Array(list)
 }
