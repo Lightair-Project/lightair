@@ -523,6 +523,7 @@ impl Timed {
     /// effects drawn on it, in order; `None` when it has none on, or the GPU couldn't. `key`: what
     /// they're kept by from frame to frame (the source's id, or a pointer's drawn on it). `view`: the
     /// part of the source's picture `shot` shows (0..1).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &mut self,
         gpu: &Gpu,
