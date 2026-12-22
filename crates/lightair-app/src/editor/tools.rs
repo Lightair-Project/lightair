@@ -260,6 +260,13 @@ impl EditSession {
             cx.notify();
             return;
         };
+        // (the file made is a picture of its own, that no cover would follow)
+        let hidden = self.view().is_some_and(|s| lightair_render::covers::hidden(s, &clip).iter().any(|(a, b)| *a < clip.out_ms && *b > clip.in_ms));
+        if hidden {
+            self.note = Some("A privacy cut hides some of this clip. Remove the cut here first, or split the clip around it, to reverse it.".into());
+            cx.notify();
+            return;
+        }
         let tx = self.tx.clone();
         self.note = Some("Reversing…".into());
         std::thread::spawn(move || {
