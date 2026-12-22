@@ -192,11 +192,23 @@ impl EditSession {
         let blur = lightair_render::face_blur::on(&clip.effects).cloned();
         let tx = self.tx.clone();
         self.note = Some("Freezing the frame…".into());
+        // (a take's screen: as it's shown there, zoomed in with its pointer)
+        let shown = media.screen.is_some().then(|| self.owned()).flatten();
         std::thread::spawn(move || {
             let r = (|| {
+                let shown = match shown {
+                    Some(o) => {
+                        let mut r = SequenceRenderer::new(o.view()).map_err(|e| e.to_string())?;
+                        Some(r.screen_still(clip.id, t).ok_or("the frame couldn't be read")?)
+                    }
+                    None => None,
+                };
                 let size = (media.width.max(2) & !1, media.height.max(2) & !1);
-                let mut rgba = lightair_render::media::frame_at(&media.path, at, size).map_err(|e| e.to_string())?;
-                if let Some(b) = &blur {
+                let (size, mut rgba) = match &shown {
+                    Some((rgba, size, _)) => (*size, rgba.clone()),
+                    None => (size, lightair_render::media::frame_at(&media.path, at, size).map_err(|e| e.to_string())?),
+                };
+                if let Some(b) = blur.as_ref().filter(|_| shown.is_none()) {
                     rgba = lightair_render::face_blur::still(b, &media, at, 60, &rgba, size).ok_or("its faces couldn't be found to blur them")?;
                 }
                 let dir = ws.join("edits").join("frames");
@@ -206,14 +218,15 @@ impl EditSession {
                 png.save(&out).map_err(|e| e.to_string())?;
                 let mut m = Media::from_file(&out).map_err(|e| e.to_string())?;
                 m.name = format!("{} (frozen)", media.name);
-                Ok(m)
+                Ok::<_, String>((m, shown.map(|(_, _, hidden)| hidden)))
             })();
-            let _ = tx.send(Done::Frozen(clip.id, t, r));
+            let hidden = r.as_ref().ok().map(|(_, h): &(Media, Option<Vec<_>>)| h.clone()).unwrap_or_default();
+            let _ = tx.send(Done::Frozen(clip.id, t, r.map(|(m, _)| m), hidden));
         });
         cx.notify();
     }
 
-    pub(super) fn take_frozen(&mut self, clip: Id, t: u64, r: Result<Media, String>, cx: &mut Context<Self>) {
+    pub(super) fn take_frozen(&mut self, clip: Id, t: u64, r: Result<Media, String>, hidden: Option<Vec<(f32, f32, f32, f32)>>, cx: &mut Context<Self>) {
         let m = match r {
             Ok(m) => m,
             Err(e) => {
@@ -227,6 +240,7 @@ impl EditSession {
         self.change(
             |s| {
                 let Some((track, _)) = s.find(clip) else { return };
+                let of = s.clip(clip).cloned();
                 if s.clip(clip).is_some_and(|c| c.start_ms < t) {
                     s.split(clip, t);
                 }
@@ -237,6 +251,14 @@ impl EditSession {
                 let id = s.add_media(m);
                 let mut still = Clip::new(id, t, 3_000);
                 still.out_ms = 3_000;
+                // an object of a raw take: where it was, with what's hidden on it
+                if let Some(c) = of.filter(|c| c.object.is_some()) {
+                    still.transform = c.transform_at(t);
+                    (still.crop, still.radius, still.border) = (c.crop_at(t), c.radius, c.border);
+                    (still.flip_h, still.flip_v) = (c.flip_h, c.flip_v);
+                    still.hidden = hidden.unwrap_or(c.hidden);
+                    (still.object, still.shrinks) = (c.object, c.shrinks);
+                }
                 made = Some(still.id);
                 s.tracks[track].clips.push(still);
                 s.tracks[track].sort();

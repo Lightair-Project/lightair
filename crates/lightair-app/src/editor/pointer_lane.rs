@@ -105,13 +105,7 @@ impl EditSession {
             .1
             .entry((m.id, idle, typing))
             .or_insert_with(|| {
-                let Some(log) = m
-                    .studio_take
-                    .as_ref()
-                    .and_then(|t| lightair_store::input_log::Log::read(&t.join("input.bin")).ok())
-                else {
-                    return Rc::new(Vec::new());
-                };
+                let Some(log) = m.take_log() else { return Rc::new(Vec::new()) };
                 let track = lightair_render::pointer::Track::build_with(&log, m.duration_ms, &look.pointer);
                 Rc::new(track.auto_hidden(m.duration_ms))
             })

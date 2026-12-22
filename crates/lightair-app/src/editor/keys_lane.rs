@@ -16,16 +16,16 @@ use super::*;
 pub(super) const KEYS_H: f32 = 30.0;
 
 thread_local! {
-    /// The key events of each take's input log, read once.
-    static EVENTS: RefCell<HashMap<PathBuf, Rc<Vec<KeyEv>>>> = Default::default();
+    /// The key events of each take's input log, by when its medium starts in it, read once.
+    static EVENTS: RefCell<HashMap<(PathBuf, u64), Rc<Vec<KeyEv>>>> = Default::default();
 }
 
-fn events_of(folder: &Path) -> Rc<Vec<KeyEv>> {
+fn events_of(folder: &Path, m: &Media) -> Rc<Vec<KeyEv>> {
     EVENTS.with(|e| {
         e.borrow_mut()
-            .entry(folder.to_path_buf())
+            .entry((folder.to_path_buf(), m.screen.as_ref().map_or(0, |s| s.start_ms)))
             .or_insert_with(|| {
-                let log = lightair_store::input_log::Log::read(&folder.join("input.bin")).ok();
+                let log = m.take_log();
                 Rc::new(log.map(|l| keycaps::events_of(&l)).unwrap_or_default())
             })
             .clone()
@@ -101,7 +101,7 @@ impl EditSession {
     fn key_groups(&self, t: &TakeClip) -> Vec<(keycaps::Group, bool)> {
         let look = self.look_of(&t.media);
         let hidden = look.keys_hidden.clone();
-        let events = events_of(&t.folder);
+        let events = events_of(&t.folder, &t.media);
         keycaps::groups(&events, &look.keys, &[])
             .into_iter()
             .map(|g| {

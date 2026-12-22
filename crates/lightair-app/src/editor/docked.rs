@@ -108,6 +108,13 @@ pub(super) fn name_between(before: &View, after: &View) -> String {
     if before.proxies != after.proxies {
         return "Proxies".to_string();
     }
+    // how a take's screen looks (its zooms, made again with it, on every canvas)
+    let looks = |v: &View| -> Vec<(Id, Option<Box<lightair_render::take_screen::TakeScreen>>)> {
+        v.media.iter().map(|m| (m.id, m.screen.clone())).collect()
+    };
+    if before.media.len() == after.media.len() && looks(before) != looks(after) {
+        return "Screen's look".to_string();
+    }
     // the canvas the change was on (else the first one that differs)
     let canvas = Some(after.canvas)
         .filter(|id| a.iter().zip(b).any(|(x, y)| x.id == *id && x.sequence != y.sequence))
@@ -149,6 +156,18 @@ fn sequence_change(before: SeqRef, after: SeqRef) -> String {
         });
     if split {
         return format!("Split {}", quoted(&before, changed[0].0));
+    }
+    // (only the zooms on a take's screen, or those and the canvas's)
+    let zooms_only = |(old, new): &(&Clip, &Clip)| {
+        old.zooms != new.zooms
+            && Clip { zooms: Vec::new(), zooms_gone: Vec::new(), ..(*old).clone() }
+                == Clip { zooms: Vec::new(), zooms_gone: Vec::new(), ..(*new).clone() }
+    };
+    if added.is_empty() && removed.is_empty() && !changed.is_empty() && changed.iter().all(zooms_only) {
+        return match before.zooms != after.zooms {
+            true => "Moved to canvas zooms".to_string(),
+            false => format!("Zooms on {}", quoted(&after, changed[0].1)),
+        };
     }
     match (added.len(), removed.len(), changed.len()) {
         (1, 0, 0) => format!("Added {}", quoted(&after, added[0])),

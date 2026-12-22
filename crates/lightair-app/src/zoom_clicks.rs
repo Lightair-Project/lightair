@@ -121,10 +121,16 @@ pub(crate) struct Subject<'a> {
     /// Zoom offers Toggle, with this under it (its key): only where a key is there to press, or
     /// the look has it already.
     pub(crate) toggle: Option<AnyElement>,
+    /// Zoom offers Toggle without a key (a take recorded with it, in the Editor).
+    pub(crate) toggles: bool,
     /// "Badge by your pointer": only live.
     pub(crate) badge: bool,
     /// Clicks and keys are being read now, so what macOS must allow for them is asked for.
     pub(crate) live: bool,
+    /// How long a key stays after it's let go can be set (in the Editor).
+    pub(crate) keys_stay: bool,
+    /// What only the Editor has of the pointer, last under it.
+    pub(crate) pointer_more: Option<AnyElement>,
 }
 
 /// The panel's rows, in one column, and whether they're moving: a heading that holds them to a
@@ -178,7 +184,7 @@ struct Draw<'a, V: Host> {
 
 /// The panel's rows for `subject`; `change` is given each new look.
 pub(crate) fn panel<V: Host>(state: &State<V>, subject: Subject, change: Change<V>, cx: &mut Context<V>) -> Rows {
-    let Subject { id, look, cameras, toggle, badge, live } = subject;
+    let Subject { id, look, cameras, toggle, toggles, badge, live, keys_stay, pointer_more } = subject;
     if DRAWN_FOR.replace(Some(id)) != Some(id) {
         motion::forget_reveals(&BLOCKS);
         motion::forget_reveals(&[BADGE]);
@@ -201,7 +207,7 @@ pub(crate) fn panel<V: Host>(state: &State<V>, subject: Subject, change: Change<
         ("On clicks", look.zoom == Look::ZOOM_CLICKS, d.with(|l| l.zoom = Look::ZOOM_CLICKS)),
         ("Always", look.zoom == Look::ZOOM_ALWAYS, d.with(|l| l.zoom = Look::ZOOM_ALWAYS)),
     ];
-    if toggle.is_some() || look.zoom == Look::ZOOM_TOGGLE {
+    if toggle.is_some() || toggles || look.zoom == Look::ZOOM_TOGGLE {
         modes.push(("Toggle", look.zoom == Look::ZOOM_TOGGLE, d.with(|l| l.zoom = Look::ZOOM_TOGGLE)));
     }
     let modes = d.pick("zc-zoom-when", modes, cx);
@@ -329,7 +335,7 @@ pub(crate) fn panel<V: Host>(state: &State<V>, subject: Subject, change: Change<
             .child(row("Tilt moving", "", left(tilt)))
             .child(row("Colour", "The dot, the ring and the click circle.", colours))
     });
-    rows.push(d.block("zc-pointer", open, || column().child(how).child(details)));
+    rows.push(d.block("zc-pointer", open, || column().child(how).child(details).children(pointer_more)));
 
     // ---- clicks
     let open = d.is_open("clicks", false);
@@ -420,6 +426,12 @@ pub(crate) fn panel<V: Host>(state: &State<V>, subject: Subject, change: Change<
     let styles = d.pick("zc-keys-style", styles.into(), cx);
     let places = d.places(cx);
     let size = d.slider("keys-size", (0.5, 2.0, 0.1), k.size, |l, v| l.keys.size = v, cx);
+    let stay = k.stay_ms as f32 / 1000.0;
+    let stays = keys_stay.then(|| {
+        let slider =
+            d.slider("keys-stay", (0.3, 3.0, 0.1), stay, |l, v| l.keys.stay_ms = (v * 1000.0).round() as u32, cx);
+        slider_row("Stays", "How long a key stays after you let go.", slider, seconds(stay))
+    });
     let details = d.block("zc-caps", k.on, || {
         column()
             .child(row(
@@ -430,6 +442,7 @@ pub(crate) fn panel<V: Host>(state: &State<V>, subject: Subject, change: Change<
             .child(row("Style", "", styles))
             .child(row("Position", "Where the keys sit over the picture. They stay put while the picture zooms.", places))
             .child(slider_row("Size", "", size, percent(k.size)))
+            .children(stays)
     });
     rows.push(d.block("zc-keys", open, || column().child(row("Show", "", left(on))).child(details)));
 
@@ -605,33 +618,7 @@ impl<V: Host> Draw<'_, V> {
             }
         });
         let change = self.change.clone();
-        let now = Instant::now();
-        let eid = ElementId::Name(format!("zc-camera-{}", c.id).into());
-        let lit = motion::remembered(&eid, if on { 1.0 } else { 0.0 }, now);
-        let t = lit.value(now);
-        div()
-            .id(eid)
-            .flex()
-            .items_center()
-            .gap_2()
-            .h(px(26.))
-            .cursor_pointer()
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(16.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(motion::mix_color(tok::text_tertiary(), tok::ok(), t))
-                    .bg(tok::ok().opacity(t))
-                    .when(on, |d| d.child(ui::icon("check").size(px(12.)).text_color(rgb(0x0B0B0F)))),
-            )
-            .child(ui::icon(c.icon).flex_none().size(px(14.)).text_color(tok::text_secondary()))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(tok::text()).child(c.name.clone()))
-            .child(div().absolute().child(motion::ticking(lit.moving(now))))
+        ticked(&format!("zc-camera-{}", c.id), c, on)
             .on_click(cx.listener(move |this, _, _, cx| change(this, look.clone(), cx)))
     }
 
@@ -735,6 +722,37 @@ pub(crate) fn choices<V: 'static>(
     row
 }
 
+/// A camera's row with its tick, on or not (the caller says what a click does).
+pub(crate) fn ticked(id: &str, c: &Camera, on: bool) -> Stateful<Div> {
+    let now = Instant::now();
+    let eid = ElementId::Name(id.to_string().into());
+    let lit = motion::remembered(&eid, if on { 1.0 } else { 0.0 }, now);
+    let t = lit.value(now);
+    div()
+        .id(eid)
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(26.))
+        .cursor_pointer()
+        .child(
+            div()
+                .flex_none()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(motion::mix_color(tok::text_tertiary(), tok::ok(), t))
+                .bg(tok::ok().opacity(t))
+                .when(on, |d| d.child(ui::icon("check").size(px(12.)).text_color(rgb(0x0B0B0F)))),
+        )
+        .child(ui::icon(c.icon).flex_none().size(px(14.)).text_color(tok::text_secondary()))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(tok::text()).child(c.name.clone()))
+        .child(div().absolute().child(motion::ticking(lit.moving(now))))
+}
+
 fn column() -> Div {
     div().flex().flex_col().gap(px(GAP))
 }
@@ -745,7 +763,7 @@ fn named(name: &'static str, tip: &'static str) -> Stateful<Div> {
 }
 
 /// A setting's name, then its control.
-fn row(name: &'static str, tip: &'static str, control: impl IntoElement) -> Div {
+pub(crate) fn row(name: &'static str, tip: &'static str, control: impl IntoElement) -> Div {
     div()
         .flex()
         .items_center()
@@ -781,7 +799,7 @@ fn seconds(v: f32) -> String {
 }
 
 /// "2×", "1.5×".
-fn times(v: f32) -> String {
+pub(crate) fn times(v: f32) -> String {
     let v = (v * 10.0).round() / 10.0;
     if v.fract() == 0.0 { format!("{v:.0}×") } else { format!("{v:.1}×") }
 }

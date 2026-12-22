@@ -298,11 +298,11 @@ impl EditSession {
             return body;
         }
         let cid = c.id;
-        let take = self.medium(c.media).is_some_and(|m| m.studio_take.is_some());
+        let take = self.medium(c.media).is_some_and(|m| m.fills_frame());
         let following = c.reframe.is_some();
         let fill = self
             .medium(c.media)
-            .filter(|m| m.studio_take.is_none() && m.height > 0)
+            .filter(|m| !m.fills_frame() && m.height > 0)
             .zip(self.seq().map(|s| s.size))
             .map(|(m, size)| reframe::cover(m.width as f32 / m.height as f32, (size.0 as f32, size.1 as f32)));
         let current = match (&c.reframe, fill) {

@@ -115,6 +115,7 @@ mod transport;
 mod trim;
 mod voiceover;
 mod words;
+mod screen_zooms;
 mod zooms;
 mod layouts;
 mod layout_maker;
@@ -180,7 +181,8 @@ enum Done {
     /// What's inside a take (its Library item's id).
     StudioTakeParts(Id, Vec<Part>),
     /// A frame frozen (the clip, where, the still), a clip reversed (the file played backwards).
-    Frozen(Id, u64, Result<Media, String>),
+    /// (and the areas hidden on it, when it's a take's screen as it was shown)
+    Frozen(Id, u64, Result<Media, String>, Option<Vec<(f32, f32, f32, f32)>>),
     Reversed(Id, Result<Media, String>),
     /// A medium's words.
     Transcript(Id, Result<lightair_render::speech::Transcript, String>),
@@ -528,7 +530,8 @@ pub struct EditSession {
     snap_off: bool,
     /// The clip being dragged was taken with ⌥: its linked clips stay put.
     drag_alone: bool,
-    /// The zoom picked on the zoom track (`Id::nil()`, its place in the project's zooms).
+    /// The zoom picked: on the zoom track (`Id::nil()`, its place in the canvas's zooms), or on a
+    /// take's screen (its clip, its place in the clip's).
     zoom_sel: Option<(Id, usize)>,
     /// The stretch picked on the Keys lane (timeline ms).
     keys_sel: Option<(u64, u64)>,
@@ -770,6 +773,9 @@ pub struct EditSession {
     seq_stale: bool,
     /// What the renderer was last told of the zooms (hidden while a zoom's region is set).
     player_zooms_hidden: bool,
+    player_clip_zooms_hidden: Option<Id>,
+    /// "Zoom and clicks", the panel of a take's screen (`crate::zoom_clicks`).
+    zoom_clicks: crate::zoom_clicks::State<EditSession>,
     /// Composition clips' thumbnails by what they draw (`None`: being drawn), and which each clip
     /// shows (editor/speed).
     comp_strips: std::collections::HashMap<u64, Option<Arc<speed::Strip>>>,
@@ -854,6 +860,8 @@ struct Pending {
     preview: Option<(u32, u32)>,
     /// The player draws without the zooms (a zoom's region is being set on the whole picture).
     zooms_hidden: bool,
+    /// And without those of this clip (one of a screen's own is being set on it).
+    clip_zooms_hidden: Option<Id>,
     /// Large videos through their proxies (the project's setting).
     proxies: bool,
     /// The player's pictures at this share of its size (the playback quality).
@@ -869,6 +877,11 @@ fn catch_up(r: &mut SequenceRenderer, pending: &Mutex<Pending>) {
             for m in &mut o.media {
                 m.zooms = Some(Vec::new());
             }
+        }
+        if let Some(clip) = p.clip_zooms_hidden
+            && let Some(c) = o.seq.clip_mut(clip)
+        {
+            c.zooms.clear();
         }
         let _ = r.set(o.view());
     }
@@ -948,7 +961,7 @@ fn media_of(item: &Item) -> Vec<Part> {
         parts.extend(folder.as_deref().map(lightair_render::guests::guest_parts).unwrap_or_default());
         for p in parts.iter_mut() {
             if let Some(m) = &mut p.media {
-                m.name = if m.studio_take.is_some() { item.title.clone() } else { format!("{} · {}", item.title, p.name) };
+                m.name = if m.fills_frame() { item.title.clone() } else { format!("{} · {}", item.title, p.name) };
                 m.item = Some(item.id);
             }
         }
@@ -1077,7 +1090,7 @@ impl EditSession {
             drag_before: None,
             drag_packed: false,
             renderer: Arc::new(Mutex::new(None)),
-            pending: Arc::new(Mutex::new(Pending { seq: None, preview: Some(PREVIEW_BOXES[2]), zooms_hidden: false, proxies: true, scale: 1.0 })),
+            pending: Arc::new(Mutex::new(Pending { seq: None, preview: Some(PREVIEW_BOXES[2]), zooms_hidden: false, clip_zooms_hidden: None, proxies: true, scale: 1.0 })),
             retired: None,
             player_px: Default::default(),
             preview_box: Some(PREVIEW_BOXES[2]),
@@ -1238,6 +1251,8 @@ impl EditSession {
             proxies_made: Default::default(),
             seq_stale: false,
             player_zooms_hidden: false,
+            player_clip_zooms_hidden: None,
+            zoom_clicks: Default::default(),
             wants_for: None,
             combined_peaks: Default::default(),
             ghost_key: None,
@@ -1401,7 +1416,7 @@ impl EditSession {
                             }
                             Done::Cleaned(r) => this.take_cleaned(r, cx),
                             Done::Transcript(m, r) => this.take_transcript(m, r, cx),
-                            Done::Frozen(c, t, r) => this.take_frozen(c, t, r, cx),
+                            Done::Frozen(c, t, r, hidden) => this.take_frozen(c, t, r, hidden, cx),
                             Done::Multicam(r, ids) => this.take_multicam(r, ids, cx),
                             Done::MulticamSound(r) => this.take_multicam_sound(r, cx),
                             Done::TrackPoint(p, f) => this.take_track_point(p, f, cx),
@@ -1742,7 +1757,7 @@ impl EditSession {
         if self.delete_picked_transition(cx) || self.delete_picked_keys(cx) {
             return;
         }
-        if self.delete_zoom(cx) || self.delete_layout(cx) || self.hide_keys_selection(true, cx) {
+        if self.delete_screen_zoom(cx) || self.delete_zoom(cx) || self.delete_layout(cx) || self.hide_keys_selection(true, cx) {
             return;
         }
         if self.picked_with_links().is_empty() && self.hide_picked_pointer(cx) {
@@ -1855,7 +1870,10 @@ impl EditSession {
         if let Some(dir) = &looks {
             let workspace = self.studio.read(cx).workspace();
             for m in parts.iter().filter_map(|p| p.media.as_ref()) {
-                if let (Some(folder), Some(item)) = (&m.studio_take, m.item) {
+                // (one that kept how its screens looked needs none)
+                if let (Some(folder), Some(item)) = (&m.studio_take, m.item)
+                    && m.screen.as_ref().is_none_or(|s| !s.recorded)
+                {
                     crate::studio::seed_take_look(dir, item, folder, m.duration_ms, workspace);
                 }
             }
@@ -1867,7 +1885,7 @@ impl EditSession {
             Put::Keep => {
                 for mut part in parts {
                     if let Some(mut m) = part.media.take() {
-                        if let (Some(dir), Some(item)) = (&looks, m.item.filter(|_| m.studio_take.is_some())) {
+                        if let (Some(dir), Some(item)) = (&looks, m.item.filter(|_| m.fills_frame())) {
                             m.look = Some(dir.join(format!("{item}.json")));
                         }
                         s.add_media(m);
@@ -2308,6 +2326,7 @@ impl EditSession {
                 }
                 self.after_drag_change();
             }
+            Drag::Zoom { index, clip, part, .. } if clip != Id::nil() => self.drag_screen_zoom(clip, index, part, t),
             Drag::Zoom { media, index, clip, part } => self.drag_zoom(media, index, clip, part, t),
             Drag::Layout { index, part } => self.drag_layout(index, part, t),
             Drag::PointerSel { from } => self.drag_pointer_sel(from, t),
@@ -2470,9 +2489,21 @@ impl EditSession {
         self.settle(cx);
     }
 
-    /// A studio_take's look, changed (saved where the media says, drawn again).
+    /// A studio_take's look, changed: in the project, where a take's screen keeps it (one undo step);
+    /// for one from before, saved where the media says and drawn again.
     fn change_look(&mut self, media: Id, f: impl FnOnce(&mut Edit), cx: &mut Context<Self>) {
         let Some(m) = self.medium(media).cloned() else { return };
+        if m.screen.is_some() {
+            self.change_project(
+                |p| {
+                    if let Some(m) = p.media.iter_mut().find(|m| m.id == media) {
+                        m.change_take_edit(f);
+                    }
+                },
+                cx,
+            );
+            return;
+        }
         let Some(path) = m.look.clone().or_else(|| m.studio_take.as_ref().map(|t| t.join("edit.json"))) else { return };
         let mut e = Edit::load(&path).unwrap_or_else(|_| {
             let mut e = Edit::new(m.duration_ms.max(1));
@@ -2499,6 +2530,9 @@ impl EditSession {
     /// A studio_take's look: read from its file once per change to the project (and kept as
     /// `change_look` saves it), not on every draw.
     fn look_of(&self, media: &Media) -> Edit {
+        if media.screen.is_some() {
+            return media.take_edit();
+        }
         let Some(path) = media.look.clone().or_else(|| media.studio_take.as_ref().map(|t| t.join("edit.json"))) else {
             return Edit::new(media.duration_ms.max(1));
         };
@@ -3184,6 +3218,7 @@ impl EditSession {
         if let Some((h, b)) =
             self.transition_inspector(cx)
                 .or_else(|| self.source_inspector())
+                .or_else(|| self.screen_zoom_inspector(cx))
                 .or_else(|| self.zoom_inspector(cx))
                 .or_else(|| self.layout_inspector(cx))
                 .or_else(|| self.track_inspector(cx))
@@ -3364,8 +3399,11 @@ impl EditSession {
                     }
                     InspectorTab::Screen => {
                         body = self.take_look_section(&m, body, cx);
-                        body = self.take_keys_section(&m, body, cx);
-                        body = self.take_clicks_section(&m, body, cx);
+                        // (in "Zoom and clicks", for a screen that has it)
+                        if m.screen.is_none() {
+                            body = self.take_keys_section(&m, body, cx);
+                            body = self.take_clicks_section(&m, body, cx);
+                        }
                     }
                 }
             }
@@ -3667,7 +3705,10 @@ impl EditSession {
                 let wave = if track.kind == TrackKind::Audio && !broken { self.wave(c, m, left, width, body_h) } else { None };
                 // a ducked clip: how far down it goes, over time
                 let duck_line = self.duck_line(c, left, width, body_h);
-                let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken { self.filmstrip(c, m, left, width, body_h, colour) } else { None };
+                // a take's screen: its zooms in a band under its frames (editor/screen_zooms)
+                let band = if track.kind == TrackKind::Video && !broken { self.zoom_band(c, width, track.locked, cx) } else { None };
+                let frames_h = if band.is_some() { (body_h - screen_zooms::BAND_H).max(4.0) } else { body_h };
+                let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken { self.filmstrip(c, m, left, width, frames_h, colour) } else { None };
                 // a transition straddles the cut before the clip
                 // a transition over the cut before it (editor/trans_ui)
                 {
@@ -3784,7 +3825,8 @@ impl EditSession {
                                 .h(px(body_h))
                                 .children(wave)
                                 .children(duck_line)
-                                .children(strip),
+                                .children(strip)
+                                .children(band),
                         )
                         // the header: a bar across the whole clip, a shade lighter than it
                         .child(

@@ -284,6 +284,24 @@ impl EditSession {
             cx.notify();
             return;
         }
+        // ("screen-zoom": the nth zoom of the first screen that has any on it; "-place": looking at one
+        // place; "-move", "-all": it, or all of them, moved to the canvas zooms)
+        if let Some(what) = tab.strip_prefix("screen-zoom") {
+            let zoomed = |t: &lightair_render::sequence::Track| t.clips.iter().find(|c| !c.zooms.is_empty()).map(|c| c.id);
+            if let Some(clip) = self.seq().and_then(|s| s.tracks.iter().find_map(zoomed)) {
+                self.pick_screen_zoom(clip, n, cx);
+                match what {
+                    "-place" => self.change_screen_zoom(
+                        |z| z.focus = lightair_render::edit::Focus::Point { x: 0.3, y: 0.35 },
+                        cx,
+                    ),
+                    "-move" => self.move_to_canvas(clip, Some(n), cx),
+                    "-all" => self.move_to_canvas(clip, None, cx),
+                    _ => {}
+                }
+            }
+            return;
+        }
         // ("video": its Video tab)
         if tab == "video" {
             self.tab = super::InspectorTab::Video;

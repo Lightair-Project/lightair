@@ -13,7 +13,8 @@ use lightair_render::sequence::{
 };
 
 use super::*;
-use lightair_render::sequence::Frame;
+use crate::editor::screen_zooms;
+use lightair_render::sequence::{Clip, Frame};
 
 /// The methods answered here.
 pub(super) const METHODS: [&str; 29] = [
@@ -228,7 +229,45 @@ fn zoom_json(n: usize, z: &Zoom) -> Value {
         Focus::Pointer => json!("pointer"),
         Focus::Point { x, y } => json!({"x": x, "y": y}),
     };
-    json!({"zoom": n + 1, "start_ms": z.start_ms, "end_ms": z.end_ms, "scale": z.scale, "focus": focus, "auto": z.auto})
+    let mut out =
+        json!({"zoom": n + 1, "start_ms": z.start_ms, "end_ms": z.end_ms, "scale": z.scale, "focus": focus, "auto": z.auto});
+    if !z.stay.is_empty() {
+        out["stay"] = json!({"cameras": z.stay, "to": z.stay_to});
+    }
+    out
+}
+
+/// A zoom on a take's screen: its times on the timeline, its clip, and whether it plays as it was
+/// live.
+fn screen_zoom_json(c: &Clip, n: usize, z: &Zoom) -> Value {
+    let mut out = zoom_json(n, z);
+    out["clip"] = json!(c.id);
+    out["start_ms"] = json!(screen_zooms::timeline_at(c, z.start_ms));
+    out["end_ms"] = json!(screen_zooms::timeline_at(c, z.end_ms));
+    out["as_live"] = json!(z.as_live);
+    out
+}
+
+/// The cameras a zoom of the canvas has staying put, as asked: `stay` (their media), `stay_to`.
+fn stay_of(p: &Value, z: &mut Zoom) -> Result<(), Refusal> {
+    if let Some(v) = p.get("stay") {
+        z.stay = serde_json::from_value(v.clone())
+            .map_err(|_| Refusal::Invalid("`stay` is a list of cameras (their media's ids)".into()))?;
+    }
+    match num(p, "stay_to") {
+        Some(to) if !(0.3..=1.0).contains(&to) => return Err(Refusal::Invalid("`stay_to` is 0.3 to 1".into())),
+        Some(to) => z.stay_to = to,
+        None => {}
+    }
+    Ok(())
+}
+
+/// `scale` as asked (1 to 8 times).
+fn scale_of(p: &Value) -> Result<Option<f32>, Refusal> {
+    match num(p, "scale") {
+        Some(s) if !(1.0..=8.0).contains(&s) => Err(Refusal::Invalid("`scale` is 1 to 8 (times)".into())),
+        s => Ok(s),
+    }
 }
 
 /// A zoom's focus as asked: `follow: true` (the pointer), or `x` and `y` (fractions).
@@ -1168,10 +1207,19 @@ impl Model {
             // ---------------------------------------------------------------- zooms
             "editor.zooms.list" => {
                 let s = self.seq().ok_or_else(no_project)?;
-                Ok(
-                    json!({"shown": !s.zooms_hidden, "zooms": s.zooms.iter().enumerate().map(|(n, z)| zoom_json(n, z)).collect::<Vec<_>>()}),
-                )
+                let zooms: Vec<Value> = s.zooms.iter().enumerate().map(|(n, z)| zoom_json(n, z)).collect();
+                // those on takes' screens, which move only the picture in the screen's box
+                let screens: Vec<Value> = s
+                    .tracks
+                    .iter()
+                    .flat_map(|t| &t.clips)
+                    .filter(|c| self.screen_clip(c.id).is_some())
+                    .flat_map(|c| screen_zooms::shown_zooms(c).into_iter().map(|i| screen_zoom_json(c, i, &c.zooms[i])))
+                    .collect();
+                Ok(json!({"shown": !s.zooms_hidden, "zooms": zooms, "screens": screens}))
             }
+            // with `clip`: a take's screen's own (its times the timeline's)
+            m if m.starts_with("editor.zooms.") && p.get("clip").is_some() => self.screen_zoom_call(m, p),
             "editor.zooms.add" => {
                 let s = self.seq().ok_or_else(no_project)?;
                 let start = ms(p, "start_ms").unwrap_or(self.playhead);
@@ -1203,9 +1251,10 @@ impl Model {
                     return Err(Refusal::Invalid("`scale` is 1 to 8 (times)".into()));
                 }
                 let focus = focus_of(p, None)?.unwrap_or(Focus::Point { x: 0.5, y: 0.5 });
-                let z = Zoom { start_ms: start, end_ms: end, scale, focus, auto: false, loupe: None };
+                let mut z = Zoom::new(start, end, scale, focus);
+                stay_of(p, &mut z)?;
                 self.edit(|s| {
-                    s.zooms.push(z);
+                    s.zooms.push(z.clone());
                     s.zooms.sort_by_key(|z| z.start_ms);
                 });
                 let s = self.seq().ok_or_else(no_project)?;
@@ -1228,7 +1277,7 @@ impl Model {
                     });
                     return Ok(json!({"zooms": self.seq().map_or(0, |s| s.zooms.len())}));
                 }
-                let mut z = s.zooms[i];
+                let mut z = s.zooms[i].clone();
                 if let Some(a) = ms(p, "start_ms") {
                     z.start_ms = a;
                 }
@@ -1250,10 +1299,11 @@ impl Model {
                 if let Some(f) = focus_of(p, Some(z.focus))? {
                     z.focus = f;
                 }
+                stay_of(p, &mut z)?;
                 z.auto = false;
                 self.edit(|s| {
                     if let Some(x) = s.zooms.get_mut(i) {
-                        *x = z;
+                        *x = z.clone();
                     }
                     s.zooms.sort_by_key(|z| z.start_ms);
                 });
@@ -1407,6 +1457,98 @@ impl Model {
             }
             // ---------------------------------------------------------------- clip extras
             _ => Err(Refusal::NotFound(format!("no method {method}"))),
+        }
+    }
+}
+
+impl Model {
+    /// The zooms on a take's screen: `editor.zooms.add`, `.set` and `.remove` with its clip; `.set` with
+    /// `to: "canvas"` moves them to the zoom track.
+    fn screen_zoom_call(&mut self, method: &str, p: &Value) -> Result<Value, Refusal> {
+        let id: Id = serde_json::from_value(p["clip"].clone())
+            .map_err(|_| Refusal::Invalid("`clip` is a clip's id (editor.timeline.get)".into()))?;
+        let (c, m) =
+            self.screen_clip(id).ok_or_else(|| Refusal::State("that clip isn't a raw recording's screen".into()))?;
+        let at = |t: u64| screen_zooms::medium_at(&c, t);
+        let which = || {
+            let n = p.get("zoom").and_then(Value::as_u64)?.checked_sub(1)? as usize;
+            (n < c.zooms.len()).then_some(n)
+        };
+        let none = || Refusal::NotFound("`zoom` (its number, editor.zooms.list) isn't one of that clip's".into());
+        match method {
+            "editor.zooms.add" => {
+                let start = ms(p, "start_ms").unwrap_or(self.playhead);
+                let end = ms(p, "end_ms").unwrap_or(start + 2_000);
+                if start < c.start_ms || start >= c.end_ms() {
+                    return Err(Refusal::Invalid("it starts within the clip".into()));
+                }
+                let (a, b) = (at(start), at(end));
+                if b < a + lightair_render::screen_zoom::SHORTEST_MS {
+                    return Err(Refusal::Invalid("a zoom lasts 0.3 s at least, within the clip".into()));
+                }
+                if !Self::zoom_fits(&c, (a, b), None) {
+                    return Err(Refusal::State("another zoom is there: editor.zooms.set it, or pick another time".into()));
+                }
+                let far = m.screen.as_ref().and_then(|s| s.look.as_ref()).map_or(2.0, |l| l.zoom_scale);
+                let z = Zoom::new(a, b, scale_of(p)?.unwrap_or(far), focus_of(p, None)?.unwrap_or(Focus::Pointer));
+                self.edit(|s| {
+                    if let Some(c) = s.clip_mut(id) {
+                        c.zooms.push(z.clone());
+                        c.zooms.sort_by_key(|z| z.start_ms);
+                    }
+                });
+                let c = self.seq().and_then(|s| s.clip(id)).ok_or_else(no_project)?;
+                let n = c.zooms.iter().position(|x| *x == z).unwrap_or(0);
+                Ok(screen_zoom_json(c, n, &z))
+            }
+            "editor.zooms.set" if p.get("to").is_some() => {
+                if p["to"] != "canvas" {
+                    return Err(Refusal::Invalid("`to` is canvas".into()));
+                }
+                let only = match p.get("zoom") {
+                    None => None,
+                    Some(_) => Some(which().ok_or_else(none)?),
+                };
+                let mut moved = 0;
+                self.edit(|s| moved = s.zooms_to_canvas(id, only));
+                Ok(json!({"moved": moved, "zooms": self.seq().map_or(0, |s| s.zooms.len())}))
+            }
+            "editor.zooms.set" => {
+                let i = which().ok_or_else(none)?;
+                let was = &c.zooms[i];
+                let a = ms(p, "start_ms").map_or(was.start_ms, at);
+                let b = ms(p, "end_ms").map_or(was.end_ms, at);
+                if b < a + lightair_render::screen_zoom::SHORTEST_MS {
+                    return Err(Refusal::Invalid("a zoom lasts 0.3 s at least, within the clip".into()));
+                }
+                if !Self::zoom_fits(&c, (a, b), Some(i)) {
+                    return Err(Refusal::State("it would run into another zoom".into()));
+                }
+                let (scale, focus) = (scale_of(p)?, focus_of(p, Some(was.focus))?);
+                self.edit(|s| {
+                    if let Some(c) = s.clip_mut(id) {
+                        screen_zooms::edit_zoom(c, i, |z| {
+                            (z.start_ms, z.end_ms) = (a, b);
+                            z.scale = scale.unwrap_or(z.scale);
+                            z.focus = focus.unwrap_or(z.focus);
+                        });
+                        c.zooms.sort_by_key(|z| z.start_ms);
+                    }
+                });
+                let c = self.seq().and_then(|s| s.clip(id)).ok_or_else(no_project)?;
+                let n = c.zooms.iter().position(|z| (z.start_ms, z.end_ms) == (a, b)).unwrap_or(i);
+                Ok(screen_zoom_json(c, n, &c.zooms[n]))
+            }
+            "editor.zooms.remove" => {
+                let i = which().ok_or_else(none)?;
+                self.edit(|s| {
+                    if let Some(c) = s.clip_mut(id) {
+                        screen_zooms::remove_zoom(c, i);
+                    }
+                });
+                Ok(json!({"zooms": self.seq().and_then(|s| s.clip(id)).map_or(0, |c| c.zooms.len())}))
+            }
+            _ => Err(Refusal::Invalid("`clip` goes with add, set and remove".into())),
         }
     }
 }

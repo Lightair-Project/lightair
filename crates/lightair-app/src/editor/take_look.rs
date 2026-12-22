@@ -15,6 +15,9 @@ struct SavedLook {
     /// What's behind the screen (a take's backdrop: a background, as a canvas's is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     backdrop: Option<lightair_render::sequence::Background>,
+    /// How it zooms, and shows the pointer, clicks and keys (a take that keeps that whole).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    screen: Option<lightair_model::ScreenZoomPointer>,
     /// How the take's camera is arranged (its layouts' style), when it had layouts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     camera: Option<lightair_render::edit::CamStyle>,
@@ -166,6 +169,16 @@ impl EditSession {
                 }
                 cx.notify();
             }))
+    }
+
+    /// The frame around a take's screen.
+    fn frame_rows(&self, body: Div, l: lightair_render::edit::Look, mid: Id, cx: &mut Context<Self>) -> Div {
+        body
+            .child(label("FRAME"))
+            .child(self.percent("ed-padn", "Padding", l.padding, (0.0, 0.25), 0.1, "Space around the take, as a share of the picture's height.", |e, v| e.look.padding = v, mid, cx))
+            .child(self.percent("ed-inset", "Inset", l.inset, (0.0, 0.1), 0.05, "Space between the take and its frame edge. The background shows through.", |e, v| e.look.inset = v, mid, cx))
+            .child(self.percent("ed-corners", "Corners", l.radius, (0.0, 0.1), 0.05, "How round the take's corners are, as a share of its short side. Needs space around it (padding or inset).", |e, v| e.look.radius = v, mid, cx))
+            .child(self.percent("ed-shadow", "Shadow", l.shadow, (0.0, 1.0), 0.5, "The shadow under the take. Shows over a backdrop.", |e, v| e.look.shadow = v, mid, cx))
     }
 
     /// The Screen tab of a take.
@@ -382,6 +395,7 @@ impl EditSession {
         let mut saved_rows = div().flex().flex_col().gap_1();
         for (n, (path, saved)) in saved_looks().into_iter().enumerate() {
             let (apply, delete) = (saved.clone(), path.clone());
+            let saved_screen = saved.screen.clone().filter(|_| m.screen.is_some());
             saved_rows = saved_rows.child(
                 div()
                     .flex()
@@ -439,6 +453,17 @@ impl EditSession {
                                     },
                                     cx,
                                 );
+                                // (its zoom, and all of the pointer; the cameras it shrinks are this take's own)
+                                if let Some(look) = saved_screen.clone() {
+                                    this.change_project(
+                                        |p| {
+                                            let own = p.media(mid).and_then(|m| m.screen.as_ref()?.look.clone());
+                                            let shrink = own.map(|l| l.shrink).unwrap_or_default();
+                                            super::screen_zooms::set_look(p, mid, Some(lightair_model::ScreenZoomPointer { shrink, ..look }))
+                                        },
+                                        cx,
+                                    );
+                                }
                                 // the camera's layouts over the take take its style
                                 if let Some(style) = a.camera {
                                     let spans = this.spans_of(mid);
@@ -485,6 +510,7 @@ impl EditSession {
                         pointer: e.pointer,
                         zoom_feel: e.zoom_feel,
                         backdrop: e.backdrop_now(),
+                        screen: this.medium(mid).and_then(|m| m.screen.as_ref()?.look.clone()),
                         camera,
                     };
                     let _ = std::fs::create_dir_all(saved_dir());
@@ -498,15 +524,18 @@ impl EditSession {
                 }),
             ),
         );
+        // a screen with a look of its own: Live's panel in place of the Pointer and Zoom folds
+        if m.screen.is_some() {
+            body = body.child(label("LOOKS")).child(saved_rows);
+            body = self.screen_look_section(m, body, cx);
+            return self.frame_rows(body.child(self.background_section(cx)), l, mid, cx);
+        }
         body = body
             .child(label("LOOKS"))
             .child(saved_rows)
-            .child(self.background_section(cx))
-            .child(label("FRAME"))
-            .child(self.percent("ed-padn", "Padding", l.padding, (0.0, 0.25), 0.1, "Space around the take, as a share of the picture's height.", |e, v| e.look.padding = v, mid, cx))
-            .child(self.percent("ed-inset", "Inset", l.inset, (0.0, 0.1), 0.05, "Space between the take and its frame edge. The background shows through.", |e, v| e.look.inset = v, mid, cx))
-            .child(self.percent("ed-corners", "Corners", l.radius, (0.0, 0.1), 0.05, "How round the take's corners are, as a share of its short side. Needs space around it (padding or inset).", |e, v| e.look.radius = v, mid, cx))
-            .child(self.percent("ed-shadow", "Shadow", l.shadow, (0.0, 1.0), 0.5, "The shadow under the take. Shows over a backdrop.", |e, v| e.look.shadow = v, mid, cx))
+            .child(self.background_section(cx));
+        body = self
+            .frame_rows(body, l, mid, cx)
             .child(self.fold("pointer", "Pointer", pointer_summary, cx))
             .child(ui::motion::reveal("ed-look-pointer", 8., self.look_open.contains("pointer"), move || pointer_body))
             .child(self.fold("zoom", "Zoom", zoom_summary, cx))

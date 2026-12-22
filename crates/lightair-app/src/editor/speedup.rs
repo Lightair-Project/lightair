@@ -47,14 +47,13 @@ impl EditSession {
         }
         let c = self.seq().and_then(|s| s.clip(clip)).cloned().ok_or("no such clip")?;
         let m = self.speedup_take(&c).ok_or("only a studio take with an input log can be sped up")?;
-        let folder = m.studio_take.clone().unwrap_or_default();
         self.speedup.opts = opts;
         self.speedup.busy = Some(clip);
         self.speedup.result = None;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let r = (|| {
-                let log = lightair_store::input_log::Log::read(&folder.join("input.bin")).map_err(|e| e.to_string())?;
+                let log = m.take_log().ok_or("its pointer, clicks and keys can't be read")?;
                 let mut found = speedup::detect(&log, m.duration_ms, None, &opts);
                 // idle only where the picture is still too: read when there's any idle
                 if found.iter().any(|s| s.kind == Kind::Idle) {

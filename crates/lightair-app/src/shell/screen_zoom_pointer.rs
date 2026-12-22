@@ -49,8 +49,11 @@ impl StudioWindow {
             look,
             cameras: zoom_clicks::cameras(workspace, scene),
             toggle: Some(self.follow_key(cx)),
+            toggles: false,
             badge: true,
             live: true,
+            keys_stay: false,
+            pointer_more: None,
         };
         let change = Rc::new(move |this: &mut Self, look: ScreenZoomPointer, cx: &mut Context<Self>| {
             this.exec(set(Some(look)), cx)

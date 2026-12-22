@@ -96,8 +96,8 @@ impl EditSession {
     }
 
     pub(super) fn picked_zoom(&self) -> Option<(usize, Zoom)> {
-        let (_, i) = self.zoom_sel?;
-        Some((i, *self.seq()?.zooms.get(i)?))
+        let (_, i) = self.zoom_sel.filter(|(c, _)| *c == Id::nil())?;
+        Some((i, self.seq()?.zooms.get(i)?.clone()))
     }
 
     fn pick_zoom(&mut self, i: Option<usize>, cx: &mut Context<Self>) {
@@ -107,7 +107,7 @@ impl EditSession {
         }
         self.zoom_sel = i.map(|i| (Id::nil(), i));
         // to the zoom, so what it shows (and its region) is in the player
-        if let Some(z) = i.and_then(|i| self.zooms().get(i).copied())
+        if let Some(z) = i.and_then(|i| self.zooms().get(i).cloned())
             && (self.playhead < z.start_ms || self.playhead >= z.end_ms)
         {
             self.seek(z.start_ms + (z.end_ms - z.start_ms) / 2, cx);
@@ -117,6 +117,9 @@ impl EditSession {
 
     /// The picked zoom when it shows a region (set on the player): its place and the zoom.
     pub(super) fn region_zoom(&self) -> Option<(usize, Zoom)> {
+        if let Some((_, i, z)) = self.picked_screen_zoom() {
+            return matches!(z.focus, Focus::Point { .. }).then_some((i, z));
+        }
         let (i, z) = self.picked_zoom()?;
         if matches!(z.focus, Focus::Pointer) && self.take_under((z.start_ms + z.end_ms) / 2) {
             return None;
@@ -127,21 +130,26 @@ impl EditSession {
     /// The player with or without the zooms: without while a zoom's region is being set.
     pub(super) fn sync_zoom_view(&mut self) {
         let hide = self.region_zoom().is_some();
+        let clip = self.picked_screen_zoom().filter(|_| hide).map(|(c, _, _)| c.id);
         // (the renderer's copy, locked only when it changes: the render thread holds it too)
-        if hide == self.player_zooms_hidden {
+        if hide == self.player_zooms_hidden && clip == self.player_clip_zooms_hidden {
             return;
         }
-        self.player_zooms_hidden = hide;
+        (self.player_zooms_hidden, self.player_clip_zooms_hidden) = (hide, clip);
         {
             let mut p = self.pending.lock().unwrap();
             p.zooms_hidden = hide;
+            p.clip_zooms_hidden = clip;
             p.seq = self.owned();
         }
         self.request(self.playhead);
     }
 
-    /// The box a zoom's region is measured in (result pixels): the whole frame.
+    /// The box a zoom's region is measured in (result pixels): the whole frame, or the screen it's on.
     pub(super) fn zoom_box(&self) -> Option<(f32, f32, f32, f32)> {
+        if let Some((c, _, _)) = self.picked_screen_zoom() {
+            return self.screen_box(&c);
+        }
         let s = self.seq()?;
         Some((0.0, 0.0, s.size.0 as f32, s.size.1 as f32))
     }
@@ -176,16 +184,12 @@ impl EditSession {
         // over a take it follows the take's pointer; elsewhere a region, at first the middle
         let focus = if self.take_under(t) { Focus::Pointer } else { Focus::Point { x: 0.5, y: 0.5 } };
         let z = Zoom {
-            start_ms: t,
-            end_ms: end,
-            scale: lightair_render::zoom::DEFAULT_SCALE,
-            focus,
-            auto: false,
             loupe: loupe.then(Loupe::default),
+            ..Zoom::new(t, end, lightair_render::zoom::DEFAULT_SCALE, focus)
         };
         self.change(
             |s| {
-                s.zooms.push(z);
+                s.zooms.push(z.clone());
                 s.zooms.sort_by_key(|z| z.start_ms);
             },
             cx,
@@ -196,6 +200,9 @@ impl EditSession {
 
     /// The picked zoom changed (no longer automatic).
     pub(super) fn change_zoom(&mut self, f: impl FnOnce(&mut Zoom), cx: &mut Context<Self>) {
+        if self.picked_screen_zoom().is_some() {
+            return self.change_screen_zoom(f, cx);
+        }
         let Some((_, i)) = self.zoom_sel else { return };
         self.change(
             |s| {
@@ -210,7 +217,7 @@ impl EditSession {
 
     /// Deletes the picked zoom: true if there was one.
     pub(super) fn delete_zoom(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((_, i)) = self.zoom_sel.take() else { return false };
+        let Some((_, i)) = self.zoom_sel.take_if(|(c, _)| *c == Id::nil()) else { return false };
         self.change(
             |s| {
                 if i < s.zooms.len() {
@@ -226,7 +233,7 @@ impl EditSession {
     /// project's).
     pub(super) fn drag_zoom(&mut self, _media: Id, index: usize, _clip: Id, part: ZoomPart, t: u64) {
         let zooms = self.zooms();
-        let Some(z) = zooms.get(index).copied() else { return };
+        let Some(z) = zooms.get(index).cloned() else { return };
         let total = self.seq().map_or(0, |s| s.duration_ms());
         // its neighbours bound it, and the project's end
         let prev = zooms
@@ -290,7 +297,7 @@ impl EditSession {
                 div().absolute().top(px(5.)).bottom(px(5.)).left(px(l)).w(px(w)).rounded(px(5.)).bg(tok::wash_faint()),
             );
         }
-        let picked = self.zoom_sel.map(|(_, i)| i);
+        let picked = self.zoom_sel.filter(|(c, _)| *c == Id::nil()).map(|(_, i)| i);
         for (index, zoom) in self.zooms().into_iter().enumerate() {
             let (left, width) =
                 (self.x_of(zoom.start_ms), ((zoom.end_ms - zoom.start_ms) as f32 / 1000.0 * self.pps()).max(6.0));
@@ -580,6 +587,7 @@ impl EditSession {
                 }, cx))
             })
             .when(!pointer, |d| d.child(spots))
+            .children(self.canvas_zoom_more(&z, cx))
             .child(
                 div().flex().pt_2().child(Button::new("ed-zoom-del").label(if loupe.is_some() { "Delete loupe" } else { "Delete zoom" }).icon(ui::icon("trash")).xsmall().outline().on_click(cx.listener(|this, _, _, cx| {
                     this.delete_zoom(cx);
@@ -590,6 +598,138 @@ impl EditSession {
 }
 
 impl EditSession {
+    /// What a zoom of the whole canvas has besides, on a timeline where it moves everything: the
+    /// cameras that stay put through it, and how it moves and blurs.
+    fn canvas_zoom_more(&self, z: &Zoom, cx: &mut Context<Self>) -> Option<Div> {
+        let s = self.seq().filter(|s| s.version >= lightair_render::sequence::SEQUENCE_VERSION)?;
+        if z.loupe.is_some() {
+            return None;
+        }
+        let cameras: Vec<crate::zoom_clicks::Camera> = s
+            .cameras()
+            .into_iter()
+            .filter_map(|id| {
+                let of = |t: &&lightair_render::sequence::Track| t.clips.iter().any(|c| c.media == id);
+                let name = s.tracks.iter().find(of).and_then(|t| t.name.clone()).or_else(|| Some(self.medium(id)?.name.clone()))?;
+                Some(crate::zoom_clicks::Camera { id, name, icon: "video" })
+            })
+            .collect();
+        let feel = z.canvas_feel();
+        let mut out = div().flex().flex_col().gap_2();
+        if !cameras.is_empty() {
+            let some = cameras.iter().any(|c| z.stay.contains(&c.id));
+            out = out.child(label_hint(
+                "CAMERAS THAT STAY PUT",
+                "The zoom moves everything on the canvas. A ticked camera stays where it is and gets smaller instead, towards the corner it's nearest.",
+            ));
+            out = out.children(cameras.iter().map(|c| {
+                let (id, on) = (c.id, z.stay.contains(&c.id));
+                crate::zoom_clicks::ticked(&format!("ed-zoom-stay-{id}"), c, on).on_click(cx.listener(move |this, _, _, cx| {
+                    this.change_zoom(
+                        |z| {
+                            z.stay.retain(|x| *x != id);
+                            if !on {
+                                z.stay.push(id);
+                            }
+                        },
+                        cx,
+                    )
+                }))
+            }));
+            let to = self.number(
+                SharedString::from("ed-zoom-stay-to"),
+                "Shrink to",
+                z.stay_to * 100.0,
+                format!("{:.0}%", z.stay_to * 100.0),
+                0.5,
+                5.0,
+                Some(65.0),
+                std::rc::Rc::new(|this: &mut Self, v: f32, cx: &mut Context<Self>| {
+                    this.change_zoom(|z| z.stay_to = (v / 100.0).clamp(0.3, 1.0), cx)
+                }),
+                cx,
+            );
+            out = out.child(ui::motion::reveal("ed-zoom-stay-size", 6., some, move || div().child(to)));
+        }
+        let set = |f: fn(&mut lightair_render::edit::CanvasFeel, f32)| {
+            std::rc::Rc::new(move |this: &mut Self, v: f32, cx: &mut Context<Self>| {
+                this.change_zoom(
+                    |z| {
+                        let mut feel = z.canvas_feel();
+                        f(&mut feel, v);
+                        z.feel = Some(feel);
+                    },
+                    cx,
+                )
+            })
+        };
+        let shutter = self.number(
+            SharedString::from("ed-zoom-shutter"),
+            "Shutter",
+            feel.shutter,
+            format!("{:.0}°", feel.shutter),
+            1.0,
+            5.0,
+            Some(180.0),
+            set(|f, v| f.shutter = v.clamp(0.0, 360.0)),
+            cx,
+        );
+        let shutter = with_hint(shutter, "How long the shutter stays open for each frame, in degrees. 180° is the film look; 360° is the most blur; 0° is none.");
+        let blur = set(|f, v| f.motion_blur = v > 0.5);
+        Some(
+            out.child(label_hint("MOVEMENT", "How this zoom goes in and out, and moves between places."))
+                .child(self.chips(
+                    "ed-zoom-cut",
+                    &[("Smooth", 0), ("Springy", 1), ("Instant", 2)],
+                    if feel.instant { 2 } else { feel.springy as i32 },
+                    |this, v, cx| {
+                        this.change_zoom(
+                            |z| {
+                                let feel = z.canvas_feel();
+                                z.feel = Some(lightair_render::edit::CanvasFeel { springy: v == 1, instant: v == 2, ..feel });
+                            },
+                            cx,
+                        )
+                    },
+                    cx,
+                ))
+                .when(!feel.instant, |d| {
+                    d.child(with_hint(
+                        self.number(
+                            SharedString::from("ed-zoom-speed"),
+                            "Speed",
+                            feel.speed,
+                            format!("{:.1}×", feel.speed),
+                            0.02,
+                            0.1,
+                            Some(1.0),
+                            set(|f, v| f.speed = v.clamp(0.4, 2.5)),
+                            cx,
+                        ),
+                        "How fast the picture zooms in and out and moves between places.",
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_h(px(28.))
+                            .child(
+                                with_hint(
+                                    div().text_size(px(12.)).text_color(tok::text_secondary()).child("Motion blur"),
+                                    "Blurs the move the way a film camera does. Nothing changes while the picture is still.",
+                                )
+                                .flex_1(),
+                            )
+                            .child(ui::switch_small("ed-zoom-blur", feel.motion_blur).on_click(cx.listener(
+                                move |this, _, _, cx| blur(this, if feel.motion_blur { 0.0 } else { 1.0 }, cx),
+                            ))),
+                    )
+                    .child(ui::motion::reveal("ed-zoom-shutter-row", 6., feel.motion_blur, move || div().child(shutter)))
+                }),
+        )
+    }
+
     /// For the check hook: a zoom added at 2 s, made a region; then moved, lengthened, undone
     /// and deleted, each logged.
     pub fn hook_zooms(&mut self, cx: &mut Context<Self>) {
