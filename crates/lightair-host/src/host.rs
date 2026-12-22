@@ -1394,3 +1394,38 @@ mod runs_here_tests {
         assert_eq!(runs_here(&source(crate::dslr::KIND, json!({}))), cfg!(target_os = "macos"));
     }
 }
+
+#[cfg(test)]
+mod track_files_tests {
+    use super::*;
+
+    /// The files of a raw recording's strips, and the names `take.json` gets of them. (The mixer
+    /// runs with no device open: nothing is captured or played.)
+    #[test]
+    fn a_strips_file_and_name_keep_nothing_secret_and_an_ordinary_name_is_as_written() {
+        const ORDINARY: &str = "Q&A: Maya / Sam = 16:9";
+        let mut ws = Workspace::new("Show");
+        for name in ["https://alerts.example.com/SECRET-address", "Alerts token=SECRET-value", ORDINARY] {
+            ws.tracks.push(Arc::new(lightair_model::Track::new(name, Id::new())));
+        }
+        ws.audio.buses.clear();
+        ws.audio.mixes.clear();
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = Host::new(48_000);
+        host.audio = AudioHost::start(48_000, 512);
+        let files = host.start_multitrack(&ws, dir.path(), "Audio", true, false).unwrap();
+        host.stop_multitrack();
+
+        let names: Vec<&str> = files.iter().map(|f| f.1.as_str()).collect();
+        assert_eq!(names, ["https://alerts.example.com", "Alerts token=", ORDINARY]);
+        let mut on_disk: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        on_disk.sort();
+        // (what a file's name can't have is a dash)
+        let expected =
+            ["Audio - Alerts token=.wav", "Audio - Q&A- Maya - Sam = 16-9.wav", "Audio - https---alerts.example.com.wav"];
+        assert_eq!(on_disk, expected);
+    }
+}
