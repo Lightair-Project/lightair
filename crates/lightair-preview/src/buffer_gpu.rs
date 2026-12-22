@@ -101,3 +101,31 @@ pub(crate) fn held_elsewhere(buffer: &Buffer) -> bool {
 pub(crate) fn held_elsewhere(buffer: &Buffer) -> bool {
     std::sync::Arc::strong_count(buffer) > 1
 }
+
+/// Which picture a buffer holds: the buffer (kept, so whatever makes the pictures can't use it for
+/// another meanwhile) and the picture's number. A number alone isn't enough: a source started again
+/// counts from the start.
+#[derive(Clone)]
+pub(crate) struct Which {
+    buffer: Buffer,
+    serial: u64,
+}
+
+impl Which {
+    pub(crate) fn of(buffer: &Buffer, serial: u64) -> Which {
+        Which { buffer: buffer.clone(), serial }
+    }
+}
+
+impl PartialEq for Which {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.serial == other.serial && std::ptr::eq(&*self.buffer, &*other.buffer);
+        // (not told apart here: always another picture)
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (&self.buffer, &other.buffer);
+            false
+        }
+    }
+}

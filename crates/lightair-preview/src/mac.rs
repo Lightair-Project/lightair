@@ -456,6 +456,7 @@ impl Preview {
             shown.generation += 1;
         }
         *shared.source.lock() = scene;
+        crate::compose::asked();
         if scene.is_some()
             && lightair_host::bridge::own()
             && crate::compose::start()
@@ -496,6 +497,7 @@ impl Preview {
         let old_presenter = std::mem::replace(&mut *self.0.shared.presenter.lock(), presenter);
         drop(old);
         drop(old_presenter);
+        crate::compose::asked();
     }
 
     /// Measures this preview's frames for a scopes panel (`ScopeLink::want`): the compositor
@@ -506,12 +508,14 @@ impl Preview {
             l.set_monitor(true);
         }
         *self.0.shared.scope.lock() = link;
+        crate::compose::asked();
     }
 
     /// Tells `tap` of every frame this preview shows from now on (on the compositor's thread),
     /// or no one with `None`.
     pub(crate) fn set_tap(&self, tap: Option<crate::multiview::Tap>) {
         *self.0.shared.tap.lock() = tap;
+        crate::compose::asked();
     }
 
     /// Shows `frame`, drawn by something other than the compositor (a multiview), as a frame
@@ -532,7 +536,9 @@ impl Preview {
     /// An HDR canvas shown in HDR where the display can (true, the default) or as its
     /// tone-mapped SDR copy.
     pub fn set_hdr(&self, show_hdr: bool) {
-        self.0.shared.hdr_wanted.store(show_hdr, Ordering::Relaxed);
+        if self.0.shared.hdr_wanted.swap(show_hdr, Ordering::Relaxed) != show_hdr {
+            crate::compose::asked();
+        }
     }
 
     /// How the preview shows its canvas's dynamic range now (for its badge).
@@ -546,7 +552,9 @@ impl Preview {
 
     /// Pauses or resumes rendering (hidden views cost nothing).
     pub fn set_active(&self, active: bool) {
-        self.0.shared.active.store(active, Ordering::Relaxed);
+        if self.0.shared.active.swap(active, Ordering::Relaxed) != active {
+            crate::compose::asked();
+        }
     }
 
     /// The newest finished frame, if any.

@@ -43,6 +43,8 @@ use lightair_model::{Effect, Id, Source};
 use lightair_render::media::Picture;
 use lightair_render::scene::Shot;
 
+use crate::buffer_gpu::Which;
+
 pub(crate) const FREEZE: &str = "lightair_freeze";
 pub(crate) const DELAY: &str = "gpu_delay";
 pub(crate) const SCROLL: &str = "scroll_filter";
@@ -318,6 +320,8 @@ struct State {
     /// The faces seen (Face blur, Auto-frame), and Auto-frame's view as it moves (x, y, w, h
     /// in 0..1) and when it last moved.
     watch: Option<Watch>,
+    /// The picture the last look was given: the same one isn't looked at again.
+    given: Option<Which>,
     /// Face blur's pictures whose faces are still being looked for, and when it last showed one.
     held: VecDeque<Held>,
     shown: Option<Instant>,
@@ -464,6 +468,26 @@ impl Watch {
         small.len() == sw * sh * 4 && self.give(small, sw, sh)
     }
 
+    /// Whether the last look, `given` a picture, covers this one: whether they're the same (`None`: not
+    /// known, so a new one). A look
+    /// that failed doesn't count: the picture is looked at again.
+    fn covers(&self, given: Option<&Which>, picture: Option<&Which>) -> bool {
+        if picture.is_none() || given != picture {
+            return false;
+        }
+        let mut found = self.found.lock();
+        match found.back_mut().filter(|l| l.n == self.given) {
+            Some(l) if l.faces.is_none() => false,
+            Some(l) => {
+                // (what it found holds as long as the picture does)
+                l.done = Instant::now();
+                true
+            }
+            // being looked at now
+            None => true,
+        }
+    }
+
     fn give(&mut self, small: Vec<u8>, w: usize, h: usize) -> bool {
         let took = self.to.try_send((self.given + 1, small, w, h)).is_ok();
         self.given += u64::from(took);
@@ -521,6 +545,8 @@ pub(crate) struct Timed {
     states: HashMap<Id, State>,
     /// When each source's picture given for this frame was captured, and the one Face blur shows of it.
     taken: HashMap<Id, i64>,
+    /// Which picture of each captured or provided source this frame shows (a number of its own).
+    pictures: HashMap<Id, u64>,
     showing: HashMap<Id, i64>,
     /// How the screen a key is of was drawn for this frame, and how the picture Face blur shows of it was.
     drawing: HashMap<Id, ScreenDrawn>,
@@ -534,6 +560,11 @@ impl Timed {
         self.showing.clear();
         self.drawing.clear();
         self.drawn.clear();
+    }
+
+    /// Which picture each source shows in this frame.
+    pub(crate) fn pictures(&mut self, pictures: HashMap<Id, u64>) {
+        self.pictures = pictures;
     }
 
     /// The screen kept by `key` is drawn so in this frame (its zoom and pointer).
@@ -730,10 +761,19 @@ impl Timed {
                     if state.watch.is_none() {
                         state.watch = Watch::new();
                     }
+                    let picture = buffer.zip(self.pictures.get(&source.id)).map(|(b, n)| Which::of(b, *n));
                     let looked = match (state.watch.as_mut(), buffer) {
+                        // (a picture drawn again, of a camera slower than the canvas or a screen
+                        // standing still, was looked at already)
+                        (Some(watch), Some(_)) if watch.covers(state.given.as_ref(), picture.as_ref()) => true,
                         // (Face blur looks at every picture; framing at some)
-                        (Some(watch), Some(b)) if e.kind == FACE_BLUR => watch.look(b, 1),
-                        (Some(watch), Some(b)) if !blurs => watch.look(b, 3),
+                        (Some(watch), Some(b)) if e.kind == FACE_BLUR || !blurs => {
+                            let looks = watch.look(b, if e.kind == FACE_BLUR { 1 } else { 3 });
+                            if looks {
+                                state.given = picture;
+                            }
+                            looks
+                        }
                         _ => false,
                     };
                     let watch = state.watch.as_ref();

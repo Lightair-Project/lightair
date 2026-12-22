@@ -213,6 +213,8 @@ impl Preview {
         if source.is_some() && crate::compose::start() && !self.0.scenes.swap(true, Ordering::Relaxed) {
             crate::compose::watch_scenes(shared);
         }
+        #[cfg(windows)]
+        crate::compose::asked();
     }
 
     /// The most frames a second shown here: a scene shown is drawn at this rate, and the program
@@ -274,7 +276,14 @@ impl Preview {
 
     /// Pauses or resumes rendering.
     pub fn set_active(&self, active: bool) {
-        self.0.shared.active.store(active, Ordering::Relaxed);
+        let was = self.0.shared.active.swap(active, Ordering::Relaxed);
+        // (a compositor at rest looks at once)
+        #[cfg(windows)]
+        if was != active {
+            crate::compose::asked();
+        }
+        #[cfg(not(windows))]
+        let _ = was;
     }
 
     /// The newest finished frame, if any. Asking keeps frames read back for a while.

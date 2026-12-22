@@ -795,7 +795,8 @@ pub fn status(source: Id) -> Option<CaptureStatus> {
 /// than at its next beat (`wait`).
 static BELL: LazyLock<(Mutex<u64>, Condvar)> = LazyLock::new(|| (Mutex::new(0), Condvar::new()));
 
-fn ring() {
+/// Wakes whoever waits for a picture ([`wait`]).
+pub(crate) fn ring() {
     let (rung, bell) = &*BELL;
     *rung.lock() += 1;
     bell.notify_all();

@@ -361,6 +361,8 @@ type Subs = Arc<Mutex<Vec<(u64, Arc<dyn Sink>)>>>;
 
 /// A canvas's video encoder and the outputs it feeds.
 struct VideoPipe {
+    /// A raw recording's part: its pictures lately.
+    last: Mutex<LastPictures>,
     key: VideoKey,
     /// Its place on the media engine: what's live goes first, a raw recording's parts last.
     seat: Arc<Seat>,
@@ -763,6 +765,28 @@ fn open_engine(
         .map_err(lightair_encode::Error::Unsupported)
 }
 
+/// The picture a part was last given, and the one last encoded with its place.
+#[derive(Default)]
+struct LastPictures {
+    given: Option<Buffer>,
+    encoded: Option<(Buffer, i64)>,
+}
+
+// SAFETY: CoreVideo's buffers are reference counted thread-safely; these are only told apart.
+#[cfg(target_os = "macos")]
+unsafe impl Send for LastPictures {}
+
+/// A part's picture that stays the same is encoded at least once in this many frames.
+const STILL_PART: i64 = 4;
+
+/// Whether two buffers, both held, are one: the same picture handed over again.
+fn same_picture(a: &Buffer, b: &Buffer) -> bool {
+    #[cfg(target_os = "macos")]
+    return std::ptr::eq(&**a, &**b);
+    #[cfg(windows)]
+    return Arc::ptr_eq(a, b);
+}
+
 impl VideoPipe {
     fn open(
         key: VideoKey,
@@ -822,6 +846,7 @@ impl VideoPipe {
             hardware = encoder.using_hardware(), "own outputs: video encoder open");
         Ok(Arc::new(VideoPipe {
             seat,
+            last: Mutex::default(),
             canvas: Mutex::new(canvas),
             encoder,
             subs,
@@ -842,6 +867,22 @@ impl VideoPipe {
     fn push(&self, frame: Option<&Buffer>, slot: i64, pts: i64) {
         if slot.rem_euclid(self.key.divisor as i64) != 0 {
             return;
+        }
+        // a raw recording's part whose picture hasn't changed (a screen standing still, pages painted
+        // 30 times a second): the file shows the last one on, and the media engine has room for others.
+        // Never for longer than the lowest rate a part may be kept at, so the file ends where the show did
+        let part = self.seat.rank() == Rank::Part;
+        if part {
+            let mut last = self.last.lock();
+            if let Some(f) = frame {
+                last.given = Some(f.clone());
+            }
+            if let (Some(now), Some((was, at))) = (&last.given, &last.encoded)
+                && same_picture(now, was)
+                && (1..STILL_PART).contains(&(slot - at))
+            {
+                return;
+            }
         }
         // (a repeated picture counts like any other: it's encoded again)
         if !SHARE.goes(&self.seat, slot, now_ns()) {
@@ -908,6 +949,10 @@ impl VideoPipe {
             pictures::Fed::Encoded(result) => {
                 self.fed.fetch_add(1, Ordering::Relaxed);
                 self.seat.fed();
+                if part {
+                    let mut last = self.last.lock();
+                    last.encoded = last.given.clone().map(|b| (b, slot));
+                }
                 if let Err(e) = result {
                     self.seat.came();
                     self.skipped.fetch_add(1, Ordering::Relaxed);
@@ -1078,6 +1123,11 @@ pub fn uses(canvas: Id) -> bool {
     FEEDS.lock().as_ref().is_some_and(|f| f.contains_key(&canvas))
 }
 
+/// Whether anything takes any canvas's or scene's frames. Any thread.
+pub fn any() -> bool {
+    FEEDS.lock().as_ref().is_some_and(|f| !f.is_empty())
+}
+
 /// Frames `canvas`'s encoders couldn't take.
 fn dropped_of(canvas: Id) -> u32 {
     FEEDS.lock().as_ref().and_then(|f| f.get(&canvas)).map_or(0, |f| f.dropped.load(Ordering::Relaxed))
@@ -1169,15 +1219,16 @@ pub struct Grid {
     /// The first frame's place on the grid, and the last one's from there.
     origin: Option<i128>,
     last: i64,
-    /// Frames handed over late, put in the place they missed.
+    /// Times frames began to come late (each then goes in the place it missed), and whether they do.
     late: u32,
+    behind: bool,
 }
 
 impl Grid {
     pub fn new(fps: (u32, u32)) -> Grid {
         let (num, den) = (fps.0.max(1) as i128, fps.1.max(1) as i128);
         let frame_ns = (den * 1_000_000_000 / num) as i64;
-        Grid { num, den, frame_ns, origin: None, last: -1, late: 0 }
+        Grid { num, den, frame_ns, origin: None, last: -1, late: 0, behind: false }
     }
 
     fn time(&self, origin: i128, slot: i64) -> i64 {
@@ -1194,10 +1245,13 @@ impl Grid {
         let first = (t as i128 * self.num).div_euclid(self.den * 1_000_000_000);
         let o = *self.origin.get_or_insert(first);
         let mut slot = self.slot_of(o, t);
+        // (one hitch leaves every frame after it a place behind: counted, and said, once)
+        let was = std::mem::take(&mut self.behind);
         if slot == self.last + 2 && self.last >= 0 {
             // handed over more than half a frame late (a hitch in the compositor): the
             // slot it missed, not a hole in the file a frame long
-            self.late += 1;
+            self.late += u32::from(!was);
+            self.behind = true;
             slot = self.last + 1;
         } else if slot <= self.last {
             // two frames in one slot (a faster canvas): the next slot, unless
@@ -1254,7 +1308,7 @@ fn run_canvas(rx: Receiver<(Frame, i64, Option<Id>)>, pipes: Consumers, fps: (u3
                 }
                 if said.elapsed() >= Duration::from_secs(5) {
                     let d = dropped.load(Ordering::Relaxed);
-                    if slow > 0 || d != said_dropped || grid.late > 0 {
+                    if slow > 0 || d != said_dropped {
                         tracing::info!(
                             slow,
                             slowest_ms = slowest.as_secs_f64() * 1000.0,

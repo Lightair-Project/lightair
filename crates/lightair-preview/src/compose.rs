@@ -153,6 +153,11 @@ const RATED: Duration = Duration::from_millis(500);
 const LATE: f64 = 1.5;
 /// The longest a frame's GPU work is waited for before the frame is dropped.
 const GPU_WAIT: Duration = Duration::from_secs(1);
+/// How often a compositor nothing is asked of looks whether something is.
+const REST: Duration = Duration::from_millis(100);
+/// This many frames of the same picture are drawn (previews at lower rates have it by then) before
+/// the last one is handed on again instead.
+const STILL_AFTER: u32 = 45;
 /// How often the hub looks for canvases added or removed and outputs started or stopped.
 const HUB_PERIOD: Duration = Duration::from_millis(100);
 /// Overlay scenes drawn at most, bottom first.
@@ -228,11 +233,24 @@ pub(crate) fn start() -> bool {
     })
 }
 
+/// Counts what changed about the previews (shown, hidden, another layer, another scene): the next
+/// frame is drawn for them, though nothing in the picture moved.
+static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A preview wants something else from now on: a compositor at rest looks at once, and a still
+/// picture is drawn again.
+pub(crate) fn asked() {
+    ASKED.fetch_add(1, Ordering::Release);
+    capture::ring();
+}
+
 /// Gives `preview` the program frames of the canvas `target` from now on.
 pub(crate) fn watch(target: Target, preview: &Arc<Shared>) {
     let mut hub = HUB.lock();
     hub.viewers.retain(|v| !std::ptr::eq(v.shared.as_ptr(), Arc::as_ptr(preview)));
     hub.viewers.push(Viewer { target, shared: Arc::downgrade(preview) });
+    drop(hub);
+    asked();
 }
 
 /// Draws the scenes `preview` shows in the program's place from now on (whenever it shows one).
@@ -241,6 +259,8 @@ pub(crate) fn watch_scenes(preview: &Arc<Shared>) {
     if !hub.scenes.iter().any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(preview))) {
         hub.scenes.push(Arc::downgrade(preview));
     }
+    drop(hub);
+    asked();
 }
 
 /// Stops giving `preview` frames of its program, and of any scene in its place.
@@ -306,7 +326,10 @@ fn run_hub() {
         let in_use: HashSet<Id> = canvases.iter().copied().filter(|id| program_source::in_use(*id)).collect();
         {
             let mut hub = HUB.lock();
-            hub.in_use = in_use;
+            if hub.in_use != in_use {
+                hub.in_use = in_use;
+                asked();
+            }
             hub.viewers.retain(|v| v.shared.strong_count() > 0);
             hub.scenes.retain(|w| w.strong_count() > 0);
         }
@@ -381,6 +404,8 @@ fn run(canvas: Id, stop: &AtomicBool) {
         rates: HashMap::new(),
         rated: Instant::now(),
         followed: None,
+        resting: false,
+        still: None,
     };
     let mut next = Instant::now();
     // the last frame was drawn for a new captured picture: the beat follows the capture. One of them
@@ -389,7 +414,16 @@ fn run(canvas: Id, stop: &AtomicBool) {
     let mut locked = false;
     while !stop.load(Ordering::Acquire) {
         let drawn_at = Instant::now();
+        let before = capture::rung();
+        state.resting = false;
         let period = state.tick();
+        if state.resting {
+            // nothing shows or takes this canvas: looked at now and then, and at once when asked
+            capture::wait(before, drawn_at + REST);
+            next = Instant::now();
+            locked = false;
+            continue;
+        }
         state.follow(period);
         // following a capture, the beat is only for when it's late (so a picture arriving a
         // little after a frame's interval isn't beaten to it by a frame without it); otherwise
@@ -495,6 +529,50 @@ struct State {
     rated: Instant,
     /// The capture whose new pictures frames are drawn for as they come.
     followed: Option<Id>,
+    /// Nothing is asked of this canvas (set by a tick that drew nothing).
+    resting: bool,
+    /// The program's picture as last drawn, while nothing in it moves.
+    still: Option<Still>,
+}
+
+/// What a still program picture was drawn from. Everything that can move it is in here, or rules
+/// a still out ([`State::still_of`]): the same again is the same picture.
+#[derive(PartialEq)]
+struct StillOf {
+    /// The document as drawn (held, so its address stays its own).
+    base: Kept,
+    canvas: Id,
+    scenes: Vec<Id>,
+    overlays: Option<Id>,
+    asked: u64,
+    pictures: Vec<(Id, StillPicture)>,
+}
+
+/// A document told apart by its address.
+struct Kept(Arc<Workspace>);
+
+impl PartialEq for Kept {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Which picture a source showed: a captured or provided one, or a made one's texture
+/// (made anew when what it shows changes).
+#[derive(PartialEq)]
+enum StillPicture {
+    Came(buffer_gpu::Which),
+    Made(wgpu::Texture),
+}
+
+/// A program picture that hasn't moved.
+struct Still {
+    of: StillOf,
+    /// Frames drawn of it.
+    times: u32,
+    frame: Frame,
+    hdr: Option<Frame>,
+    submitted: wgpu::SubmissionIndex,
 }
 
 /// Whose a view is.
@@ -541,6 +619,8 @@ struct View {
     failed: Option<(u32, u32)>,
     /// One source drawn alone for a raw recording (see-through, not counted as shown).
     alone: bool,
+    /// Its picture as last drawn, and what of, while nothing in it moves: handed over again as it is.
+    still: Option<(Kept, Vec<(Id, StillPicture)>, Frame)>,
 }
 
 impl View {
@@ -630,11 +710,13 @@ impl State {
         if !program && self.views.is_empty() {
             self.idle();
             self.stop_captures();
+            self.resting = true;
             return period;
         }
         let now = Instant::now();
         let due: Vec<ViewKey> = self.views.iter().filter(|(_, v)| v.due(now, period)).map(|(k, _)| *k).collect();
         if !program {
+            self.still = None;
             // only views: no program picture for the outputs
             program_source::withdraw(self.canvas);
             if due.is_empty() {
@@ -787,6 +869,10 @@ impl State {
         let shown_sources: Vec<&Source> = shown.iter().filter_map(|id| base.sources.get(id).map(|s| &**s)).collect();
         crate::providers::want(canvas.id, &shown_sources);
         let provided: HashMap<Id, bridge::Picture> = crate::providers::frames(&shown_sources);
+        if let Some(native) = self.native.as_mut() {
+            let came = captured.iter().map(|(id, c)| (*id, c.serial));
+            native.timed.pictures(came.chain(provided.iter().map(|(id, p)| (*id, p.serial))).collect());
+        }
         let time = self.clock.elapsed().as_secs_f32();
         // every picture, before drawing: which sources keep their effects depends on them
         let mut shots: HashMap<Id, Shot> = HashMap::new();
@@ -899,9 +985,60 @@ impl State {
             };
             let mut pictures = Ready { shots: &shots, own: &own, shrunk: &shrunk, stinger: stinger.clone() };
             let scopes = showing.iter().find_map(|p| p.scope_link());
-            let drawn =
-                draw_program(&self.gpu, drawer, &ws, switch.as_ref(), overlays, canvas.id, &mut pictures, time, scopes);
+            // nothing in the picture moved: the last one goes on to the outputs again, at the same
+            // rate, and neither it nor the window showing it is drawn anew
+            let moves = switch.is_some()
+                || scopes.is_some()
+                || hdr.is_some()
+                || self.ghost.is_some()
+                || lightair_host::show::mix().is_some()
+                || !wanted.is_empty()
+                || !masks.is_empty()
+                || !own.is_empty()
+                || !shrunk.is_empty();
+            let still_of = (!moves && cfg!(target_os = "macos"))
+                .then(|| {
+                    let on_air: HashSet<Id> = on_air.iter().filter_map(|s| base.scene(*s)).flat_map(|s| s.objects.iter().filter_map(|o| o.source)).collect();
+                    still_pictures(&base, &on_air, &shots, &captured, &provided)
+                })
+                .flatten()
+                .map(|pictures| StillOf {
+                    base: Kept(base.clone()),
+                    canvas: canvas.id,
+                    scenes: on_air.clone(),
+                    overlays,
+                    asked: ASKED.load(Ordering::Acquire),
+                    pictures,
+                });
+            let same = still_of.is_some() && self.still.as_ref().map(|s| &s.of) == still_of.as_ref();
+            let rests = same && self.still.as_ref().is_some_and(|s| s.times >= STILL_AFTER);
+            if rests && let Some(s) = &self.still {
+                lightair_host::program::count_frame(canvas.id, started.elapsed(), period);
+                let handover = self.handover.get_or_insert_with(|| Handover::start(&self.gpu));
+                handover.send(Handed {
+                    frame: s.frame.clone(),
+                    hdr: s.hdr.clone(),
+                    submitted: s.submitted.clone(),
+                    previews: Vec::new(),
+                    canvas: canvas.id,
+                    stamps: None,
+                    drawn: beyond.clone(),
+                });
+            }
+            let drawn = if rests {
+                None
+            } else {
+                draw_program(&self.gpu, drawer, &ws, switch.as_ref(), overlays, canvas.id, &mut pictures, time, scopes)
+            };
             if let Some((frame, hdr_frame, submitted)) = drawn {
+                let times = self.still.take().filter(|_| same).map_or(0, |s| s.times.saturating_add(1));
+                self.still = still_of.map(|of| Still {
+                    of,
+                    times,
+                    frame: frame.clone(),
+                    hdr: hdr_frame.clone(),
+                    submitted: submitted.clone(),
+                });
                 for preview in &showing {
                     if !self.fed.iter().any(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(preview))) {
                         self.fed.push(Arc::downgrade(preview));
@@ -926,6 +1063,7 @@ impl State {
             };
             if view.drawer.as_ref().is_none_or(|d| d.size != view.size) {
                 view.drawer = None;
+                view.still = None;
                 if view.failed == Some(view.size) {
                     continue;
                 }
@@ -943,6 +1081,22 @@ impl State {
                 }
             }
             let Some(drawer) = view.drawer.as_mut() else { continue };
+            // (a sheet of overlays is mostly pages painted less often than the canvas is drawn)
+            let still_of = (view.alone && own.is_empty() && shrunk.is_empty() && masks.is_empty())
+                .then(|| {
+                    let of: HashSet<Id> = base.scene(view.scene)?.objects.iter().filter_map(|o| o.source).collect();
+                    still_pictures(&base, &of, &shots, &captured, &provided)
+                })
+                .flatten();
+            if let (Some(of), Some((doc, was, picture)), ViewTo::Output(key)) = (&still_of, &view.still, &view.to)
+                && Arc::ptr_eq(&doc.0, &base)
+                && of == was
+            {
+                program_source::publish_scene(*key, picture);
+                view.drawn = Some(now);
+                continue;
+            }
+            view.still = None;
             let mut pictures = Ready { shots: &shots, own: &own, shrunk: &shrunk, stinger: None };
             match mixing.filter(|m| m.to == view.scene && matches!(view.to, ViewTo::Preview(_))) {
                 Some(m) => {
@@ -959,6 +1113,7 @@ impl State {
                 continue;
             }
             drawer.ring.handed(i);
+            view.still = still_of.map(|of| (Kept(base.clone()), of, drawer.ring.slots[i].buffer.clone()));
             view.drawn = Some(now);
             match (&view.to, preview) {
                 (_, Some(preview)) => preview.feed_scene(&drawer.ring.slots[i].buffer, view.generation),
@@ -1122,6 +1277,7 @@ impl State {
 
     /// Draws nothing: the camera looks let go, the outputs given no picture, nothing shown.
     fn idle(&mut self) {
+        self.still = None;
         lightair_host::show::set_drawn(self.canvas, None);
         if let Some(native) = self.native.as_mut() {
             native.forget_looks();
@@ -1196,6 +1352,7 @@ impl State {
                 drawer: None,
                 failed: None,
                 alone: false,
+                still: None,
             });
             if view.generation != shown.generation {
                 view.generation = shown.generation;
@@ -1221,10 +1378,12 @@ impl State {
                 drawer: None,
                 failed: None,
                 alone: t.sheet.is_some(),
+                still: None,
             });
             if view.scene != t.scene {
                 view.scene = t.scene;
                 view.drawn = None;
+                view.still = None;
             }
             view.size = size;
             view.period = period;
@@ -1442,6 +1601,10 @@ impl Handover {
                 program_source::publish(h.canvas, &h.frame, &h.drawn);
                 if let Some(stamps) = h.stamps {
                     latency::shown(stamps);
+                }
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                if !h.previews.is_empty() {
+                    FIRST.call_once(|| tracing::info!("first live picture"));
                 }
             }
         });
@@ -2174,6 +2337,42 @@ fn made_here(source: &Source) -> bool {
         crate::backdrop::KIND => true,
         _ => crate::slideshow::drawn(source),
     }
+}
+
+/// Which picture each of `sources` shows, when all of them are ones that stand still until another
+/// comes: pictures, text, colours and timers made here, captured and provided ones, none with an
+/// effect (many move by themselves). `None`: something may move.
+fn still_pictures(
+    ws: &Workspace,
+    sources: &HashSet<Id>,
+    shots: &HashMap<Id, Shot>,
+    captured: &HashMap<Id, capture::Captured>,
+    provided: &HashMap<Id, bridge::Picture>,
+) -> Option<Vec<(Id, StillPicture)>> {
+    let mut out = Vec::with_capacity(sources.len());
+    for id in sources {
+        let source = ws.sources.get(id)?;
+        if source.effects.iter().any(|e| e.enabled && !e.kind.starts_with("audio.")) {
+            return None;
+        }
+        // (one with no picture yet isn't drawn; when it has one, that's another picture)
+        let Some(shot) = shots.get(id) else { continue };
+        let which = if let Some(c) = captured.get(id) {
+            StillPicture::Came(buffer_gpu::Which::of(&c.buffer, c.serial))
+        } else if let Some(p) = provided.get(id) {
+            StillPicture::Came(buffer_gpu::Which::of(&p.buffer, p.serial))
+        } else if matches!(source.kind.as_str(), templates::IMAGE | templates::COLOUR | templates::TEXT | templates::TIMER | crate::backdrop::KIND) {
+            match &shot.picture {
+                Picture::Texture(t) => StillPicture::Made(t.clone()),
+                _ => return None,
+            }
+        } else {
+            return None;
+        };
+        out.push((*id, which));
+    }
+    out.sort_by_key(|(id, _)| *id);
+    Some(out)
 }
 
 /// Whether the compositor draws the widget `source` itself on air, not its page.
