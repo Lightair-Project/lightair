@@ -1097,6 +1097,29 @@
     if (src.lastIndexOf('blob:', 0) === 0) return im.__lightairMoving || '';
     return MOVING.test(src) ? src : '';
   }
+  // a canvas as a picture an <img> can show: an uncompressed bitmap with its transparency
+  // (encoding one is work Chromium puts off until a page is idle, which a stepped one never is)
+  async function still(canvas, until) {
+    var w = canvas.width, h = canvas.height;
+    var px = canvas.getContext('2d').getImageData(0, 0, w, h).data;
+    var head = new DataView(new ArrayBuffer(122));
+    head.setUint16(0, 0x424d);
+    head.setUint32(2, 122 + px.length, true);
+    head.setUint32(10, 122, true);
+    head.setUint32(14, 108, true); // BITMAPV4HEADER, its rows from the top
+    head.setInt32(18, w, true);
+    head.setInt32(22, -h, true);
+    head.setUint16(26, 1, true);
+    head.setUint16(28, 32, true);
+    head.setUint32(30, 3, true); // each channel where its mask says
+    head.setUint32(34, px.length, true);
+    [0xff, 0xff00, 0xff0000, 0xff000000].forEach(function (m, i) { head.setUint32(54 + i * 4, m, true); });
+    head.setUint32(70, 0x73524742, true); // sRGB
+    var im = new Image();
+    im.src = URL.createObjectURL(new Blob([head.buffer, px], { type: 'image/bmp' }));
+    await im.decode();
+    return { until: until, image: im };
+  }
   function loadMoving(src, origin) {
     var p = { origin: origin, ready: null, done: false, frames: [], total: 0, loops: Infinity };
     p.ready = native
@@ -1108,18 +1131,18 @@
         await dec.completed;
         var track = dec.tracks.selectedTrack;
         if (isFinite(track.repetitionCount)) p.loops = track.repetitionCount + 1;
+        var made = [];
         for (var i = 0; i < track.frameCount; i++) {
           var f = (await dec.decode({ frameIndex: i })).image;
           var c = new OffscreenCanvas(f.displayWidth, f.displayHeight);
-          c.getContext('2d').drawImage(f, 0, 0);
+          c.getContext('2d', { willReadFrequently: true }).drawImage(f, 0, 0);
           p.total += Math.max(10, (f.duration || 100000) / 1000);
           f.close();
-          var im = new Image();
-          im.src = URL.createObjectURL(await c.convertToBlob());
-          await im.decode();
-          p.frames.push({ until: p.total, image: im });
+          // (all at once: a page is loaded again for a seek back)
+          made.push(still(c, p.total));
         }
         dec.close();
+        p.frames = await Promise.all(made);
       })
       .catch(function (e) { warn('a moving picture (' + src + '): ' + e); })
       .then(function () { p.done = true; });

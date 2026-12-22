@@ -1831,26 +1831,30 @@ impl EditSession {
                 }
             }
         }
-        self.change(
-            |s| match put {
-                // the media kept, nothing placed
-                Put::Keep => {
-                    for mut part in parts {
-                        if let Some(mut m) = part.media.take() {
-                            if let (Some(dir), Some(item)) = (&looks, m.item.filter(|_| m.studio_take.is_some())) {
-                                m.look = Some(dir.join(format!("{item}.json")));
-                            }
-                            s.add_media(m);
+        // (a raw recording goes in as it went on air: the magnet doesn't close its gaps)
+        let timed = parts.iter().any(|p| !p.spans.is_empty());
+        let place = |s: &mut SeqMut| match put {
+            // the media kept, nothing placed
+            Put::Keep => {
+                for mut part in parts {
+                    if let Some(mut m) = part.media.take() {
+                        if let (Some(dir), Some(item)) = (&looks, m.item.filter(|_| m.studio_take.is_some())) {
+                            m.look = Some(dir.join(format!("{item}.json")));
                         }
+                        s.add_media(m);
                     }
                 }
-                // the parts placed together, sounds apart, linked (lightair-render's add_parts)
-                _ => {
-                    s.add_parts(parts, at, track, looks.as_deref());
-                }
-            },
-            cx,
-        );
+            }
+            // the parts placed together, sounds apart, linked (lightair-render's add_parts)
+            _ => {
+                s.add_parts(parts, at, track, looks.as_deref());
+            }
+        };
+        if timed {
+            self.change_keeping_gaps(place, cx);
+        } else {
+            self.change(place, cx);
+        }
     }
 
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {

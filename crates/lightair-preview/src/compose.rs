@@ -582,10 +582,10 @@ impl State {
         // a source shown alone (its projector) is drawn as a scene of its own, with its id
         let solos: Vec<Id> =
             asked.iter().map(|(_, v)| v.scene).filter(|id| prepared.sources.contains_key(id)).collect();
-        // and a source a raw recording records alone, a scene of its own at its picture's size
-        let alone: Vec<(Id, program_source::Solo)> = program_source::scene_targets(self.canvas)
+        // and the sources a raw recording records apart from the show, each sheet of them a scene
+        let alone: Vec<(Id, program_source::Sheet)> = program_source::scene_targets(self.canvas)
             .into_iter()
-            .filter_map(|t| Some((t.scene, t.solo.filter(|s| prepared.sources.contains_key(&s.source))?)))
+            .filter_map(|t| Some((t.scene, t.sheet.filter(|s| s.places.iter().any(|(id, _)| prepared.sources.contains_key(id)))?)))
             .collect();
         let base = self.doc.update(&prepared, &solos, &alone, &canvas);
         // the scenes previews show in the program's place (those still in the document)
@@ -1019,10 +1019,10 @@ impl State {
             view.size = size;
             view.period = period;
         }
-        // an output's scene: at the canvas's size (a source alone: at its own), at most at its rate
+        // an output's scene: at the canvas's size (a sheet of sources: at its own), at most at its rate
         let whole = (canvas.width.max(2) & !1, canvas.height.max(2) & !1);
         for t in targets {
-            let size = t.solo.map_or(whole, |s| (s.size.0.max(2) & !1, s.size.1.max(2) & !1));
+            let size = t.sheet.as_ref().map_or(whole, |s| (s.size.0.max(2) & !1, s.size.1.max(2) & !1));
             let (num, den) = (t.fps.0.max(1) as f64, t.fps.1.max(1) as f64);
             let period = Duration::from_secs_f64(den / num).max(tick);
             let view = self.views.entry(ViewKey::Output(t.key)).or_insert_with(|| View {
@@ -1034,7 +1034,7 @@ impl State {
                 drawn: None,
                 drawer: None,
                 failed: None,
-                alone: t.solo.is_some(),
+                alone: t.sheet.is_some(),
             });
             if view.scene != t.scene {
                 view.scene = t.scene;
@@ -1362,7 +1362,7 @@ struct Doc {
     /// The sources `base` has a scene of their own for, and the canvas's size they're fitted to.
     solos: (Vec<Id>, u32, u32),
     /// The sources recorded alone it has a scene for (the scene's id and the source).
-    alone: Vec<(Id, program_source::Solo)>,
+    alone: Vec<(Id, program_source::Sheet)>,
 }
 
 impl Default for Doc {
@@ -1388,7 +1388,7 @@ impl Doc {
         &mut self,
         ws: &Arc<Workspace>,
         solos: &[Id],
-        recorded: &[(Id, program_source::Solo)],
+        recorded: &[(Id, program_source::Sheet)],
         canvas: &Canvas,
     ) -> Arc<Workspace> {
         let alone = (solos.to_vec(), canvas.width, canvas.height);
@@ -1644,17 +1644,21 @@ fn solo_scene(source: Id, canvas: &Canvas) -> Scene {
     scene
 }
 
-/// A scene (with the id `scene`) showing `solo`'s source alone, laid out so that drawn at the
-/// solo's size it fills the frame: a box of that shape as wide as `canvas` (the renderer scales
-/// the canvas's width to the frame's).
-fn recorded_scene(scene: Id, solo: &program_source::Solo, canvas: &Canvas) -> Scene {
-    let w = canvas.width.max(1) as f32;
-    let h = w * solo.size.1.max(1) as f32 / solo.size.0.max(1) as f32;
-    let mut object = lightair_model::Object::new("", solo.source, [(canvas.id, Layout::boxed(0.0, 0.0, w, h))]);
-    object.id = scene;
+/// A scene (with the id `scene`) showing `sheet`'s sources, each in its place, laid out so that
+/// drawn at the sheet's size they're at their own: the sheet is as wide as `canvas` (the renderer
+/// scales the canvas's width to the frame's).
+fn recorded_scene(scene: Id, sheet: &program_source::Sheet, canvas: &Canvas) -> Scene {
+    let k = canvas.width.max(1) as f32 / sheet.size.0.max(1) as f32;
     let mut out = Scene::new("");
     out.id = scene;
-    out.objects = vec![object];
+    for (source, at) in sheet.places.iter() {
+        let [x, y, w, h] = at.map(|v| v as f32 * k);
+        out.objects.push(lightair_model::Object::new("", *source, [(canvas.id, Layout::boxed(x, y, w, h))]));
+    }
+    // (the same objects every time it's made, so nothing about them starts again)
+    for (o, (source, _)) in out.objects.iter_mut().zip(sheet.places.iter()) {
+        o.id = *source;
+    }
     out
 }
 

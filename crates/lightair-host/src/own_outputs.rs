@@ -4442,7 +4442,7 @@ pub fn start_virtual_camera_scene(scene: Id, canvas: Id) -> Result<(), String> {
                 scene,
                 canvas,
                 fps: (shape.2, shape.3),
-                solo: None,
+                sheet: None,
             });
             with(|st| {
                 st.camera = Some(id);

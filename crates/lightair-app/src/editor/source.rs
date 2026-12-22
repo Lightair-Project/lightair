@@ -626,7 +626,7 @@ impl EditSession {
 
     /// A change as one undo step that leaves gaps where it made them (lift: the magnet doesn't
     /// close them). Whether anything changed.
-    fn change_keeping_gaps(
+    pub(super) fn change_keeping_gaps(
         &mut self,
         f: impl FnOnce(&mut lightair_render::sequence::SeqMut),
         cx: &mut Context<Self>,

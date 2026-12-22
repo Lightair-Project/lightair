@@ -9,9 +9,12 @@
 //!   or turn it off.
 //! - **Everything else** (browser sources and widgets, media, avatars, phone cameras, timers,
 //!   video feeds, guests…): drawn by the compositor alone, at its own picture's size, as on air
-//!   (its effects in it), into a feed of the take's (`crate::program::SceneTarget::solo`). Kept
+//!   (its effects in it), into a feed of the take's (`crate::program::SceneTarget::sheet`). Kept
 //!   see-through on macOS (HEVC with an alpha layer), so an overlay stays an overlay in the
-//!   Editor; a guest's, a phone camera's and a DSLR's pictures are opaque and recorded so.
+//!   Editor, and side by side in one video ([`sheets`]): a Mac's encoder drops frames with a file
+//!   for each of several, not with one of them all. Each has a `.slot` file of its own that reads
+//!   as a video of it alone (`lightair_render::slots`). A guest's, a phone camera's and a DSLR's
+//!   pictures are opaque, each recorded to a file of its own.
 //!
 //! The sound is only in its own files (the mixer strips whose raw REC is lit, and the master),
 //! started beside this.
@@ -19,6 +22,8 @@
 use std::path::{Path, PathBuf};
 
 use lightair_model::{Id, Source};
+
+mod sheets;
 
 /// The background effect a camera source has in the Studio, as `take.json` keeps it: the
 /// effect's own settings ([`lightair_render::cam_background::Look`], the last switched on, as the
@@ -65,16 +70,50 @@ pub struct Track {
     pub alpha: bool,
     /// Its feed (its recording's key).
     pub key: Id,
+    /// When it lost its place in the video it shared, on the take's clock (it had stopped
+    /// showing; it has another track if it came back).
+    pub until_ms: Option<u64>,
+    /// Its place in a video it shares: `file` is then its `.slot` file.
+    pub shared: Option<Shared>,
+}
+
+/// A track's place in a video shared with others.
+#[derive(Debug, Clone)]
+pub struct Shared {
+    /// The video and its size.
+    pub sheet: PathBuf,
+    pub sheet_size: (u32, u32),
+    /// Its box: left, top, width, height.
+    pub at: [u32; 4],
+    /// It was there from the video's start.
+    pub first: bool,
 }
 
 impl Track {
     /// When its file's first picture was written, while it records.
     pub fn began(&self) -> Option<std::time::Instant> {
         use crate::outputs::{OutputKey, OutputState, runtime};
+        if self.shared.as_ref().is_some_and(|s| !s.first) {
+            return None;
+        }
         match runtime().get(OutputKey::Recording(self.key)).state {
             OutputState::Active { since } => Some(since),
             _ => None,
         }
+    }
+
+    /// Writes its `.slot` file, when it shares a video, which began at `sheet_ms` on the take's
+    /// clock.
+    pub fn write_slot(&self, sheet_ms: u64) -> std::io::Result<()> {
+        let Some(s) = &self.shared else { return Ok(()) };
+        lightair_render::slots::Slot {
+            sheet: s.sheet.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            sheet_size: s.sheet_size,
+            at: s.at,
+            from_ms: if s.first { 0 } else { self.start_ms.saturating_sub(sheet_ms) },
+            to_ms: self.until_ms.map(|t| t.saturating_sub(sheet_ms)),
+        }
+        .write(&self.file)
     }
 }
 
@@ -92,8 +131,9 @@ pub struct StudioTake {
     pub tracks: Vec<Track>,
     /// Each track's feed (its recording's key).
     keys: Vec<Id>,
-    /// The feeds drawn by the compositor (sources alone).
+    /// The feeds drawn by the compositor (sources apart from the show).
     alone: Vec<Id>,
+    sheets: Vec<sheets::Sheet>,
     folder: PathBuf,
     /// The canvas the sources are drawn in.
     canvas: Id,
@@ -143,6 +183,23 @@ fn size_of(buffer: &crate::buffers::Buffer) -> (u32, u32) {
 /// The largest side a source drawn alone is recorded at.
 const LONGEST: u32 = 3840;
 
+/// The most a take's video is recorded at (kbit/s).
+const MOST_KBPS: u32 = 80_000;
+
+/// What a picture of this size and rate is recorded at (kbit/s): generous, as the Editor encodes
+/// again from it.
+#[cfg(any(target_os = "macos", windows))]
+fn kbps(size: (u32, u32), fps: (u32, u32)) -> u32 {
+    let px = size.0 as u64 * size.1 as u64 * fps.0 as u64 / fps.1.max(1) as u64;
+    (px / 40_000).clamp(6_000, MOST_KBPS as u64) as u32
+}
+
+/// A sheet as the compositor draws it.
+#[cfg(any(target_os = "macos", windows))]
+fn drawn_as(s: &sheets::Sheet) -> crate::program::Sheet {
+    crate::program::Sheet { size: s.size, places: s.places.iter().map(|p| (p.source, p.at)).collect() }
+}
+
 /// What a source's file is, for `take.json`.
 fn kind_of(source: &Source) -> &'static str {
     match source.kind.as_str() {
@@ -177,6 +234,7 @@ impl StudioTake {
             tracks: Vec::new(),
             keys: Vec::new(),
             alone: Vec::new(),
+            sheets: Vec::new(),
             folder: folder.to_path_buf(),
             canvas,
             fps,
@@ -187,18 +245,26 @@ impl StudioTake {
 
     /// Whether `source` has a file in this take.
     pub fn records(&self, source: Id) -> bool {
-        self.tracks.iter().any(|t| t.source == source)
+        self.tracks.iter().any(|t| t.source == source && t.until_ms.is_none())
+    }
+
+    /// The sources showing at `at_ms` (the take's clock): one that hasn't for a while may lose its
+    /// place in a video it shares to one that shows.
+    pub fn note(&mut self, showing: &[Id], at_ms: u64) {
+        for s in &mut self.sheets {
+            s.note(showing, at_ms);
+        }
     }
 
     /// Starts a file for each of `wants` not recorded yet, from `at_ms` on the take's clock
-    /// (`paused`: the take is paused now, so the new file is too). The tracks started.
+    /// (`paused`: the take is paused now, so the new file is too): `tracks` has them after.
     pub fn add(
         &mut self,
         wants: Vec<Want>,
         at_ms: u64,
         paused: bool,
         outputs: &mut crate::outputs_host::Outputs,
-    ) -> Result<Vec<Track>, String> {
+    ) -> Result<(), String> {
         #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (wants, at_ms, paused, outputs);
@@ -206,10 +272,9 @@ impl StudioTake {
         }
         #[cfg(any(target_os = "macos", windows))]
         {
-            use crate::outputs::{Container, RecordingConfig, default_encoders};
-
             std::fs::create_dir_all(&self.folder).map_err(|e| format!("Can't create the take's folder: {e}"))?;
-            let mut added = Vec::new();
+            // the see-through ones, side by side in one video
+            let mut overlays: Vec<(Source, String, (u32, u32))> = Vec::new();
             for want in wants {
                 let source = want.source;
                 let id = source.id;
@@ -230,12 +295,6 @@ impl StudioTake {
                 // (no larger than 4K on its longest side)
                 let k = (LONGEST as f32 / w.max(h) as f32).min(1.0);
                 let (w, h) = (even((w as f32 * k).round() as u32), even((h as f32 * k).round() as u32));
-                let key = Id::new();
-                let fps = match self.screen_fps.filter(|f| screen && *f > 0) {
-                    Some(f) => (f, 1),
-                    None => self.fps,
-                };
-                crate::program::set_feed_shape(key, Some((w, h, fps.0.max(1), fps.1.max(1))));
                 let name = if captured {
                     let n = self.tracks.iter().filter(|t| t.kind == kind && t.source_kind == source.kind).count() + 1;
                     let word = if screen { "Screen" } else { "Camera" };
@@ -243,54 +302,25 @@ impl StudioTake {
                 } else {
                     want.name.clone()
                 };
-                let mut stem = file_stem(&name);
-                if self.tracks.iter().any(|t| t.file.file_stem().is_some_and(|f| f.to_string_lossy() == stem)) {
-                    stem = format!("{stem}-{}", self.tracks.len() + 1);
-                }
-                let file = self.folder.join(format!("{stem}.mp4"));
                 // see-through where the compositor draws it alone, but the opaque cameras
-                let alpha = cfg!(target_os = "macos") && !captured && !matches!(kind, "camera" | "guest");
-                // a generous bitrate: the Editor re-encodes from these
-                let kbps =
-                    ((w as u64 * h as u64 * fps.0 as u64 / fps.1.max(1) as u64) / 40_000).clamp(6_000, 80_000) as u32;
-                let mut enc = default_encoders(&self.encoders, kbps, false);
-                enc.keyint_sec = 1;
-                enc.alpha = alpha;
-                let cfg = RecordingConfig {
-                    canvas: key,
-                    path: file.clone(),
-                    label: None,
-                    split_minutes: None,
-                    split_gb: None,
-                    container: Container::HybridMp4,
-                    encoders: enc,
-                    extra_mixes: Vec::new(),
-                    // picture only: the take's sound is its own files (the mixer's strips)
-                    sound: false,
+                if cfg!(target_os = "macos") && !captured && !matches!(kind, "camera" | "guest") {
+                    overlays.push((source, name, (w, h)));
+                    continue;
+                }
+                let key = Id::new();
+                let fps = match self.screen_fps.filter(|f| screen && *f > 0) {
+                    Some(f) => (f, 1),
+                    None => self.fps,
                 };
+                let file = self.file_for(&name, "mp4");
                 if captured {
+                    crate::program::set_feed_shape(key, Some((w, h, fps.0.max(1), fps.1.max(1))));
                     feeds::FEEDS.lock().get_or_insert_with(Default::default).insert(id, key);
                 } else {
-                    crate::program::add_scene_target(crate::program::SceneTarget {
-                        key,
-                        scene: Id::new(),
-                        canvas: self.canvas,
-                        fps,
-                        solo: Some(crate::program::Solo { source: id, size: (w, h) }),
-                    });
-                    self.alone.push(key);
+                    self.draw(key, Id::new(), fps, crate::program::Sheet::of(id, (w, h)));
                 }
-                if let Err(e) = outputs.start_recording(&cfg, Some(key)) {
-                    if added.is_empty() && self.tracks.is_empty() {
-                        self.let_go();
-                    }
-                    return Err(e);
-                }
-                if paused {
-                    outputs.pause_recording(true);
-                }
-                self.keys.push(key);
-                let track = Track {
+                self.start(key, &file, kbps((w, h), fps), false, paused, outputs)?;
+                self.tracks.push(Track {
                     name,
                     screen,
                     kind,
@@ -301,14 +331,178 @@ impl StudioTake {
                     height: h,
                     fps,
                     start_ms: at_ms,
-                    alpha,
+                    alpha: false,
                     key,
-                };
-                self.tracks.push(track.clone());
-                added.push(track);
+                    until_ms: None,
+                    shared: None,
+                });
             }
-            Ok(added)
+            self.add_overlays(overlays, at_ms, paused, outputs)
         }
+    }
+
+    /// Records the see-through sources `overlays` (each with its name and size): in a place that's
+    /// free in a video running, else side by side in a new one.
+    #[cfg(any(target_os = "macos", windows))]
+    fn add_overlays(
+        &mut self,
+        overlays: Vec<(Source, String, (u32, u32))>,
+        at_ms: u64,
+        paused: bool,
+        outputs: &mut crate::outputs_host::Outputs,
+    ) -> Result<(), String> {
+        let mut new = Vec::new();
+        for (source, name, size) in overlays {
+            let took = (0..self.sheets.len()).find_map(|i| Some((i, self.sheets[i].take(source.id, size, at_ms)?)));
+            let Some((i, (at, lost))) = took else {
+                new.push((source, name, size));
+                continue;
+            };
+            for t in self.tracks.iter_mut().filter(|t| t.key == self.sheets[i].key && t.until_ms.is_none()) {
+                if lost.contains(&t.source) {
+                    t.until_ms = Some(at_ms);
+                }
+            }
+            let s = &self.sheets[i];
+            let (key, scene, fps, drawn) = (s.key, s.scene, s.fps, drawn_as(s));
+            let shared = Shared { sheet: s.file.clone(), sheet_size: s.size, at, first: false };
+            self.draw(key, scene, fps, drawn);
+            self.push_overlay(source, name, size, key, shared, at_ms);
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+        let sizes: Vec<(u32, u32)> = new.iter().map(|n| n.2).collect();
+        let mut new: Vec<_> = new.into_iter().map(Some).collect();
+        for (size, places) in sheets::pack(&sizes) {
+            let sheet = sheets::Sheet {
+                key: Id::new(),
+                scene: Id::new(),
+                fps: self.fps,
+                file: self.file_for("Overlays", "mp4"),
+                size: (even(size.0), even(size.1)),
+                places: places
+                    .iter()
+                    .filter_map(|(i, at)| {
+                        Some(sheets::Place { source: new[*i].as_ref()?.0.id, at: *at, hidden_ms: None })
+                    })
+                    .collect(),
+            };
+            // (as many bits as a file for each would have)
+            let bits: u32 = places.iter().map(|(_, at)| kbps((at[2], at[3]), self.fps)).sum();
+            let (key, file, size) = (sheet.key, sheet.file.clone(), sheet.size);
+            tracing::info!(
+                ?size,
+                overlays = places.len(),
+                kbps = bits.min(MOST_KBPS),
+                "raw recording: overlays side by side"
+            );
+            self.draw(key, sheet.scene, self.fps, drawn_as(&sheet));
+            self.sheets.push(sheet);
+            if let Err(e) = self.start(key, &file, bits.min(MOST_KBPS), true, paused, outputs) {
+                self.sheets.pop();
+                return Err(e);
+            }
+            for (i, at) in places {
+                if let Some((source, name, own)) = new[i].take() {
+                    let shared = Shared { sheet: file.clone(), sheet_size: size, at, first: true };
+                    self.push_overlay(source, name, own, key, shared, at_ms);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    fn push_overlay(&mut self, source: Source, name: String, size: (u32, u32), key: Id, shared: Shared, at_ms: u64) {
+        let track = Track {
+            file: self.file_for(&name, lightair_render::slots::EXTENSION),
+            name,
+            screen: false,
+            kind: kind_of(&source),
+            source: source.id,
+            source_kind: source.kind.clone(),
+            width: size.0,
+            height: size.1,
+            fps: self.fps,
+            start_ms: at_ms,
+            alpha: true,
+            key,
+            until_ms: None,
+            shared: Some(shared),
+        };
+        // (written again when the take ends, once its video's own start is known)
+        if let Err(e) = track.write_slot(at_ms) {
+            tracing::warn!(%e, "raw recording: an overlay's place couldn't be written");
+        }
+        self.tracks.push(track);
+    }
+
+    /// A file for `name` in the take's folder that none of its tracks has.
+    #[cfg(any(target_os = "macos", windows))]
+    fn file_for(&self, name: &str, ext: &str) -> PathBuf {
+        let stem = file_stem(name);
+        let used = |stem: &str| {
+            let has = |f: &Path| f.file_stem().is_some_and(|f| f.to_string_lossy() == stem);
+            self.tracks.iter().any(|t| has(&t.file)) || self.sheets.iter().any(|s| has(&s.file))
+        };
+        let (mut n, mut free) = (1, stem.clone());
+        while used(&free) {
+            n += 1;
+            free = format!("{stem}-{n}");
+        }
+        self.folder.join(format!("{free}.{ext}"))
+    }
+
+    /// The compositor draws `sheet` for the feed `key` from now on.
+    #[cfg(any(target_os = "macos", windows))]
+    fn draw(&mut self, key: Id, scene: Id, fps: (u32, u32), sheet: crate::program::Sheet) {
+        if !self.alone.contains(&key) {
+            crate::program::set_feed_shape(key, Some((sheet.size.0, sheet.size.1, fps.0.max(1), fps.1.max(1))));
+            self.alone.push(key);
+        }
+        let target = crate::program::SceneTarget { key, scene, canvas: self.canvas, fps, sheet: Some(sheet) };
+        crate::program::add_scene_target(target);
+    }
+
+    /// Starts recording the feed `key` to `file`, picture only.
+    #[cfg(any(target_os = "macos", windows))]
+    fn start(
+        &mut self,
+        key: Id,
+        file: &Path,
+        kbps: u32,
+        alpha: bool,
+        paused: bool,
+        outputs: &mut crate::outputs_host::Outputs,
+    ) -> Result<(), String> {
+        use crate::outputs::{Container, RecordingConfig, default_encoders};
+        let mut enc = default_encoders(&self.encoders, kbps, false);
+        enc.keyint_sec = 1;
+        enc.alpha = alpha;
+        let cfg = RecordingConfig {
+            canvas: key,
+            path: file.to_path_buf(),
+            label: None,
+            split_minutes: None,
+            split_gb: None,
+            container: Container::HybridMp4,
+            encoders: enc,
+            extra_mixes: Vec::new(),
+            // picture only: the take's sound is its own files (the mixer's strips)
+            sound: false,
+        };
+        if let Err(e) = outputs.start_recording(&cfg, Some(key)) {
+            if self.tracks.is_empty() {
+                self.let_go();
+            }
+            return Err(e);
+        }
+        if paused {
+            outputs.pause_recording(true);
+        }
+        self.keys.push(key);
+        Ok(())
     }
 
     /// Whether every file has stopped (the take can be let go).

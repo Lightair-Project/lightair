@@ -85,6 +85,19 @@ impl StudioTakeRun {
         self.pauses.iter().map(|&(a, b)| b.unwrap_or(at).min(at).saturating_sub(a)).sum()
     }
 
+    /// Each file's own start, on the take's clock (encoders come up one after another).
+    fn settle_starts(&mut self) {
+        for k in &mut self.tracks {
+            if let Some(at) = k.began()
+                && let Some(late) = at.checked_duration_since(self.started)
+            {
+                let paused: std::time::Duration =
+                    self.pauses.iter().map(|&(a, b)| b.unwrap_or(late).min(late).saturating_sub(a)).sum();
+                k.start_ms = (late - paused).as_millis() as u64;
+            }
+        }
+    }
+
     /// Its pauses as its files leave them out: where on their clock, and how long.
     fn file_pauses(&self) -> Vec<lightair_widgets::take::Pause> {
         self.pauses
@@ -1523,9 +1536,7 @@ impl Studio {
         let zoom =
             tracks.iter().find(|t| t.screen).and_then(|t| lightair_host::pointer::look_for(&workspace, t.source));
         let title = format!("Raw · {}", chrono::Local::now().format("%-d %b, %H:%M"));
-        let mut item = Item::new(Kind::StudioTake, title, Vec::new(), chrono::Utc::now().timestamp_millis());
-        item.files =
-            tracks.iter().map(|t| ItemFile { track: Some(t.name.clone()), ..ItemFile::new(t.file.clone()) }).collect();
+        let mut item = Item::new(Kind::StudioTake, title, track_files(&tracks), chrono::Utc::now().timestamp_millis());
         let workspace_dir = self.workspace_dir();
         if let Some(dir) = &workspace_dir {
             item.thumbnail = Some(recordings::thumbnails_dir(dir).join(format!("{}.png", item.id)));
@@ -1575,6 +1586,14 @@ impl Studio {
             }
         }
         t.item.duration_ms = Some(t.elapsed().as_millis() as u64);
+        t.settle_starts();
+        // each overlay's place in the video it shares, now that video's own start is known
+        for k in t.tracks.iter().filter(|k| k.shared.is_some()) {
+            let sheet = t.tracks.iter().find(|f| f.key == k.key && f.shared.as_ref().is_some_and(|s| s.first));
+            if let Err(e) = k.write_slot(sheet.map_or(0, |f| f.start_ms)) {
+                tracing::warn!(%e, "raw recording: an overlay's place couldn't be written");
+            }
+        }
         self.engine.post(|s| s.outputs.stop_recording());
         let report = self.engine.call(|s| s.reconciler.stop_multitrack());
         let chat = self.chat.clone();
@@ -1655,6 +1674,8 @@ impl Studio {
                 "fps": k.fps.0 as f64 / k.fps.1.max(1) as f64,
                 // when its file started (it first showed), on the take's clock
                 "start_ms": k.start_ms,
+                // when it lost its place in the video it shared (`file` is then its `.slot`)
+                "until_ms": k.until_ms,
                 // see-through where nothing of it covers the picture
                 "alpha": k.alpha,
                 // a remote guest's key, to tell their own recording's files apart
@@ -1774,23 +1795,34 @@ impl Studio {
         let paused = t.paused();
         let Some(timeline) = &mut t.timeline else { return };
         timeline.note(&workspace, at);
-        let have: Vec<Id> = t.tracks.iter().map(|k| k.source).collect();
+        let have: Vec<Id> = t.tracks.iter().filter(|k| k.until_ms.is_none()).map(|k| k.source).collect();
+        let showing: Vec<Id> = lightair_store::raw_timeline::showing(&workspace).iter().map(|(s, _)| s.id).collect();
         let wants: Vec<_> =
             take_wants(&workspace, timeline).into_iter().filter(|w| !have.contains(&w.source.id)).collect();
         if wants.is_empty() {
+            // (what shows, for the places overlays share)
+            self.engine.post(move |s| {
+                if let Some(take) = s.studio_take.as_mut() {
+                    take.note(&showing, at);
+                }
+            });
             return;
         }
         let added = self.engine.call(move |s| match s.studio_take.as_mut() {
-            Some(take) => take.add(wants, at, paused, &mut s.outputs),
-            None => Ok(Vec::new()),
+            Some(take) => {
+                take.note(&showing, at);
+                take.add(wants, at, paused, &mut s.outputs).map(|_| take.tracks.clone())
+            }
+            None => Err("the take has ended".into()),
         });
         let Some(t) = &mut self.studio_take else { return };
         match added {
             Ok(tracks) => {
-                t.item.files.extend(
-                    tracks.iter().map(|k| ItemFile { track: Some(k.name.clone()), ..ItemFile::new(k.file.clone()) }),
-                );
-                t.tracks.extend(tracks);
+                t.tracks = tracks;
+                t.settle_starts();
+                let new: Vec<ItemFile> =
+                    track_files(&t.tracks).into_iter().filter(|f| !t.item.files.iter().any(|x| x.path == f.path)).collect();
+                t.item.files.extend(new);
             }
             Err(e) => tracing::warn!(%e, "raw recording: a source shown during the take isn't recorded"),
         }
@@ -1848,16 +1880,8 @@ impl Studio {
         }
         let Some(t) = &mut self.studio_take else { return };
         if !t.stopping {
-            // each file's own start, on the take's clock (encoders come up one after another)
-            for k in &mut t.tracks {
-                if let Some(at) = k.began()
-                    && let Some(late) = at.checked_duration_since(t.started)
-                {
-                    let paused: std::time::Duration = t.pauses.iter().map(|&(a, b)| b.unwrap_or(late).min(late).saturating_sub(a)).sum();
-                    k.start_ms = (late - paused).as_millis() as u64;
-                }
-            }
-            t.bytes = t.tracks.iter().filter_map(|k| std::fs::metadata(&k.file).ok()).map(|m| m.len()).sum();
+            t.settle_starts();
+            t.bytes = track_files(&t.tracks).iter().filter_map(|f| std::fs::metadata(&f.path).ok()).map(|m| m.len()).sum();
         }
         if let Some(r) = &t.recorder {
             let records = t.records(r.take());
@@ -2825,6 +2849,21 @@ fn fresh_plugin_states(strip: Option<serde_json::Value>) -> Option<serde_json::V
         }
     }
     Some(strip)
+}
+
+/// A take's videos and the overlays' places in the ones they share, as its Library entry lists
+/// them.
+fn track_files(tracks: &[lightair_host::studio_take::Track]) -> Vec<ItemFile> {
+    let mut out: Vec<ItemFile> = Vec::new();
+    for t in tracks {
+        out.push(ItemFile { track: Some(t.name.clone()), ..ItemFile::new(t.file.clone()) });
+        if let Some(s) = &t.shared
+            && !out.iter().any(|f| f.path == s.sheet)
+        {
+            out.push(ItemFile::new(s.sheet.clone()));
+        }
+    }
+    out
 }
 
 /// How a widget is kept as data in a raw take.

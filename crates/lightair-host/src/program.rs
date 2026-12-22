@@ -48,7 +48,7 @@ pub fn set_feed_shape(key: Id, shape: Option<Shape>) {
 /// A scene the compositor draws on its own for an output (the virtual camera's "one scene"), at
 /// its canvas's size, whatever is on air. Its frames go to the outputs under `key` (a feed of
 /// its own, not a canvas's).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SceneTarget {
     pub key: Id,
     pub scene: Id,
@@ -56,17 +56,26 @@ pub struct SceneTarget {
     pub canvas: Id,
     /// The most frames a second it's drawn at (numerator, denominator).
     pub fps: (u32, u32),
-    /// One source drawn alone instead (a raw recording's file of it): `scene` is then the id of
-    /// a scene the compositor makes of it, not the document's.
-    pub solo: Option<Solo>,
+    /// Sources drawn apart from the show instead (a raw recording's file of them): `scene` is then
+    /// the id of a scene the compositor makes of them, not the document's.
+    pub sheet: Option<Sheet>,
 }
 
-/// A source drawn alone for an output, at its own picture's size, see-through where it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Solo {
-    pub source: Id,
+/// Sources drawn apart from the show for an output, each at its own picture's size in a place of
+/// its own, see-through where they are: one filling it, or several side by side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sheet {
     /// Its size (even).
     pub size: (u32, u32),
+    /// Each source and its box: left, top, width, height.
+    pub places: std::sync::Arc<[(Id, [u32; 4])]>,
+}
+
+impl Sheet {
+    /// `source` alone, filling a sheet of its picture's size.
+    pub fn of(source: Id, size: (u32, u32)) -> Sheet {
+        Sheet { size, places: [(source, [0, 0, size.0, size.1])].into() }
+    }
 }
 
 static SCENE_TARGETS: Mutex<Vec<SceneTarget>> = Mutex::new(Vec::new());
@@ -85,7 +94,7 @@ pub fn remove_scene_target(key: Id) {
 
 /// The scenes `canvas`'s compositor draws for outputs. Any thread.
 pub fn scene_targets(canvas: Id) -> Vec<SceneTarget> {
-    SCENE_TARGETS.lock().iter().filter(|t| t.canvas == canvas).copied().collect()
+    SCENE_TARGETS.lock().iter().filter(|t| t.canvas == canvas).cloned().collect()
 }
 
 /// Hands `frame` (BGRA, complete on the GPU) over as the newest picture of the scene drawn for
@@ -150,7 +159,7 @@ pub mod privacy {
         }
         match cut.and_then(|c| c.slate).zip(super::primary_canvas()) {
             Some((scene, canvas)) => {
-                super::add_scene_target(super::SceneTarget { key: *SLATE_KEY, scene, canvas, fps: (30, 1), solo: None })
+                super::add_scene_target(super::SceneTarget { key: *SLATE_KEY, scene, canvas, fps: (30, 1), sheet: None })
             }
             None => super::remove_scene_target(*SLATE_KEY),
         }
