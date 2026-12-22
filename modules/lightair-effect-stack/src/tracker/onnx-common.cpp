@@ -125,8 +125,10 @@ bool ort_load()
 
 Ort::Env &ort_env()
 {
-	static Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "lightair-tracker");
-	return env;
+	/* never destroyed: when the app exits, onnxruntime.dll (loaded after this library) is taken down
+	 * first, and a static's destructor here would call into it and crash */
+	static Ort::Env *env = new Ort::Env(ORT_LOGGING_LEVEL_ERROR, "lightair-tracker");
+	return *env;
 }
 
 static std::vector<char> read_file(const std::string &path)

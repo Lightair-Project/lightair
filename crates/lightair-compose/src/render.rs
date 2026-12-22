@@ -23,6 +23,7 @@ use lightair_render::seqrender::SequenceRenderer;
 use lightair_render::sequence::{CompositionInfo, InnerAudio, Media, MediaKind, Project, Variable, VariableKind};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,6 +55,9 @@ struct Args {
     /// Export settings exactly (a JSON file of `ExportSettings`), as the Editor's export sheet
     /// chose them: over `--preset` and `--codec`.
     settings: Option<PathBuf>,
+    /// Run by the app for one of its exports, with this folder of its own (`--job`): stops when
+    /// stdin closes (the app stopped the export, or is gone), and the folder goes then.
+    job: Option<PathBuf>,
 }
 
 /// A time on the command line: `3.5s`, `3.5`, `1500ms`, `1:02.5`, in ms.
@@ -99,6 +103,7 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
             "--compare" => a.compare = Some(need(&mut it, &x)?.into()),
             "--json" => a.json = true,
             "--settings" => a.settings = Some(need(&mut it, &x)?.into()),
+            "--job" => a.job = Some(need(&mut it, &x)?.into()),
             "--force" => a.force = true,
             "-h" | "--help" => return Err(String::new()),
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
@@ -120,14 +125,43 @@ struct Say {
 impl Say {
     fn event(&self, v: Value, text: impl FnOnce() -> String) {
         if self.json {
-            println!("{v}");
+            // (nobody reading any more isn't an error: `println!` would panic)
+            let _ = writeln!(std::io::stdout(), "{v}");
         } else {
-            eprintln!("{}", text());
+            let _ = writeln!(std::io::stderr(), "{}", text());
         }
     }
 
     fn error(&self, message: &str) {
         self.event(json!({ "event": "error", "message": message }), || format!("error: {message}"));
+    }
+}
+
+/// Set when the app that runs this render wants it stopped, or is gone (`--job`).
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// How long a stopped render has to clear up before the process ends anyway.
+const STOPS_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Stops the render when stdin closes; `job` goes with it.
+fn stop_with_the_app(job: PathBuf) {
+    let watch = move || {
+        let mut unread = [0u8; 64];
+        while matches!(std::io::stdin().read(&mut unread), Ok(n) if n > 0) {}
+        STOP.store(true, Ordering::Release);
+        std::thread::sleep(STOPS_WITHIN);
+        let _ = std::fs::remove_dir_all(&job);
+        std::process::exit(1);
+    };
+    let _ = std::thread::Builder::new().name("render-stop".into()).spawn(watch);
+}
+
+/// Sets its flag when it goes, also when what it's in panics.
+struct Done(Arc<AtomicBool>);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
 }
 
@@ -149,11 +183,14 @@ pub fn render_main(args: Vec<String>) -> i32 {
     let profile = std::env::temp_dir().join(format!("lightair-render-{}", std::process::id()));
     lightair_web::set_profile_dir(profile.clone());
     let done = Arc::new(AtomicBool::new(false));
-    let d = done.clone();
+    let job = args.job.clone();
+    if let Some(job) = &job {
+        stop_with_the_app(job.clone());
+    }
+    let d = Done(done.clone());
     let worker = std::thread::Builder::new().name("render".into()).spawn(move || {
-        let code = run(&args);
-        d.store(true, Ordering::Release);
-        code
+        let _done = d;
+        run(&args)
     });
     let Ok(worker) = worker else { return 1 };
     crate::pump_until(|| done.load(Ordering::Acquire));
@@ -162,6 +199,9 @@ pub fn render_main(args: Vec<String>) -> i32 {
     let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
     crate::pump_until(|| std::time::Instant::now() > until);
     let _ = std::fs::remove_dir_all(&profile);
+    if let Some(job) = job.filter(|_| STOP.load(Ordering::Acquire)) {
+        let _ = std::fs::remove_dir_all(job);
+    }
     code
 }
 
@@ -539,7 +579,7 @@ fn run_inner(a: &Args, say: &Say) -> Result<i32, (i32, String)> {
                 last = pct;
                 say.event(json!({ "event": "progress", "row": i, "fraction": f }), || format!("  {pct}%"));
             }
-            true
+            !STOP.load(Ordering::Acquire)
         });
         match result {
             Ok(path) => say.event(

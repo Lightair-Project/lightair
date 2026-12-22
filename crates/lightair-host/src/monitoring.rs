@@ -8,7 +8,7 @@ static CHOSEN: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 /// Output devices to listen on: (name, id). The first is the system default ("default").
 pub fn devices() -> Vec<(String, String)> {
-    let host = cpal::default_host();
+    let host = crate::devices::system();
     let mut out = vec![("System Default".to_string(), "default".to_string())];
     if let Ok(devices) = cpal::traits::HostTrait::output_devices(&host) {
         out.extend(devices.filter_map(|d| Some((crate::devices::name_of(&d), crate::devices::id_of(&d)?))));

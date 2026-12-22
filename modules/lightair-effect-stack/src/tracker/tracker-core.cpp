@@ -231,7 +231,8 @@ struct face_tracker {
 	std::vector<uint8_t> mask;
 	uint32_t mask_w = 0, mask_h = 0;
 	uint64_t mask_serial = 0;
-	/* person mask from Apple Vision (8-bit, finer than the multiclass one), for the background */
+	/* person mask (8-bit), for the background: Apple Vision's on macOS (finer than the multiclass
+	 * one), elsewhere the multiclass one's person */
 	std::vector<uint8_t> person;
 	uint32_t person_w = 0, person_h = 0;
 	uint64_t person_serial = 0;
@@ -528,6 +529,23 @@ void face_tracker::run_segmentation()
 				smooth_person(mask, m, mw, mh, mask_motion, 4, 3);
 			}
 			mask_serial++;
+#if !defined(__APPLE__)
+			if (person_enabled.load()) {
+				/* the person (alpha), against flicker without trailing, as the skin above (it
+				 * follows someone moving a frame or two sooner than smooth_person's) */
+				bool same = person_w == (uint32_t)mw && person_h == (uint32_t)mh;
+				person.resize((size_t)mw * mh);
+				for (size_t i = 0; i < person.size(); i++) {
+					int next = m[i * 4 + 3], d = next - (int)person[i];
+					person[i] = (!same || d > 40 || d < -40) ? (uint8_t)next
+										 : (uint8_t)((person[i] + next + 1) / 2);
+				}
+				person_w = mw;
+				person_h = mh;
+				person_ts = seg.ts;
+				person_serial++;
+			}
+#endif
 		}
 #if defined(__APPLE__)
 		if (person_enabled.load() && !person_off) {
@@ -745,14 +763,8 @@ extern "C" uint8_t *face_tracker_take_mask(face_tracker_t *t, uint64_t *serial, 
 
 extern "C" void face_tracker_set_person(face_tracker_t *t, bool enabled, int quality)
 {
-#if defined(__APPLE__)
 	t->person_enabled = enabled;
-	t->person_quality = quality;
-#else
-	(void)t;
-	(void)enabled;
-	(void)quality;
-#endif
+	t->person_quality = quality; /* (macOS: the multiclass segmenter has one quality) */
 }
 
 extern "C" void face_tracker_set_segmentation_every_frame(face_tracker_t *t, bool every)

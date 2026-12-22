@@ -113,9 +113,10 @@ void face_tracker_set_segmentation_every_frame(face_tracker_t *ft, bool every);
  * NULL if nothing new. */
 uint8_t *face_tracker_take_mask(face_tracker_t *ft, uint64_t *serial, uint32_t *w, uint32_t *h);
 
-/* Person segmentation with Apple Vision (macOS; a no-op elsewhere): a finer mask for the
- * background effects, on the segmentation thread while enabled. Quality: 0 fast, 1 balanced,
- * 2 accurate. */
+/* The person mask for the background effects, on the segmentation thread while enabled. macOS:
+ * Apple Vision's, finer than the segmentation mask, at `quality` (0 fast, 1 balanced, 2 accurate).
+ * Elsewhere: the segmentation mask's person, so segmentation must be on too, and `quality` does
+ * nothing. */
 void face_tracker_set_person(face_tracker_t *ft, bool enabled, int quality);
 /* Newer person mask than *serial? Returns a malloc'd 8-bit copy (free() it), w x h, covering the
  * whole frame. NULL if nothing new. */
