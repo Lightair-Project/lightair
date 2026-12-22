@@ -29,6 +29,27 @@ pub struct DeviceInfo {
     pub default: bool,
 }
 
+/// The system's audio devices, through cpal: ask here, never `cpal::default_host()`.
+///
+/// Windows: cpal puts whatever thread it's used on in a single-threaded COM apartment and leaves it
+/// there. On a thread of the system's pool (GPUI's background tasks run there, and the console
+/// lists the microphones from one) that breaks opening sound anywhere in the app: Windows opens it
+/// on the same pool, and fails with "Cannot change thread mode after it is set" whenever it gets
+/// such a thread. A thread that joined the multithreaded apartment first stays in it, which suits
+/// both. (A thread already in an apartment, as the UI's is, stays as it was.)
+pub fn system() -> cpal::Host {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        thread_local!(static JOINED: () = {
+            // SAFETY: joins this thread to an apartment; never left, as the thread may keep using COM
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        });
+        JOINED.with(|()| {});
+    }
+    cpal::default_host()
+}
+
 /// A device's id, as settings store it (its host's own id: CoreAudio's UID, WASAPI's endpoint id).
 pub fn id_of(d: &cpal::Device) -> Option<String> {
     d.id().ok().map(|i| i.id().to_string())
@@ -60,19 +81,19 @@ fn find(device: &str, default: Option<cpal::Device>, all: impl Iterator<Item = c
 
 /// The input a setting names (see [`find`]).
 pub fn find_input(device: &str) -> Option<cpal::Device> {
-    let host = cpal::default_host();
+    let host = system();
     find(device, host.default_input_device(), host.input_devices().ok()?)
 }
 
 /// The output a setting names (see [`find`]).
 pub fn find_output(device: &str) -> Option<cpal::Device> {
-    let host = cpal::default_host();
+    let host = system();
     find(device, host.default_output_device(), host.output_devices().ok()?)
 }
 
 /// The audio inputs this computer has, with their channel counts.
 pub fn input_devices() -> Vec<DeviceInfo> {
-    let host = cpal::default_host();
+    let host = system();
     let default = host.default_input_device().and_then(|d| id_of(&d));
     let Ok(devices) = host.input_devices() else { return vec![] };
     devices
@@ -94,7 +115,7 @@ pub fn input_devices() -> Vec<DeviceInfo> {
 /// The audio outputs this computer has, with their channel counts (Windows: each can be
 /// captured as desktop audio, through WASAPI loopback).
 pub fn output_devices() -> Vec<DeviceInfo> {
-    let host = cpal::default_host();
+    let host = system();
     let default = host.default_output_device().and_then(|d| id_of(&d));
     let Ok(devices) = host.output_devices() else { return vec![] };
     devices

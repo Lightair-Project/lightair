@@ -20,7 +20,7 @@ pub(super) struct Recorder {
 
 impl Recorder {
     fn start(at: u64) -> Result<Recorder, String> {
-        let device = cpal::default_host().default_input_device().ok_or("no microphone")?;
+        let device = lightair_host::devices::system().default_input_device().ok_or("no microphone")?;
         let config = device.default_input_config().map_err(|e| e.to_string())?;
         let (rate, channels) = (config.sample_rate(), config.channels() as usize);
         let samples = Arc::new(Mutex::new(Vec::with_capacity(rate as usize * channels * 60)));

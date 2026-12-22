@@ -262,7 +262,7 @@ type SamplesOut = Box<dyn FnMut(&[i16]) + Send>;
 /// is dropped).
 fn mic_16k(mut out: SamplesOut) -> Result<cpal::Stream, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    let device = cpal::default_host().default_input_device().ok_or("no microphone")?;
+    let device = lightair_host::devices::system().default_input_device().ok_or("no microphone")?;
     let config = device.default_input_config().map_err(|e| e.to_string())?;
     let (rate, channels) = (config.sample_rate() as f64, config.channels().max(1) as usize);
     let step = rate / lightair_voice::hear::RATE as f64;
