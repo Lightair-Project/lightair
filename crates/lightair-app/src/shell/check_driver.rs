@@ -802,6 +802,12 @@ impl StudioWindow {
             "record" => self.record_click(cx),
             "record-menu" => self.toggle_record_menu(cx),
             "raw" => self.set_raw(rest.trim() == "on", cx),
+            // the Library's newest recording: `library-newest play|editor|trash` (anything else: the
+            // Trash's question away)
+            "library-newest" => {
+                self.show_place(super::Place::Library, cx);
+                self.library.update(cx, |l, cx| l.check_newest(rest.trim(), cx));
+            }
             // quitting while live or recording: the ⌘Q question, and its two answers
             "quit-request" => self.open_quit_sheet(cx),
             "quit-keep" => self.quit_sheet_answer(false, cx),

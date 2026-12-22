@@ -666,6 +666,21 @@ impl Library {
 }
 
 impl Library {
+    /// For the check driver: the newest recording of the open workspace played, opened in the Editor, or
+    /// asked about before it goes to the Trash.
+    pub(crate) fn check_newest(&mut self, what: &str, cx: &mut Context<Self>) {
+        self.reload(cx);
+        let Some(dir) = self.studio.read(cx).workspace_dir() else { return };
+        let Some(id) = self.indexes.get(&dir).and_then(|i| i.newest_first().first().map(|i| i.id)) else { return };
+        match what {
+            "play" => self.play(&dir, id, cx),
+            "editor" => self.open_in_editor = Some((dir, id)),
+            "trash" => self.confirm_trash = vec![(dir, id)],
+            _ => self.confirm_trash.clear(),
+        }
+        cx.notify();
+    }
+
     /// For the screenshot hook: the newest studio_take's parts shown.
     pub(crate) fn hook_inside(&mut self, cx: &mut Context<Self>) {
         self.reload(cx);
