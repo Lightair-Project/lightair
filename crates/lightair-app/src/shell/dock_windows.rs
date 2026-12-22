@@ -439,6 +439,8 @@ actions!(
         WindowEditorScopes,
         WindowEditorHighlights,
         WindowEditorTranscript,
+        WindowEditorTransitions,
+        WindowEditorSource,
         EditorCanvasDisplay
     ]
 );
@@ -479,7 +481,11 @@ fn panel_item(name: &str, title: &str, checked: bool) -> MenuItem {
         "editor-scopes" => MenuItem::action(title.to_string(), WindowEditorScopes),
         "editor-highlights" => MenuItem::action(title.to_string(), WindowEditorHighlights),
         "editor-transcript" => MenuItem::action(title.to_string(), WindowEditorTranscript),
-        _ => MenuItem::action(title.to_string(), WindowPackages),
+        "editor-transitions" => MenuItem::action(title.to_string(), WindowEditorTransitions),
+        "editor-source" => MenuItem::action(title.to_string(), WindowEditorSource),
+        "packages" => MenuItem::action(title.to_string(), WindowPackages),
+        // (a panel added without an action of its own here: greyed, never another's)
+        _ => MenuItem::action(title.to_string(), NoAction {}).disabled(true),
     };
     item.checked(checked)
 }
@@ -537,6 +543,8 @@ pub(super) fn bind(cx: &mut App) {
     show!(WindowEditorAngles, "editor-angles");
     show!(WindowEditorBlocks, "editor-blocks");
     show!(WindowEditorVariables, "editor-variables");
+    show!(WindowEditorTransitions, "editor-transitions");
+    show!(WindowEditorSource, "editor-source");
     show!(WindowEditorScopes, "editor-scopes");
     show!(WindowEditorHighlights, "editor-highlights");
     show!(WindowEditorTranscript, "editor-transcript");
