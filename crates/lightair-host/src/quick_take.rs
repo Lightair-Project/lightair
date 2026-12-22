@@ -373,6 +373,8 @@ impl Drop for QuickTake {
 /// What's captured, over every run.
 struct Sources {
     screen: Captured,
+    /// A window's: the pixels of the display it was on as it was made ready.
+    display: Option<(u32, u32)>,
     fps: u32,
     camera: Option<(Captured, u32)>,
     mic: Option<SoundSource>,
@@ -451,7 +453,7 @@ fn open(setup: &mut Setup) -> Result<(Sources, Option<CameraSetup>), String> {
         });
         let mic = s.spawn(move || mic.map(|m| SoundSource::open(m.0)));
         let system = s.spawn(move || system.map(SoundSource::open));
-        let screen = match fed {
+        let picture = match fed {
             Some(hub) => quick_picture::fed(hub),
             None => quick_picture::screen(target, fps),
         };
@@ -478,9 +480,11 @@ fn open(setup: &mut Setup) -> Result<(Sources, Option<CameraSetup>), String> {
             Target::Window(_) => "The window",
             _ => "The screen",
         };
-        let screen = screen.map_err(|e| plain(&e, what))?;
+        let picture = picture.map_err(|e| plain(&e, what))?;
         let kept = kept.filter(|_| camera.is_some());
-        Ok((Sources { screen, fps, camera, mic, system, wrong }, kept))
+        let on = matches!(target, Target::Window(_)).then(|| screen::display_of(target)).flatten();
+        let display = on.map(|d| d.pixel_size);
+        Ok((Sources { screen: picture, display, fps, camera, mic, system, wrong }, kept))
     })
 }
 
@@ -504,7 +508,8 @@ impl Run {
         let clock = Arc::new(FileClock::default());
         let document = quick_folder::document(&Made {
             target: &setup.target,
-            size: sources.screen.size,
+            size: sources.screen.native,
+            display: sources.display,
             fps: sources.fps,
             look: &setup.look,
             camera: camera.map(|c| (c.device.clone(), c.bubble, c.effects.clone())),
@@ -515,14 +520,16 @@ impl Run {
             source: document.screen,
             file: screen.path.clone(),
             size: screen.size,
+            native: sources.screen.native,
             fps: screen.fps,
         }];
         let camera = match &sources.camera {
             Some((c, fps)) => Some(PictureFile::ready(c, &folder.join("camera.mp4"), *fps, &clock)?),
             None => None,
         };
-        if let (Some(f), Some(source)) = (&camera, document.camera) {
-            videos.push(Video { kind: "camera", source, file: f.path.clone(), size: f.size, fps: f.fps });
+        if let (Some(f), Some(source), Some((c, _))) = (&camera, document.camera, &sources.camera) {
+            let (file, native) = (f.path.clone(), c.native);
+            videos.push(Video { kind: "camera", source, file, size: f.size, native, fps: f.fps });
         }
         let mut sounds = Vec::new();
         let mut sound =

@@ -1,6 +1,7 @@
 //! A quick recording's folder: an ordinary raw take's, which the Library and the Editor read as they
 //! read any take. Its document is a small workspace made up for it, never opened or saved: one scene
-//! with the screen and, when it's on, the camera, on a canvas of the screen's own shape.
+//! with the screen and, when it's on, the camera, on a canvas as large as the screen: a display's or an
+//! area's own pixels, or, for a window, the display it's on, the window in the middle at its own size.
 //!
 //! `take.json` and `timeline.json` are written as it begins and every few seconds after, so one that
 //! stops abruptly opens. What its zooms do is worked out from its clicks when it ends, by the
@@ -22,10 +23,7 @@ use lightair_store::views::{self, Views};
 
 use crate::quick_clock::FileClock;
 
-/// The canvas's longest side: the screen's picture's, but no smaller than this.
-const SMALLEST: u32 = 1280;
-
-/// Where the camera is on the picture, and its shape.
+/// Where the camera is on what's recorded (not the canvas around a window), and its shape.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bubble {
     /// Its box's middle, shares of the picture's width and height.
@@ -52,18 +50,36 @@ impl Default for Bubble {
     }
 }
 
-/// The canvas for a screen's picture of `size`: its own shape, wide for a wide one and tall for a
-/// tall one, as large as it's recorded but at least [`SMALLEST`] on its longest side.
-pub fn canvas_size(size: (u32, u32)) -> (u32, u32) {
-    let k = (SMALLEST as f64 / size.0.max(size.1).max(1) as f64).max(1.0);
-    let side = |v: u32| ((v as f64 * k / 2.0).round() as u32 * 2).max(2);
-    (side(size.0), side(size.1))
+/// The canvas, and where the picture is on it: x, y, width and height, in its pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Laid {
+    pub canvas: (u32, u32),
+    pub picture: (f32, f32, f32, f32),
+}
+
+/// Where a picture of `size` (its own pixels) goes: a window (`display`: the pixels of the one it's
+/// on) in the middle of a canvas as large as its display, at its own size, smaller only when it
+/// doesn't fit; anything else is the canvas.
+pub fn laid(size: (u32, u32), display: Option<(u32, u32)>) -> Laid {
+    let even = |(w, h): (u32, u32)| (w.max(2) & !1, h.max(2) & !1);
+    let canvas = even(display.unwrap_or(size));
+    let (cw, ch) = (canvas.0 as f32, canvas.1 as f32);
+    if display.is_none() {
+        return Laid { canvas, picture: (0.0, 0.0, cw, ch) };
+    }
+    let k = (cw / size.0.max(1) as f32).min(ch / size.1.max(1) as f32).min(1.0);
+    let (w, h) = (size.0 as f32 * k, size.1 as f32 * k);
+    // (on whole pixels, so a window at its own size stays sharp)
+    Laid { canvas, picture: (((cw - w) / 2.0).floor(), ((ch - h) / 2.0).floor(), w, h) }
 }
 
 /// What the recording is of, for its document.
 pub struct Made<'a> {
     pub target: &'a Target,
+    /// Its picture, in the pixels it was captured from.
     pub size: (u32, u32),
+    /// A window's: the pixels of the display it's on.
+    pub display: Option<(u32, u32)>,
     pub fps: u32,
     pub look: &'a ScreenZoomPointer,
     /// The camera's device, its bubble and its effects (kept beside its file, not in it).
@@ -77,6 +93,9 @@ pub struct Document {
     pub object: Id,
     pub screen: Id,
     pub camera: Option<Id>,
+    /// The picture's own pixels, and the display's of a window.
+    size: (u32, u32),
+    display: Option<(u32, u32)>,
 }
 
 /// A screen source's settings for `target`.
@@ -96,15 +115,16 @@ fn settings_of(target: &Target) -> serde_json::Value {
 
 pub fn document(m: &Made<'_>) -> Document {
     let mut ws = Workspace::new("Quick recording");
-    let (w, h) = canvas_size(m.size);
+    let laid = laid(m.size, m.display);
+    let (w, h) = laid.canvas;
     let canvas =
         Canvas { width: w, height: h, fps_num: m.fps, fps_den: 1, name: "Screen".into(), ..Canvas::landscape() };
     let at = canvas.id;
     ws.canvases = vec![canvas];
-    let (w, h) = (w as f32, h as f32);
+    let (x, y, w, h) = laid.picture;
     let mut scene = Scene::new("Quick recording");
     let source = Source::new("Screen", kinds::SCREEN, settings_of(m.target));
-    let mut object = Object::new("Screen", source.id, [(at, Layout::boxed(0.0, 0.0, w, h))]);
+    let mut object = Object::new("Screen", source.id, [(at, Layout::boxed(x, y, w, h))]);
     let mut look = m.look.clone();
     look.shrink.clear();
     let mut camera = None;
@@ -120,7 +140,7 @@ pub fn document(m: &Made<'_>) -> Document {
             fit: Fit::Fill,
             shape: b.shape,
             flip_h: b.mirror,
-            ..Layout::boxed(b.middle.0 * w - bw / 2.0, b.middle.1 * h - bh / 2.0, bw, bh)
+            ..Layout::boxed(x + b.middle.0 * w - bw / 2.0, y + b.middle.1 * h - bh / 2.0, bw, bh)
         };
         let object = Object::new("Camera", source.id, [(at, layout)]);
         // (it stays put while the picture zooms, and gets smaller)
@@ -135,7 +155,7 @@ pub fn document(m: &Made<'_>) -> Document {
     scene.objects = std::iter::once(object).chain(over).collect();
     ws.program = Some(scene.id);
     ws.scenes = vec![scene.into()];
-    Document { workspace: ws, object: object_id, screen, camera }
+    Document { workspace: ws, object: object_id, screen, camera, size: m.size, display: m.display }
 }
 
 /// A new folder for a recording in `parent`, named for now. The folder's own name is free.
@@ -158,6 +178,8 @@ pub struct Video {
     pub source: Id,
     pub file: PathBuf,
     pub size: (u32, u32),
+    /// Its size as it was captured, which a crop on it counts in.
+    pub native: (u32, u32),
     pub fps: u32,
 }
 
@@ -235,7 +257,7 @@ impl Sidecars {
                 "input": v.source,
                 "width": v.size.0,
                 "height": v.size.1,
-                "captured": [v.size.0, v.size.1],
+                "captured": [v.native.0, v.native.1],
                 "fps": v.fps as f64,
                 // (every file begins as the recording does)
                 "start_ms": 0,
@@ -249,6 +271,10 @@ impl Sidecars {
             "duration_ms": duration_ms,
             // (made by itself, not from a show)
             "quick": true,
+            // a window: its own size and its display's (the canvas), in pixels, for a finished video on
+            // either
+            "window": self.document.display.map(|_| [self.document.size.0, self.document.size.1]),
+            "display": self.document.display.map(|d| [d.0, d.1]),
             "video": self.videos.iter().map(video).collect::<Vec<_>>(),
             "audio": self.sounds.iter().filter_map(|s| name_of(&s.file)).collect::<Vec<_>>(),
             "audio_tracks": self.sounds.iter().map(|s| serde_json::json!({
