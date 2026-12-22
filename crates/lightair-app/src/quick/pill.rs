@@ -25,11 +25,21 @@ const EDGE: f64 = 22.0;
 /// How far the pointer goes before a press is a drag.
 const SLACK: f64 = 4.0;
 
+/// The button is down on it.
+#[derive(Debug, Clone, Copy)]
+struct Press {
+    /// Where it went down.
+    from: (f64, f64),
+    /// How far that is from the pill's corner.
+    by: (f64, f64),
+    /// It has gone far enough to be a drag.
+    drag: bool,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PillState {
     hot: bool,
-    /// The press: where it was, how far from the pill's corner, and whether it has become a drag.
-    press: Option<((f64, f64), (f64, f64), bool)>,
+    press: Option<Press>,
 }
 
 /// How wide it is for a time.
@@ -77,7 +87,7 @@ impl Quick {
 
     /// The "…" shows.
     fn pill_open(&self) -> bool {
-        (self.pill.hot || self.menu == Some(Menu::Pill)) && self.pill.press.is_none_or(|p| !p.2)
+        (self.pill.hot || self.menu == Some(Menu::Pill)) && self.pill.press.is_none_or(|p| !p.drag)
     }
 
     fn pill_hover(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -90,15 +100,15 @@ impl Quick {
 
     fn pill_press(&mut self, p: (f64, f64)) {
         let (b, _) = self.pill_box();
-        self.pill.press = Some((p, (p.0 - b.x, p.1 - b.y), false));
+        self.pill.press = Some(Press { from: p, by: (p.0 - b.x, p.1 - b.y), drag: false });
     }
 
     fn pill_drag(&mut self, p: (f64, f64), cx: &mut Context<Self>) {
-        let Some((from, by, dragged)) = self.pill.press else { return };
-        if !dragged && (p.0 - from.0).hypot(p.1 - from.1) < SLACK {
+        let Some(Press { from, by, drag }) = self.pill.press else { return };
+        if !drag && (p.0 - from.0).hypot(p.1 - from.1) < SLACK {
             return;
         }
-        self.pill.press = Some((from, by, true));
+        self.pill.press = Some(Press { from, by, drag: true });
         let (b, _) = self.pill_box();
         let n = self.desk.at(p);
         let Some(s) = self.desk.screens.get(n) else { return };
@@ -111,7 +121,7 @@ impl Quick {
     /// The button came up: a drag ends where it is, a click stops.
     fn pill_release(&mut self, cx: &mut Context<Self>) {
         match self.pill.press.take() {
-            Some((_, _, true)) => {
+            Some(Press { drag: true, .. }) => {
                 self.kept.save();
                 self.redraw(&[Piece::Pill], cx);
                 self.sync(cx);

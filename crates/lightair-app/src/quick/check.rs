@@ -126,10 +126,21 @@ pub fn eye(id: &str) -> Option<Eye> {
 }
 
 fn give(hub: &Hub, bgra: &[u8], (w, h): (usize, usize)) {
+    let size = (w as u32, h as u32);
+    #[cfg(target_os = "macos")]
+    let buffer = lightair_host::buffers::from_bgra(bgra, size.0, size.1);
+    #[cfg(windows)]
+    let buffer = {
+        thread_local! {
+            static COPIER: RefCell<lightair_host::buffers::Copier> =
+                RefCell::new(lightair_host::buffers::Copier::new());
+        }
+        COPIER.with_borrow_mut(|c| c.from_memory(bgra, w * 4, size))
+    };
     #[cfg(any(target_os = "macos", windows))]
-    if let Some(buffer) = lightair_host::buffers::from_bgra(bgra, w as u32, h as u32) {
+    if let Some(buffer) = buffer {
         let content = Rect { x: 0.0, y: 0.0, width: w as f64, height: h as f64 };
-        hub.give(Taken { buffer, ns: now_ns() as i64, size: (w as u32, h as u32), content });
+        hub.give(Taken { buffer, ns: now_ns() as i64, size, content });
     }
 }
 
@@ -367,8 +378,12 @@ impl Stage {
     /// The made-up menu bar, with the icon as the system's would show it.
     fn menu_bar(&mut self, look: Look, w: f32) -> Div {
         #[cfg(target_os = "macos")]
+        let picture = || lightair_platform::status_item::menu_bar_picture(look, true, 2.0);
+        // (Windows': by the clock, not up here, but it's the icon that's looked at)
+        #[cfg(not(target_os = "macos"))]
+        let picture = || Some((32, 32, lightair_platform::status_item::tray_picture(look, false, 32)));
         if !self.icons.contains_key(&look)
-            && let Some((pw, ph, mut rgba)) = lightair_platform::status_item::menu_bar_picture(look, true, 2.0)
+            && let Some((pw, ph, mut rgba)) = picture()
         {
             rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
             if let Some(i) = image(rgba, pw as u32, ph as u32) {
