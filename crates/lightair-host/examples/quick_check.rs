@@ -247,7 +247,7 @@ mod window {
             // sixty times a second by the clock (a display link would stop under other windows)
             std::thread::spawn(|| {
                 let began = std::time::Instant::now();
-                for n in 1u64.. {
+                for n in 1u64..u64::MAX {
                     let due = began + std::time::Duration::from_nanos(n * 1_000_000_000 / 60);
                     std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
                     dispatch2::DispatchQueue::main().exec_async(|| {
@@ -430,6 +430,9 @@ mod record {
             Target::Display(main.uuid)
         };
         println!("target {target:?} at {:?}", screen::place(&target));
+        if on("hidden") {
+            own_window(Rect { x: 100.0, y: 100.0, width: 0.0, height: 0.0 }, true);
+        }
         let (stop, off) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let takes = num("takes", 1.0) as usize;
         let mut all = Vec::new();
@@ -515,13 +518,55 @@ mod record {
         stop.store(true, Ordering::Relaxed);
     }
 
-    /// `pause`, `resume`, `restart`, `start`, `discard`, `stop`, `mic-off`, `mic-on`, `click <x> <y>`
+    /// A window of this program's own, red, over the middle of `at`: the recorder leaves it out.
+    /// `hidden`: made and put away again, as Lightair's main window is when it's closed.
+    fn own_window(at: Rect, hidden: bool) {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+        unsafe {
+            let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+            let _: bool = msg_send![&*app, setActivationPolicy: 1isize];
+            let screens: Retained<objc2_foundation::NSArray<AnyObject>> = msg_send![class!(NSScreen), screens];
+            let bounds: CGRect = msg_send![&*screens.firstObject().expect("a screen"), frame];
+            let size = CGSize { width: 200.0, height: 120.0 };
+            let origin = CGPoint { x: at.x + 200.0, y: bounds.size.height - at.y - 200.0 - size.height };
+            let window: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSWindow), alloc];
+            let window: Retained<AnyObject> = msg_send![
+                window,
+                initWithContentRect: CGRect { origin, size }, styleMask: 0usize, backing: 2usize, defer: false
+            ];
+            let red: Retained<AnyObject> = msg_send![class!(NSColor), redColor];
+            let _: () = msg_send![&*window, setBackgroundColor: &*red];
+            let _: () = msg_send![&*window, setLevel: 1101isize];
+            let _: () = msg_send![&*window, setIgnoresMouseEvents: true];
+            let _: () = msg_send![&*window, orderFrontRegardless];
+            let _: () = msg_send![&*window, display];
+            let _: () = msg_send![class!(CATransaction), flush];
+            let id: isize = msg_send![&*window, windowNumber];
+            println!("own window at {:?}", screen::place(&Target::Window(id as u32)));
+            if hidden {
+                let _: () = msg_send![&*window, orderOut: std::ptr::null::<AnyObject>()];
+                let _: () = msg_send![class!(CATransaction), flush];
+            }
+            // (it stays until the program ends)
+            let _ = Retained::into_raw(window);
+        }
+    }
+
+    /// `own` (a window of the recorder's own, over the target), `pause`, `resume`, `restart`, `start`, `discard`, `stop`, `mic-off`, `mic-on`, `click <x> <y>`
     /// (points in the target, wherever that is now), `key <code>`, `status`, and for the window `move`,
     /// `size`, `still`, `go`, `close`.
     fn step(what: &str, take: &QuickTake, window: &mut Option<Window>, off: &AtomicBool) {
         let words: Vec<&str> = what.split_whitespace().collect();
         let n = |i: usize| words.get(i).and_then(|w| w.parse::<f32>().ok()).unwrap_or(0.0);
         match words[0] {
+            "own" => {
+                if let Some(p) = window.as_ref().and_then(|w| screen::place(&Target::Window(w.id))) {
+                    own_window(p, false);
+                }
+            }
             "pause" => take.pause(),
             "resume" => take.resume(),
             "restart" => {
