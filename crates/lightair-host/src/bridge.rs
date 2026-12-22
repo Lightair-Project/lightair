@@ -137,12 +137,13 @@ unsafe impl Sync for Taken {}
 static TAKEN: Mutex<Taken> = Mutex::new(Taken(None));
 
 /// The compositor captures document source `source` itself, and `buffer` (BGRA) is its newest
-/// picture. Any thread (a capture's own queue: the lock is held only to swap a reference).
-pub fn publish_capture(source: Id, buffer: &Buffer) {
+/// picture, captured at `at_ns` (`crate::clock`). Any thread (a capture's own queue: the lock is
+/// held only to swap a reference).
+pub fn publish_capture(source: Id, buffer: &Buffer, at_ns: i64) {
     TAKEN.lock().0.get_or_insert_with(HashMap::new).insert(source, buffer.clone());
     // a Studio take recording it
     #[cfg(any(target_os = "macos", windows))]
-    crate::studio_take::frame(source, buffer);
+    crate::studio_take::frame(source, buffer, at_ns);
 }
 
 /// The compositor no longer captures `source`.

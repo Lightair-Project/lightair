@@ -103,6 +103,7 @@ fn blank_media() -> Media {
         transcript: None,
         tracks: Vec::new(),
         zooms: None,
+        screen: None,
         bin: None,
         tags: Vec::new(),
         composition: None,

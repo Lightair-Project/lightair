@@ -859,7 +859,8 @@ impl State {
         let ws = self.crop_ghost(ws, canvas.id, &shots, &mut own);
         // the cameras shrinking with a screen's zoom, and what's told of the frame
         let shrunk = self.shrink(&placed.shrinks, now);
-        self.tell_drawn(&placed, &shrunk);
+        let pictures = captured.iter().map(|(id, c)| (*id, c.shown_ns)).collect();
+        let beyond = self.tell_drawn(&placed, &shrunk, (canvas.width, canvas.height), pictures);
         // a stinger switch: the renderer is given the stinger it plays (the scene's own, or the
         // workspace's) and its frame now, held until the GPU is done with it
         let playing = switch.as_ref().and_then(|p| p.stinger.as_ref());
@@ -887,7 +888,7 @@ impl State {
                 lightair_host::program::count_frame(canvas.id, started.elapsed(), period);
                 let previews: Vec<Arc<Shared>> = showing.iter().map(|p| Arc::clone(p)).collect();
                 let handover = self.handover.get_or_insert_with(|| Handover::start(&self.gpu));
-                handover.send(Handed { frame, hdr: hdr_frame, submitted, previews, canvas: canvas.id, stamps: oldest });
+                handover.send(Handed { frame, hdr: hdr_frame, submitted, previews, canvas: canvas.id, stamps: oldest, drawn: beyond });
             }
         }
         // the scenes shown in the program's place that are due, from the same pictures
@@ -1035,15 +1036,22 @@ impl State {
     }
 
     /// Tells what this frame draws beyond the document: the screens' zooms, what's shrunk.
-    fn tell_drawn(&self, placed: &AllPlaced, shrunk: &HashMap<Id, Shrunk>) {
+    fn tell_drawn(
+        &self,
+        placed: &AllPlaced,
+        shrunk: &HashMap<Id, Shrunk>,
+        size: (u32, u32),
+        captured: Vec<(Id, i64)>,
+    ) -> Arc<lightair_host::show::Drawn> {
         let looked = placed.objects.iter().filter(|o| o.style.is_some());
         let screens: Vec<_> = match &self.native {
             Some(n) => looked.filter_map(|o| n.pointers.drawn(o.object)).collect(),
             None => Vec::new(),
         };
         let shrunk = shrunk.iter().map(|(o, s)| (*o, *s)).collect();
-        let drawn = lightair_host::show::Drawn { at: Instant::now(), screens, shrunk };
-        lightair_host::show::set_drawn(self.canvas, (!drawn.screens.is_empty()).then_some(drawn));
+        let drawn = Arc::new(lightair_host::show::Drawn { at: Instant::now(), size, screens, shrunk, captured });
+        lightair_host::show::set_drawn(self.canvas, (!drawn.screens.is_empty()).then(|| drawn.clone()));
+        drawn
     }
 
     /// Whether a screen or camera drawn here has a picture newer than the one last drawn.
@@ -1337,6 +1345,8 @@ struct Handed {
     canvas: Id,
     /// When the oldest captured picture drawn was taken, arrived and was picked up.
     stamps: Option<latency::Stamps>,
+    /// What it drew beyond the document.
+    drawn: Arc<lightair_host::show::Drawn>,
 }
 
 // SAFETY: CoreVideo pixel buffers (and Lightair's Windows pictures) are reference counted
@@ -1370,7 +1380,7 @@ impl Handover {
                 }
                 // (the float frame first, so the outputs find it with the SDR one)
                 program_source::publish_hdr(h.canvas, &h.frame, h.hdr.as_ref());
-                program_source::publish(h.canvas, &h.frame);
+                program_source::publish(h.canvas, &h.frame, &h.drawn);
                 if let Some(stamps) = h.stamps {
                     latency::shown(stamps);
                 }

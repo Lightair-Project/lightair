@@ -69,6 +69,7 @@ impl EditSession {
                     transcript: None,
                     tracks: Vec::new(),
                     zooms: None,
+                    screen: None,
                     bin: None,
                     tags: Vec::new(),
                 };

@@ -33,7 +33,7 @@
 //! (this run only), `language <system|tag>` (this run only; the Help menu logged in it), `settings-general`, `settings-recording`, `settings-streaming`, `settings-permissions`, `settings-search <text>`, `settings-page <name>` (a search left in place), `dns <system|cloudflare|google|quad9|mullvad|custom>`
 //! (Settings › Streaming's DNS choice), `vcam-panel`, `vcam-shows`, `vcam-window` (the virtual camera's
 //! panel, its list of scenes, its window), `soak-dest <rtmp address> <key>` / `soak-record-folder <dir>` / `soak-sample <file>` (`cargo xtask soak`), `settings-camera`, `canvas-edit [n]` (Settings › Canvases,
-//! the nth canvas's editor open), `input <move|click|key> …` (a made-up pointer on test films), `studio-mode [off]`, `scopes [preview]` (the Studio's Scopes panel open on the Program or the Preview).
+//! the nth canvas's editor open), `input <move|click|key> …` (a made-up pointer on test films), `quick …` (Quick Record in a window of its own: `quick/check.rs`), `studio-mode [off]`, `scopes [preview]` (the Studio's Scopes panel open on the Program or the Preview).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -85,6 +85,11 @@ impl StudioWindow {
             scene.object(studio.selected_object?)?.source
         };
         match cmd {
+            #[cfg(feature = "test-hooks")]
+            "quick" => {
+                let line = rest.to_string();
+                cx.defer(move |cx| crate::quick::check::command(&line, cx));
+            }
             "setup" | "setup-answer" | "setup-upload" | "setup-apply" | "setup-log" => self.check_setup(cmd, rest, cx),
             // in front without becoming the active app (the keyboard stays where it is), so it draws
             // and a capture of it is current; `lower` puts it back behind
@@ -473,6 +478,35 @@ impl StudioWindow {
                     _ => {}
                 }
             }
+            // the program as it's composed, recorded to a file beside a raw take (which stops it), to
+            // compare the two: `canvas-tap <path>`
+            #[cfg(feature = "test-hooks")]
+            "canvas-tap" => {
+                use lightair_host::outputs::{Container, RecordingConfig, default_encoders};
+                let canvas = workspace.primary_canvas().id;
+                let path = std::path::PathBuf::from(rest);
+                let encoders = self.studio.read(cx).engine().capabilities.encoders.clone();
+                let began = self.studio.read(cx).engine().call(move |s| {
+                    let mut encoders = default_encoders(&encoders, 150_000, false);
+                    encoders.keyint_sec = 1;
+                    let cfg = RecordingConfig {
+                        canvas,
+                        path,
+                        label: None,
+                        split_minutes: None,
+                        split_gb: None,
+                        container: Container::HybridMp4,
+                        encoders,
+                        extra_mixes: Vec::new(),
+                        sound: false,
+                    };
+                    s.outputs.start_recording(&cfg, Some(canvas))
+                });
+                tracing::info!(?began, "CHECK canvas-tap");
+            }
+            // the recording (a raw take too) paused or going on, and a privacy cut on or off
+            "record-pause" => self.studio.update(cx, |s, cx| s.pause_recording(cx)),
+            "privacy" => self.set_privacy(rest == "on", cx),
             // a mouse drag in the window ("mouse-drag 600,500>700,500", in points; "alt" after: with ⌥)
             "mouse-drag" => {
                 // (then "alt" for ⌥ held, "right" for the right button)

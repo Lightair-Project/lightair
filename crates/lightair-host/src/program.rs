@@ -327,8 +327,11 @@ mod frames {
     }
 
     /// Hands `frame` (BGRA, complete on the GPU) over as `canvas`'s newest program picture, to
-    /// Lightair's outputs and anything drawing it. Any thread.
-    pub fn publish(canvas: Id, frame: &Buffer) {
+    /// Lightair's outputs and anything drawing it; `drawn` is what's in it beyond the document,
+    /// which a raw take keeps. Any thread.
+    pub fn publish(canvas: Id, frame: &Buffer, drawn: &std::sync::Arc<crate::show::Drawn>) {
+        let at_ns = crate::clock::now_ns() as i64;
+        crate::take_views::handed(canvas, at_ns, drawn);
         PROGRAMS
             .lock()
             .0
@@ -336,8 +339,8 @@ mod frames {
             .insert(canvas, Published { buffer: frame.clone(), at: Instant::now() });
         // (the real picture is kept for what shows it here; the outputs get the privacy cut's)
         match super::privacy::get() {
-            Some(cut) => to_outputs(canvas, &super::privacy::replacement(canvas, &cut)),
-            None => to_outputs(canvas, frame),
+            Some(cut) => crate::own_outputs::frame_at(canvas, &super::privacy::replacement(canvas, &cut), at_ns, None),
+            None => crate::own_outputs::frame_at(canvas, frame, at_ns, None),
         }
     }
 

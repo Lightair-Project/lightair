@@ -35,11 +35,12 @@ use lightair_platform::system_pointer;
 
 pub const KIND: &str = lightair_model::catalog::POINTER_KIND;
 
-use lightair_render::shapes::{arrow, crosshair, ibeam};
-/// The pointer's size in display points at size 1.
-const POINTS: f32 = 22.0;
-/// The side of the system pointer's picture in display points, at its own size.
-const SYSTEM_POINTS: f32 = 32.0;
+pub use lightair_render::screen_draw::{Art, Drawing, Sprite};
+use lightair_render::screen_draw::{Marks, Pose};
+#[cfg(test)]
+use lightair_render::screen_zoom::aim_at;
+use lightair_render::screen_zoom::{Cam, cam_step, spring, view_rect};
+
 /// How long a click's effect lasts.
 const CLICK: Duration = Duration::from_millis(450);
 
@@ -320,127 +321,6 @@ impl Style {
     }
 }
 
-/// The follow-zoom's camera (capture pixels).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Cam {
-    scale: f32,
-    scale_v: f32,
-    center: (f32, f32),
-    center_v: (f32, f32),
-    /// Where it's heading (the pointer kept inside the view).
-    aim: (f32, f32),
-}
-
-impl Cam {
-    fn new(size: (f32, f32)) -> Cam {
-        let c = (size.0 / 2.0, size.1 / 2.0);
-        Cam { scale: 1.0, scale_v: 0.0, center: c, center_v: (0.0, 0.0), aim: c }
-    }
-}
-
-/// Where the view heads: as it was while the pointer stays within its middle, else moved just
-/// enough to bring it back in; kept inside the capture.
-fn aim_at(aim: (f32, f32), pointer: (f32, f32), scale: f32, size: (f32, f32)) -> (f32, f32) {
-    let scale = scale.max(1.0);
-    let half = (size.0 / scale / 2.0, size.1 / scale / 2.0);
-    // the middle 60% of the view
-    let slack = (half.0 * 0.6, half.1 * 0.6);
-    let follow = |a: f32, p: f32, s: f32| {
-        if p > a + s {
-            p - s
-        } else if p < a - s {
-            p + s
-        } else {
-            a
-        }
-    };
-    let a = (follow(aim.0, pointer.0, slack.0), follow(aim.1, pointer.1, slack.1));
-    (a.0.clamp(half.0, (size.0 - half.0).max(half.0)), a.1.clamp(half.1, (size.1 - half.1).max(half.1)))
-}
-
-/// The part of the capture shown (x, y, w, h in its pixels) by a camera at `center`, `scale`.
-fn view_rect(center: (f32, f32), scale: f32, size: (f32, f32)) -> (f32, f32, f32, f32) {
-    let scale = scale.max(1.0);
-    let (w, h) = (size.0 / scale, size.1 / scale);
-    let x = (center.0 - w / 2.0).clamp(0.0, size.0 - w);
-    let y = (center.1 - h / 2.0).clamp(0.0, size.1 - h);
-    (x, y, w, h)
-}
-
-/// One step of the camera towards `scale` and the pointer (capture pixels).
-fn cam_step(
-    cam: &mut Cam,
-    want_scale: f32,
-    pointer: (f32, f32),
-    size: (f32, f32),
-    motion: f32,
-    dt: f32,
-    snap_aim: bool,
-) {
-    cam.aim = if snap_aim {
-        aim_at(pointer, pointer, want_scale, size)
-    } else {
-        aim_at(cam.aim, pointer, want_scale.max(cam.scale), size)
-    };
-    // when out, it heads back to the middle
-    let aim = if want_scale <= 1.001 { (size.0 / 2.0, size.1 / 2.0) } else { cam.aim };
-    let omega = 14.0 - 10.0 * motion.clamp(0.0, 1.0);
-    (cam.scale, cam.scale_v) = spring(cam.scale, cam.scale_v, want_scale, omega, dt);
-    let (x, vx) = spring(cam.center.0, cam.center_v.0, aim.0, omega, dt);
-    let (y, vy) = spring(cam.center.1, cam.center_v.1, aim.1, omega, dt);
-    cam.center = (x, y);
-    cam.center_v = (vx, vy);
-}
-
-/// What a pointer draws: the part of the capture shown (x, y, w, h as fractions of it; `None`:
-/// all of it, not zoomed), then the sprites over it, in order, in the capture's pixels.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Drawing {
-    pub view: Option<(f32, f32, f32, f32)>,
-    pub sprites: Vec<Sprite>,
-    /// The keys pressed (`lightair_render::keycaps`), in the capture's pixels, not zoomed.
-    pub keys: Vec<lightair_render::keycaps::Shown>,
-}
-
-impl Drawing {
-    /// Where the pointer is drawn (the capture's pixels), when it shows on it.
-    pub fn pointer(&self) -> Option<(f32, f32)> {
-        self.sprites.last().filter(|s| s.opacity > 0.001).map(|s| s.at)
-    }
-}
-
-/// A picture drawn square, `size` pixels on a side, with its hot spot (a fraction of the size)
-/// at `at`, turned by `angle` degrees about it, at `opacity`. Art is premultiplied.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Sprite {
-    pub art: Art,
-    pub at: (f32, f32),
-    pub size: f32,
-    pub hot: (f32, f32),
-    pub angle: f32,
-    pub opacity: f32,
-}
-
-/// Which picture a sprite draws: Lightair's own shapes (`lightair_render::shapes`, the dot, ring
-/// and click disc in the style's colour), or the system pointer's own ([`Pointer::picture`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Art {
-    Arrow,
-    IBeam,
-    Crosshair,
-    Dot,
-    Ring,
-    ClickRing,
-    ClickDisc,
-    System,
-}
-
-/// The hot spots of the arrow, the I-beam and the crosshair.
-fn hots() -> [(f32, f32); 3] {
-    static HOTS: std::sync::OnceLock<[(f32, f32); 3]> = std::sync::OnceLock::new();
-    *HOTS.get_or_init(|| [arrow().hot, ibeam().hot, crosshair().hot])
-}
-
 /// A drawn pointer's state, stepped each frame ([`Pointer::tick`]): where it is (followed on a
 /// spring), how it's turned and faded, its shape, and the follow-zoom's camera. Lightair's
 /// compositor draws from it ([`Pointer::drawing`]).
@@ -518,6 +398,15 @@ impl Pointer {
         self.cam.map_or(0.0, |c| lightair_render::shrink::progress(c.scale, self.look.zoom_scale))
     }
 
+    /// Its turn (degrees), and its shape as a number (`lightair_platform::input::Shape`).
+    pub fn tilt(&self) -> f32 {
+        self.tilt
+    }
+
+    pub fn shape(&self) -> u8 {
+        self.shape as u8
+    }
+
     /// The system pointer's own picture, which [`Art::System`] draws.
     pub fn picture(&self) -> Option<&system_pointer::Picture> {
         self.picture.as_ref()
@@ -569,49 +458,36 @@ impl Pointer {
         let size_px = (tw as f32, th as f32);
         let view_px = self.cam.filter(|c| c.scale > 1.001).map(|c| view_rect(c.center, c.scale, size_px));
         let view = view_px.map(|(x, y, w, h)| (x / size_px.0, y / size_px.1, w / size_px.0, h / size_px.1));
-        let mut sprites = Vec::new();
         let keys = self.keys(size);
-        let Some((px, py)) = self.pos.filter(|_| self.look.draw) else { return Drawing { view, sprites, keys } };
-        // display points → the capture's pixels → the view's
+        let Some((px, py)) = self.pos.filter(|_| self.look.draw) else {
+            return Drawing { view, sprites: Vec::new(), keys };
+        };
+        // display points → the capture's pixels
         let (dx, dy, dw, _) = self.frame.unwrap_or_else(input::main_display);
         let scale = if dw > 0.0 { tw as f32 / dw } else { 1.0 };
-        let (vx, vy, vk) = match view_px {
-            Some((vx, vy, vw, _)) => (vx, vy, size_px.0 / vw),
-            None => (0.0, 0.0, 1.0),
+        let on = |x: f32, y: f32| ((x - dx) * scale, (y - dy) * scale);
+        let now = Instant::now();
+        let clicks: Vec<(f32, f32, f32)> = if self.look.clicks > 0 { recent_clicks() } else { Vec::new() }
+            .into_iter()
+            .map(|(at, x, y)| {
+                let (x, y) = on(x, y);
+                (x, y, (now.duration_since(at).as_secs_f32() / CLICK.as_secs_f32()).clamp(0.0, 1.0))
+            })
+            .collect();
+        let marks = Marks {
+            style: self.look.style,
+            size: self.look.size,
+            clicks: self.look.clicks,
+            plain: self.look.plain,
         };
-        let place = |x: f32, y: f32| (((x - dx) * scale - vx) * vk, ((y - dy) * scale - vy) * vk);
-        let points = if self.look.plain && self.picture.is_some() { SYSTEM_POINTS } else { POINTS };
-        let size = points * self.look.size * scale * vk;
-        // clicks under the pointer
-        if self.look.clicks > 0 {
-            let now = Instant::now();
-            for (at, cx, cy) in recent_clicks() {
-                let k = (now.duration_since(at).as_secs_f32() / CLICK.as_secs_f32()).clamp(0.0, 1.0);
-                let (art, grow, fade) = if self.look.clicks == 1 {
-                    (Art::ClickDisc, 0.9 + 0.3 * k, 0.45)
-                } else {
-                    (Art::ClickRing, 0.6 + 1.4 * k, 0.9)
-                };
-                sprites.push(Sprite {
-                    art,
-                    at: place(cx, cy),
-                    size: size * 1.6 * grow,
-                    hot: (0.5, 0.5),
-                    angle: 0.0,
-                    opacity: fade * (1.0 - k) * self.opacity,
-                });
-            }
-        }
-        let [arrow_hot, ibeam_hot, cross_hot] = hots();
-        let (art, hot, angle) = match (self.look.style, self.shape) {
-            (1, _) => (Art::Dot, (0.5, 0.5), 0.0),
-            (2, _) => (Art::Ring, (0.5, 0.5), 0.0),
-            (_, _) if let Some(p) = &self.picture => (Art::System, p.hot, 0.0),
-            (_, Shape::IBeam) => (Art::IBeam, ibeam_hot, 0.0),
-            (_, Shape::Crosshair) => (Art::Crosshair, cross_hot, 0.0),
-            _ => (Art::Arrow, arrow_hot, self.tilt),
+        let pose = Pose {
+            at: on(px, py),
+            tilt: self.tilt,
+            opacity: self.opacity,
+            shape: self.shape as u8,
+            system: self.picture.as_ref().map(|p| p.hot),
         };
-        sprites.push(Sprite { art, at: place(px, py), size, hot, angle, opacity: self.opacity });
+        let sprites = lightair_render::screen_draw::sprites(&marks, &pose, &clicks, size_px, scale, view);
         Drawing { view, sprites, keys }
     }
 
@@ -727,15 +603,6 @@ pub fn report_zoom(filter: usize, zoom: Option<f32>) {
 pub fn live_zoom() -> Option<f32> {
     let all = LIVE_ZOOMS.lock().unwrap_or_else(|e| e.into_inner());
     all.iter().filter(|z| z.2.elapsed() < Duration::from_millis(500) && z.1 > 1.02).map(|z| z.1).reduce(f32::max)
-}
-
-/// One step of a critically damped spring towards `target` (implicit, stable at any `dt`).
-fn spring(x: f32, v: f32, target: f32, omega: f32, dt: f32) -> (f32, f32) {
-    let f = 1.0 + 2.0 * dt * omega;
-    let oo = omega * omega;
-    let (hoo, hhoo) = (dt * oo, dt * dt * oo);
-    let inv = 1.0 / (f + hhoo);
-    ((f * x + dt * v + hhoo * target) * inv, (v + hoo * (target - x)) * inv)
 }
 
 /// A screen's `ScreenZoomPointer` as the drawn pointer effect's settings.

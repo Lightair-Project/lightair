@@ -440,6 +440,8 @@ pub(crate) struct Captured {
     pub(crate) taken_ns: i64,
     /// When it reached Lightair (ns, the same clock).
     pub(crate) arrived_ns: i64,
+    /// When it became the source's newest picture (ns, the same clock).
+    pub(crate) shown_ns: i64,
 }
 
 impl Captured {
@@ -629,12 +631,13 @@ impl Latest {
     }
 
     /// `captured` becomes the source's newest picture (unless pictures aren't taken now).
-    fn publish(&self, source: Id, captured: Captured) {
+    fn publish(&self, source: Id, mut captured: Captured) {
         let mut f = self.frame.lock();
         if !f.0 {
             return;
         }
-        bridge::publish_capture(source, &captured.buffer);
+        captured.shown_ns = lightair_host::clock::now_ns() as i64;
+        bridge::publish_capture(source, &captured.buffer, captured.shown_ns);
         let old = f.1.replace(captured);
         drop(f);
         drop(old);
@@ -867,7 +870,7 @@ impl VideoSink for Sink {
             if n == 0 {
                 self.latest.stats.lock().measure(taken_ns, arrived_ns);
             }
-            let captured = Captured { buffer, serial, taken_ns: taken_ns + delay, arrived_ns: arrived_ns + delay };
+            let captured = Captured { buffer, serial, taken_ns: taken_ns + delay, arrived_ns: arrived_ns + delay, shown_ns: 0 };
             #[cfg(target_os = "macos")]
             if delay > 0 {
                 self.deint.later(&self.latest, self.source, delay, captured);
@@ -1292,7 +1295,7 @@ fn film(source: Id, plan: &Plan, latest: &Arc<Latest>) -> Option<crate::test_fil
     crate::test_film::Film::start(id, camera, fps, cursor, move |buffer| {
         let now = lightair_host::clock::now_ns() as i64;
         let serial = latest.serial.fetch_add(1, Ordering::AcqRel) + 1;
-        latest.route(source, Captured { buffer, serial, taken_ns: now, arrived_ns: now });
+        latest.route(source, Captured { buffer, serial, taken_ns: now, arrived_ns: now, shown_ns: 0 });
     })
 }
 

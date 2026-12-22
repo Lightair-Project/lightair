@@ -49,6 +49,7 @@ pub fn media_of(path: &Path) -> Result<Media, String> {
         transcript: None,
         tracks: Vec::new(),
         zooms: None,
+        screen: None,
         bin: None,
         tags: vec!["composition".into()],
         composition: Some(CompositionInfo {

@@ -80,6 +80,8 @@ pub struct Track {
     pub until_ms: Option<u64>,
     /// Its place in a video it shares: `file` is then its `.slot` file.
     pub shared: Option<Shared>,
+    /// A screen's or a camera's size as captured (its file's may be smaller).
+    pub captured: Option<(u32, u32)>,
 }
 
 /// A track's place in a video shared with others.
@@ -168,12 +170,12 @@ pub fn records_canvas(canvas: Id) -> bool {
 }
 
 /// A source's newest captured frame (the compositor's capture): to its take's recording, when a
-/// take records it. Any thread.
+/// take records it, captured at `at_ns` (`crate::clock`). Any thread.
 #[cfg(any(target_os = "macos", windows))]
-pub fn frame(source: Id, buffer: &crate::buffers::Buffer) {
+pub fn frame(source: Id, buffer: &crate::buffers::Buffer, at_ns: i64) {
     let key = feeds::FEEDS.lock().as_ref().and_then(|f| f.get(&source).copied());
     if let Some(key) = key {
-        crate::own_outputs::frame(key, buffer);
+        crate::own_outputs::frame_at(key, buffer, at_ns, Some(source));
     }
 }
 
@@ -193,6 +195,10 @@ fn size_of(buffer: &crate::buffers::Buffer) -> (u32, u32) {
 fn size_of(buffer: &crate::buffers::Buffer) -> (u32, u32) {
     buffer.size()
 }
+
+/// How long a take waits for the first picture of a screen or camera that wasn't captured yet.
+#[cfg(any(target_os = "macos", windows))]
+const FIRST_PICTURE: std::time::Duration = std::time::Duration::from_millis(1_500);
 
 /// The largest side a source drawn alone is recorded at.
 const LONGEST: u32 = 3840;
@@ -245,6 +251,8 @@ impl StudioTake {
     /// added.
     pub fn new(folder: &Path, canvas: Id, fps: (u32, u32), encoders: &[String]) -> StudioTake {
         *CANVAS.lock() = Some(canvas);
+        #[cfg(any(target_os = "macos", windows))]
+        crate::take_views::start(canvas);
         StudioTake {
             tracks: Vec::new(),
             keys: Vec::new(),
@@ -287,6 +295,16 @@ impl StudioTake {
         #[cfg(any(target_os = "macos", windows))]
         {
             std::fs::create_dir_all(&self.folder).map_err(|e| format!("Can't create the take's folder: {e}"))?;
+            // (nothing showed the canvas until now, so its screens and cameras weren't captured: their
+            // files are as large as their first pictures, a moment away)
+            let bare = [lightair_model::kinds::SCREEN, lightair_model::kinds::CAMERA];
+            let until = std::time::Instant::now() + FIRST_PICTURE;
+            let waits = |w: &Want| {
+                bare.contains(&w.source.kind.as_str()) && !self.records(w.source.id) && crate::bridge::captured(w.source.id).is_none()
+            };
+            while wants.iter().any(waits) && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
             // the see-through ones, side by side in one video
             let mut overlays: Vec<(Source, String, (u32, u32))> = Vec::new();
             for want in wants {
@@ -349,6 +367,7 @@ impl StudioTake {
                     key,
                     until_ms: None,
                     shared: None,
+                    captured: captured.then_some(picture).flatten(),
                 });
             }
             self.add_overlays(overlays, at_ms, paused, outputs)
@@ -444,6 +463,7 @@ impl StudioTake {
             key,
             until_ms: None,
             shared: Some(shared),
+            captured: None,
         };
         // (written again when the take ends, once its video's own start is known)
         if let Err(e) = track.write_slot(at_ms) {
@@ -546,6 +566,8 @@ impl StudioTake {
 impl Drop for StudioTake {
     fn drop(&mut self) {
         *CANVAS.lock() = None;
+        #[cfg(any(target_os = "macos", windows))]
+        crate::take_views::stop();
         self.let_go();
     }
 }

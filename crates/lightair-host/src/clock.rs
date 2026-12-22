@@ -2,6 +2,8 @@
 //! the performance counter on Windows, `CLOCK_MONOTONIC` elsewhere), which captures, decoders,
 //! the mixer and the encoders all stamp with.
 
+use std::time::{Duration, Instant};
+
 /// Nanoseconds on the host clock.
 pub fn now_ns() -> u64 {
     #[cfg(target_os = "macos")]
@@ -43,4 +45,34 @@ pub fn now_ns() -> u64 {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64
     }
+}
+
+/// The clock and [`Instant`]'s at one moment, read once as close together as they come: the two run
+/// alike, and reading them apart each time would put a pause between them into a time.
+fn moment() -> (Instant, i64) {
+    static MOMENT: std::sync::OnceLock<(Instant, i64)> = std::sync::OnceLock::new();
+    *MOMENT.get_or_init(|| {
+        let read = || {
+            let (a, ns, b) = (Instant::now(), now_ns() as i64, Instant::now());
+            (b - a, a + (b - a) / 2, ns)
+        };
+        let closest = (0..32).map(|_| read()).min_by_key(|r| r.0);
+        closest.map_or_else(|| (Instant::now(), now_ns() as i64), |(_, at, ns)| (at, ns))
+    })
+}
+
+/// `at` on the clock (ns).
+pub fn ns_of(at: Instant) -> i64 {
+    let (began, ns) = moment();
+    match at.checked_duration_since(began) {
+        Some(after) => ns + after.as_nanos() as i64,
+        None => ns - began.duration_since(at).as_nanos() as i64,
+    }
+}
+
+/// The clock's `ns` as an [`Instant`].
+pub fn instant_of(ns: i64) -> Instant {
+    let (began, then) = moment();
+    let apart = Duration::from_nanos((ns - then).unsigned_abs());
+    if ns >= then { began + apart } else { began.checked_sub(apart).unwrap_or(began) }
 }

@@ -50,7 +50,19 @@ struct StudioTakeRun {
     item: Item,
     started: std::time::Instant,
     recorder: Option<lightair_platform::input::Recorder>,
+    /// When that began.
+    recorder_began: std::time::Instant,
     log: Option<lightair_store::input_log::Writer>,
+    /// What its screens showed, frame by frame (`views.bin`), and where the program's frames go on
+    /// its clock.
+    views: Option<lightair_store::views::Writer>,
+    #[cfg(any(target_os = "macos", windows))]
+    keeper: lightair_host::take_views::Keeper,
+    /// Its clock starts with its files' first picture: found once one has it. What's kept by that clock
+    /// is written from then on.
+    clocked: bool,
+    /// When its timeline was last written.
+    timeline_saved: std::time::Instant,
     tracks: Vec<lightair_host::studio_take::Track>,
     /// Its track files, and whose sound each is (the mixer track's name).
     /// Its sound files: each with whose sound it is and what that is ("track", "bus", "mix",
@@ -160,6 +172,15 @@ impl StudioTakeRun {
         }
     }
 
+    /// Its timeline as it is so far, written.
+    fn save_timeline(&mut self) {
+        self.timeline_saved = std::time::Instant::now();
+        let at = self.elapsed().as_millis() as u64;
+        if let Some(Err(e)) = self.timeline.as_ref().map(|t| t.save(at)) {
+            tracing::warn!(%e, "raw recording: its timeline couldn't be written yet");
+        }
+    }
+
     fn paused(&self) -> bool {
         self.pauses.last().is_some_and(|p| p.1.is_none())
     }
@@ -171,13 +192,18 @@ impl StudioTakeRun {
 
     /// Each file's own start, on the take's clock (encoders come up one after another).
     fn settle_starts(&mut self) {
+        if !self.clocked
+            && let Some(first) = self.tracks.iter().filter_map(|t| t.began()).min()
+        {
+            (self.started, self.clocked) = (first, true);
+        }
         for k in &mut self.tracks {
             if let Some(at) = k.began()
                 && let Some(late) = at.checked_duration_since(self.started)
             {
                 let paused: std::time::Duration =
                     self.pauses.iter().map(|&(a, b)| b.unwrap_or(late).min(late).saturating_sub(a)).sum();
-                k.start_ms = (late - paused).as_millis() as u64;
+                k.start_ms = Self::whole_ms(late - paused).as_millis() as u64;
             }
         }
     }
@@ -225,18 +251,82 @@ impl StudioTakeRun {
         take_zooms(self.zoom.as_ref(), log, &followed, duration_ms)
     }
 
+    /// A time in the files as they round it: down to the millisecond (a frame's is a hair either side
+    /// of its place).
+    fn whole_ms(at: std::time::Duration) -> std::time::Duration {
+        std::time::Duration::from_millis((at + std::time::Duration::from_micros(100)).as_millis() as u64)
+    }
+
+    /// Writes what its screens showed by now (`all`: this moment's frames too), and where each
+    /// recorded one is on the desktop.
+    #[cfg(any(target_os = "macos", windows))]
+    fn keep_views(&mut self, workspace: &Workspace, all: bool) {
+        let began_ns = lightair_host::clock::ns_of(self.started);
+        let frames = self.keeper.take(all);
+        for (n, picture) in std::mem::take(&mut self.keeper.new_pictures) {
+            if let Err(e) = picture.write(&self.folder, n) {
+                tracing::warn!(%e, "raw recording: a pointer's picture couldn't be written");
+            }
+        }
+        let paused = self.paused();
+        let places: Vec<_> = self
+            .tracks
+            .iter()
+            .filter(|k| k.screen && !paused)
+            .filter_map(|k| {
+                let source = workspace.sources.get(&k.source)?;
+                Some((k.source, lightair_host::pointer::frame_of(source).unwrap_or_else(lightair_platform::input::main_display)))
+            })
+            .collect();
+        let timed: Vec<_> = frames
+            .into_iter()
+            .filter_map(|(at, frame)| {
+                // (one from before the take's first picture is what it began with)
+                let at = std::time::Duration::from_nanos((at - began_ns).max(0) as u64);
+                Some((Self::whole_ms(self.file_time(at)?), frame))
+            })
+            .collect();
+        // (by the last of the frames, which are from a moment ago: nothing written goes back in time)
+        let last = timed.last().map(|(at, _)| *at);
+        let Some(w) = &mut self.views else { return };
+        let mut written = Ok(());
+        for (at, frame) in &timed {
+            written = written.and_then(|_| w.frame(*at, frame));
+        }
+        for (source, frame) in places {
+            written = written.and_then(|_| last.map_or(Ok(()), |at| w.place(source, at, frame)));
+        }
+        if let Err(e) = written.and_then(|_| w.flush()) {
+            tracing::warn!(%e, "raw recording: what its screens showed couldn't be written");
+            self.views = None;
+        }
+    }
+
     /// Input samples as log records, on the files' clock (paused ones dropped).
     fn records(&self, samples: Vec<lightair_platform::input::Sample>) -> Vec<lightair_store::input_log::Record> {
         // keys typed in a password field (secure input) are never written
         let secure = lightair_platform::input::secure_input();
+        // (the recorder began a moment after the files did)
+        let after = self.recorder_began.saturating_duration_since(self.started);
+        let before = self.started.saturating_duration_since(self.recorder_began);
         samples
             .into_iter()
             .filter(|s| !(secure && matches!(s.event, lightair_platform::input::Event::KeyDown { .. } | lightair_platform::input::Event::KeyUp { .. })))
             .filter_map(|s| {
-                Some(lightair_store::input_log::Record { at: self.file_time(s.at)?, entry: log_entry(s.event) })
+                let at = (s.at + after).saturating_sub(before);
+                Some(lightair_store::input_log::Record { at: self.file_time(at)?, entry: log_entry(s.event) })
             })
             .collect()
     }
+}
+
+/// Whether screen `source`'s picture has the system's own pointer in it: no object on air draws one.
+fn pointer_in_picture(ws: &Workspace, source: Id) -> bool {
+    let on_air = ws.program.iter().chain(&ws.show.overlays).filter_map(|p| ws.scene(*p));
+    let Some(s) = ws.sources.get(&source) else { return false };
+    !on_air
+        .flat_map(|scene| &scene.objects)
+        .any(|o| o.source == Some(source) && lightair_host::pointer::own_pointer(o, s))
 }
 
 /// A take's zooms as its screen zooms live, by its look (`None`: it doesn't zoom):
@@ -253,12 +343,8 @@ pub fn take_zooms(
     use lightair_render::edit::{Focus, Zoom};
     let Some(look) = look else { return Vec::new() };
     let following = |start_ms: u64, end_ms: u64| Zoom {
-        start_ms,
-        end_ms,
-        scale: look.zoom_scale,
-        focus: Focus::Pointer,
         auto: true,
-        loupe: None,
+        ..Zoom::new(start_ms, end_ms, look.zoom_scale, Focus::Pointer)
     };
     let mut zooms = match look.zoom {
         Look::ZOOM_CLICKS => {
@@ -1601,6 +1687,7 @@ impl Studio {
             }
         };
         // the pointer, clicks and keys
+        let recorder_began = std::time::Instant::now();
         let recorder = lightair_platform::input::Recorder::start(120);
         let log = lightair_store::input_log::Writer::create(&folder.join("input.bin"), recorder.listening).ok().map(
             |mut w| {
@@ -1628,6 +1715,9 @@ impl Studio {
         // how its screen zooms live, for the take's own zooms
         let zoom =
             tracks.iter().find(|t| t.screen).and_then(|t| lightair_host::pointer::look_for(&workspace, t.source)).cloned();
+        let views = lightair_store::views::Writer::create(&folder.join(lightair_store::views::FILE))
+            .inspect_err(|e| tracing::warn!(%e, "raw recording: what its screens show can't be kept"))
+            .ok();
         let title = format!("Raw · {}", chrono::Local::now().format("%-d %b, %H:%M"));
         let mut item = Item::new(Kind::StudioTake, title, track_files(&tracks), chrono::Utc::now().timestamp_millis());
         let workspace_dir = self.workspace_dir();
@@ -1646,7 +1736,13 @@ impl Studio {
             item,
             started,
             recorder: Some(recorder),
+            recorder_began,
             log,
+            views,
+            #[cfg(any(target_os = "macos", windows))]
+            keeper: lightair_host::take_views::Keeper::new(fps),
+            clocked: false,
+            timeline_saved: now,
             tracks,
             audio,
             stopping: false,
@@ -1699,6 +1795,9 @@ impl Studio {
         let Some(t) = &mut self.studio_take else { return };
         // what was on air and when, and the chat and events the take's widgets were fed
         let duration_ms = t.item.duration_ms.unwrap_or(0);
+        #[cfg(any(target_os = "macos", windows))]
+        t.keep_views(&workspace, true);
+        t.views = None;
         if let Some(timeline) = t.timeline.take() {
             timeline.finish(duration_ms);
         }
@@ -1773,6 +1872,10 @@ impl Studio {
                 "input": k.source,
                 "width": k.width,
                 "height": k.height,
+                // its size as it was captured, which its object's crop counts in
+                "captured": k.captured,
+                // a screen with the system's pointer in its picture (no look on it drew one)
+                "pointer": (k.screen && pointer_in_picture(&workspace, k.source)).then_some(true),
                 // the rate it was recorded at (a screen's may be above the canvas's)
                 "fps": k.fps.0 as f64 / k.fps.1.max(1) as f64,
                 // when its file started (it first showed), on the take's clock
@@ -1855,6 +1958,7 @@ impl Studio {
         t.item.files.push(ItemFile::new(t.folder.join("input.bin")));
         t.item.files.push(ItemFile::new(studio_take_json));
         t.item.files.push(ItemFile::new(timeline_json));
+        t.item.files.push(ItemFile::new(t.folder.join(lightair_store::views::FILE)));
         for f in [lightair_store::privacy_cuts::FILE, lightair_store::privacy_cuts::SLATE_FILE] {
             t.item.files.push(ItemFile::new(t.folder.join(f)));
         }
@@ -2040,9 +2144,17 @@ impl Studio {
                 );
             }
             t.settle_starts();
+            #[cfg(any(target_os = "macos", windows))]
+            if t.clocked {
+                t.keep_views(self.doc.workspace(), false);
+            }
+            // (one that stops abruptly has it up to here)
+            if t.timeline_saved.elapsed() > std::time::Duration::from_secs(2) {
+                t.save_timeline();
+            }
             t.bytes = track_files(&t.tracks).iter().filter_map(|f| std::fs::metadata(&f.path).ok()).map(|m| m.len()).sum();
         }
-        if let Some(r) = &t.recorder {
+        if let Some(r) = t.recorder.as_ref().filter(|_| t.clocked) {
             let records = t.records(r.take());
             if let Some(w) = &mut t.log {
                 let _ = w.write(&records);

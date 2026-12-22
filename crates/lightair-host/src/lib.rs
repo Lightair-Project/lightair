@@ -95,6 +95,8 @@ pub mod system_audio;
 pub mod web;
 pub mod soundboard;
 pub mod studio_take;
+#[cfg(any(target_os = "macos", windows))]
+pub mod take_views;
 pub mod vcam;
 #[cfg(target_os = "macos")]
 pub mod vcam_mac;

@@ -975,7 +975,8 @@ type Consumers = Arc<Mutex<Vec<Arc<dyn Consumer>>>>;
 
 /// A canvas whose compositor feeds encoders or taps: its frames go to a thread of its own.
 struct CanvasFeed {
-    tx: Sender<(Frame, i64)>,
+    /// (each with when it was made, and the captured source a raw take records with it)
+    tx: Sender<(Frame, i64, Option<Id>)>,
     pipes: Consumers,
     /// Frames dropped because the encoders were behind.
     dropped: Arc<AtomicU32>,
@@ -998,9 +999,15 @@ static FEEDS: Mutex<Option<HashMap<Id, CanvasFeed>>> = Mutex::new(None);
 /// The compositor's thread: `canvas`'s newest finished frame, for its encoders. Cheap: the frame
 /// is queued for the canvas's own thread (or dropped when that's behind).
 pub fn frame(canvas: Id, buffer: &Buffer) {
+    frame_at(canvas, buffer, stamp(), None);
+}
+
+/// [`frame`], made at `at_ns`; `source`: the captured source a raw take records with it, which is
+/// told where it went ([`crate::take_views::placed`]).
+pub fn frame_at(canvas: Id, buffer: &Buffer, at_ns: i64, source: Option<Id>) {
     let feeds = FEEDS.lock();
     let Some(feed) = feeds.as_ref().and_then(|f| f.get(&canvas)) else { return };
-    if let Err(TrySendError::Full(_)) = feed.tx.try_send((Frame(buffer.clone()), stamp())) {
+    if let Err(TrySendError::Full(_)) = feed.tx.try_send((Frame(buffer.clone()), at_ns, source)) {
         feed.dropped.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -1092,48 +1099,88 @@ pub fn canvas_moved(from: Id, to: Id) {
     tracing::info!(%from, %to, "own outputs: the primary canvas's outputs follow it");
 }
 
+/// Where a canvas's frames go on the clock's own frame grid, so canvases of one rate give the
+/// frames of one moment the very same time.
+pub struct Grid {
+    num: i128,
+    den: i128,
+    frame_ns: i64,
+    /// The first frame's place on the grid, and the last one's from there.
+    origin: Option<i128>,
+    last: i64,
+    /// Frames handed over late, put in the place they missed.
+    late: u32,
+}
+
+impl Grid {
+    pub fn new(fps: (u32, u32)) -> Grid {
+        let (num, den) = (fps.0.max(1) as i128, fps.1.max(1) as i128);
+        let frame_ns = (den * 1_000_000_000 / num) as i64;
+        Grid { num, den, frame_ns, origin: None, last: -1, late: 0 }
+    }
+
+    fn time(&self, origin: i128, slot: i64) -> i64 {
+        ((origin + slot as i128) * self.den * 1_000_000_000 / self.num) as i64
+    }
+
+    fn slot_of(&self, origin: i128, t: i64) -> i64 {
+        ((t - self.time(origin, 0)) as f64 / self.frame_ns as f64).round() as i64
+    }
+
+    /// The place of a frame made at `t`: its number on the clock's grid (tracks taking every nth
+    /// frame take the same ones), and its time. `None`: there's no room for it (a faster canvas).
+    pub fn place(&mut self, t: i64) -> Option<(i64, i64)> {
+        let first = (t as i128 * self.num).div_euclid(self.den * 1_000_000_000);
+        let o = *self.origin.get_or_insert(first);
+        let mut slot = self.slot_of(o, t);
+        if slot == self.last + 2 && self.last >= 0 {
+            // handed over more than half a frame late (a hitch in the compositor): the
+            // slot it missed, not a hole in the file a frame long
+            self.late += 1;
+            slot = self.last + 1;
+        } else if slot <= self.last {
+            // two frames in one slot (a faster canvas): the next slot, unless
+            // that runs ahead of the frame's time
+            if self.time(o, self.last + 1) - t > self.frame_ns * 3 / 2 {
+                return None;
+            }
+            slot = self.last + 1;
+        }
+        self.last = slot;
+        Some(((o + slot as i128) as i64, self.time(o, slot)))
+    }
+
+    /// The place at `t` for the last frame again, when none came (`None`: it has one, or there's
+    /// been no frame yet).
+    fn again(&mut self, t: i64) -> Option<(i64, i64)> {
+        let o = self.origin?;
+        let slot = self.slot_of(o, t);
+        if slot <= self.last {
+            return None;
+        }
+        self.last = slot;
+        Some(((o + slot as i128) as i64, self.time(o, slot)))
+    }
+}
+
 /// A canvas's thread: each frame placed on the canvas's frame grid (from the first frame's
 /// time, at the canvas's rate) and encoded; the last frame repeated while none comes.
-fn run_canvas(rx: Receiver<(Frame, i64)>, pipes: Consumers, fps: (u32, u32), dropped: Arc<AtomicU32>) {
-    let (num, den) = (fps.0.max(1) as i128, fps.1.max(1) as i128);
-    let frame_ns = (den * 1_000_000_000 / num) as i64;
-    // a frame's time from its place on the clock's own frame grid (`origin` the first frame's
-    // place there), so canvases of one rate give the frames of one moment the very same time
-    let grid = |origin: i128, slot: i64| ((origin + slot as i128) * den * 1_000_000_000 / num) as i64;
-    let slot_of = |origin: i128, t: i64| ((t - grid(origin, 0)) as f64 / frame_ns as f64).round() as i64;
-    let period = Duration::from_nanos(frame_ns.max(1) as u64);
-    let mut origin: Option<i128> = None;
-    let mut last = -1i64;
+fn run_canvas(rx: Receiver<(Frame, i64, Option<Id>)>, pipes: Consumers, fps: (u32, u32), dropped: Arc<AtomicU32>) {
+    let mut grid = Grid::new(fps);
+    let period = Duration::from_nanos(grid.frame_ns.max(1) as u64);
     let mut fresh = Instant::now();
     // frames that took the encoders longer than a frame, said every few seconds
     let (mut slow, mut slowest, mut said, mut said_dropped) = (0u32, Duration::ZERO, Instant::now(), 0u32);
-    // frames handed over late, put in the slot they missed
-    let mut late = 0u32;
     loop {
         match rx.recv_timeout(period) {
-            Ok((frame, t)) => {
-                let o = *origin.get_or_insert_with(|| (t as i128 * num).div_euclid(den * 1_000_000_000));
-                let mut slot = slot_of(o, t);
-                if slot == last + 2 && last >= 0 {
-                    // handed over more than half a frame late (a hitch in the compositor): the
-                    // slot it missed, not a hole in the file a frame long
-                    late += 1;
-                    slot = last + 1;
-                } else if slot <= last {
-                    // two frames in one slot (a faster canvas): the next slot, unless
-                    // that runs ahead of the frame's time
-                    if grid(o, last + 1) - t > frame_ns * 3 / 2 {
-                        continue;
-                    }
-                    slot = last + 1;
+            Ok((frame, t, source)) => {
+                let Some((place, pts)) = grid.place(t) else { continue };
+                if let Some(source) = source {
+                    crate::take_views::placed(source, t, pts);
                 }
-                last = slot;
                 fresh = Instant::now();
-                let pts = grid(o, slot);
                 let pipes = pipes.lock().clone();
                 let began = Instant::now();
-                // the place on the clock's grid: tracks taking every nth frame take the same ones
-                let place = (o + slot as i128) as i64;
                 for p in &pipes {
                     p.push(Some(&frame.0), place, pts);
                 }
@@ -1144,32 +1191,25 @@ fn run_canvas(rx: Receiver<(Frame, i64)>, pipes: Consumers, fps: (u32, u32), dro
                 }
                 if said.elapsed() >= Duration::from_secs(5) {
                     let d = dropped.load(Ordering::Relaxed);
-                    if slow > 0 || d != said_dropped || late > 0 {
+                    if slow > 0 || d != said_dropped || grid.late > 0 {
                         tracing::info!(
                             slow,
                             slowest_ms = slowest.as_secs_f64() * 1000.0,
                             dropped = d - said_dropped,
-                            late,
+                            late = grid.late,
                             encoders = pipes.len(),
                             "own outputs: a canvas's encoders fell behind"
                         );
                     }
-                    (slow, slowest, said, said_dropped, late) = (0, Duration::ZERO, Instant::now(), d, 0);
+                    (slow, slowest, said, said_dropped, grid.late) = (0, Duration::ZERO, Instant::now(), d, 0);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                let Some(o) = origin else { continue };
                 if fresh.elapsed() < STALE {
                     continue;
                 }
-                let slot = slot_of(o, now_ns());
-                if slot <= last {
-                    continue;
-                }
-                last = slot;
-                let pts = grid(o, slot);
+                let Some((place, pts)) = grid.again(now_ns()) else { continue };
                 let pipes = pipes.lock().clone();
-                let place = (o + slot as i128) as i64;
                 for p in &pipes {
                     p.push(None, place, pts);
                 }
@@ -1702,6 +1742,12 @@ impl Writer {
             if !p.key || !self.open(&format) {
                 return;
             }
+            // (it began with this picture, not as its packet came out of the encoder)
+            runtime().update(self.key, |s| {
+                if let OutputState::Active { since } = &mut s.state {
+                    *since = crate::clock::instant_of(p.pts);
+                }
+            });
             let layout = if format.codec.is_nal() { NalLayout::LengthPrefixed } else { NalLayout::Raw };
             self.write(0, &p, layout);
             for (track, a) in std::mem::take(&mut self.held) {

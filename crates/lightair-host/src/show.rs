@@ -256,16 +256,27 @@ pub fn picture_size(source: Id) -> Option<(u32, u32)> {
 }
 
 /// What the compositor drew of a screen object that has a look: the part of its capture shown
-/// (x, y, width and height, shares of it) and its pointer's place in that picture (shares of it;
-/// `None`: none drawn).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// (x, y, width and height, shares of it) and its pointer in that picture (`None`: none drawn).
+#[derive(Debug, Clone)]
 pub struct ScreenDrawn {
     pub object: Id,
     pub source: Id,
     /// It's in the program (or its switch, or an overlay), not only in a preview.
     pub on_air: bool,
     pub view: (f32, f32, f32, f32),
-    pub pointer: Option<(f32, f32)>,
+    pub pointer: Option<PointerDrawn>,
+}
+
+/// A pointer as the compositor drew it: where in the picture shown (shares of it), how much it
+/// shows, its turn (degrees), its shape (`lightair_platform::input::Shape` as a number), and the
+/// system's own picture of it when that's what was drawn.
+#[derive(Debug, Clone)]
+pub struct PointerDrawn {
+    pub at: (f32, f32),
+    pub opacity: f32,
+    pub tilt: f32,
+    pub shape: u8,
+    pub picture: Option<lightair_platform::system_pointer::Picture>,
 }
 
 /// A canvas's frame as drawn, beyond what the document says: its screens' zooms and pointers, and
@@ -274,18 +285,23 @@ pub struct ScreenDrawn {
 #[derive(Debug, Clone)]
 pub struct Drawn {
     pub at: std::time::Instant,
+    /// The canvas's size (pixels).
+    pub size: (u32, u32),
     pub screens: Vec<ScreenDrawn>,
     pub shrunk: Vec<(Id, lightair_render::shrink::Shrunk)>,
+    /// The captured pictures in it: each source, and when its picture was captured
+    /// (`crate::clock`, ns).
+    pub captured: Vec<(Id, i64)>,
 }
 
 static DRAWN: LazyLock<Mutex<HashMap<Id, Arc<Drawn>>>> = LazyLock::new(Default::default);
 
 /// The compositor of `canvas` drew this frame so (`None`: no screen has a look). The
 /// compositor's thread, every frame.
-pub fn set_drawn(canvas: Id, drawn: Option<Drawn>) {
+pub fn set_drawn(canvas: Id, drawn: Option<Arc<Drawn>>) {
     let mut all = DRAWN.lock();
     match drawn {
-        Some(d) => all.insert(canvas, Arc::new(d)),
+        Some(d) => all.insert(canvas, d),
         None => all.remove(&canvas),
     };
 }
