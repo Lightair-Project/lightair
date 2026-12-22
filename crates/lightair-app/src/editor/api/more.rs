@@ -1236,7 +1236,7 @@ impl Model {
                     .any(|c| {
                         c.start_ms < end
                             && start < c.end_ms()
-                            && self.medium(c.media).is_some_and(|m| m.kind != MediaKind::Audio)
+                            && (c.is_scene() || self.medium(c.media).is_some_and(|m| m.kind != MediaKind::Audio))
                     });
                 if !over {
                     return Err(Refusal::State("zooms go over videos, pictures and takes: there's none there".into()));

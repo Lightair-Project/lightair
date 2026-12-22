@@ -83,10 +83,10 @@ impl EditSession {
     fn take_under(&self, t: u64) -> bool {
         self.view().is_some_and(|s| {
             s.tracks.iter().filter(|tr| tr.kind == TrackKind::Video && !tr.hidden).flat_map(|tr| &tr.clips).any(|c| {
-                c.content.is_none()
-                    && c.start_ms <= t
-                    && t < c.end_ms()
-                    && s.media(c.media).is_some_and(|m| m.studio_take.is_some())
+                // (a scene: a screen in it)
+                let inside = || s.compound(c.compound?).map(|k| k.sequence.tracks.iter().flat_map(|t| &t.clips));
+                let screen = |c: &lightair_render::sequence::Clip| c.content.is_none() && s.media(c.media).is_some_and(|m| m.studio_take.is_some());
+                c.start_ms <= t && t < c.end_ms() && (screen(c) || c.is_scene() && inside().is_some_and(|mut i| i.any(screen)))
             })
         })
     }

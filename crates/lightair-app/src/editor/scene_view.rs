@@ -53,7 +53,9 @@ impl super::model::Model {
 pub(super) fn glyph(scene: &Canvas, at: u64, size: f32) -> Div {
     let seq = &scene.sequence;
     let (w, h) = (seq.size.0.max(1) as f32, seq.size.1.max(1) as f32);
-    let high = (size * h / w).clamp(size * 0.5, size * 1.5);
+    // (as wide as asked, or as high as a wide one would be nearly square)
+    let size = size.min(size * 0.8 * w / h).max(5.0);
+    let high = (size * h / w).max(5.0);
     let clips = seq.tracks.iter().rev().filter(|t| t.kind == TrackKind::Video && !t.hidden);
     let mut boxes: Vec<(f32, f32, f32, f32, bool)> = clips
         .filter_map(|t| t.clips.iter().find(|c| c.start_ms <= at && at < c.end_ms()))

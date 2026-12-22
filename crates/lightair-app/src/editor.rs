@@ -3483,8 +3483,10 @@ impl EditSession {
         let first = (self.scroll_ms / 1000.0 / step_s).floor() as i64;
         let from = self.clock_from();
         for k in first..first + 60 {
-            let s = k as f32 * step_s;
-            let x = self.x_of((s * 1000.0) as u64);
+            // (inside a scene, at the show's own whole times)
+            let shown = ((k as f64 * step_s as f64 * 1000.0) as i64 + from).div_euclid((step_s * 1000.0) as i64) * (step_s * 1000.0) as i64;
+            let Ok(own) = u64::try_from(shown - from) else { continue };
+            let x = self.x_of(own);
             if x > 4000.0 {
                 break;
             }
@@ -3499,8 +3501,8 @@ impl EditSession {
                     .pl_1()
                     .text_size(px(10.))
                     .text_color(tok::text_tertiary())
-                    // (inside a scene, the show's own clock)
-                    .child(short(((s * 1000.0) as i64 + from).max(0) as u64)),
+                    // (between whole seconds, the line alone)
+                    .children((shown % 1000 == 0).then(|| short(shown.max(0) as u64))),
             );
         }
         // a transition held over a lane and let go somewhere else: its preview goes
