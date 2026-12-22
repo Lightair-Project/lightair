@@ -1315,10 +1315,10 @@
       },
       file: mediaUrl,
     };
-    // it stays on its page: one leaving would stop its frames (the harness alone loads it again)
+    // it stays on its page: one leaving would stop its frames
     if (W.navigation) {
       W.navigation.addEventListener('navigate', function (e) {
-        if (!W.__lightairLoading && e.cancelable && !e.hashChange) e.preventDefault();
+        if (e.cancelable && !e.hashChange) e.preventDefault();
       });
     }
     changes = new MutationObserver(function (records) { changed = changed.concat(records); });

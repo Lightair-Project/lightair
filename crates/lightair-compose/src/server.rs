@@ -364,13 +364,17 @@ if(!lw){{done('the composition has no Lightair runtime');return;}}
 var again=lw.needs?lw.needs(job[0]):null;
 if(again!==null){{
 inside=false;
-f.addEventListener('load',function(){{
+// (in a frame of its own: Chromium stops a frame that's navigated many times in a few seconds)
+var g=f.cloneNode(false);
+g.style.visibility='';
+g.addEventListener('load',function(){{
 lw=f.contentWindow&&f.contentWindow.__lightair;
 if(!lw){{done('the widget did not load again');return;}}
 lw.loaded.then(function(){{try{{lw.seek(job[0],job[1],function(e){{done(e);if(!e)log('ready:'+job[1]);}});}}catch(e){{done(String(e));}}}});
 }},{{once:true}});
-f.contentWindow.__lightairLoading=true;
-f.contentWindow.location.replace('../{src}?segment='+again);
+g.src='../{src}?segment='+again;
+f.replaceWith(g);
+f=g;
 return;
 }}
 try{{lw.seek(job[0],job[1],done);}}catch(e){{done(String(e));}}
