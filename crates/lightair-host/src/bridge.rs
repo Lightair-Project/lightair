@@ -143,7 +143,10 @@ pub fn publish_capture(source: Id, buffer: &Buffer, at_ns: i64) {
     TAKEN.lock().0.get_or_insert_with(HashMap::new).insert(source, buffer.clone());
     // a Studio take recording it
     #[cfg(any(target_os = "macos", windows))]
-    crate::studio_take::frame(source, buffer, at_ns);
+    {
+        crate::take_views::arrived(source, at_ns);
+        crate::studio_take::frame(source, buffer, at_ns);
+    }
 }
 
 /// The compositor no longer captures `source`.
