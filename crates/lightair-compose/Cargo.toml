@@ -19,6 +19,10 @@ lightair-fonts.workspace = true
 lightair-platform.workspace = true
 # reading a composition (HyperFrames' format): re-exported as `composition`
 lightair-composition.workspace = true
+# widgets from raw takes: their recorded data (lightair-widgets), and the ones the compositor
+# draws itself (lightair-engine's widgets)
+lightair-widgets.workspace = true
+lightair-engine.workspace = true
 # video frames inside compositions, decoded by Lightair's own reader
 lightair-render = { workspace = true, features = ["export"] }
 # projects' ids (a composition rendered alone is a one-clip project)

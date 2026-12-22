@@ -1859,6 +1859,11 @@ fn made_here(source: &Source) -> bool {
     }
 }
 
+/// Whether the compositor draws the widget `source` itself on air, not its page.
+pub fn draws_widget(source: &Source) -> bool {
+    source.kind == widgets::KIND && made_here(source)
+}
+
 /// Whether the compositor draws every effect of `source` that changes its picture: the
 /// renderer's (shader effects, the colour filter, a LUT from a `.cube` file, as
 /// `lightair_render::scene::unsupported` counts them); with `keyers`, sharpen and the keyers,

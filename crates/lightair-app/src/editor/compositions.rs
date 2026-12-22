@@ -25,6 +25,10 @@ pub fn is_composition(path: &Path) -> bool {
 
 /// The composition at `path` (a folder or its HTML file) as a medium.
 pub fn media_of(path: &Path) -> Result<Media, String> {
+    // a widget from a raw take: its page isn't written as a composition, its data says what it is
+    if let Some(m) = Media::recorded_widget(if path.is_file() { path.parent().unwrap_or(path) } else { path }) {
+        return Ok(m);
+    }
     let c = comp::open(path).map_err(|e| e.to_string())?;
     let folder = c.index.parent().map(Path::to_path_buf).unwrap_or_else(|| path.to_path_buf());
     let index = c.index.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "index.html".into());

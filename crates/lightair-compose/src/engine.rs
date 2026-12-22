@@ -485,6 +485,13 @@ impl Renderer {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_file())
             .collect();
+        // a widget from a raw take: what it was handed on air, with these values
+        let widget = lightair_widgets::take::Recorded::read(&spec.folder)
+            .map(|_| lightair_widgets::take::Replay::open(&spec.folder, &spec.values))
+            .transpose()
+            .map_err(Error::Load)?;
+        // (its page is given this server only, as its policy says; it can't go anywhere else either)
+        let allow = widget.as_ref().map(|_| lightair_web::PageAllow { owner: "widget".into(), hosts: Vec::new() });
         let doc = server.register(server::Doc {
             folder: spec.folder.clone(),
             index: spec.index.clone(),
@@ -492,6 +499,7 @@ impl Renderer {
             init,
             files,
             fresh: spec.fresh,
+            widget,
         });
         let url = server.harness_url(&doc);
         let zoom = size.0 as f32 / spec.css_size.0.max(1) as f32;
@@ -540,7 +548,7 @@ impl Renderer {
                     fps: 60,
                     zoom,
                     css: String::new(),
-                    allow: None,
+                    allow: allow.clone(),
                 };
                 let _ = d.page.set(lightair_web::Page::open_stepped(options, sink, audio, messages));
                 d

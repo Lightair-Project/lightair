@@ -19,20 +19,18 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use lightair_engine::{alerts, widgets};
-use lightair_live::{ChatEvent, Hub, Images, Kind};
+use lightair_engine::{shown, widgets};
+use lightair_live::{ChatEvent, Hub, Images};
 use lightair_render::generate::Raster;
 use lightair_widgets::session::Session;
 use lightair_widgets::{Extras, Instance, Widgets};
 use parking_lot::{Mutex, RwLock};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 /// Chat and events kept for the widgets (a chat box shows at most its last 30 or so).
 const KEPT: usize = 300;
 /// The chat is read again at most this often while it changes.
 const CHAT_PERIOD: Duration = Duration::from_millis(100);
-/// A widget's storage is read again at most this often.
-const STORAGE_PERIOD: Duration = Duration::from_millis(250);
 /// An alert box's feed is closed when nothing has asked for its alert for this long.
 const UNWANTED: Duration = Duration::from_secs(5);
 
@@ -79,8 +77,9 @@ pub(crate) fn live() -> Option<Arc<Live>> {
     LIVE.read().clone()
 }
 
-/// A widget's storage as last read: when, a number that changes with it, and what it holds.
-type Stored = (Instant, u64, Map<String, Value>);
+/// A widget's storage as last read: the server's storage serial then, a number that changes with
+/// it, and what it holds.
+type Stored = (u64, u64, Map<String, Value>);
 
 pub(crate) struct Live {
     hub: Hub,
@@ -88,7 +87,7 @@ pub(crate) struct Live {
     /// The hub has something new since the chat was last read.
     dirty: AtomicBool,
     chat: Mutex<Chat>,
-    /// Each widget's storage as last read: when, a number that changes with it, and what it holds.
+    /// Each widget's storage as last read.
     storage: Mutex<HashMap<String, Stored>>,
     /// The alert boxes' feeds, by widget id.
     alerts: Mutex<HashMap<String, Arc<Watch>>>,
@@ -128,7 +127,7 @@ impl Emotes {
             // (not there yet: asked for, and drawn once it arrives)
             None => std::fs::read(self.images.as_ref()?.get(url)?).ok(),
         };
-        let picture = bytes.and_then(|b| decode_emote(&b, height)).map(Arc::new);
+        let picture = bytes.and_then(|b| shown::emote(&b, height)).map(Arc::new);
         let mut decoded = self.decoded.lock();
         if decoded.len() >= MAX_EMOTES {
             decoded.clear();
@@ -136,24 +135,6 @@ impl Emotes {
         decoded.insert(key, picture.clone());
         picture.as_deref().cloned()
     }
-}
-
-/// A picture file's first frame, `height` pixels high, as premultiplied RGBA.
-fn decode_emote(bytes: &[u8], height: u32) -> Option<Raster> {
-    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
-    let (w, h) = img.dimensions();
-    if w == 0 || h == 0 || height == 0 {
-        return None;
-    }
-    let width = ((w as f32 * height as f32 / h as f32).round() as u32).clamp(1, height * 4);
-    let mut rgba = image::imageops::resize(&img, width, height, image::imageops::FilterType::Triangle).into_raw();
-    for p in rgba.as_chunks_mut::<4>().0 {
-        let a = p[3] as u32;
-        for c in &mut p[..3] {
-            *c = (*c as u32 * a / 255) as u8;
-        }
-    }
-    Some(Raster { rgba, size: (width, height) })
 }
 
 struct Chat {
@@ -215,9 +196,10 @@ impl Live {
     /// server).
     fn storage(&self, id: &str) -> Option<(u64, Map<String, Value>)> {
         let server = self.server.as_ref()?;
+        let serial = server.storage_serial();
         let mut all = self.storage.lock();
-        if let Some((at, version, stored)) = all.get(id)
-            && at.elapsed() < STORAGE_PERIOD
+        if let Some((read, version, stored)) = all.get(id)
+            && *read == serial
         {
             return Some((*version, stored.clone()));
         }
@@ -227,7 +209,7 @@ impl Live {
             Some((_, v, _)) => v + 1,
             None => 1,
         };
-        all.insert(id.to_string(), (Instant::now(), version, stored.clone()));
+        all.insert(id.to_string(), (serial, version, stored.clone()));
         Some((version, stored))
     }
 
@@ -376,13 +358,7 @@ pub(crate) fn drawn_here(i: &Instance) -> bool {
 
 /// A widget's picture now, as the native widgets draw it, with what its page would show.
 pub(crate) struct Prepared {
-    instance: Instance,
-    size: (u32, u32),
-    /// Chat for the chat box and event list (filtered as the page filters it when drawn).
-    chat: Option<Arc<Vec<ChatEvent>>>,
-    alert: Option<alerts::Alert>,
-    stored: Option<Map<String, Value>>,
-    now_ms: i64,
+    shown: shown::Shown,
     /// A chat box's emote pictures.
     emotes: Option<Arc<Emotes>>,
 }
@@ -407,7 +383,7 @@ pub(crate) fn probe(live: &Live, i: &Instance, size: (u32, u32)) -> String {
         _ => 0,
     };
     let alert = match i.kind.as_str() {
-        "alert-box" => alert_shown(live, i, &widgets::values(i)).map_or(0, |a| a.id),
+        "alert-box" => given(live, i, |g| shown::alert_shown(&widgets::values(i), g)).map_or(0, |a| a.id),
         _ => 0,
     };
     // its placeholder and its own tests
@@ -420,205 +396,36 @@ pub(crate) fn probe(live: &Live, i: &Instance, size: (u32, u32)) -> String {
     format!("{}|{}|{}x{}|{chat}|{tick}|{stored}|{alert}|{extras}|{emotes}", i.kind, i.fields, size.0, size.1)
 }
 
-/// What widget `i` is drawn from now: its settings with what its page would show filled in
-/// (the native drawing counts some things its own way; the page's values are given instead).
+/// What widget `i` is given now.
+fn given<T>(live: &Live, i: &Instance, f: impl FnOnce(&shown::Given) -> T) -> T {
+    let kind = i.kind.as_str();
+    let session = if matches!(kind, "goal" | "label") { live.session_for(i) } else { Session::default() };
+    let stored = if matches!(kind, "counter" | "subathon") { live.storage(&i.id).map(|(_, s)| s) } else { None };
+    let alert = if kind == "alert-box" { live.alert(i) } else { None };
+    let Extras { placeholder, tested } = live.extras(i);
+    f(&shown::Given {
+        chat: &live.chat().0,
+        session: &session,
+        stored: &stored.unwrap_or_default(),
+        alert: alert.as_ref().map(|(e, at)| (e, at.elapsed().as_secs_f64())),
+        placeholder: placeholder.as_deref(),
+        tested: &tested,
+        now_ms: now_ms(),
+    })
+}
+
+/// What widget `i` is drawn from now ([`shown::prepare`]).
 pub(crate) fn prepare(live: &Live, i: &Instance, size: (u32, u32)) -> Prepared {
-    let now_ms = now_ms();
-    let values = widgets::values(i);
-    let mut instance = i.clone();
-    let mut set = |k: &str, v: Value| {
-        if !instance.fields.is_object() {
-            instance.fields = Value::Object(Map::new());
-        }
-        if let Value::Object(m) = &mut instance.fields {
-            m.insert(k.into(), v);
-        }
-    };
-    let mut chat = None;
-    let mut alert = None;
-    let mut stored = None;
-    match i.kind.as_str() {
-        "chat-box" | "event-list" => {
-            let hub = live.chat().0;
-            let Extras { placeholder, tested } = live.extras(i);
-            chat = Some(if placeholder.is_none() && tested.is_empty() {
-                hub
-            } else {
-                // the samples first (as if said before), kept on screen; the hub's events and
-                // the tests sent to it alone, in the order they came
-                let mut all: Vec<ChatEvent> =
-                    placeholder.unwrap_or_default().into_iter().map(|e| ChatEvent { ts_ms: now_ms, ..e }).collect();
-                let mut came: Vec<ChatEvent> = hub.iter().cloned().chain(tested).collect();
-                came.sort_by_key(|e| e.ts_ms);
-                all.extend(came);
-                Arc::new(all)
-            });
-        }
-        "goal" => {
-            // the page's count: this session's totals, from "Already have"
-            let session = live.session_for(i);
-            let counts = text(&values, "counts");
-            let n = match counts {
-                "paid" => {
-                    let currency = text(&values, "currency").to_uppercase();
-                    session.totals.get(if currency.is_empty() { "USD" } else { &currency }).copied().unwrap_or(0.0)
-                }
-                "cheer" => session.totals.get("BITS").copied().unwrap_or(0.0),
-                k => session.counts.get(k).copied().unwrap_or(0) as f64,
-            };
-            set("start", json!(num(&values, "start") + n));
-        }
-        "label" => {
-            // the page's line, drawn as the label's "before there's one" text
-            let mut line = label_line(&values, &live.session_for(i));
-            // its placeholder: a sample's name while there's none yet
-            if let Some(samples) = live.extras(i).placeholder
-                && line == label_line(&values, &Session::default())
-            {
-                let mut sample = Session::default();
-                for e in samples {
-                    sample.add(&ChatEvent { test: false, ..e });
-                }
-                line = label_line(&values, &sample);
-            }
-            set("shows", json!(""));
-            set("empty", json!(line));
-        }
-        "counter" => {
-            let s = live.storage(&i.id).map(|(_, s)| s).unwrap_or_default();
-            set("_value", s.get("value").cloned().unwrap_or(json!(0)));
-        }
-        "subathon" => stored = live.storage(&i.id).map(|(_, s)| s),
-        "alert-box" => {
-            alert = alert_shown(live, i, &values);
-            // the native box draws its title at 1.8 times the text size and the message at the
-            // text size; the page draws the title at the text size
-            set("fontSize", json!(num_or(&values, "fontSize", 44.0) / 1.8));
-        }
-        _ => {}
-    }
-    let emotes = (i.kind == "chat-box").then(|| live.emotes.clone());
-    Prepared { instance, size, chat, alert, stored, now_ms, emotes }
+    let shown = given(live, i, |g| shown::prepare(i, size, g));
+    Prepared { shown, emotes: (i.kind == "chat-box").then(|| live.emotes.clone()) }
 }
 
 impl Prepared {
     /// The picture: premultiplied RGBA and its size.
     pub(crate) fn draw(&self) -> (Vec<u8>, (u32, u32)) {
-        let values = widgets::values(&self.instance);
-        let shown: Vec<ChatEvent> = match &self.chat {
-            Some(chat) => {
-                let hidden: Vec<String> = text(&values, "hideUsers")
-                    .split(',')
-                    .map(|u| u.trim().to_lowercase())
-                    .filter(|u| !u.is_empty())
-                    .collect();
-                let hide_after = num(&values, "hideAfter");
-                chat.iter()
-                    .filter(|e| self.instance.hears(&e.platform))
-                    .filter(|e| hide_after <= 0.0 || e.ts_ms >= self.now_ms - (hide_after * 1000.0) as i64)
-                    .filter(|e| {
-                        // the page hides by login, else by the name shown
-                        let who = e.user.as_ref().map_or(String::new(), |u| {
-                            if u.login.is_empty() { u.display_name.to_lowercase() } else { u.login.to_lowercase() }
-                        });
-                        !hidden.contains(&who)
-                    })
-                    .filter(|e| !matches!(e.kind, Kind::Deletion { .. }))
-                    .cloned()
-                    .collect()
-            }
-            None => Vec::new(),
-        };
-        let feed = widgets::Feed {
-            chat: &shown,
-            alert: self.alert.as_ref(),
-            stored: self.stored.as_ref(),
-            now_ms: self.now_ms,
-        };
         let picture = |url: &str, height: u32| self.emotes.as_ref().and_then(|e| e.picture(url, height));
-        widgets::draw_with(&self.instance, self.size, &feed, self.emotes.is_some().then_some(&picture as widgets::EmotePicture))
+        self.shown.draw(self.emotes.is_some().then_some(&picture as widgets::EmotePicture))
     }
-}
-
-/// What the alert box `i` shows now: the alert on, else its placeholder's first sample it
-/// shows (held while the placeholder is on), else nothing.
-fn alert_shown(live: &Live, i: &Instance, values: &Map<String, Value>) -> Option<alerts::Alert> {
-    if let Some((a, _)) = alert_on(live, i, values) {
-        return Some(a);
-    }
-    let samples = live.extras(i).placeholder?;
-    let settings = alert_settings(values);
-    samples.iter().find_map(|e| alerts::from_event(e, &settings))
-}
-
-/// The alert box `i`'s alert on now, as its page shows it (its rules: the kinds it shows, their
-/// lines, the least amounts), while it's on screen; `None` between alerts.
-fn alert_on(live: &Live, i: &Instance, values: &Map<String, Value>) -> Option<(alerts::Alert, Instant)> {
-    let (event, at) = live.alert(i)?;
-    let seconds = num_or(values, "duration", 8.0).max(1.0);
-    if at.elapsed() >= Duration::from_secs_f64(seconds) {
-        return None;
-    }
-    alerts::from_event(&event, &alert_settings(values)).map(|a| (a, at))
-}
-
-/// An alert box's rules, from its settings.
-fn alert_settings(values: &Map<String, Value>) -> alerts::Settings {
-    let seconds = num_or(values, "duration", 8.0).max(1.0);
-    let rule = |kind: &str| alerts::Rule {
-        kind: kind.into(),
-        enabled: values.get(&format!("{kind}Enabled")).and_then(Value::as_bool).unwrap_or(false),
-        min_amount: num(values, &format!("{kind}Min")),
-        text: values.get(&format!("{kind}Text")).and_then(Value::as_str).unwrap_or("{name}").to_string(),
-        duration_ms: (seconds * 1000.0) as u32,
-        speak: false,
-        sound: None,
-    };
-    alerts::Settings { rules: ["follow", "sub", "paid", "cheer", "raid"].into_iter().map(rule).collect() }
-}
-
-/// A label's line as its page writes it.
-fn label_line(values: &Map<String, Value>, session: &Session) -> String {
-    let shows = match text(values, "shows") {
-        "" => "follow",
-        s => s,
-    };
-    let template = text(values, "template");
-    if let Some(kind) = shows.strip_prefix("count-") {
-        let template = if template.is_empty() { "{count}" } else { template };
-        let count = session.counts.get(kind).copied().unwrap_or(0);
-        return template
-            .replacen("{count}", &count.to_string(), 1)
-            .replacen("{name}", "", 1)
-            .replacen("{amount}", "", 1);
-    }
-    let template = if template.is_empty() { "{name}" } else { template };
-    let latest = if shows == "top" { session.top.as_ref() } else { session.latest.get(shows) };
-    match latest {
-        None => match text(values, "empty") {
-            "" => template.replacen("{name}", "—", 1).replacen("{amount}", "", 1).replacen("{count}", "", 1),
-            empty => empty.to_string(),
-        },
-        Some(v) => {
-            let amount = match v["display"].as_str().filter(|d| !d.is_empty()) {
-                Some(d) => d.to_string(),
-                None => v["amount"].as_f64().map_or(String::new(), js_number),
-            };
-            template
-                .replacen("{name}", v["name"].as_str().unwrap_or(""), 1)
-                .replacen("{amount}", &amount, 1)
-                .replacen("{count}", "", 1)
-        }
-    }
-}
-
-/// A number as a page's script writes it (no ".0" on whole numbers).
-fn js_number(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e15 { format!("{}", n as i64) } else { format!("{n}") }
-}
-
-fn text<'a>(v: &'a Map<String, Value>, k: &str) -> &'a str {
-    v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
 fn num(v: &Map<String, Value>, k: &str) -> f64 {

@@ -12,9 +12,14 @@ pub fn start(hub: &lightair_live::Hub) -> Option<Widgets> {
     match Widgets::start(hub.clone(), dir) {
         Ok(w) => {
             let port = w.port();
-            lightair_web::set_url_resolver(move |url| lightair_widgets::resolve(url, port));
+            lightair_web::set_url_resolver(move |url| lightair_widgets::resolve_own(url, port));
             w.set_icons(Box::new(icon_svg));
-            crate::now_playing::start(w.clone());
+            // emotes the Chat panel read already
+            let emotes = lightair_live::Images::new(lightair_platform::paths::data_dir().join("cache").join("emotes"));
+            w.set_media_hook(Box::new(move |url| emotes.have(url)));
+            if crate::secrets::hook_var("LIGHTAIR_NO_FEEDS").is_none() {
+                crate::now_playing::start(w.clone());
+            }
             Some(w)
         }
         Err(e) => {

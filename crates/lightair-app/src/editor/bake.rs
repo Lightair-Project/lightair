@@ -159,7 +159,13 @@ impl EditSession {
         let ids: Vec<Id> = self
             .project
             .as_ref()
-            .map(|p| p.media.iter().filter(|m| m.kind == MediaKind::Composition).map(|m| m.id).collect())
+            // (a raw take's widgets are as long as the take and drawn from their data: baked only
+            // when asked for)
+            .map(|p| {
+                let mine =
+                    |m: &&lightair_render::sequence::Media| m.kind == MediaKind::Composition && !m.is_recorded_widget();
+                p.media.iter().filter(mine).map(|m| m.id).collect()
+            })
             .unwrap_or_default();
         for id in ids {
             self.bake_composition(id, cx);

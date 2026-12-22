@@ -1803,7 +1803,18 @@ impl EditSession {
             self.note = Some("Its files couldn't be read (moved? Locate them in the Library).".into());
             return;
         }
-        self.note = None;
+        // a raw recording's widgets that are pictures, or can't be drawn again: why
+        let mut whys = parts
+            .iter()
+            .find_map(|p| p.media.as_ref()?.take_folder())
+            .filter(|_| parts.len() > 1)
+            .map(|f| lightair_render::raw_layout::widget_notes(&f))
+            .unwrap_or_default()
+            .into_iter();
+        self.note = whys.next().map(|first| match whys.len() {
+            0 => first.into(),
+            n => format!("{first} (And {n} more.)").into(),
+        });
         let ws = self.workspace.clone();
         let at = match put {
             Put::At(t) => Some(t),

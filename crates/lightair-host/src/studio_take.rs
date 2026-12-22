@@ -63,6 +63,19 @@ pub struct Track {
     pub start_ms: u64,
     /// Keeps its transparency.
     pub alpha: bool,
+    /// Its feed (its recording's key).
+    pub key: Id,
+}
+
+impl Track {
+    /// When its file's first picture was written, while it records.
+    pub fn began(&self) -> Option<std::time::Instant> {
+        use crate::outputs::{OutputKey, OutputState, runtime};
+        match runtime().get(OutputKey::Recording(self.key)).state {
+            OutputState::Active { since } => Some(since),
+            _ => None,
+        }
+    }
 }
 
 /// A source to record, with its object's name and its picture's size (`None`: not drawn yet).
@@ -289,6 +302,7 @@ impl StudioTake {
                     fps,
                     start_ms: at_ms,
                     alpha,
+                    key,
                 };
                 self.tracks.push(track.clone());
                 added.push(track);

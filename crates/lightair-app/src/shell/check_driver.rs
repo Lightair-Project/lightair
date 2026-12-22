@@ -10,7 +10,7 @@
 //! object's source settings), `anchor-sheet`, `accessory <anchor key> <file>`, `pin <anchor key>`,
 //! `drop-tree <object name|-> <above|into|below> <paths…>`, `drop-assets <paths…>`, `save-scene`, `undo`,
 //! `scroll <px>`, `settings-shortcuts`, `settings-voices`, `say <text>`, `voice-level`, `test-event <kind>`,
-//! `nest-scene <scene name>`, `guest-add`, `guest-admit [name]`, `guest-decline [name]`, `guest-stop [name]` (its link revoked), `guest-copy [name]`, `guest-log [name]`, `guest-new <name>`, `guest-sheet <name>`, `guest-preset <preset>`, `guest-fake <name>|<json>` (a guest's state made up), `guest-net <lenient|strict|blocked|real>`, `guest-overview`, `guest-stop-warning`, `guest-settings`, `guest-connect`, `guest-token <token>`, `guest-test <relay|storage>` (remote guests), `network-sheet [address]` / `network-add <address>` (Add › Network stream), `add-widget <kind>`, `add-package-widget <folder>`, `widget-test <kind>` / `widget-placeholder <on|off>` (the selected widget),
+//! `feed-script <file>` (chat, live data and widget buttons at set times), `nest-scene <scene name>`, `guest-add`, `guest-admit [name]`, `guest-decline [name]`, `guest-stop [name]` (its link revoked), `guest-copy [name]`, `guest-log [name]`, `guest-new <name>`, `guest-sheet <name>`, `guest-preset <preset>`, `guest-fake <name>|<json>` (a guest's state made up), `guest-net <lenient|strict|blocked|real>`, `guest-overview`, `guest-stop-warning`, `guest-settings`, `guest-connect`, `guest-token <token>`, `guest-test <relay|storage>` (remote guests), `network-sheet [address]` / `network-add <address>` (Add › Network stream), `add-widget <kind>`, `add-package-widget <folder>`, `widget-test <kind>` / `widget-placeholder <on|off>` (the selected widget),
 //! `assets-open <folder>`, `cohost-window <page>`, `cohost <avatar file>` (an AI co-host object),
 //! `install <package id>` (from Lightair's catalog, as the co-host's Install button does),
 //! `revoke <package id> <permission>` (Take back), `piair-call <method> <json>` (one of PiAir's calls),
@@ -944,6 +944,39 @@ impl StudioWindow {
                 if let Some(w) = &self.studio.read(cx).widgets {
                     w.test(rest, "twitch");
                 }
+            }
+            // what widgets are fed, from a file: `[[ms, "chat", <event>], [ms, "data", <key>, <value>],
+            // [ms, "button", <widget id>, <name>]]`, each at its time from now
+            "feed-script" => {
+                let (chat, widgets) = (self.studio.read(cx).chat.clone(), self.studio.read(cx).widgets.clone());
+                let steps: Vec<serde_json::Value> =
+                    std::fs::read(rest).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                std::thread::spawn(move || {
+                    let from = std::time::Instant::now();
+                    for s in steps {
+                        let at = Duration::from_secs_f64(s[0].as_f64().unwrap_or(0.0) / 1000.0);
+                        std::thread::sleep(at.saturating_sub(from.elapsed()));
+                        let text = |i: usize| s[i].as_str().unwrap_or("").to_string();
+                        match (s[1].as_str(), &widgets) {
+                            (Some("chat"), _) => {
+                                if let Ok(mut e) = serde_json::from_value::<lightair_live::ChatEvent>(s[2].clone()) {
+                                    e.ts_ms = chrono::Utc::now().timestamp_millis();
+                                    let channel = lightair_live::Channel { platform: e.platform.clone(), channel: e.channel.clone() };
+                                    chat.inject(channel, e);
+                                }
+                            }
+                            (Some("data"), Some(w)) => {
+                                // (`"at": null` is now)
+                                let now = format!("\"at\":{}", chrono::Utc::now().timestamp_millis());
+                                let value = s[3].to_string().replace("\"at\":null", &now);
+                                w.set_data(&text(2), serde_json::from_str(&value).unwrap_or_default());
+                            }
+                            (Some("button"), Some(w)) => w.button(&text(2), &text(3)),
+                            _ => {}
+                        }
+                    }
+                    tracing::info!("CHECK feed-script over");
+                });
             }
             // Add › Scene: the scene called `rest` shown inside the selected scene
             "nest-scene" => {

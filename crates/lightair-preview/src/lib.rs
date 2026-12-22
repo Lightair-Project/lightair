@@ -78,6 +78,8 @@ pub use layer::Layer;
 #[cfg(target_os = "macos")]
 pub use mac::{Frame, HdrShown, Preview, frame_is_nv12, frame_rgba, frame_size, nv12, refresh_edr_display, sample_ycbcr};
 #[cfg(any(target_os = "macos", windows))]
+pub use compose::draws_widget;
+#[cfg(any(target_os = "macos", windows))]
 pub use widget_feed::feed_widgets;
 #[cfg(not(target_os = "macos"))]
 pub use readback::{CpuFrame, Frame, Preview, frame_rgba, frame_size, sample_ycbcr};

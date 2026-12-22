@@ -35,7 +35,12 @@ pub struct Doc {
     pub files: HashSet<PathBuf>,
     /// Every frame drawn on fresh layers (see [`crate::Spec::fresh`]).
     pub fresh: bool,
+    /// A widget from a raw take: its page run again with what it was handed on air.
+    pub widget: Option<lightair_widgets::take::Replay>,
 }
+
+/// A recorded widget's page reaches this server only.
+const WIDGET_POLICY: &str = "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; form-action 'none'";
 
 pub struct Server {
     port: u16,
@@ -165,7 +170,28 @@ impl Server {
         if let Some(own) = rest.strip_prefix("__lightair/") {
             return self.lightair(&id, &doc, own, &query);
         }
-        let Some(file) = inside(&doc.folder, &rest) else { return Reply::status(404) };
+        if let Some(w) = doc.widget.as_ref().filter(|_| rest == doc.index) {
+            let segment = query.get("segment").and_then(|s| s.parse().ok()).unwrap_or(0);
+            let mut run = w.payload(segment);
+            let html = w.page();
+            if let (Some(run), serde_json::Value::Object(outline)) = (run.as_object_mut(), w.outline()) {
+                run.extend(outline);
+                // promises and the like need their turn between its tasks
+                let code = w.doc.widget.custom.as_ref().map_or("", |c| c.js.as_str());
+                let inline = w.doc.widget.custom.as_ref().map_or("", |c| c.html.as_str());
+                let waits = |s: &str| {
+                    ["await", ".then(", "Promise", "queueMicrotask", "Observer"].iter().any(|w| s.contains(w))
+                };
+                run.insert("async".into(), (waits(code) || waits(inline)).into());
+            }
+            let mut init = doc.init.clone();
+            init.insert("widget".into(), run);
+            let page = inject(&html, &self.init_script(&id, &doc, init));
+            return Reply { policy: Some(WIDGET_POLICY), ..Reply::ok("text/html; charset=utf-8", page.into_bytes()) };
+        }
+        // (a package widget's own files, which its page asks for beside itself)
+        let package = || doc.widget.as_ref().and_then(|_| inside(&doc.folder.join("package"), &rest));
+        let Some(file) = inside(&doc.folder, &rest).or_else(package) else { return Reply::status(404) };
         let Ok(bytes) = std::fs::read(&file) else { return Reply::status(404) };
         let kind = content_type(&file);
         // the runtime goes into the composition's page (a nested composition's file, fetched by
@@ -173,13 +199,12 @@ impl Server {
         let dest = headers.get("sec-fetch-dest").map(String::as_str).unwrap_or("document");
         if kind.starts_with("text/html") && matches!(dest, "iframe" | "document" | "frame") {
             let html = String::from_utf8_lossy(&bytes);
-            return Reply::ok(kind, inject(&html, &self.init_script(&id, &doc)).into_bytes());
+            return Reply::ok(kind, inject(&html, &self.init_script(&id, &doc, doc.init.clone())).into_bytes());
         }
         Reply::ok(kind, bytes)
     }
 
-    fn init_script(&self, id: &str, doc: &Doc) -> String {
-        let mut init = doc.init.clone();
+    fn init_script(&self, id: &str, doc: &Doc, mut init: serde_json::Map<String, serde_json::Value>) -> String {
         init.insert("base".into(), self.base(id).into());
         init.insert("width".into(), doc.css_size.0.into());
         init.insert("height".into(), doc.css_size.1.into());
@@ -279,6 +304,9 @@ impl Server {
 fn harness(doc: &Doc) -> String {
     let (w, h) = doc.css_size;
     let fresh = doc.fresh;
+    // a recorded widget's animations run on from frame to frame (display:none would end them):
+    // the frame it's in goes undrawn instead
+    let keep = doc.widget.is_some();
     let index = doc.index.trim_start_matches('/');
     let src = index.split('/').map(percent_encode).collect::<Vec<_>>().join("/");
     format!(
@@ -288,7 +316,7 @@ html,body{{margin:0;padding:0;background:transparent;overflow:hidden}}
 #p{{position:absolute;left:0;top:{h}px}}
 </style></head><body><iframe id="c" src="../{src}" scrolling="no"></iframe><canvas id="p"></canvas><script>
 (function(){{
-var BITS={BITS},CELL={CELL},STRIP={STRIP},FRESH={fresh};
+var BITS={BITS},CELL={CELL},STRIP={STRIP},FRESH={fresh},KEEP={keep};
 var f=document.getElementById('c'),p=document.getElementById('p');
 var dpr=window.devicePixelRatio||1;
 p.width=(BITS+3)*CELL;p.height=STRIP;
@@ -311,7 +339,10 @@ if(hold){{hold=false;if(q.length)ask();return;}}
 if(!q.length)return;
 // fresh layers: the composition's page goes undrawn for one frame (display:none on its root,
 // not on the frame, which Chromium would throttle), so every layer of the next is made anew
-if(FRESH){{
+if(FRESH&&KEEP){{
+if(!gone){{gone=true;f.style.visibility='hidden';probe(0,false);ask();return;}}
+gone=null;f.style.visibility='';
+}}else if(FRESH){{
 var de=f.contentDocument&&f.contentDocument.documentElement;
 // (with no seek's number: a paint of it is never taken for a frame)
 if(de&&!gone){{gone=[de.style.getPropertyValue('display'),de.style.getPropertyPriority('display')];de.style.setProperty('display','none','important');probe(0,false);ask();return;}}
@@ -329,6 +360,19 @@ if(!inside)hold=true;
 if(q.length)ask();
 }};
 if(!lw){{done('the composition has no Lightair runtime');return;}}
+// a recorded widget's page run from another start: loaded again first
+var again=lw.needs?lw.needs(job[0]):null;
+if(again!==null){{
+inside=false;
+f.addEventListener('load',function(){{
+lw=f.contentWindow&&f.contentWindow.__lightair;
+if(!lw){{done('the widget did not load again');return;}}
+lw.loaded.then(function(){{try{{lw.seek(job[0],job[1],function(e){{done(e);if(!e)log('ready:'+job[1]);}});}}catch(e){{done(String(e));}}}});
+}},{{once:true}});
+f.contentWindow.__lightairLoading=true;
+f.contentWindow.location.replace('../{src}?segment='+again);
+return;
+}}
 try{{lw.seek(job[0],job[1],done);}}catch(e){{done(String(e));}}
 inside=false;
 }}
@@ -338,6 +382,7 @@ which:function(t,id,b){{
 var go=function(){{
 if(busy||q.length){{setTimeout(go,20);return;}}
 var de=f.contentDocument&&f.contentDocument.documentElement;
+if(KEEP&&gone){{gone=null;f.style.visibility='';}}
 if(de&&gone){{if(gone[0])de.style.setProperty('display',gone[0],gone[1]);else de.style.removeProperty('display');gone=null;}}
 var lw=f.contentWindow&&f.contentWindow.__lightair;
 if(!lw||!lw.which){{log('which:'+id+':null');return;}}
@@ -348,7 +393,7 @@ var lw=f.contentWindow&&f.contentWindow.__lightair;
 if(!lw){{log('failed:the composition has no Lightair runtime');return;}}
 lw.loaded.then(function(info){{var e=lw.loadError();if(e)log('warn:'+e);log('loaded:'+JSON.stringify(info));}});
 }}
-f.addEventListener('load',loaded);
+f.addEventListener('load',loaded,{{once:true}});
 }})();
 </script></body></html>"#
     )
@@ -462,19 +507,21 @@ struct Reply {
     status: u16,
     kind: &'static str,
     body: Vec<u8>,
+    /// Its `Content-Security-Policy`.
+    policy: Option<&'static str>,
 }
 
 impl Reply {
     fn ok(kind: &'static str, body: Vec<u8>) -> Reply {
-        Reply { status: 200, kind, body }
+        Reply { status: 200, kind, body, policy: None }
     }
 
     fn status(status: u16) -> Reply {
-        Reply { status, kind: "text/plain; charset=utf-8", body: Vec::new() }
+        Reply { status, kind: "text/plain; charset=utf-8", body: Vec::new(), policy: None }
     }
 
     fn error(status: u16, message: &str) -> Reply {
-        Reply { status, kind: "text/plain; charset=utf-8", body: message.as_bytes().to_vec() }
+        Reply { status, kind: "text/plain; charset=utf-8", body: message.as_bytes().to_vec(), policy: None }
     }
 
     fn write(&self, out: &mut TcpStream, head_only: bool) -> std::io::Result<()> {
@@ -485,8 +532,9 @@ impl Reply {
             405 => "Method Not Allowed",
             _ => "Error",
         };
+        let policy = self.policy.map(|p| format!("Content-Security-Policy: {p}\r\n")).unwrap_or_default();
         let head = format!(
-            "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: keep-alive\r\n\r\n",
+            "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n{policy}Connection: keep-alive\r\n\r\n",
             self.status,
             self.kind,
             self.body.len()

@@ -595,8 +595,55 @@ mod imp {
             return Some(1);
         }
         let args = args::Args::new();
-        let code = execute_process(Some(args.as_main_args()), None, std::ptr::null_mut());
+        let mut app = HelperApp::new();
+        let code = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
         Some(code.max(0))
+    }
+
+    /// What a page that may reach no host but its own is told as its process begins.
+    const NO_NETWORK: &str = "lightair_no_network";
+
+    /// The pages of this (helper) process that may reach no host but their own, by browser.
+    static NO_NETWORK_PAGES: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+    // Requests are refused in the browser process (`PageRequest`), but WebRTC sends packets
+    // without one: a page with no network, and every frame it makes, is given no WebRTC, before
+    // any script of it runs.
+    wrap_render_process_handler! {
+        struct HelperPages;
+        impl RenderProcessHandler {
+            fn on_browser_created(&self, browser: Option<&mut Browser>, extra_info: Option<&mut DictionaryValue>) {
+                let held = extra_info.is_some_and(|i| i.bool(Some(&CefString::from(NO_NETWORK))) == 1);
+                if let (true, Some(browser)) = (held, browser) {
+                    NO_NETWORK_PAGES.lock().push(browser.identifier());
+                }
+            }
+            fn on_browser_destroyed(&self, browser: Option<&mut Browser>) {
+                if let Some(id) = browser.map(|b| b.identifier()) {
+                    NO_NETWORK_PAGES.lock().retain(|x| *x != id);
+                }
+            }
+            fn on_context_created(&self, browser: Option<&mut Browser>, _frame: Option<&mut Frame>, context: Option<&mut V8Context>) {
+                let held = browser.is_some_and(|b| NO_NETWORK_PAGES.lock().contains(&b.identifier()));
+                if !held {
+                    return;
+                }
+                if let Some(global) = context.and_then(|c| c.global()) {
+                    for name in ["RTCPeerConnection", "webkitRTCPeerConnection"] {
+                        global.delete_value_bykey(Some(&CefString::from(name)));
+                    }
+                }
+            }
+        }
+    }
+
+    wrap_app! {
+        struct HelperApp;
+        impl App {
+            fn render_process_handler(&self) -> Option<RenderProcessHandler> {
+                Some(HelperPages::new())
+            }
+        }
     }
 
     // ------------------------------------------------------------ the browser process
@@ -1326,9 +1373,15 @@ mod imp {
             ..Default::default()
         };
         let url = CefString::from(options.url.as_str());
+        // (a page that may reach no host but its own: no WebRTC either, `HelperPages`)
+        let mut told = options.allow.as_ref().filter(|a| a.hosts.is_empty()).and_then(|_| {
+            let told = dictionary_value_create()?;
+            told.set_bool(Some(&CefString::from(NO_NETWORK)), 1);
+            Some(told)
+        });
         let visible = window_of.is_some();
         PAGES.with(|pages| pages.borrow_mut().insert(id, Live { browser: None, view, css, options, visible, rules }));
-        if browser_host_create_browser(Some(&window), Some(&mut client), Some(&url), Some(&browser_settings), None, None) != 1 {
+        if browser_host_create_browser(Some(&window), Some(&mut client), Some(&url), Some(&browser_settings), told.as_mut(), None) != 1 {
             tracing::warn!("Chromium didn't open a page");
         }
     }

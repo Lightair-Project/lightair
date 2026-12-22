@@ -128,6 +128,9 @@ pub fn run() {
     if std::env::args().nth(1).as_deref() == Some("render") {
         // (its mix runs plugin effects as the app's does)
         lightair_render::plugin_host::set_loader(lightair_host::plugins::load_for_editor);
+        // (its text, and the widgets drawn natively, in the app's own fonts)
+        lightair_preview::set_downloaded_fonts(lightair_platform::paths::data_dir().join("cache").join("fonts").join("files"));
+        lightair_preview::install_fonts();
         std::process::exit(lightair_compose::render_main(std::env::args().skip(2).collect()));
     }
     // A copy started by a test or screenshot hook stays in the background: it must never take

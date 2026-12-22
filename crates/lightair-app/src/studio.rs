@@ -70,6 +70,9 @@ struct StudioTakeRun {
     timeline: Option<lightair_store::raw_timeline::TimelineRecorder>,
     /// The chat's last event before it began: the take keeps what comes after (`events.json`).
     chat_from: u64,
+    /// The widgets shown so far, by source: the widget (its id in the widget server) kept as data
+    /// (`lightair_widgets::take`), or `None` where its picture is recorded.
+    widgets: std::collections::HashMap<Id, Option<String>>,
 }
 
 impl StudioTakeRun {
@@ -80,6 +83,17 @@ impl StudioTakeRun {
     /// Time paused before `at` (from `started`), the open pause counting up to `at`.
     fn paused_before(&self, at: std::time::Duration) -> std::time::Duration {
         self.pauses.iter().map(|&(a, b)| b.unwrap_or(at).min(at).saturating_sub(a)).sum()
+    }
+
+    /// Its pauses as its files leave them out: where on their clock, and how long.
+    fn file_pauses(&self) -> Vec<lightair_widgets::take::Pause> {
+        self.pauses
+            .iter()
+            .map(|&(a, b)| lightair_widgets::take::Pause {
+                at_ms: (a - self.paused_before(a)).as_millis() as u64,
+                len_ms: b.map_or(0, |b| b.saturating_sub(a).as_millis() as u64),
+            })
+            .collect()
     }
 
     /// How long it has recorded: the time since it started, less its pauses.
@@ -424,6 +438,8 @@ pub struct Studio {
     pending: Option<Pending>,
     /// The Studio studio_take being recorded.
     studio_take: Option<StudioTakeRun>,
+    /// What's on air is noted in it again at the next tick (a widget's picture to start).
+    recheck_take: bool,
     /// The studio_take just saved (workspace, item), for the window's card.
     pub last_studio_take: Option<(PathBuf, Id)>,
     /// Stills the window should studio_take for the Library.
@@ -455,7 +471,9 @@ impl Studio {
         // what came before (before anything listens: it isn't new)
         lightair_live::log::start(&chat, lightair_platform::paths::data_dir().join("chat"));
         let widgets = crate::widgets::start(&chat);
-        if let Some(w) = &widgets {
+        // (test copies that feed widgets themselves: this computer's keys, microphone and music
+        // are left alone)
+        if let Some(w) = widgets.as_ref().filter(|_| crate::secrets::hook_var("LIGHTAIR_NO_FEEDS").is_none()) {
             crate::widget_feeds::start(w.clone(), engine.clone());
         }
         // Lightair's own compositor draws the built-in widgets from the same chat and widget server
@@ -494,6 +512,7 @@ impl Studio {
             refit_asked: false,
             pending: None,
             studio_take: None,
+            recheck_take: false,
             last_studio_take: None,
             thumbnails: Vec::new(),
             library_version: 0,
@@ -1416,7 +1435,25 @@ impl Studio {
             cx.notify();
             return;
         }
-        let timeline = lightair_store::raw_timeline::TimelineRecorder::start(&workspace, &folder);
+        let mut timeline = lightair_store::raw_timeline::TimelineRecorder::new(&workspace, &folder);
+        // the widgets that are kept as data, with no picture (their recording starts with the take)
+        let mut data = Vec::new();
+        let mut widgets = std::collections::HashMap::new();
+        for (source, name) in lightair_store::raw_timeline::showing(&workspace) {
+            let Some(kept) = widget_data(&source) else { continue };
+            match kept.and_then(|k| self.widgets.is_some().then_some(k).ok_or("Lightair's widgets aren't running".into())) {
+                Ok(k) => {
+                    timeline.kept_as_data(source.id, widget_folder(source.id), k.effects.clone());
+                    widgets.insert(source.id, Some(k.id.clone()));
+                    data.push((source, name, k));
+                }
+                Err(why) => {
+                    timeline.kept_as_picture(source.id, name, why);
+                    widgets.insert(source.id, None);
+                }
+            }
+        }
+        timeline.note(&workspace, 0);
         // only a take with nothing at all is refused: no object on air and no sound in the mixer
         if timeline.is_empty() && workspace.tracks.is_empty() {
             let _ = std::fs::remove_dir_all(&folder);
@@ -1495,11 +1532,15 @@ impl Studio {
             // written now, so a studio_take cut short is still in the Library
             self.index_add(dir, item.clone());
         }
+        // the take's clock is its files': from the first picture written
+        let now = std::time::Instant::now();
+        let started = tracks.iter().filter_map(|t| t.began()).min().unwrap_or(now);
+        tracing::info!(ms = (now - started).as_millis() as u64, "raw recording: its files began before the rest was ready");
         self.studio_take = Some(StudioTakeRun {
             workspace: workspace_dir,
             folder,
             item,
-            started: std::time::Instant::now(),
+            started,
             recorder: Some(recorder),
             log,
             tracks,
@@ -1511,7 +1552,11 @@ impl Studio {
             bytes: 0,
             timeline: Some(timeline),
             chat_from: self.chat.history().last().map_or(0, |e| e.id),
+            widgets,
         });
+        for (source, name, kept) in data {
+            self.record_widget(&source, &name, kept);
+        }
         cx.notify();
     }
 
@@ -1572,6 +1617,19 @@ impl Studio {
                     None => (f.clone(), String::new(), "track", None),
                 })
                 .collect();
+        }
+        // the widgets kept as data
+        let pauses = t.file_pauses();
+        let mut kept: Vec<&String> = t.widgets.values().flatten().collect();
+        kept.sort_unstable();
+        kept.dedup();
+        for id in kept {
+            if let Some(Err(why)) =
+                self.widgets.as_ref().map(|w| w.finish_recording(id, duration_ms, pauses.clone(), None))
+            {
+                tracing::warn!(%why, "raw recording: a widget's data");
+                self.issue = Some(format!("A widget isn't whole in the raw recording: {why}").into());
+            }
         }
         // its remote guests (their own recordings arrive in guests/<key>/ after the show): who,
         // and their colour (their strip's, else their badge's); their strip's sound as heard on
@@ -1680,6 +1738,38 @@ impl Studio {
         if t.stopping {
             return;
         }
+        // widgets that show for the first time: kept as data, or their picture recorded; and one
+        // whose data can't go on: its picture from now
+        let mut new = Vec::new();
+        for (source, name) in lightair_store::raw_timeline::showing(&workspace) {
+            if let Some(Some(id)) = t.widgets.get(&source.id) {
+                let Some(why) = self.widgets.as_ref().and_then(|w| w.recording_failed(id)) else { continue };
+                let (length, pauses) = (t.elapsed().as_millis() as u64, t.file_pauses());
+                if let Some(w) = &self.widgets {
+                    let _ = w.finish_recording(id, length, pauses, Some(why.clone()));
+                }
+                t.widgets.insert(source.id, None);
+                if let Some(timeline) = &mut t.timeline {
+                    timeline.kept_as_picture(source.id, name, why);
+                }
+            } else if !t.widgets.contains_key(&source.id)
+                && let Some(kept) = widget_data(&source)
+            {
+                match kept {
+                    Ok(k) => new.push((source, name, k)),
+                    Err(why) => {
+                        t.widgets.insert(source.id, None);
+                        if let Some(timeline) = &mut t.timeline {
+                            timeline.kept_as_picture(source.id, name, why);
+                        }
+                    }
+                }
+            }
+        }
+        for (source, name, kept) in new {
+            self.record_widget(&source, &name, kept);
+        }
+        let Some(t) = &mut self.studio_take else { return };
         let at = t.elapsed().as_millis() as u64;
         let paused = t.paused();
         let Some(timeline) = &mut t.timeline else { return };
@@ -1706,11 +1796,67 @@ impl Studio {
         }
     }
 
+    /// Starts keeping `source`'s widget as data in the running take; where it can't be, its
+    /// picture is recorded (with the next note of what's on air) and the take says why.
+    fn record_widget(&mut self, source: &lightair_model::Source, name: &str, kept: WidgetData) {
+        let canvas = self.workspace().primary_canvas();
+        let fps = (canvas.fps_num.max(1), canvas.fps_den.max(1));
+        let Some(t) = &mut self.studio_take else { return };
+        // (another object of the same widget: the one recording serves both)
+        let already = t.widgets.iter().find(|(s, id)| **s != source.id && id.as_ref() == Some(&kept.id)).map(|(s, _)| *s);
+        let setup = lightair_widgets::take::Setup {
+            take: t.folder.clone(),
+            source: source.id.to_string(),
+            name: name.to_string(),
+            drawn: kept.drawn,
+            size: kept.size,
+            zoom: source.settings["zoom"].as_i64().unwrap_or(100).clamp(25, 500) as f64 / 100.0,
+            css: source.settings["css"].as_str().unwrap_or("").to_string(),
+            fps,
+            started: t.started,
+            started_ms: chrono::Utc::now().timestamp_millis() - t.started.elapsed().as_millis() as i64,
+        };
+        let begun = match already {
+            Some(_) => Ok(()),
+            None => self.widgets.as_ref().map_or(Err("Lightair's widgets aren't running".into()), |w| w.record(&kept.id, &setup)),
+        };
+        let Some(timeline) = &mut t.timeline else { return };
+        match begun {
+            Ok(()) => {
+                timeline.kept_as_data(source.id, widget_folder(already.unwrap_or(source.id)), kept.effects);
+                t.widgets.insert(source.id, Some(kept.id));
+            }
+            Err(why) => {
+                tracing::warn!(%why, name, "raw recording: a widget is recorded as its picture");
+                timeline.kept_as_picture(source.id, name.to_string(), why);
+                t.widgets.insert(source.id, None);
+                self.recheck_take = true;
+            }
+        }
+    }
+
     /// Follows the take: its source log to disk every second, the still, and its Library entry
     /// once its files have stopped.
     fn track_studio_take(&mut self) {
+        // a widget that can't be kept as data any more: its picture from now
+        let failed = self.studio_take.as_ref().filter(|t| !t.stopping).is_some_and(|t| {
+            let w = self.widgets.as_ref();
+            t.widgets.values().flatten().any(|id| w.is_some_and(|w| w.recording_failed(id).is_some()))
+        });
+        if std::mem::take(&mut self.recheck_take) || failed {
+            self.note_take();
+        }
         let Some(t) = &mut self.studio_take else { return };
         if !t.stopping {
+            // each file's own start, on the take's clock (encoders come up one after another)
+            for k in &mut t.tracks {
+                if let Some(at) = k.began()
+                    && let Some(late) = at.checked_duration_since(t.started)
+                {
+                    let paused: std::time::Duration = t.pauses.iter().map(|&(a, b)| b.unwrap_or(late).min(late).saturating_sub(a)).sum();
+                    k.start_ms = (late - paused).as_millis() as u64;
+                }
+            }
             t.bytes = t.tracks.iter().filter_map(|k| std::fs::metadata(&k.file).ok()).map(|m| m.len()).sum();
         }
         if let Some(r) = &t.recorder {
@@ -2681,20 +2827,75 @@ fn fresh_plugin_states(strip: Option<serde_json::Value>) -> Option<serde_json::V
     Some(strip)
 }
 
+/// How a widget is kept as data in a raw take.
+struct WidgetData {
+    /// Its id in the widget server.
+    id: String,
+    drawn: lightair_widgets::take::Drawn,
+    size: (u32, u32),
+    /// Its picture effects, which the Editor draws again on its clip.
+    effects: serde_json::Value,
+}
+
+/// A widget's folder in a take.
+fn widget_folder(source: Id) -> String {
+    format!("{}/{source}", lightair_widgets::take::FOLDER)
+}
+
+/// How `source`'s widget is kept as data, or why only its picture can be, in plain words;
+/// `None`: not a widget.
+fn widget_data(source: &lightair_model::Source) -> Option<Result<WidgetData, String>> {
+    use lightair_widgets::take::Drawn;
+    let widget = lightair_widgets::Instance::from_settings(&source.settings)?;
+    if let Err(why) = widget.kept_as_data() {
+        return Some(Err(why));
+    }
+    // (sounds' effects are the mixer's)
+    let other = source.effects.iter().find(|e| e.enabled && !e.kind.starts_with("audio.") && !e.kind.starts_with("fx."));
+    if let Some(e) = other {
+        return Some(Err(format!("it has an effect the Editor can't draw on it again ({})", e.kind)));
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    let native = lightair_preview::draws_widget(source);
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let native = false;
+    let side = |k: &str, d: u64| source.settings[k].as_u64().unwrap_or(d) as u32;
+    Some(Ok(WidgetData {
+        id: widget.id,
+        // (each at the size it's drawn on air)
+        size: if native {
+            (side("width", 800).clamp(16, 2048), side("height", 600).clamp(16, 2048))
+        } else {
+            (side("width", 1920).clamp(16, 7680), side("height", 1080).clamp(16, 7680))
+        },
+        drawn: if native { Drawn::Native } else { Drawn::Page },
+        effects: lightair_host::studio_take::effects_of(source),
+    }))
+}
+
 /// The sources on air whose pictures a raw take records (each with its object's name and its
 /// box's size, for when the compositor hasn't drawn it yet).
 fn take_wants(
     workspace: &Workspace,
     timeline: &lightair_store::raw_timeline::TimelineRecorder,
 ) -> Vec<lightair_host::studio_take::Want> {
-    timeline
+    let mut out: Vec<lightair_host::studio_take::Want> = timeline
         .recorded_showing()
         .into_iter()
         .filter_map(|(id, name, size)| {
             let source = workspace.sources.get(&id)?;
             Some(lightair_host::studio_take::Want { source: (**source).clone(), name, size: Some(size) })
         })
-        .collect()
+        .collect();
+    // (test copies, to compare: the picture of the widgets kept as data too)
+    if crate::secrets::hook_var("LIGHTAIR_TAKE_BOTH").is_some() {
+        for (source, name) in lightair_store::raw_timeline::showing(workspace) {
+            if source.settings["widget"].is_object() && !out.iter().any(|w| w.source.id == source.id) {
+                out.push(lightair_host::studio_take::Want { source: (*source).clone(), name, size: None });
+            }
+        }
+    }
+    out
 }
 
 /// The show's remote guests, for a recording to keep: their key (their source's id), name and

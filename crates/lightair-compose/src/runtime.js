@@ -35,7 +35,10 @@
   // ---------------------------------------------------------------- film time
 
   var film = 0; // ms
+  // a widget from a raw take (see "recorded widgets" below): film time is its page's own clock
+  var widget = init.widget || null;
   var epoch = typeof init.epoch_ms === 'number' ? init.epoch_ms : Date.UTC(2026, 0, 1);
+  if (widget) epoch = widget.epoch_ms + widget.start;
   var fps = init.fps > 0 ? init.fps : 30;
 
   try {
@@ -90,7 +93,7 @@
 
   // Timers run on the wall clock while the page sets up; from the first seek after it's ready
   // they follow film time (a timer fires during the seek that passes its time).
-  var virtualTimers = false;
+  var virtualTimers = !!widget;
   var VIRTUAL_BASE = 1000000000;
   var timers = new Map(); // id -> {due, delay, fn, args, repeat}
   var timerNext = VIRTUAL_BASE;
@@ -183,6 +186,8 @@
     rng = (h ^ (h >>> 15)) | 0;
   }
   seed(0);
+  // (a recorded widget draws the numbers it drew on air, one after another)
+  if (widget) rng = widget.seed | 0;
   Math.random = random;
   if (W.crypto) {
     try {
@@ -336,6 +341,11 @@
     }
     c.setAttribute('data-lightair-video', '');
     if (!c.style.objectFit) c.style.objectFit = 'contain';
+    if (widget) {
+      // it began as it was put on the page, and stays on its last picture
+      c.setAttribute('data-start', String(film / 1000));
+      c.setAttribute('data-duration', '1e9');
+    }
     c.width = 2;
     c.height = 2;
     v.parentNode.replaceChild(c, v);
@@ -678,6 +688,7 @@
   // have ended without a fill, which a seek back must find again.
   var known = new Set();
   function collectAnimations() {
+    if (widget) return;
     var list;
     try {
       list = D.getAnimations();
@@ -935,7 +946,8 @@
   fonts.rel = 'stylesheet';
   fonts.href = (init.base || '') + '__lightair/fonts.css';
   var head = D.head || D.documentElement;
-  head.insertBefore(fonts, head.firstChild);
+  // (a recorded widget has the fonts it had on air)
+  if (!widget) head.insertBefore(fonts, head.firstChild);
   head.appendChild(style);
   function visit(n) {
     if (n.nodeType !== 1) return;
@@ -968,6 +980,332 @@
     D.querySelectorAll('[data-var-text],[data-var-src]').forEach(bind);
   });
 
+  // ---------------------------------------------------------------- recorded widgets
+
+  // A widget from a raw take: its own page, handed the messages it was handed on air. What it
+  // shows depends on all that came before, so its page is run as a browser ran it, sixty frames a
+  // second of its own clock: each frame, the timers and messages due since the last one in order,
+  // then the animation-frame callbacks, then the animations its styles started. A seek forwards
+  // runs the frames up to its time; one backwards loads the page again (`needs`) and runs from
+  // its segment's start. Nothing depends on which times were asked for, so any order of seeks
+  // gives the same frames.
+  var FRAME = 1000 / 60;
+  var frameNo = 0; // frames run
+  var receive = null, waitingMessages = [], nextMessage = 0;
+  var moving = new Map(); // animation -> {origin, end, ended}
+  var pictures = new Map(); // address of a moving picture -> {origin, ready, frames, total, loops}
+  var changes = null, changed = []; // the page's changes not looked at yet
+  var latestReplies = {};
+
+  function animationEvent(a, end) {
+    var target = a.effect && a.effect.target;
+    if (!target || a.effect.pseudoElement) return null;
+    if (W.CSSTransition && a instanceof W.CSSTransition) {
+      return [target, new TransitionEvent('transitionend', { bubbles: true, propertyName: a.transitionProperty, elapsedTime: end / 1000 })];
+    }
+    if (W.CSSAnimation && a instanceof W.CSSAnimation) {
+      return [target, new AnimationEvent('animationend', { bubbles: true, animationName: a.animationName, elapsedTime: end / 1000 })];
+    }
+    return null;
+  }
+  // every running animation at `t`; at a frame (`say`), those that ended say so
+  function sampleMoving(t, say) {
+    var ended = [];
+    moving.forEach(function (m, a) {
+      if (m.ended) return;
+      var target = a.effect && a.effect.target;
+      if (target && !target.isConnected) {
+        moving.delete(a);
+        return;
+      }
+      var at = t - m.origin;
+      try {
+        a.currentTime = Math.min(at, m.end);
+        if (say && at >= m.end) {
+          m.ended = true;
+          var ev = animationEvent(a, m.end);
+          if (ev) ended.push(ev);
+          // (a transition done is gone; an animation keeps what its fill says)
+          if (W.CSSTransition && a instanceof W.CSSTransition) {
+            moving.delete(a);
+            a.cancel();
+          } else if (!ev) a.finish();
+        }
+      } catch (e) {}
+    });
+    ended.forEach(function (e) { e[0].dispatchEvent(e[1]); });
+  }
+  // the page's styles settled: the animations they started begin now, those they ended are gone
+  function settleStyles() {
+    var list = [];
+    try {
+      list = D.getAnimations();
+    } catch (e) {}
+    var now = new Set(list);
+    moving.forEach(function (m, a) {
+      if (!m.ended && !now.has(a)) moving.delete(a);
+    });
+    for (var i = 0; i < list.length; i++) {
+      var a = list[i];
+      if (moving.has(a)) continue;
+      try {
+        // (one the page began further in: from there)
+        var ahead = +a.currentTime || 0;
+        a.pause();
+        var end = a.effect ? +a.effect.getComputedTiming().endTime : 0;
+        moving.set(a, { origin: film - (ahead > 100 ? ahead : 0), end: end, ended: false });
+        a.currentTime = ahead > 100 ? ahead : 0;
+      } catch (e) {}
+    }
+  }
+  function pageChanged() {
+    var records = changed.concat(changes.takeRecords());
+    changed = [];
+    if (!records.length) return false;
+    for (var i = 0; i < records.length; i++) {
+      var r = records[i];
+      for (var j = 0; j < r.addedNodes.length; j++) visit(r.addedNodes[j]);
+      if (r.type === 'attributes' && r.attributeName === 'src' && r.target.tagName === 'VIDEO') visit(r.target);
+    }
+    // Moving pictures begin when they're put on the page, and again when nothing showed them
+    // since (Chromium starts one over once no element shows it: as when the only one that did is
+    // given its address again).
+    var imgs = D.images, shown = new Map(), given = new Set();
+    records.forEach(function (r) {
+      if (r.attributeName === 'src' && MOVING.test(r.target.getAttribute('src') || '')) given.add(r.target);
+    });
+    for (var k = 0; k < imgs.length; k++) {
+      var src = movingOf(imgs[k]);
+      if (!src) continue;
+      if (!pictures.has(src)) pictures.set(src, loadMoving(src, film));
+      if (!shown.has(src)) shown.set(src, false);
+      if (!given.has(imgs[k])) shown.set(src, true);
+    }
+    pictures.forEach(function (p, src) {
+      if (!shown.has(src)) p.gone = true;
+      else if (p.gone || (!shown.get(src) && given.size)) {
+        p.gone = false;
+        p.origin = film;
+      }
+    });
+    return true;
+  }
+  var MOVING = /^files\/[0-9a-f]+-moving\./;
+  // the moving picture an element shows (its own frame may be in its place)
+  function movingOf(im) {
+    var src = im.getAttribute('src') || '';
+    if (src.lastIndexOf('blob:', 0) === 0) return im.__lightairMoving || '';
+    return MOVING.test(src) ? src : '';
+  }
+  function loadMoving(src, origin) {
+    var p = { origin: origin, ready: null, done: false, frames: [], total: 0, loops: Infinity };
+    p.ready = native
+      .fetch(new URL(src, D.baseURI).href)
+      .then(function (r) { return r.arrayBuffer().then(function (b) { return [b, r.headers.get('content-type') || 'image/gif']; }); })
+      .then(async function (got) {
+        var dec = new ImageDecoder({ data: got[0], type: got[1].split(';')[0] });
+        await dec.tracks.ready;
+        await dec.completed;
+        var track = dec.tracks.selectedTrack;
+        if (isFinite(track.repetitionCount)) p.loops = track.repetitionCount + 1;
+        for (var i = 0; i < track.frameCount; i++) {
+          var f = (await dec.decode({ frameIndex: i })).image;
+          var c = new OffscreenCanvas(f.displayWidth, f.displayHeight);
+          c.getContext('2d').drawImage(f, 0, 0);
+          p.total += Math.max(10, (f.duration || 100000) / 1000);
+          f.close();
+          var im = new Image();
+          im.src = URL.createObjectURL(await c.convertToBlob());
+          await im.decode();
+          p.frames.push({ until: p.total, image: im });
+        }
+        dec.close();
+      })
+      .catch(function (e) { warn('a moving picture (' + src + '): ' + e); })
+      .then(function () { p.done = true; });
+    return p;
+  }
+  // each moving picture's own frame at `t`
+  function showMoving(t) {
+    var imgs = D.images;
+    for (var i = 0; i < imgs.length; i++) {
+      var im = imgs[i];
+      var src = movingOf(im);
+      var p = pictures.get(src);
+      if (!p || !p.frames.length) continue;
+      im.__lightairMoving = src;
+      var at = Math.max(0, t - p.origin);
+      at = at >= p.total * p.loops ? p.total - 1e-3 : at % p.total;
+      var f = p.frames.find(function (x) { return at < x.until; }) || p.frames[p.frames.length - 1];
+      if (im.src !== f.image.src) im.src = f.image.src;
+    }
+  }
+  function dueTimer() {
+    var id = 0, best = null;
+    timers.forEach(function (t, i) {
+      if (best === null || t.due < best.due || (t.due === best.due && i < id)) {
+        best = t;
+        id = i;
+      }
+    });
+    return best && { at: best.due, id: id, timer: best };
+  }
+  function dueMessage() {
+    if (!receive) return null;
+    var m = waitingMessages[nextMessage];
+    return m ? { at: m[0], message: m[1] } : null;
+  }
+  function deliver(m) {
+    if (m.type === 'fetched') latestReplies[m.url] = m;
+    receive(m);
+  }
+  // the frames up to page time `until`, giving way after each task (its promises' turn)
+  function* run(until) {
+    for (;;) {
+      var next = Infinity;
+      if (rafQueue.length) next = frameNo + 1;
+      else {
+        var t = dueTimer(), m = dueMessage();
+        var due = Math.min(t ? t.at : Infinity, m ? m.at : Infinity);
+        moving.forEach(function (x) { if (!x.ended) due = Math.min(due, x.origin + x.end); });
+        next = Math.max(frameNo + 1, Math.ceil(due / FRAME - 1e-6));
+      }
+      if (!(next * FRAME <= until + 1e-6)) return;
+      frameNo = next;
+      var at = next * FRAME;
+      film = Math.max(film, at - FRAME);
+      sampleMoving(at, true);
+      for (var n = 0; n < 10000; n++) {
+        var timer = dueTimer(), msg = dueMessage();
+        var first = msg && (!timer || msg.at <= timer.at) ? msg : timer;
+        if (!first || first.at > at) break;
+        film = Math.max(film, first.at);
+        try {
+          if (first === msg) {
+            nextMessage++;
+            deliver(msg.message);
+          } else {
+            var x = timer.timer;
+            if (x.repeat) x.due += Math.max(1, x.delay);
+            else timers.delete(timer.id);
+            x.fn.apply(W, x.args);
+          }
+        } catch (e) {
+          warn('the widget: ' + e);
+        }
+        yield;
+      }
+      film = at;
+      if (rafQueue.length) {
+        runRaf();
+        yield;
+      }
+      if (pageChanged()) settleStyles();
+    }
+  }
+  function wallOf(timeS) {
+    // (what was on air then had been handed over a moment before)
+    var ms = timeS * 1000, out = ms - widget.on_air_ms;
+    widget.pauses.forEach(function (p) { if (p.at_ms <= ms) out += p.len_ms; });
+    return out;
+  }
+  function segmentAt(wall) {
+    for (var i = widget.segments.length - 1; i >= 0; i--) {
+      if (wall >= widget.segments[i][0] && wall < widget.segments[i][1]) return i;
+    }
+    return -1;
+  }
+  // the segment to load before the frame at `timeS` can be drawn (`null`: this page can)
+  function needs(timeS) {
+    if (!widget) return null;
+    var wall = wallOf(timeS), k = segmentAt(wall);
+    if (k < 0) return null;
+    return k !== widget.segment || wall - widget.start < frameNo * FRAME - 1e-6 ? k : null;
+  }
+  function seekWidget(timeS, finish, later) {
+    var wall = wallOf(timeS);
+    var open = segmentAt(wall) === widget.segment;
+    D.documentElement.toggleAttribute('data-lightair-off', !open);
+    var at = wall - widget.start;
+    var show = function () {
+      film = Math.max(film, at);
+      sampleMoving(at, false);
+      var pending = [];
+      pictures.forEach(function (p, src) {
+        if (!p.done) pending.push({ what: 'the moving picture ' + src, wait: p.ready.then(function () { showMoving(at); }) });
+      });
+      showMoving(at);
+      videos = videos.filter(function (r) { return r.canvas.isConnected; });
+      videos.forEach(function (rec) {
+        var draw = function () {
+          if (!rec.info) return;
+          var i = videoFrameIndex(rec, at / 1000, resolveTimes());
+          if (i >= 0 && !drawVideo(rec, i)) return fetchFrame(rec, i).then(function () { drawVideo(rec, i); });
+        };
+        if (rec.info) {
+          var w = draw();
+          if (w) pending.push({ what: 'video ' + describe(rec.canvas), wait: w });
+        } else {
+          rec.loading = rec.loading || loadVideoInfo(rec);
+          pending.push({ what: 'video ' + describe(rec.canvas), wait: rec.loading.then(draw) });
+        }
+      });
+      var b = pending.length ? null : blocking();
+      if (!pending.length && !b) return finish(null);
+      if (b) pending.push({ what: b.what, wait: b.wait || delay(10) });
+      later();
+      settle(pending, RealDate.now()).then(finish);
+    };
+    if (!open) return show();
+    var steps = run(at);
+    if (!widget.async) {
+      while (!steps.next().done);
+      return show();
+    }
+    // promises run between tasks, as in a browser: each task in one of its own
+    later();
+    var channel = new MessageChannel();
+    channel.port1.onmessage = function () {
+      if (steps.next().done) {
+        channel.port1.close();
+        show();
+      } else channel.port2.postMessage(0);
+    };
+    channel.port2.postMessage(0);
+  }
+  if (widget) {
+    waitingMessages = widget.messages.map(function (m) { return [m[0] - widget.start, m[1]]; });
+    // which answers are still to come, by the number the page asked with
+    var answers = new Set();
+    waitingMessages.forEach(function (m) { if (m[1].type === 'fetched') answers.add(m[1].ref); });
+    W.__lightairReplay = {
+      // its bridge runs: the page's random numbers are drawn from the seed from here, as on air
+      begin: function () { rng = widget.seed | 0; },
+      connect: function (fn) { receive = fn; },
+      // an address asked for that wasn't on air (a setting changed): its latest answer
+      fetch: function (url, ref) {
+        if (answers.has(ref)) return;
+        W.setTimeout(function () {
+          var have = latestReplies[url];
+          receive(have ? Object.assign({}, have, { ref: ref }) : { type: 'fetched', ref: ref, ok: false, error: 'not in the recording' });
+        }, 0);
+      },
+      file: mediaUrl,
+    };
+    // it stays on its page: one leaving would stop its frames (the harness alone loads it again)
+    if (W.navigation) {
+      W.navigation.addEventListener('navigate', function (e) {
+        if (!W.__lightairLoading && e.cancelable && !e.hashChange) e.preventDefault();
+      });
+    }
+    changes = new MutationObserver(function (records) { changed = changed.concat(records); });
+    changes.observe(D, { childList: true, subtree: true, attributes: true, characterData: true });
+    // animations are stepped here, so what they really do says nothing
+    ['animationstart', 'animationiteration', 'animationend', 'animationcancel', 'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel'].forEach(function (n) {
+      W.addEventListener(n, function (e) { if (e.isTrusted) e.stopImmediatePropagation(); }, true);
+    });
+  }
+
   // ---------------------------------------------------------------- the entry point
 
   function seek(timeS, n, done) {
@@ -986,6 +1324,10 @@
       sync = false;
       loaded.then(function () { seek(timeS, n, done); });
       return false;
+    }
+    if (widget) {
+      seekWidget(timeS, finish, function () { sync = false; });
+      return sync;
     }
     try {
       if (!virtualTimers && W.__renderReady !== false) switchTimers();
@@ -1116,6 +1458,7 @@
 
   W.__lightair = {
     seek: seek,
+    needs: needs,
     which: which,
     loaded: loaded,
     info: info,

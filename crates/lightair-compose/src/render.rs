@@ -9,6 +9,9 @@
 //!   [--batch rows.json|rows.csv --name "{{title}}.mp4"] [--workers N] [--check] [--json] [--force]
 //! ```
 //!
+//! `--compare VIDEO[@MS]` (a recorded widget's folder; when the video began in its take): its frames beside the picture recorded of it on
+//! air (`LIGHTAIR_TAKE_BOTH` in a test copy records both), and how far apart they are.
+//!
 //! Exit codes: 0 done; 1 the render failed (a frame's gate timed out, the encoder failed); 2 the
 //! command or its input is wrong; 3 the composition has lint errors (`--force` renders it anyway); 4 `--check` found frames
 //! that differ by more than rasterising noise (a few edge pixels a few levels apart, reported but passed).
@@ -44,6 +47,7 @@ struct Args {
     name: Option<String>,
     workers: Option<usize>,
     check: bool,
+    compare: Option<PathBuf>,
     json: bool,
     /// Render although lint found errors.
     force: bool,
@@ -92,6 +96,7 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
             "--name" => a.name = Some(need(&mut it, &x)?),
             "--workers" => a.workers = Some(need(&mut it, &x)?.parse().map_err(|_| "--workers takes a number")?),
             "--check" => a.check = true,
+            "--compare" => a.compare = Some(need(&mut it, &x)?.into()),
             "--json" => a.json = true,
             "--settings" => a.settings = Some(need(&mut it, &x)?.into()),
             "--force" => a.force = true,
@@ -181,6 +186,11 @@ pub fn variable_of(d: &comp::VariableDecl) -> Variable {
 
 /// A composition (its folder or HTML file) as a medium.
 pub fn composition_media(path: &Path) -> Result<Media, String> {
+    // a widget from a raw take
+    let folder = if path.is_file() { path.parent().unwrap_or(path) } else { path };
+    if let Some(m) = Media::recorded_widget(folder) {
+        return Ok(m);
+    }
     let c = comp::open(path).map_err(|e| e.to_string())?;
     let folder = c.index.parent().map(Path::to_path_buf).unwrap_or_else(|| path.to_path_buf());
     let index = c.index.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "index.html".into());
@@ -429,8 +439,9 @@ fn run_inner(a: &Args, say: &Say) -> Result<i32, (i32, String)> {
         let bytes = std::fs::read(&a.input).map_err(|e| bad(format!("{}: {e}", a.input.display())))?;
         serde_json::from_slice::<Project>(&bytes).map_err(|e| bad(format!("{}: {e}", a.input.display())))?
     } else {
-        // a composition: its lint errors stop the render
-        let problems = comp::lint_path(&a.input).map_err(|e| bad(e.to_string()))?;
+        // a composition: its lint errors stop the render (a recorded widget's page isn't one)
+        let recorded = lightair_widgets::take::Recorded::read(&a.input).is_some();
+        let problems = if recorded { Vec::new() } else { comp::lint_path(&a.input).map_err(|e| bad(e.to_string()))? };
         let mut errors = 0;
         for p in &problems {
             let error = p.severity == comp::Severity::Error;
@@ -458,6 +469,14 @@ fn run_inner(a: &Args, say: &Say) -> Result<i32, (i32, String)> {
     let source = CompositionSource::new();
     if let Some(w) = a.workers {
         source.set_export_pages(w);
+    }
+    if let Some(video) = &a.compare {
+        let text = video.to_string_lossy().into_owned();
+        let (video, began) = match text.rsplit_once('@').and_then(|(v, ms)| Some((v, ms.parse::<f64>().ok()?))) {
+            Some((v, ms)) => (PathBuf::from(v), ms),
+            None => (video.clone(), 0.0),
+        };
+        return compare_with(&project, (&video, began), a.out.as_deref(), &source, say);
     }
     if a.check {
         return check(&project, canvas_id, &base, say);
@@ -554,6 +573,109 @@ fn write_png(path: &Path, size: (u32, u32), rgba: &[u8]) -> Result<(), String> {
     enc.write_header().and_then(|mut w| w.write_image_data(&straight)).map_err(|e| e.to_string())
 }
 
+/// `--compare`: a recorded widget's frames beside the picture recorded of it, at the lag (frames)
+/// where they're closest: a page's picture reaches the program a few frames after what it was
+/// handed. Both over grey, so what's see-through counts as it shows. With `-o FOLDER`, the
+/// furthest frames as pictures: recorded, drawn again.
+fn compare_with(
+    project: &Project,
+    (video, began): (&Path, f64),
+    out: Option<&Path>,
+    source: &CompositionSource,
+    say: &Say,
+) -> Result<i32, (i32, String)> {
+    use lightair_render::{FrameRequest, FrameSource};
+    let media = project.media.first().ok_or((2, "nothing to compare".to_string()))?;
+    let size = (media.width, media.height);
+    let fps = media.composition.as_ref().map_or(60.0, |c| c.fps.0 as f64 / c.fps.1.max(1) as f64);
+    let values = lightair_render::variables::composition_values(
+        media,
+        &lightair_render::sequence::Clip::new(media.id, 0, media.duration_ms),
+        &Default::default(),
+    );
+    let n = (media.duration_ms as f64 / 1000.0 * fps) as usize;
+    // (the page's premultiplied as encoded, the recorded as light)
+    let light = |c: f64| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let coded = |c: f64| if c <= 0.0031308 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    let straight: Vec<u8> = (0..=255u32)
+        .flat_map(|a| (0..=255u32).map(move |c| (a, c)))
+        .map(|(a, c)| (coded((light(c as f64 / 255.0) * 255.0 / a.max(1) as f64).min(1.0)) * a as f64).round() as u8)
+        .collect();
+    // each frame small enough to keep a second of: its grey-backed pixels
+    let grey = |rgba: &[u8], recorded: bool| -> Vec<u8> {
+        let px = rgba.as_chunks::<4>().0;
+        px.iter()
+            .flat_map(|p| {
+                [0, 1, 2].map(|k| {
+                    let c = if recorded { straight[p[3] as usize * 256 + p[k] as usize] } else { p[k] };
+                    (c as i32 + 128 * (255 - p[3] as i32) / 255).clamp(0, 255) as u8
+                })
+            })
+            .collect()
+    };
+    let mut recorded = lightair_render::media::Stream::new(video, size, fps);
+    const LAGS: usize = 16;
+    let mut drawn: std::collections::VecDeque<Vec<u8>> = Default::default();
+    let mut apart: Vec<Vec<(f64, f64, usize)>> = vec![Vec::new(); LAGS];
+    for i in 0..n {
+        let req = FrameRequest { media, values: &values, time_s: i as f64 / fps, size, preview: false };
+        let Some(f) = source.frame(&req) else { return Err((1, format!("frame {i} wasn't drawn"))) };
+        drawn.push_front(grey(&f, false));
+        drawn.truncate(LAGS);
+        let ms = (i as f64 + 0.5) * 1000.0 / fps - began;
+        if ms < 0.0 {
+            continue;
+        }
+        let ms = ms as u64;
+        let Some(v) = recorded.frame(ms).map(|v| grey(&v, true)) else { continue };
+        for (lag, d) in drawn.iter().enumerate() {
+            let (mut sum, mut far) = (0u64, 0u64);
+            for (a, b) in d.as_chunks::<3>().0.iter().zip(v.as_chunks::<3>().0) {
+                let x = (0..3).map(|k| a[k].abs_diff(b[k]) as u64).max().unwrap_or(0);
+                sum += x;
+                far += (x > 48) as u64;
+            }
+            let px = (size.0 * size.1) as f64;
+            apart[lag].push((sum as f64 / px, far as f64 / px * 100.0, i));
+        }
+    }
+    let mean = |v: &Vec<(f64, f64, usize)>| v.iter().map(|x| x.0).sum::<f64>() / v.len().max(1) as f64;
+    let best = (0..LAGS).min_by(|a, b| mean(&apart[*a]).total_cmp(&mean(&apart[*b]))).unwrap_or(0);
+    let v = &apart[best];
+    let mut far: Vec<f64> = v.iter().map(|x| x.1).collect();
+    far.sort_by(f64::total_cmp);
+    let at = |q: f64| far.get(((far.len().max(1) - 1) as f64 * q) as usize).copied().unwrap_or(0.0);
+    let bad: Vec<usize> = v.iter().filter(|x| x.1 > 0.5).map(|x| x.2).collect();
+    if let Some(dir) = out {
+        let _ = std::fs::create_dir_all(dir);
+        // (each kept from the first compared: the first frames wait for `best` before them)
+        let mut order: Vec<usize> = (0..v.len()).collect();
+        order.sort_by(|a, b| v[*b].1.total_cmp(&v[*a].1));
+        for i in order.into_iter().take(3).map(|k| v[k].2) {
+            let ms = ((i as f64 + 0.5) * 1000.0 / fps - began).max(0.0) as u64;
+            let a = recorded.frame(ms).map(|v| grey(&v, true));
+            let req = FrameRequest { media, values: &values, time_s: (i - best) as f64 / fps, size, preview: false };
+            let b = source.frame(&req).map(|f| grey(&f, false));
+            for (what, rgb) in [("recorded", a), ("again", b)] {
+                let Some(rgb) = rgb else { continue };
+                let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect();
+                let _ = write_png(&dir.join(format!("{}-{i:04}-{what}.png", media.name)), size, &rgba);
+            }
+        }
+    }
+    say.event(
+        json!({ "event": "compare", "media": media.name, "frames": v.len(), "lag_frames": best, "mean": mean(v),
+                "far_median": at(0.5), "far_p95": at(0.95), "far_max": at(1.0), "bad": bad }),
+        || {
+            format!(
+                "{}: {} frames, {best} frames later on air; {:.3} levels apart on average; pixels far apart: {:.3} % (95 % of frames under {:.3} %, most {:.3} %); {} frames over 0.5 %: {:?}",
+                media.name, v.len(), mean(v), at(0.5), at(0.95), at(1.0), bad.len(), &bad[..bad.len().min(40)]
+            )
+        },
+    );
+    Ok(0)
+}
+
 /// FNV-1a over 8-byte words.
 fn hash(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -592,29 +714,48 @@ fn check(
     let mut differs = false;
     for m in used {
         let info = m.composition.clone().unwrap_or_default();
-        let mut spec = crate::Spec::new(m.path.clone(), (m.width.max(2), m.height.max(2)));
+        // (a recorded widget the compositor drew has no page: drawn from its data in any order)
+        let widget = lightair_widgets::take::Recorded::read(&m.path);
+        if widget.as_ref().is_some_and(|w| w.drawn == lightair_widgets::take::Drawn::Native) {
+            say.event(json!({ "event": "check", "media": m.name, "path": m.path, "identical": true }), || {
+                format!("{}: drawn from its data", m.name)
+            });
+            continue;
+        }
+        let recorded = widget.is_some();
+        let css = widget.map_or((m.width.max(2), m.height.max(2)), |w| w.view());
+        let mut spec = crate::Spec::new(m.path.clone(), css);
         spec.index = info.index.clone();
         spec.fps = info.fps;
         spec.values = lightair_render::variables::values_of(&info.variables, &resolved.values);
-        let size = spec.css_size;
+        let size = (m.width.max(2), m.height.max(2));
         let n =
             ((m.duration_ms as f64 / 1000.0) * info.fps.0 as f64 / info.fps.1.max(1) as f64).round().max(1.0) as usize;
         let times: Vec<f64> = (0..n).map(|i| i as f64 * info.fps.1.max(1) as f64 / info.fps.0.max(1) as f64).collect();
         let a = crate::Renderer::open(&spec, size, 2).map_err(|e| (1, e.to_string()))?;
         let mut first: Vec<Option<Signature>> = vec![None; n];
+        // (a recorded widget's are kept whole, packed, to say how far apart two pixels are)
+        let mut whole: Vec<Vec<u8>> = vec![Vec::new(); n];
         a.frames(&times, |i, f| {
-            first[i] = f.ok().map(|f| signature(&f));
+            if let Ok(f) = f {
+                first[i] = Some(signature(&f));
+                if recorded {
+                    whole[i] = fdeflate::compress_to_vec(&f.rgba);
+                }
+            }
             true
         });
         drop(a);
         let b = crate::Renderer::open(&spec, size, 1).map_err(|e| (1, e.to_string()))?;
         let mut order: Vec<usize> = (0..n).rev().collect();
         order.extend((0..n).map(|i| (i * 37) % n));
+        let mut furthest = 0u8;
         let mut seen = vec![false; n];
         // (time, box, noise)
         let mut bad: Vec<(f64, Option<PixelBox>, bool)> = Vec::new();
         for i in order {
-            let again = b.frame(times[i]).ok().map(|f| signature(&f));
+            let frame = b.frame(times[i]).ok();
+            let again = frame.as_ref().map(signature);
             if seen[i] {
                 continue;
             }
@@ -622,7 +763,13 @@ fn check(
                 (Some(x), Some(y)) if x.hash == y.hash => {}
                 (Some(x), Some(y)) => {
                     seen[i] = true;
-                    let (bx, noise) = compare(x, y);
+                    let (bx, mut noise) = compare(x, y);
+                    if let (true, Some(f)) = (recorded, &frame) {
+                        let was = fdeflate::decompress_to_vec(&whole[i]).unwrap_or_default();
+                        let far = was.iter().zip(f.rgba.iter()).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(255);
+                        furthest = furthest.max(far);
+                        noise = far <= 12;
+                    }
                     bad.push((times[i], bx, noise));
                 }
                 _ => {
@@ -651,10 +798,15 @@ fn check(
         });
         say.event(
             json!({ "event": "check", "media": m.name, "path": m.path, "frames": n, "identical": bad.is_empty(),
-                    "same_within_noise": real == 0, "moved": moved,
+                    "same_within_noise": real == 0, "furthest_levels": furthest, "moved": moved,
                     "differing": bad.iter().map(|(t, b, noise)| json!({ "time_s": t, "box": b, "noise": noise })).collect::<Vec<_>>() }),
             || match bad.iter().find(|(_, _, noise)| !noise).or(bad.first()) {
                 None => format!("{}: {n} frames, identical in any order", m.name),
+                Some(_) if real == 0 && recorded => format!(
+                    "{}: {n} frames, the same in any order but for rasterising noise in {} (no pixel more than {furthest} levels of 255 apart)",
+                    m.name,
+                    bad.len()
+                ),
                 Some(_) if real == 0 => format!(
                     "{}: {n} frames, the same in any order but for rasterising noise in {} (a few edge pixels, a few levels)",
                     m.name,

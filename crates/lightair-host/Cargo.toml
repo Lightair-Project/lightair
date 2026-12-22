@@ -33,6 +33,8 @@ lightair-platform.workspace = true
 # remote guests: their joining page, signalling and WebRTC
 lightair-guests.workspace = true
 lightair-web.workspace = true
+# which widgets are held to their bridge (host.rs)
+lightair-widgets.workspace = true
 lightair-render.workspace = true
 # live media sources and stingers read by Lightair's own reader
 lightair-media.workspace = true
