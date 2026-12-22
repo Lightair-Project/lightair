@@ -64,7 +64,7 @@ use std::sync::Weak;
 
 use lightair_capture::{Error, Frame, PixelFormat, VideoSink, camera, screen};
 use lightair_host::bridge;
-use lightair_model::{Id, Source, Workspace, catalog, kinds};
+use lightair_model::{Id, Source, Workspace, kinds};
 #[cfg(target_os = "macos")]
 use objc2_core_foundation::CFRetained;
 #[cfg(target_os = "macos")]
@@ -199,7 +199,9 @@ impl Colour {
 impl Plan {
     /// The capture of `source` (in `ws`), when it's a screen or a camera Lightair captures
     /// itself; `None` for every other kind, and for a screen or camera with nothing chosen.
-    pub(crate) fn of(source: &Source, ws: &Workspace) -> Option<Plan> {
+    /// `own_pointer`: an object showing it draws (or hides) the pointer itself, so the capture
+    /// leaves the system's out.
+    pub(crate) fn of(source: &Source, ws: &Workspace, own_pointer: bool) -> Option<Plan> {
         let s = &source.settings;
         let fps = match s["fps"].as_f64().filter(|f| *f > 0.0) {
             Some(chosen) => chosen.clamp(1.0, 240.0),
@@ -219,10 +221,10 @@ impl Plan {
                 Some(Plan::Screen {
                     aim,
                     exclude_own: s["hide_obs"].as_bool().unwrap_or(false),
-                    // a take's rate, when its scene's look asks for more (Live › Screen
-                    // recording options › Frame rate), so a take starts at it
-                    fps: (fps.ceil() as u32).max(take_fps(ws, source)),
-                    cursor: s["cursor"].as_bool().unwrap_or(true) && !pointer_hidden(ws, source),
+                    // a raw take's rate, when the screen is recorded at more (Capture › Raw
+                    // take), so a take starts at it
+                    fps: (fps.ceil() as u32).max(kinds::take_fps(s).unwrap_or(0)),
+                    cursor: s["cursor"].as_bool().unwrap_or(true) && !own_pointer,
                     buffering,
                     hide_icons: display && s["hide_icons"].as_bool().unwrap_or(false),
                     hide_menubar: display && s["hide_menubar"].as_bool().unwrap_or(false),
@@ -257,6 +259,15 @@ impl Plan {
                 Plan::Camera { device: b, height: hb, fps: fb, colour: cb, sound: sb, .. },
             ) => a == b && ha == hb && fa == fb && sa == sb && (cfg!(target_os = "macos") || ca == cb),
             _ => false,
+        }
+    }
+
+    /// One capture for two canvases that show it: what both can draw from (the pointer left out
+    /// when either draws its own, the faster rate).
+    fn agree(&mut self, other: &Plan) {
+        if let (Plan::Screen { cursor, fps, .. }, Plan::Screen { cursor: c, fps: f, .. }) = (self, other) {
+            *cursor &= c;
+            *fps = (*fps).max(*f);
         }
     }
 
@@ -367,36 +378,13 @@ fn preset_height(s: &serde_json::Value) -> Option<u32> {
     }
 }
 
-/// Whether Lightair draws (or hides) the pointer over `source`, so its capture leaves the
-/// system's out: the drawn pointer effect, or the screen look of the scene that has it (the scene
-/// on air first, else the first scene with a look that shows the source).
-fn pointer_hidden(ws: &Workspace, source: &Source) -> bool {
-    let drawn = source
-        .effects
-        .iter()
-        .any(|e| e.enabled && (e.kind == catalog::POINTER_KIND || e.kind == catalog::OLD_POINTER_KIND));
-    if drawn {
-        return true;
-    }
-    let on_air = ws.program.and_then(|p| ws.scene(p));
-    on_air
-        .into_iter()
-        .chain(ws.scenes.iter())
-        .filter_map(|scene| scene.screen.map(|look| (scene, look)))
-        .find(|(scene, _)| scene.objects.iter().any(|o| o.source == Some(source.id)))
-        .is_some_and(|(_, look)| look.pointer_drawn || look.pointer_hidden)
-}
-
-/// The rate a take records `source` at, from the look of the scene that shows it (the program's
-/// first): 0 when it follows the canvas.
-pub fn take_fps(ws: &Workspace, source: &Source) -> u32 {
-    let on_air = ws.program.and_then(|p| ws.scene(p));
-    on_air
-        .into_iter()
-        .chain(ws.scenes.iter())
-        .filter_map(|scene| scene.screen.map(|look| (scene, look)))
-        .find(|(scene, _)| scene.objects.iter().any(|o| o.source == Some(source.id)))
-        .map_or(0, |(_, look)| look.record_fps.min(240))
+/// Whether `source` is a screen that would show the system's pointer but whose capture leaves it
+/// out now, for another object showing it that draws its own: one shown as captured then has a
+/// plain pointer drawn on it.
+pub(crate) fn pointer_left_out(source: &Source) -> bool {
+    source.kind == kinds::SCREEN
+        && source.settings["cursor"].as_bool().unwrap_or(true)
+        && matches!(HOST.lock().entries.get(&source.id).map(|e| &e.plan), Some(Plan::Screen { cursor: false, .. }))
 }
 
 /// The screen capture's settings for `plan` at `size` (`None`: the target's own).
@@ -767,6 +755,8 @@ pub fn status(source: Id) -> Option<CaptureStatus> {
     let (fps, format, camera) = match &*running {
         Running::Camera(c) => (c.fps(), Some(c.format().fourcc_text().trim().to_string()), true),
         Running::Screen(_) => (0.0, None, false),
+        #[cfg(all(target_os = "macos", feature = "test-hooks"))]
+        Running::Film(_) => (0.0, None, false),
         #[cfg(windows)]
         Running::Game(_) | Running::AnyGame(_) => (0.0, None, false),
     };
@@ -960,6 +950,9 @@ impl Sink {
 enum Running {
     Screen(screen::ScreenCapture),
     Camera(camera::CameraCapture),
+    /// A film made here in its place (a check's).
+    #[cfg(all(target_os = "macos", feature = "test-hooks"))]
+    Film(crate::test_film::Film),
     #[cfg(windows)]
     Game(lightair_capture::game::GameCapture),
     #[cfg(windows)]
@@ -971,6 +964,8 @@ impl Running {
     fn describe(&self) -> String {
         match self {
             Running::Screen(c) => format!("screen {}x{}", c.size().0, c.size().1),
+            #[cfg(all(target_os = "macos", feature = "test-hooks"))]
+            Running::Film(f) => format!("a test film {}x{}", f.size.0, f.size.1),
             #[cfg(windows)]
             Running::Game(c) => format!("game {}x{}", c.size().0, c.size().1),
             #[cfg(windows)]
@@ -1066,7 +1061,7 @@ impl Host {
         let mut wanted: HashMap<Id, Plan> = HashMap::new();
         for plans in self.wanted.values() {
             for (id, plan) in plans {
-                wanted.entry(*id).or_insert_with(|| plan.clone());
+                wanted.entry(*id).and_modify(|w| w.agree(plan)).or_insert_with(|| plan.clone());
             }
         }
         // not wanted for a while: let go
@@ -1194,6 +1189,11 @@ fn spawn(job: Job) {
                 #[cfg(windows)]
                 Running::AnyGame(c) => c.reconfigure(&config),
                 Running::Camera(_) => Ok(()),
+                #[cfg(all(target_os = "macos", feature = "test-hooks"))]
+                Running::Film(f) => {
+                    f.change(config.fps, config.cursor);
+                    Ok(())
+                }
             };
             if let Err(e) = changed {
                 tracing::warn!(%e, "capture: couldn't change a screen capture");
@@ -1280,9 +1280,29 @@ fn start(source: Id, plan: &Plan, generation: u64, latest: Arc<Latest>) {
     }
 }
 
+/// The film a check plays in place of `plan`'s screen or camera, when it names one.
+#[cfg(all(target_os = "macos", feature = "test-hooks"))]
+fn film(source: Id, plan: &Plan, latest: &Arc<Latest>) -> Option<crate::test_film::Film> {
+    let (id, camera, fps, cursor) = match plan {
+        Plan::Screen { aim: Aim::Target(screen::Target::Display(d)), fps, cursor, .. } => (d, false, *fps, *cursor),
+        Plan::Camera { device, fps, .. } => (device, true, fps.ceil() as u32, false),
+        _ => return None,
+    };
+    let latest = latest.clone();
+    crate::test_film::Film::start(id, camera, fps, cursor, move |buffer| {
+        let now = lightair_host::clock::now_ns() as i64;
+        let serial = latest.serial.fetch_add(1, Ordering::AcqRel) + 1;
+        latest.route(source, Captured { buffer, serial, taken_ns: now, arrived_ns: now });
+    })
+}
+
 /// Opens `plan`'s capture into `latest`. Blocks; never asks for access.
 fn open(source: Id, plan: &Plan, latest: &Arc<Latest>) -> Result<Running, Refused> {
     let later = |reason: &str| Refused { reason: reason.into(), retry: Some(Duration::from_secs(5)) };
+    #[cfg(all(target_os = "macos", feature = "test-hooks"))]
+    if let Some(film) = film(source, plan, latest) {
+        return Ok(Running::Film(film));
+    }
     let sink = Sink {
         source,
         latest: latest.clone(),
@@ -1456,7 +1476,7 @@ mod tests {
     fn game(settings: serde_json::Value) -> Option<Plan> {
         let source =
             Source { id: Id::new(), name: "Game".into(), kind: kinds::SCREEN.into(), settings, effects: vec![] };
-        Plan::of(&source, &Workspace::new("Show"))
+        Plan::of(&source, &Workspace::new("Show"), false)
     }
 
     fn aim(plan: Option<Plan>) -> Option<Aim> {

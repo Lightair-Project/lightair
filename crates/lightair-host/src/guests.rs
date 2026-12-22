@@ -32,7 +32,7 @@ use lightair_model::Id;
 use parking_lot::Mutex;
 
 /// The workspace kind of a Guest source.
-pub const KIND: &str = "lightair_guest";
+pub const KIND: &str = lightair_model::kinds::GUEST;
 
 /// What a guest hears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

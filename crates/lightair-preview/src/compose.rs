@@ -56,6 +56,12 @@
 //!
 //! A source nothing here makes, captures or provides is drawn as nothing.
 //!
+//! A screen is drawn as each object showing it looks (its zoom, pointer, clicks and keys:
+//! `crate::pointer`), from the one capture: the scenes of a switch each have their own. The
+//! cameras a screen's look names shrink with its zoom ([`Shrink`]), in the picture only: the
+//! document keeps them where they were placed. What was drawn beyond the document is told each
+//! frame (`lightair_host::show::set_drawn`).
+//!
 //! Objects pinned to an avatar's anchors follow them: each frame the anchors' places the
 //! avatar's runtime published move the pinned objects' layouts in the document the renderer is
 //! given (`Doc::follow_pins`).
@@ -88,7 +94,7 @@
 //! play, are crossfades. While a stinger video the compositor can't read plays, the compositor
 //! steps aside: nothing is drawn for that switch.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock, Weak};
@@ -102,11 +108,14 @@ use lightair_engine::{keying, templates, widgets};
 use lightair_host::avatar_pins::{Placement, Spot, on_canvas};
 use lightair_host::program as program_source;
 use lightair_host::{avatar, bridge};
-use lightair_model::{Canvas, Fit, Id, Layout, Scene, Source, Stinger, TransitionKind, TransitionSettings, Workspace};
+use lightair_model::{
+    Canvas, Fit, Id, Layout, Object, Scene, Source, Stinger, TransitionKind, TransitionSettings, Workspace,
+};
 use lightair_render::SharedGpu;
 use lightair_render::media::Picture;
 use lightair_render::scopes::{ScopeLink, ScopeTap};
 use lightair_render::scene::{Pictures, SceneRenderer, Shot};
+use lightair_render::shrink::{self, Shrunk};
 use parking_lot::Mutex;
 
 use crate::avatars::{AvatarRenderer, TrackingView};
@@ -352,6 +361,7 @@ fn run(canvas: Id, stop: &AtomicBool) {
         missing: HashSet::new(),
         captures: None,
         captures_of: None,
+        corners: HashMap::new(),
         fed: Vec::new(),
         clock: Instant::now(),
         stingers: HashMap::new(),
@@ -441,8 +451,12 @@ struct State {
     /// The screens and cameras the scenes drawn show, as last given to the captures (`None`:
     /// none asked for).
     captures: Option<HashMap<Id, capture::Plan>>,
-    /// What those were worked out from: the engine's workspace (by address) and the sources shown.
-    captures_of: Option<(usize, HashSet<Id>)>,
+    /// What those were worked out from: the engine's workspace (by address), the sources shown and
+    /// those whose pointer is drawn here.
+    captures_of: Option<(usize, HashSet<Id>, HashSet<Id>)>,
+    /// The corner each shrinking camera shrinks towards (each way 0 to 1), and when that last
+    /// moved: a camera dragged across the middle glides to its new corner.
+    corners: HashMap<Id, ((f32, f32), Instant)>,
     /// The previews given frames.
     fed: Vec<Weak<Shared>>,
     /// The clock moving effects run on.
@@ -629,6 +643,7 @@ impl State {
             self.drop_views();
             return period;
         }
+        // the program's scenes, then its overlays, then the previews'
         let mut scenes: Vec<Id> = match (&switch, program) {
             (Some(p), _) => [Some(p.from), Some(p.to), p.over].into_iter().flatten().collect(),
             (None, true) => base.program.into_iter().collect(),
@@ -636,6 +651,7 @@ impl State {
         };
         let overlays = if program { self.doc.overlays } else { None };
         scenes.extend(overlays);
+        let on_air = scenes.clone();
         // the views' scenes, in a steady order (the sources shown are worked out again when it
         // changes)
         // (a source recorded alone doesn't count as shown: it's drawn while the program shows it)
@@ -643,6 +659,12 @@ impl State {
         // (a transition looked at on a preview of the cued scene also draws the scene on air)
         let mixing = lightair_host::show::mix().filter(|m| m.preview && base.scene(m.from).is_some());
         viewed.extend(mixing.filter(|m| viewed.contains(&m.to)).map(|m| m.from));
+        // the scenes drawn this tick (a preview's only when it's due)
+        let mut drawn_now: HashSet<Id> = on_air.iter().copied().collect();
+        for scene in due.iter().filter_map(|k| self.views.get(k)).map(|v| v.scene) {
+            drawn_now.insert(scene);
+            drawn_now.extend(mixing.filter(|m| m.to == scene).map(|m| m.from));
+        }
         for scene in viewed {
             if !scenes.contains(&scene) {
                 scenes.push(scene);
@@ -677,11 +699,37 @@ impl State {
         let keyers = self.native.is_some();
         // the camera looks: with the engine's pictures, and a module that gives faces and masks
         let looked = keyers && looks::available();
-        // Lightair's own pointer and zoom (a screen look, a drawn pointer effect): drawn on every
-        // source that has one, counted as stacked only on a source with no other effect
-        let pointed: HashMap<Id, lightair_host::pointer::Style> = crate::pointer::styles(&base, &shown);
+        // the screens and cameras shown, captured here (once for every canvas)
+        let placed = self.doc.placed(&base, &snapshot.workspace, canvas.id, &scenes);
+        self.keep_captures(&snapshot.workspace, &shown, &placed.own_pointers);
+        // Lightair's own pointer and zoom (a screen's look, a drawn pointer effect), on each
+        // object that has one; a plain one where the capture had to leave the system's out
+        let left_out: HashSet<Id> = shown
+            .iter()
+            .filter_map(|id| base.sources.get(id))
+            .filter(|s| capture::pointer_left_out(s))
+            .map(|s| s.id)
+            .collect();
+        let wanted: Vec<crate::pointer::Wanted> = placed
+            .objects
+            .iter()
+            .filter_map(|o| {
+                let left_out = left_out.contains(&o.source) && !o.own_pointer;
+                Some(crate::pointer::Wanted {
+                    object: o.object,
+                    source: o.source,
+                    style: match o.style {
+                        Some(style) if left_out => style.plainly(),
+                        Some(style) => style,
+                        None => left_out.then(lightair_host::pointer::Style::plain)?,
+                    },
+                    on_air: on_air.contains(&o.scene),
+                })
+            })
+            .collect();
+        // (counted as stacked only on a source with no other effect)
         let pointer_here = |source: &Source| {
-            !pointed.contains_key(&source.id) || (keyers && !crate::pointer::has_other_effects(source))
+            !wanted.iter().any(|w| w.source == source.id) || (keyers && !crate::pointer::has_other_effects(source))
         };
         // every source is drawn here, with the effects the compositor draws (the others are left
         // out, and the log says so once)
@@ -691,12 +739,10 @@ impl State {
             }
         };
         if let Some(native) = self.native.as_mut() {
-            native.pointers.keep(&pointed);
-            native.timed.keep(&shown);
+            native.pointers.begin(&wanted);
+            native.timed.keep(&shown.iter().copied().chain(native.pointers.keys()).collect());
         }
         self.missing.retain(|id| shown.contains(id));
-        // the screens and cameras shown, captured here (once for every canvas)
-        self.keep_captures(&snapshot.workspace, &shown);
         let captured: HashMap<Id, capture::Captured> = self
             .captures
             .iter()
@@ -724,12 +770,24 @@ impl State {
         // every picture, before drawing: which sources keep their effects depends on them
         let mut shots: HashMap<Id, Shot> = HashMap::new();
         let mut kept: BTreeSet<Id> = BTreeSet::new();
+        // and those of the objects with a look of their own
+        let mut own: HashMap<Id, Shot> = HashMap::new();
         // the pictures' buffers, held until the GPU is done with the frame
         let mut held: Vec<bridge::Buffer> = Vec::new();
         let pts_ns = self.clock.elapsed().as_nanos() as i64;
         if let Some(native) = self.native.as_mut() {
             native.keep(&snapshot.workspace);
         }
+        // the objects each source is drawn on now with a pointer of its own, and whether it's drawn
+        // without one too
+        let looks_on = |source: Id| -> (Vec<Id>, bool) {
+            let has = |o: &Placed| wanted.iter().any(|w| w.object == o.object);
+            let of = || placed.objects.iter().filter(|o| o.source == source);
+            let now: Vec<Id> = of().filter(|o| drawn_now.contains(&o.scene) && has(o)).map(|o| o.object).collect();
+            let recorded = alone.iter().any(|(_, s)| s.places.iter().any(|p| p.0 == source));
+            let bare = now.is_empty() || recorded || of().any(|o| !has(o));
+            (now, bare)
+        };
         // the pictures object masks cut to
         let masks = mask_pictures(self.native.as_mut(), &base, &shown, &captured, &provided, pts_ns);
         for id in &shown {
@@ -740,7 +798,7 @@ impl State {
             {
                 match native.picture(source, pts_ns) {
                     Some(shot) => {
-                        let shot = with_timed(Some(native), source, None, shot, &masks);
+                        let shot = with_timed(Some(native), source.id, source, None, shot, &masks);
                         self.missing.remove(id);
                         shots.insert(*id, shot);
                         kept.insert(*id);
@@ -755,8 +813,8 @@ impl State {
             if let Some(c) = captured.get(id)
                 && let Some(shot) = shot_of(self.native.as_mut(), source, &c.picture())
             {
-                let shot = with_pointer(self.native.as_mut(), &pointed, source, &c.buffer, shot, program);
-                let shot = with_timed(self.native.as_mut(), source, Some(&c.buffer), shot, &masks);
+                let shot =
+                    with_looks(self.native.as_mut(), looks_on(*id), source, &c.buffer, shot, &masks, &mut own);
                 kept.insert(*id);
                 shots.insert(*id, shot);
                 held.push(c.buffer.clone());
@@ -766,8 +824,8 @@ impl State {
             if let Some(p) = provided.get(id)
                 && let Some(shot) = shot_of(self.native.as_mut(), source, p)
             {
-                let shot = with_pointer(self.native.as_mut(), &pointed, source, &p.buffer, shot, program);
-                let shot = with_timed(self.native.as_mut(), source, Some(&p.buffer), shot, &masks);
+                let shot =
+                    with_looks(self.native.as_mut(), looks_on(*id), source, &p.buffer, shot, &masks, &mut own);
                 kept.insert(*id);
                 shots.insert(*id, shot);
                 held.push(p.buffer.clone());
@@ -798,7 +856,10 @@ impl State {
             native.as_mut().and_then(|n| n.avatar_pins(avatar, keys))
         });
         // the object being cropped: the rest of its picture as a ghost around the crop
-        let ws = self.crop_ghost(ws, canvas.id, &shots);
+        let ws = self.crop_ghost(ws, canvas.id, &shots, &mut own);
+        // the cameras shrinking with a screen's zoom, and what's told of the frame
+        let shrunk = self.shrink(&placed.shrinks, now);
+        self.tell_drawn(&placed, &shrunk);
         // a stinger switch: the renderer is given the stinger it plays (the scene's own, or the
         // workspace's) and its frame now, held until the GPU is done with it
         let playing = switch.as_ref().and_then(|p| p.stinger.as_ref());
@@ -812,7 +873,7 @@ impl State {
                 }
                 _ => ws.clone(),
             };
-            let mut pictures = Ready { shots: &shots, stinger: stinger.clone() };
+            let mut pictures = Ready { shots: &shots, own: &own, shrunk: &shrunk, stinger: stinger.clone() };
             let scopes = showing.iter().find_map(|p| p.scope_link());
             let drawn =
                 draw_program(&self.gpu, drawer, &ws, switch.as_ref(), overlays, canvas.id, &mut pictures, time, scopes);
@@ -858,7 +919,7 @@ impl State {
                 }
             }
             let Some(drawer) = view.drawer.as_mut() else { continue };
-            let mut pictures = Ready { shots: &shots, stinger: None };
+            let mut pictures = Ready { shots: &shots, own: &own, shrunk: &shrunk, stinger: None };
             match mixing.filter(|m| m.to == view.scene && matches!(view.to, ViewTo::Preview(_))) {
                 Some(m) => {
                     let p = manual_mix(&m, now);
@@ -893,7 +954,13 @@ impl State {
 
     /// `ws` with a faint copy of the object in crop view under it, whole, where it sits
     /// uncropped (its picture's size from `shots`); fading in, and out as crop view closes.
-    fn crop_ghost(&mut self, ws: Arc<Workspace>, canvas: Id, shots: &HashMap<Id, Shot>) -> Arc<Workspace> {
+    fn crop_ghost(
+        &mut self,
+        ws: Arc<Workspace>,
+        canvas: Id,
+        shots: &HashMap<Id, Shot>,
+        own: &mut HashMap<Id, Shot>,
+    ) -> Arc<Workspace> {
         let Some(((scene, on, object), fading)) = bridge::crop_view().filter(|((_, c, _), _)| *c == canvas) else {
             self.ghost = None;
             return ws;
@@ -918,6 +985,10 @@ impl State {
         };
         let mut whole = layout.uncropped((size.0 as f32, size.1 as f32));
         whole.opacity = layout.opacity * opacity;
+        // (a screen as it's drawn: zoomed, with its pointer)
+        if let Some(shot) = own.get(&o.id).cloned() {
+            own.insert(ghost, shot);
+        }
         let mut copy = o.clone();
         copy.id = ghost;
         copy.link = None;
@@ -929,7 +1000,52 @@ impl State {
         Arc::new(w)
     }
 
-    /// Draws nothing: the camera looks let go, the outputs given no picture, nothing shown.
+    /// The objects drawn smaller now: each camera a zoomed screen's look names (by the screen
+    /// that shrinks it most), and what's under it, towards the nearest corner of the canvas (of
+    /// its own scene's picture, shown inside another).
+    fn shrink(&mut self, shrinks: &[Shrink], now: Instant) -> HashMap<Id, Shrunk> {
+        let mut by: BTreeMap<Id, (f32, &Shrink)> = BTreeMap::new();
+        if let Some(native) = &self.native {
+            for s in shrinks {
+                let f = shrink::factor(native.pointers.zoomed(s.screen), s.to);
+                if f < 1.0 && by.get(&s.camera).is_none_or(|(least, _)| f < *least) {
+                    by.insert(s.camera, (f, s));
+                }
+            }
+        }
+        self.corners.retain(|camera, _| by.contains_key(camera));
+        let mut out: HashMap<Id, Shrunk> = HashMap::new();
+        for (camera, (f, s)) in by {
+            let to = shrink::corner(&s.area, s.middle);
+            let ((x, y), last) = self.corners.entry(camera).or_insert((to, now));
+            let step = 1.0 - (-now.duration_since(*last).as_secs_f32() * CORNER_RATE).exp();
+            *last = now;
+            for (at, to) in [(&mut *x, to.0), (&mut *y, to.1)] {
+                *at = if (to - *at).abs() < 0.002 { to } else { *at + (to - *at) * step };
+            }
+            let shrunk = Shrunk { about: shrink::corner_at(&s.area, (*x, *y)), by: f };
+            // (a camera under another that shrinks too: by the smaller)
+            for o in &s.moved {
+                if out.get(o).is_none_or(|was| f < was.by) {
+                    out.insert(*o, shrunk);
+                }
+            }
+        }
+        out
+    }
+
+    /// Tells what this frame draws beyond the document: the screens' zooms, what's shrunk.
+    fn tell_drawn(&self, placed: &AllPlaced, shrunk: &HashMap<Id, Shrunk>) {
+        let looked = placed.objects.iter().filter(|o| o.style.is_some());
+        let screens: Vec<_> = match &self.native {
+            Some(n) => looked.filter_map(|o| n.pointers.drawn(o.object)).collect(),
+            None => Vec::new(),
+        };
+        let shrunk = shrunk.iter().map(|(o, s)| (*o, *s)).collect();
+        let drawn = lightair_host::show::Drawn { at: Instant::now(), screens, shrunk };
+        lightair_host::show::set_drawn(self.canvas, (!drawn.screens.is_empty()).then_some(drawn));
+    }
+
     /// Whether a screen or camera drawn here has a picture newer than the one last drawn.
     fn fresh_capture(&self) -> bool {
         self.captures.as_ref().is_some_and(|plans| {
@@ -937,7 +1053,9 @@ impl State {
         })
     }
 
+    /// Draws nothing: the camera looks let go, the outputs given no picture, nothing shown.
     fn idle(&mut self) {
+        lightair_host::show::set_drawn(self.canvas, None);
         if let Some(native) = self.native.as_mut() {
             native.forget_looks();
         }
@@ -957,17 +1075,18 @@ impl State {
     }
 
     /// Tells the captures which screens and cameras the scenes drawn show (`shown`, in the
-    /// engine's workspace `ws`), when that changes.
-    fn keep_captures(&mut self, ws: &Arc<Workspace>, shown: &HashSet<Id>) {
+    /// engine's workspace `ws`), when that changes. `own_pointers`: those whose pointer is drawn
+    /// here on some object.
+    fn keep_captures(&mut self, ws: &Arc<Workspace>, shown: &HashSet<Id>, own_pointers: &HashSet<Id>) {
         let at = Arc::as_ptr(ws) as usize;
-        if self.captures_of.as_ref().is_some_and(|(a, s)| *a == at && s == shown) {
+        if self.captures_of.as_ref().is_some_and(|(a, s, o)| *a == at && s == shown && o == own_pointers) {
             return;
         }
-        self.captures_of = Some((at, shown.clone()));
+        self.captures_of = Some((at, shown.clone(), own_pointers.clone()));
         let plans: HashMap<Id, capture::Plan> = shown
             .iter()
             .filter_map(|id| ws.sources.get(id))
-            .filter_map(|source| Some((source.id, capture::Plan::of(source, ws)?)))
+            .filter_map(|source| Some((source.id, capture::Plan::of(source, ws, own_pointers.contains(&source.id))?)))
             .collect();
         if self.captures.as_ref() == Some(&plans) || (self.captures.is_none() && plans.is_empty()) {
             return;
@@ -1357,6 +1476,8 @@ struct Doc {
     overlays_id: Id,
     /// The sources the last scenes asked about show: (canvas, scenes) → sources.
     shown: Option<(Id, Vec<Id>, HashSet<Id>)>,
+    /// What they show, object by object ([`Doc::placed`]).
+    placed: Option<(Id, Vec<Id>, Arc<AllPlaced>)>,
     /// The objects pinned to avatars' anchors in a canvas: (canvas, pins).
     pins: Option<(Id, Vec<Pinned>)>,
     /// The sources `base` has a scene of their own for, and the canvas's size they're fitted to.
@@ -1374,6 +1495,7 @@ impl Default for Doc {
             overlays: None,
             overlays_id: Id::new(),
             shown: None,
+            placed: None,
             pins: None,
             solos: (Vec::new(), 0, 0),
             alone: Vec::new(),
@@ -1404,7 +1526,7 @@ impl Doc {
                     self.overlays_id
                 });
                 for source in solos {
-                    base.scenes.push(Arc::new(solo_scene(*source, canvas)));
+                    base.scenes.push(Arc::new(solo_scene(ws, *source, canvas)));
                 }
                 for (scene, solo) in recorded {
                     base.scenes.push(Arc::new(recorded_scene(*scene, solo, canvas)));
@@ -1416,6 +1538,7 @@ impl Doc {
                 self.base = Some(base.clone());
                 self.drawn = None;
                 self.shown = None;
+                self.placed = None;
                 self.pins = None;
                 base
             }
@@ -1524,6 +1647,87 @@ impl Doc {
         self.shown = Some((canvas, scenes.to_vec(), shown.clone()));
         shown
     }
+
+    /// The pictures `scenes` show in `canvas`, object by object, with the pointer each asks for
+    /// and the cameras their looks shrink; `engine`: the workspace `ws` was made from (its scenes
+    /// keep what's under what).
+    fn placed(&mut self, ws: &Workspace, engine: &Workspace, canvas: Id, scenes: &[Id]) -> Arc<AllPlaced> {
+        if let Some((c, s, placed)) = &self.placed
+            && *c == canvas
+            && s == scenes
+        {
+            return placed.clone();
+        }
+        let mut out = AllPlaced::default();
+        let whole = ws.canvas(canvas).map_or((0.0, 0.0), |c| (c.width as f32, c.height as f32));
+        for scene in scenes.iter().filter_map(|id| ws.scene(*id)) {
+            // (made when a camera in it shrinks)
+            let mut nested = None;
+            let flat = scene.flatten();
+            let at = |id: Id| flat.object(id)?.layouts.get(&canvas).filter(|l| l.visible && l.opacity > 0.0);
+            for o in flat.objects.iter().filter(|o| at(o.id).is_some()) {
+                let Some(source) = o.source.and_then(|s| ws.sources.get(&s)) else { continue };
+                let style = lightair_host::pointer::style_of(o, source);
+                let own_pointer = lightair_host::pointer::own_pointer(o, source);
+                if own_pointer {
+                    out.own_pointers.insert(source.id);
+                }
+                out.objects.push(Placed { scene: scene.id, object: o.id, source: source.id, style, own_pointer });
+                let Some(look) = o.screen.as_ref().filter(|_| style.is_some()) else { continue };
+                for camera in &look.shrink {
+                    let Some(l) = at(*camera) else { continue };
+                    let under = |s: &Arc<Scene>| Some(s.objects[s.subtree(*camera)?].iter().map(|o| o.id).collect());
+                    let homes = nested.get_or_insert_with(|| engine.nested_homes(scene.id, canvas));
+                    let (area, moved) = match homes.get(camera) {
+                        Some(home) => (home.scene, home.under.clone()),
+                        None => (
+                            Layout::boxed(0.0, 0.0, whole.0, whole.1),
+                            engine.scenes.iter().find_map(under).unwrap_or_else(|| vec![*camera]),
+                        ),
+                    };
+                    let middle = (l.x + l.width / 2.0, l.y + l.height / 2.0);
+                    out.shrinks.push(Shrink { screen: o.id, camera: *camera, to: look.shrink_to, area, middle, moved });
+                }
+            }
+        }
+        let out = Arc::new(out);
+        self.placed = Some((canvas, scenes.to_vec(), out.clone()));
+        out
+    }
+}
+
+/// What the scenes drawn show, object by object ([`Doc::placed`]).
+#[derive(Default)]
+struct AllPlaced {
+    objects: Vec<Placed>,
+    /// The sources whose pointer some object draws (or hides) itself.
+    own_pointers: HashSet<Id>,
+    shrinks: Vec<Shrink>,
+}
+
+/// An object showing a source, and the pointer it asks for on it.
+struct Placed {
+    scene: Id,
+    object: Id,
+    source: Id,
+    style: Option<lightair_host::pointer::Style>,
+    /// It draws (or hides) the pointer itself, rather than showing the capture's.
+    own_pointer: bool,
+}
+
+/// A camera that gets smaller while a screen of its scene is zoomed in.
+struct Shrink {
+    /// The screen's object and the camera's.
+    screen: Id,
+    camera: Id,
+    /// Its size with the screen all the way in (a share of its own).
+    to: f32,
+    /// What it shrinks towards a corner of: the canvas, or its own scene's picture inside another.
+    area: Layout,
+    /// Its middle where it's placed (canvas pixels).
+    middle: (f32, f32),
+    /// It and what's under it.
+    moved: Vec<Id>,
 }
 
 /// An object pinned to an avatar's anchor, or under one that is, in one canvas.
@@ -1633,11 +1837,12 @@ fn overlay_scene(ws: &Workspace, id: Id) -> Option<Scene> {
 }
 
 /// A scene showing only `source`, fitted whole into `canvas` (a source's projector); the scene
-/// and its one object have the source's id.
-fn solo_scene(source: Id, canvas: &Canvas) -> Scene {
+/// and its one object have the source's id. A screen looks as it does in the show.
+fn solo_scene(ws: &Workspace, source: Id, canvas: &Canvas) -> Scene {
     let layout = Layout::boxed(0.0, 0.0, canvas.width as f32, canvas.height as f32);
     let mut object = lightair_model::Object::new("", source, [(canvas.id, layout)]);
     object.id = source;
+    object.screen = lightair_host::pointer::look_for(ws, source).cloned();
     let mut scene = Scene::new("");
     scene.id = source;
     scene.objects = vec![object];
@@ -1678,13 +1883,24 @@ fn without_effects(ws: &Workspace, kept: &BTreeSet<Id>) -> Workspace {
 
 /// The frame's pictures, made before it's drawn, and the stinger's frame during a stinger.
 struct Ready<'a> {
+    /// By source; and by object, those with a look of their own.
     shots: &'a HashMap<Id, Shot>,
+    own: &'a HashMap<Id, Shot>,
+    shrunk: &'a HashMap<Id, Shrunk>,
     stinger: Option<Shot>,
 }
 
 impl Pictures for Ready<'_> {
     fn picture(&mut self, source: &Source) -> Option<Shot> {
         self.shots.get(&source.id).cloned()
+    }
+
+    fn object_picture(&mut self, object: &Object, source: &Source) -> Option<Shot> {
+        self.own.get(&object.id).or_else(|| self.shots.get(&source.id)).cloned()
+    }
+
+    fn shrunk(&mut self, object: &Object) -> Option<Shrunk> {
+        self.shrunk.get(&object.id).copied()
     }
 
     fn stinger(&mut self, _path: &str, _at_ms: u32) -> Option<Shot> {
@@ -1694,29 +1910,44 @@ impl Pictures for Ready<'_> {
 
 // ---------------------------------------------------------------- pictures made here
 
-/// `source`'s picture from `picture` (a capture's or a provider's): drawn as it is when it came
-/// with its effects in it or has none the engine draws before the renderer; else (bare) through
-/// its looks, then its keys, by the engine (`None` without the engine's pictures: a bare picture
-/// is asked for only with them). The buffer must be held until the GPU is done.
-/// `shot` (of `buffer`, `source`'s picture) with Lightair's own pointer drawn over it and zoomed,
-/// when the compositor draws one on `source` (`pointed`); `on_air`: it counts for the badge.
-fn with_pointer(
+/// `shot` (of `buffer`, `source`'s bare picture) for the objects that show it without a pointer,
+/// with the effects that work across frames drawn on it when there are any (`bare`); the picture
+/// of each of `objects`, with its own pointer drawn over it and zoomed, goes into `own`.
+fn with_looks(
     native: Option<&mut Native>,
-    pointed: &HashMap<Id, lightair_host::pointer::Style>,
+    (objects, bare): (Vec<Id>, bool),
     source: &Source,
     buffer: &bridge::Buffer,
     shot: Shot,
-    on_air: bool,
+    masks: &HashMap<Id, wgpu::Texture>,
+    own: &mut HashMap<Id, Shot>,
 ) -> Shot {
-    let (Some(native), Some(style)) = (native, pointed.get(&source.id)) else { return shot };
-    let Native { pointers, gpu, .. } = native;
-    pointers.draw(gpu, source, *style, buffer, on_air).unwrap_or(shot)
+    let Some(native) = native else { return shot };
+    // (objects that look alike share a pointer, and so its picture)
+    let mut done: HashMap<Id, Shot> = HashMap::new();
+    for object in objects {
+        let Some(key) = native.pointers.key(object) else { continue };
+        let drawn = match done.get(&key) {
+            Some(shot) => shot.clone(),
+            None => {
+                let Native { pointers, gpu, .. } = &mut *native;
+                let pointed = pointers.draw(gpu, object, source, buffer).unwrap_or_else(|| shot.clone());
+                let drawn = with_timed(Some(native), key, source, Some(buffer), pointed, masks);
+                done.insert(key, drawn.clone());
+                drawn
+            }
+        };
+        own.insert(object, drawn);
+    }
+    if bare { with_timed(Some(native), source.id, source, Some(buffer), shot, masks) } else { shot }
 }
 
 /// `shot` (of `buffer`, `source`'s picture, if it's captured or provided) with the effects that
-/// work across frames drawn on it (`crate::timed`), when `source` has any.
+/// work across frames drawn on it (`crate::timed`), when `source` has any; `key`: what they're
+/// kept by.
 fn with_timed(
     native: Option<&mut Native>,
+    key: Id,
     source: &Source,
     buffer: Option<&bridge::Buffer>,
     shot: Shot,
@@ -1724,7 +1955,7 @@ fn with_timed(
 ) -> Shot {
     let Some(native) = native else { return shot };
     let Native { timed, gpu, .. } = native;
-    timed.draw(gpu, source, &shot, buffer, masks).unwrap_or(shot)
+    timed.draw(gpu, key, source, &shot, buffer, masks).unwrap_or(shot)
 }
 
 /// `ws` with the effects in `off` (source, effect; `catalog::STUDIO_ID`: its looks) switched
@@ -1778,6 +2009,8 @@ fn with_makeup_luts(ws: Arc<Workspace>) -> Arc<Workspace> {
     Arc::new(w)
 }
 
+/// How fast a shrinking camera changes the corner it shrinks towards (settled in about 180 ms).
+const CORNER_RATE: f32 = 25.0;
 /// How much of the cut-away picture shows around the crop while cropping.
 const CROP_GHOST: f32 = 0.42;
 
@@ -1823,6 +2056,10 @@ fn mask_pictures(
     out
 }
 
+/// `source`'s picture from `picture` (a capture's or a provider's): drawn as it is when it came
+/// with its effects in it or has none the engine draws before the renderer; else (bare) through
+/// its looks, then its keys, by the engine (`None` without the engine's pictures: a bare picture
+/// is asked for only with them). The buffer must be held until the GPU is done.
 fn shot_of(native: Option<&mut Native>, source: &Source, picture: &bridge::Picture) -> Option<Shot> {
     let steps = keying::steps(source);
     // an HDR picture (a float screen capture, an HDR video as decoded): drawn as it is, without

@@ -35,7 +35,7 @@ use parking_lot::Mutex;
 pub use crate::phone_decode::{Decoder, Pictures};
 
 /// The workspace kind of a Phone camera source.
-pub const KIND: &str = "lightair_phone_camera";
+pub const KIND: &str = lightair_model::kinds::PHONE_CAMERA;
 
 /// How long a feed may bring nothing before the placeholder shows (the phone dropped).
 pub const GONE_AFTER: Duration = Duration::from_millis(700);

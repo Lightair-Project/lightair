@@ -5,7 +5,7 @@
 use std::ffi::{c_char, c_int, c_ulong, c_void};
 use std::sync::OnceLock;
 
-pub const KIND: &str = "lightair_dslr";
+pub const KIND: &str = lightair_model::kinds::DSLR;
 
 /// libgphoto2's objects (contexts, cameras, files).
 pub type Ptr = *mut c_void;

@@ -15,8 +15,9 @@
 //!   centre move on critically damped springs; the view keeps the pointer inside it and never
 //!   leaves the capture. The pointer and clicks are drawn zoomed too.
 //!
-//! A scene's [`lightair_model::ScreenZoomPointer`] puts one of these on each of its screen captures
-//! (`reconcile`); the effect catalog's "Drawn pointer" is the same filter without the zoom.
+//! A screen object's [`lightair_model::ScreenZoomPointer`] draws one of these on it, its own: the
+//! same capture may look different in the next scene ([`style_of`]). The effect catalog's "Drawn
+//! pointer" is the same without the zoom, on every object showing its source.
 //!
 //! Positions map from display points to the capture's pixels through the frame of what it
 //! captures: its display, or its window where the window is now (read a few times a second);
@@ -37,6 +38,8 @@ pub const KIND: &str = lightair_model::catalog::POINTER_KIND;
 use lightair_render::shapes::{arrow, crosshair, ibeam};
 /// The pointer's size in display points at size 1.
 const POINTS: f32 = 22.0;
+/// The side of the system pointer's picture in display points, at its own size.
+const SYSTEM_POINTS: f32 = 32.0;
 /// How long a click's effect lasts.
 const CLICK: Duration = Duration::from_millis(450);
 
@@ -230,8 +233,8 @@ pub fn following() -> bool {
     FOLLOW.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// How a drawn pointer and its follow-zoom look and behave: a pointer filter's settings, or a
-/// scene's [`lightair_model::ScreenZoomPointer`] as the reconciler writes it for the filter.
+/// How a drawn pointer and its follow-zoom look and behave: a drawn pointer effect's settings, or a
+/// screen object's [`lightair_model::ScreenZoomPointer`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Style {
     style: i64,
@@ -256,11 +259,30 @@ pub struct Style {
     zoom_badge: bool,
     /// The keys pressed, drawn over the capture.
     keys: lightair_model::Keycaps,
+    /// The pointer as the system draws it: its picture, its size, where it is ([`Style::plain`]).
+    plain: bool,
 }
 
 impl Style {
-    /// From the settings as JSON (an effect's, or `reconcile`'s for a scene's look), with the
-    /// filter's defaults for what's missing.
+    /// The pointer as the system draws it, for a screen shown as captured whose capture leaves
+    /// the pointer out (another object showing it draws its own).
+    pub fn plain() -> Style {
+        Style::from_json(&serde_json::Value::Null).plainly()
+    }
+
+    /// [`Style::plain`]'s pointer with this one's zoom and keys.
+    pub fn plainly(self) -> Style {
+        let own = Style { style: 0, size: 1.0, smoothing: 0.0, tilt: false, idle: 0.0, clicks: 0, ..self };
+        Style { arrow_only: false, draw: true, plain: true, ..own }
+    }
+
+    /// Of a screen object's look.
+    pub fn of_look(look: &lightair_model::ScreenZoomPointer) -> Style {
+        Style::from_json(&look_settings(look))
+    }
+
+    /// From the settings as JSON (an effect's, or a look's), with the defaults for what's
+    /// missing.
     pub fn from_json(s: &serde_json::Value) -> Style {
         let float = |k: &str, d: f64| s.get(k).and_then(serde_json::Value::as_f64).unwrap_or(d) as f32;
         let int = |k: &str, d: i64| s.get(k).and_then(serde_json::Value::as_i64).unwrap_or(d);
@@ -283,6 +305,7 @@ impl Style {
             zoom_typing: flag("zoom_typing", true),
             zoom_badge: flag("zoom_badge", true),
             keys: s.get("keys").and_then(|k| serde_json::from_value(k.clone()).ok()).unwrap_or_default(),
+            plain: false,
         }
     }
 
@@ -379,6 +402,13 @@ pub struct Drawing {
     pub keys: Vec<lightair_render::keycaps::Shown>,
 }
 
+impl Drawing {
+    /// Where the pointer is drawn (the capture's pixels), when it shows on it.
+    pub fn pointer(&self) -> Option<(f32, f32)> {
+        self.sprites.last().filter(|s| s.opacity > 0.001).map(|s| s.at)
+    }
+}
+
 /// A picture drawn square, `size` pixels on a side, with its hot spot (a fraction of the size)
 /// at `at`, turned by `angle` degrees about it, at `opacity`. Art is premultiplied.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -463,6 +493,13 @@ impl Pointer {
         }
     }
 
+    /// Another pointer from where this one is now (its place, its zoom), drawn as `look` says: a
+    /// screen that comes on air while it's shown elsewhere carries on from there.
+    pub fn fork(&self, look: Style) -> Pointer {
+        clicks_join();
+        Pointer { look, picture: self.picture.clone(), ..*self }
+    }
+
     pub fn look(&self) -> &Style {
         &self.look
     }
@@ -474,6 +511,11 @@ impl Pointer {
     /// The follow-zoom's scale now (`None`: not zooming).
     pub fn zoom(&self) -> Option<f32> {
         self.cam.map(|c| c.scale)
+    }
+
+    /// How far in it is, 0 (out) to 1 (as far as its look goes).
+    pub fn zoom_progress(&self) -> f32 {
+        self.cam.map_or(0.0, |c| lightair_render::shrink::progress(c.scale, self.look.zoom_scale))
     }
 
     /// The system pointer's own picture, which [`Art::System`] draws.
@@ -496,7 +538,7 @@ impl Pointer {
         let (x, y) = self.pos.unwrap_or(target);
         let (nx, vx) = spring(x, self.vel.0, target.0, omega, dt);
         let (ny, vy) = spring(y, self.vel.1, target.1, omega, dt);
-        self.pos = Some((nx, ny));
+        self.pos = Some(if self.look.plain { target } else { (nx, ny) });
         self.vel = (vx, vy);
         let want_tilt = if self.look.tilt { (vx * 0.012).clamp(-14.0, 14.0) } else { 0.0 };
         self.tilt += (want_tilt - self.tilt) * (dt * 12.0).min(1.0);
@@ -507,7 +549,8 @@ impl Pointer {
         self.picture = if self.look.arrow_only {
             None
         } else {
-            system_pointer::now().filter(|p| !matches!(p.shape, Some(Shape::Arrow | Shape::IBeam | Shape::Crosshair)))
+            system_pointer::now()
+                .filter(|p| self.look.plain || !matches!(p.shape, Some(Shape::Arrow | Shape::IBeam | Shape::Crosshair)))
         };
         // where the capture is (a window moves): read a few times a second
         if self.frame_read.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
@@ -537,7 +580,8 @@ impl Pointer {
             None => (0.0, 0.0, 1.0),
         };
         let place = |x: f32, y: f32| (((x - dx) * scale - vx) * vk, ((y - dy) * scale - vy) * vk);
-        let size = POINTS * self.look.size * scale * vk;
+        let points = if self.look.plain && self.picture.is_some() { SYSTEM_POINTS } else { POINTS };
+        let size = points * self.look.size * scale * vk;
         // clicks under the pointer
         if self.look.clicks > 0 {
             let now = Instant::now();
@@ -598,12 +642,14 @@ impl Pointer {
             return;
         }
         let size = (size.0 as f32, size.1 as f32);
-        let (dx, dy, dw, _) = self.frame.unwrap_or_else(input::main_display);
+        let (dx, dy, dw, dh) = self.frame.unwrap_or_else(input::main_display);
         let k = if dw > 0.0 { size.0 / dw } else { 1.0 };
         let Some((px, py)) = self.pos else { return };
         let pointer = ((px - dx) * k, (py - dy) * k);
-        // a new click: in (again) for a while, looking at it
-        let newest = recent_clicks().last().map(|c| c.0);
+        // whether a point of the desktop is on this screen: what happens on another isn't its
+        let here = |(x, y): (f32, f32)| x >= dx && y >= dy && x < dx + dw && y < dy + dh;
+        // a new click on it: in (again) for a while, looking at it
+        let newest = recent_clicks().iter().rfind(|c| here((c.1, c.2))).map(|c| c.0);
         let clicked = newest.is_some_and(|n| self.last_click.is_none_or(|l| n > l));
         if clicked {
             self.last_click = newest;
@@ -616,6 +662,7 @@ impl Pointer {
         // typing into a text field (on clicks): in as well, looking at its caret (or where the last
         // click went), and staying there while the keys keep coming
         let (typed, click_at) = if mode == 1 && self.look.zoom_typing { typing() } else { (None, None) };
+        let typed = typed.filter(|_| here(click_at.unwrap_or((px, py))));
         let new_key = typed.is_some_and(|t| self.last_typed.is_none_or(|l| t > l));
         if new_key {
             self.last_typed = typed;
@@ -634,7 +681,7 @@ impl Pointer {
         };
         let want = if zoomed { self.look.zoom_scale } else { 1.0 };
         // "zoom to here" (PiAir, crate::zoom_to): in to that point while it lasts
-        let asked = crate::zoom_to::current();
+        let asked = crate::zoom_to::current().filter(|r| here(r.at));
         let (want, focus) = match asked {
             Some(r) => (r.scale.unwrap_or(self.look.zoom_scale.max(1.5)), ((r.at.0 - dx) * k, (r.at.1 - dy) * k)),
             None => (want, focus),
@@ -691,8 +738,8 @@ fn spring(x: f32, v: f32, target: f32, omega: f32, dt: f32) -> (f32, f32) {
     ((f * x + dt * v + hhoo * target) * inv, (v + hoo * (target - x)) * inv)
 }
 
-/// A scene's `ScreenZoomPointer` as the pointer filter's settings.
-pub fn look_settings(l: &lightair_model::ScreenZoomPointer) -> serde_json::Value {
+/// A screen's `ScreenZoomPointer` as the drawn pointer effect's settings.
+fn look_settings(l: &lightair_model::ScreenZoomPointer) -> serde_json::Value {
     serde_json::json!({
         "draw": l.pointer_drawn && !l.pointer_hidden,
         // the capture's own pointer goes when Lightair draws one, or when there's to be none
@@ -721,34 +768,41 @@ pub fn system_side() -> u32 {
     system_pointer::SIDE as u32
 }
 
-/// The pointer `source` draws, when it draws one: the screen look of the scene it's in (the one
-/// on air first, as the reconciler puts it on the capture), else its own drawn pointer effect.
-pub fn style_for(ws: &lightair_model::Workspace, source: &lightair_model::Source) -> Option<Style> {
-    if is_screen(source)
-        && let Some(look) = look_for(ws, source.id)
-    {
-        return Some(Style::from_json(&look_settings(&look)));
+/// The pointer drawn on `object`, showing `source`, when there's one: its own look (a screen
+/// capture's), else its source's drawn pointer effect.
+pub fn style_of(object: &lightair_model::Object, source: &lightair_model::Source) -> Option<Style> {
+    if let Some(look) = object.screen.as_ref().filter(|_| is_screen(source)) {
+        return Some(Style::of_look(look));
     }
-    source
-        .effects
-        .iter()
-        .find(|e| e.enabled && (e.kind == KIND || e.kind == lightair_model::catalog::OLD_POINTER_KIND))
-        .map(|e| Style::from_json(&e.settings))
+    pointer_effect(source).map(|e| Style::from_json(&e.settings))
 }
 
-/// The screen look a screen capture `source` is drawn with: that of the first scene showing it
-/// that has one, the scene on air first (as the reconciler puts it on the capture).
+/// `source`'s drawn pointer effect, when it's on.
+fn pointer_effect(source: &lightair_model::Source) -> Option<&lightair_model::Effect> {
+    source.effects.iter().find(|e| e.enabled && (e.kind == KIND || e.kind == lightair_model::catalog::OLD_POINTER_KIND))
+}
+
+/// Whether `object`, showing `source`, has its pointer drawn (or hidden) by Lightair, so the
+/// capture leaves the system's out.
+pub fn own_pointer(object: &lightair_model::Object, source: &lightair_model::Source) -> bool {
+    match object.screen.as_ref().filter(|_| is_screen(source)) {
+        Some(look) => look.own_pointer(),
+        None => pointer_effect(source).is_some(),
+    }
+}
+
+/// How screen capture `source` looks where it's shown: its object's look in the scene on air,
+/// else in the show's overlays, else in the first scene that has one for it. For what shows or
+/// records a source by itself, apart from any scene.
 pub fn look_for(
     ws: &lightair_model::Workspace,
     source: lightair_model::Id,
-) -> Option<lightair_model::ScreenZoomPointer> {
-    let on_air = ws.program.and_then(|p| ws.scene(p));
+) -> Option<&lightair_model::ScreenZoomPointer> {
+    let on_air = ws.program.iter().chain(&ws.show.overlays).filter_map(|p| ws.scene(*p));
     on_air
-        .into_iter()
         .chain(ws.scenes.iter())
-        .filter_map(|scene| scene.screen.map(|look| (scene, look)))
-        .find(|(scene, _)| scene.objects.iter().any(|o| o.source == Some(source)))
-        .map(|(_, look)| look)
+        .flat_map(|scene| &scene.objects)
+        .find_map(|o| o.screen.as_ref().filter(|_| o.source == Some(source)))
 }
 
 /// What a document screen source captures, in global display points: its window where it is
@@ -770,11 +824,7 @@ pub fn frame_of(source: &lightair_model::Source) -> Option<(f32, f32, f32, f32)>
 /// Whether `source` is a screen capture (the document's kind, or the platform kinds an older or
 /// imported document names).
 pub fn is_screen(source: &lightair_model::Source) -> bool {
-    source.kind == lightair_model::kinds::SCREEN
-        || matches!(
-            source.kind.as_str(),
-            "screen_capture" | "display_capture" | "monitor_capture" | "window_capture" | "game_capture"
-        )
+    lightair_model::kinds::is_screen(&source.kind)
 }
 
 #[cfg(test)]

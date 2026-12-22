@@ -61,7 +61,7 @@ struct StudioTakeRun {
     /// Its pauses, from `started`: (from, to), `to` open while paused. The files leave them
     /// out, so the input log does too.
     pauses: Vec<(std::time::Duration, Option<std::time::Duration>)>,
-    /// How the recorded screen zoomed live when the take began (its scene's screen look; `None`:
+    /// How the recorded screen zoomed live when the take began (its object's look on air; `None`:
     /// it didn't), so the take's zooms are made the same way.
     zoom: Option<lightair_model::ScreenZoomPointer>,
     /// Its videos' size so far (read on the studio's tick).
@@ -222,7 +222,7 @@ impl StudioTakeRun {
             .into_iter()
             .map(|(a, b)| (file_ms(a), file_ms(b)))
             .collect();
-        take_zooms(self.zoom, log, &followed, duration_ms)
+        take_zooms(self.zoom.as_ref(), log, &followed, duration_ms)
     }
 
     /// Input samples as log records, on the files' clock (paused ones dropped).
@@ -239,12 +239,12 @@ impl StudioTakeRun {
     }
 }
 
-/// A take's zooms as its screen zooms live, by its scene's screen look (`None`: it doesn't zoom):
+/// A take's zooms as its screen zooms live, by its look (`None`: it doesn't zoom):
 /// off, none; on clicks, in where it was clicked (and typed, when typing zooms) from its input
 /// log; always, in for all of it; toggle, in only where the key had it (`followed`, ms on the
 /// take's clock), never on clicks. Each follows the pointer but the click ones.
 pub fn take_zooms(
-    look: Option<lightair_model::ScreenZoomPointer>,
+    look: Option<&lightair_model::ScreenZoomPointer>,
     log: Option<&lightair_store::input_log::Log>,
     followed: &[(u64, u64)],
     duration_ms: u64,
@@ -1522,9 +1522,6 @@ impl Studio {
         let stamp = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
         let folder = self.recording_folder().join(format!("Raw {stamp}.{}", lightair_store::recordings::RAW_EXT));
         let fps = (workspace.primary_canvas().fps_num, workspace.primary_canvas().fps_den);
-        // the screens at the program scene's take rate (Live › Screen recording options), if set
-        let screen_fps =
-            workspace.program.and_then(|p| workspace.scene(p)).and_then(|s| s.screen).map(|l| l.record_fps).filter(|f| *f > 0);
         self.flush();
         // every object on air, and when: its pictures copied into the take as it begins
         if let Err(e) = std::fs::create_dir_all(&folder) {
@@ -1574,7 +1571,7 @@ impl Studio {
         let canvas = workspace.primary_canvas().id;
         let (f, caps) = (folder.clone(), self.engine.capabilities.encoders.clone());
         let started = self.engine.call(move |s| {
-            let mut take = lightair_host::studio_take::StudioTake::new(&f, canvas, fps, screen_fps, &caps);
+            let mut take = lightair_host::studio_take::StudioTake::new(&f, canvas, fps, &caps);
             take.add(wants, 0, false, &mut s.outputs)?;
             let tracks = take.tracks.clone();
             s.studio_take = Some(take);
@@ -1630,7 +1627,7 @@ impl Studio {
         );
         // how its screen zooms live, for the take's own zooms
         let zoom =
-            tracks.iter().find(|t| t.screen).and_then(|t| lightair_host::pointer::look_for(&workspace, t.source));
+            tracks.iter().find(|t| t.screen).and_then(|t| lightair_host::pointer::look_for(&workspace, t.source)).cloned();
         let title = format!("Raw · {}", chrono::Local::now().format("%-d %b, %H:%M"));
         let mut item = Item::new(Kind::StudioTake, title, track_files(&tracks), chrono::Utc::now().timestamp_millis());
         let workspace_dir = self.workspace_dir();
@@ -1788,12 +1785,13 @@ impl Studio {
                 "alpha": k.alpha,
                 // a remote guest's key, to tell their own recording's files apart
                 "guest": (k.kind == "guest").then(|| k.source.to_string()),
-                // the camera's background blur or removal, kept beside its file (not baked)
-                "background": if !bare_camera || !t.zoom.is_none_or(|z| z.camera_background) {
-                    None
-                } else {
-                    workspace.sources.get(&k.source).and_then(|s| lightair_host::studio_take::background_of(s))
-                },
+                // the camera's background blur or removal, kept beside its file (not baked), unless
+                // its Background › Raw take is off
+                "background": workspace
+                    .sources
+                    .get(&k.source)
+                    .filter(|s| bare_camera && lightair_model::kinds::take_background(&s.settings))
+                    .and_then(|s| lightair_host::studio_take::background_of(s)),
                 // the camera's other picture effects as they were live (not baked), for the
                 // Editor to draw as the same effects
                 // Face blur, which isn't in its file: on or off, with its settings, from each moment
@@ -1847,7 +1845,7 @@ impl Studio {
         let mut edit = lightair_render::edit::Edit::new(duration_ms.max(1));
         edit.zooms = t.zooms(log.as_ref(), duration_ms);
         // the keys as its screen showed them live, so the Editor starts from them
-        if let Some(look) = t.zoom {
+        if let Some(look) = &t.zoom {
             edit.keys = look.keys;
             edit.click_sound = look.click_sound;
         }

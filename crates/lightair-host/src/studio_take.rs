@@ -143,7 +143,6 @@ pub struct StudioTake {
     /// The canvas the sources are drawn in.
     canvas: Id,
     fps: (u32, u32),
-    screen_fps: Option<u32>,
     encoders: Vec<String>,
 }
 
@@ -241,10 +240,10 @@ fn file_stem(name: &str) -> String {
 
 impl StudioTake {
     /// A take recording into `folder`, its sources drawn in `canvas`: cameras and pictures at
-    /// `fps` (the canvas's), screens at `screen_fps` when it's set (Live › Screen recording
-    /// options › Frame rate; their captures already run at it), else at `fps`. Nothing is
-    /// recorded until sources are added.
-    pub fn new(folder: &Path, canvas: Id, fps: (u32, u32), screen_fps: Option<u32>, encoders: &[String]) -> StudioTake {
+    /// `fps` (the canvas's), a screen at its own rate when it has one (its Capture › Raw take;
+    /// its capture already runs at it), else at `fps`. Nothing is recorded until sources are
+    /// added.
+    pub fn new(folder: &Path, canvas: Id, fps: (u32, u32), encoders: &[String]) -> StudioTake {
         *CANVAS.lock() = Some(canvas);
         StudioTake {
             tracks: Vec::new(),
@@ -254,7 +253,6 @@ impl StudioTake {
             folder: folder.to_path_buf(),
             canvas,
             fps,
-            screen_fps,
             encoders: encoders.to_vec(),
         }
     }
@@ -324,7 +322,7 @@ impl StudioTake {
                     continue;
                 }
                 let key = Id::new();
-                let fps = match self.screen_fps.filter(|f| screen && *f > 0) {
+                let fps = match lightair_model::kinds::take_fps(&source.settings).filter(|_| screen) {
                     Some(f) => (f, 1),
                     None => self.fps,
                 };

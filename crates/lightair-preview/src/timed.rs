@@ -416,7 +416,7 @@ fn framing(face: Option<[f32; 4]>, shot: i64, max_zoom: f32) -> [f32; 4] {
     [x, y, vw, vh]
 }
 
-/// The compositor's effects that work across frames, by source.
+/// The compositor's effects that work across frames, by source (or by a pointer drawn on one).
 #[derive(Default)]
 pub(crate) struct Timed {
     pass: Option<Pass>,
@@ -427,16 +427,18 @@ pub(crate) struct Timed {
 }
 
 impl Timed {
-    /// Lets go of the state of sources not in `shown` (a frozen source shown again freezes anew).
+    /// Lets go of the states not in `shown` (a frozen source shown again freezes anew).
     pub(crate) fn keep(&mut self, shown: &HashSet<Id>) {
         self.states.retain(|id, _| shown.contains(id));
     }
 
     /// `shot` (of `buffer`, `source`'s picture, or a texture made here) with `source`'s timed
-    /// effects drawn on it, in order; `None` when it has none on, or the GPU couldn't.
+    /// effects drawn on it, in order; `None` when it has none on, or the GPU couldn't. `key`: what
+    /// they're kept by from frame to frame (the source's id, or a pointer's drawn on it).
     pub(crate) fn draw(
         &mut self,
         gpu: &Gpu,
+        key: Id,
         source: &Source,
         shot: &Shot,
         buffer: Option<&bridge::Buffer>,
@@ -451,7 +453,7 @@ impl Timed {
             effects.insert(0, m);
         }
         if effects.is_empty() {
-            self.states.remove(&source.id);
+            self.states.remove(&key);
             return None;
         }
         let device = gpu.device();
@@ -466,7 +468,7 @@ impl Timed {
         };
         let size = (current.width(), current.height());
         let shown_size = shot.size;
-        let state = self.states.entry(source.id).or_default();
+        let state = self.states.entry(key).or_default();
         let now = Instant::now();
         for (n, e) in effects.iter().enumerate() {
             let num = |k: &str, d: f64| e.settings.get(k).and_then(serde_json::Value::as_f64).unwrap_or(d);

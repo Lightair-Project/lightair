@@ -255,6 +255,51 @@ pub fn picture_size(source: Id) -> Option<(u32, u32)> {
     SIZES.lock().values().find_map(|s| s.get(&source).copied())
 }
 
+/// What the compositor drew of a screen object that has a look: the part of its capture shown
+/// (x, y, width and height, shares of it) and its pointer's place in that picture (shares of it;
+/// `None`: none drawn).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenDrawn {
+    pub object: Id,
+    pub source: Id,
+    /// It's in the program (or its switch, or an overlay), not only in a preview.
+    pub on_air: bool,
+    pub view: (f32, f32, f32, f32),
+    pub pointer: Option<(f32, f32)>,
+}
+
+/// A canvas's frame as drawn, beyond what the document says: its screens' zooms and pointers, and
+/// the objects drawn smaller than they're placed (cameras shrinking, and what's under them),
+/// in canvas pixels.
+#[derive(Debug, Clone)]
+pub struct Drawn {
+    pub at: std::time::Instant,
+    pub screens: Vec<ScreenDrawn>,
+    pub shrunk: Vec<(Id, lightair_render::shrink::Shrunk)>,
+}
+
+static DRAWN: LazyLock<Mutex<HashMap<Id, Arc<Drawn>>>> = LazyLock::new(Default::default);
+
+/// The compositor of `canvas` drew this frame so (`None`: no screen has a look). The
+/// compositor's thread, every frame.
+pub fn set_drawn(canvas: Id, drawn: Option<Drawn>) {
+    let mut all = DRAWN.lock();
+    match drawn {
+        Some(d) => all.insert(canvas, Arc::new(d)),
+        None => all.remove(&canvas),
+    };
+}
+
+/// `canvas`'s newest frame as drawn, while a screen in it has a look. Any thread.
+pub fn drawn(canvas: Id) -> Option<Arc<Drawn>> {
+    DRAWN.lock().get(&canvas).cloned()
+}
+
+/// How `object` is drawn smaller than it's placed in `canvas` now, if it is. Any thread.
+pub fn shrunk(canvas: Id, object: Id) -> Option<lightair_render::shrink::Shrunk> {
+    DRAWN.lock().get(&canvas)?.shrunk.iter().find(|(id, _)| *id == object).map(|(_, s)| *s)
+}
+
 /// Every drawn source's picture size. Any thread.
 pub fn picture_sizes() -> Sizes {
     let mut out = Sizes::new();
