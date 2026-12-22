@@ -216,6 +216,8 @@ pub struct Keeper {
     grid: crate::own_outputs::Grid,
     /// How late each source's pictures were last said to be (ns).
     late: HashMap<Id, i64>,
+    /// Each screen's pointer as last drawn, by its object.
+    pointers: HashMap<Id, Pointer>,
     /// The system's pointer pictures kept, by their serial.
     pictures: HashMap<u64, u16>,
     /// Those to write into the take.
@@ -230,6 +232,7 @@ impl Keeper {
         Keeper {
             grid: crate::own_outputs::Grid::new(fps),
             late: HashMap::new(),
+            pointers: HashMap::new(),
             pictures: HashMap::new(),
             new_pictures: Vec::new(),
             stalls: Vec::new(),
@@ -300,6 +303,12 @@ impl Keeper {
                 shape: p.shape,
                 picture: p.picture.as_ref().and_then(|picture| self.picture(picture)),
             });
+            // (one that faded away is there, unseen: with none said, the Editor would show its own)
+            let gone = || self.pointers.get(&s.object).map(|p| Pointer { opacity: 0.0, ..*p });
+            let pointer = pointer.or_else(gone);
+            if let Some(p) = pointer {
+                self.pointers.insert(s.object, p);
+            }
             out.screens.push(Screen { object: s.object, view: s.view, pointer });
         }
         let (w, h) = (drawn.size.0.max(1) as f32, drawn.size.1.max(1) as f32);
