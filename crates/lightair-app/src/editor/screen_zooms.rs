@@ -582,6 +582,8 @@ impl EditSession {
             div()
                 .flex()
                 .items_center()
+                // (its line and space above are in it; the same with the way back beside the switch)
+                .h(px(33.))
                 .gap_2()
                 .child(super::looks::title_text("ZOOM AND CLICKS").flex_1().min_w_0())
                 .when(differs, |d| {
