@@ -374,12 +374,13 @@ impl Studio {
             p.failed.dedup();
             let all = !p.canvases.is_empty() && p.canvases.iter().all(|(c, _)| p.failed.contains(c));
             if let Some((label, why)) = new.first() {
-                let what = label.as_ref().filter(|_| !all).map_or("The video".into(), |l| format!("The {l} video"));
+                // (what goes on comes first: the status line may cut the end)
+                let what = label.as_ref().filter(|_| !all).map_or("the video".into(), |l| format!("the {l} video"));
                 said.push(match (all, p.raw && parts_go_on, p.multitrack) {
                     (true, false, false) => format!("The recording stopped: {}", sentence(why)),
-                    (true, true, _) => format!("{what} isn't being recorded: {} Its parts are.", sentence(why)),
-                    (true, _, true) => format!("{what} isn't being recorded: {} The sound files are.", sentence(why)),
-                    (false, ..) => format!("{what} isn't being recorded: {} The rest is.", sentence(why)),
+                    (true, true, _) => format!("Only the parts are recording, not {what}: {}", sentence(why)),
+                    (true, _, true) => format!("Only the sound files are recording, not {what}: {}", sentence(why)),
+                    (false, ..) => format!("Everything but {what} is recording: {}", sentence(why)),
                 });
             }
             // (with the sound files going on, it ends when they're stopped)
