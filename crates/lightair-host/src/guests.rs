@@ -206,7 +206,7 @@ pub fn made_up(id: Id) {
         let (w, h) = (640usize, 360usize);
         let began = std::time::Instant::now();
         let (mut y, c) = (vec![0u8; w * h], vec![110u8; w * h / 4]);
-        for n in 0u64.. {
+        for n in 0..u64::MAX {
             // (a bar that goes across once a second, on a grey ramp)
             let bar = (n as usize % 30) * w / 30;
             for (i, p) in y.iter_mut().enumerate() {

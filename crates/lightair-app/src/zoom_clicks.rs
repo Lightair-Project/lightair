@@ -77,12 +77,15 @@ impl<V> State<V> {
     }
 }
 
+/// What a slider's new value does.
+type OnChange<V> = Rc<dyn Fn(&mut V, f32, &mut Context<V>)>;
+
 /// A slider bound to a value of the look: made again when the value changes elsewhere.
 struct Bound<V> {
     state: Entity<SliderState>,
     value: f32,
     dragging: bool,
-    on_change: Rc<dyn Fn(&mut V, f32, &mut Context<V>)>,
+    on_change: OnChange<V>,
     _events: Subscription,
 }
 
@@ -197,7 +200,7 @@ pub(crate) fn panel<V: Host>(state: &State<V>, subject: Subject, change: Change<
     let mut rows: Vec<AnyElement> = Vec::new();
 
     let clicks = look.zoom == Look::ZOOM_CLICKS || (drawn && look.clicks > 0) || look.keys.on;
-    rows.push(d.block("zc-listen", live && clicks && !CAN_LISTEN.get(), || listen_notice()));
+    rows.push(d.block("zc-listen", live && clicks && !CAN_LISTEN.get(), listen_notice));
 
     // ---- zoom
     let open = d.is_open("zoom", true);
@@ -222,7 +225,7 @@ pub(crate) fn panel<V: Host>(state: &State<V>, subject: Subject, change: Change<
     let hold = d.slider("hold", (0.5, 8.0, 0.25), look.zoom_hold_s, |l, v| l.zoom_hold_s = v, cx);
     let typing = d.switch("zc-typing", look.zoom_typing, d.with(|l| l.zoom_typing = !l.zoom_typing), cx);
     // telling a text field from other keys needs Accessibility
-    let field = d.block("zc-field", live && look.zoom_typing && !TEXT_FOCUS_ALLOWED.get(), || field_notice());
+    let field = d.block("zc-field", live && look.zoom_typing && !TEXT_FOCUS_ALLOWED.get(), field_notice);
     let hold = d.block("zc-hold", look.zoom == Look::ZOOM_CLICKS, || {
         column()
             .child(slider_row("Stays in", "How long it stays in after the last click.", hold, seconds(look.zoom_hold_s)))
@@ -570,7 +573,7 @@ impl<V: Host> Draw<'_, V> {
     ) -> Slider {
         let key = format!("{}:{key}", self.id);
         let (look, change) = (self.look.clone(), self.change.clone());
-        let on_change: Rc<dyn Fn(&mut V, f32, &mut Context<V>)> = Rc::new(move |this, v, cx| {
+        let on_change: OnChange<V> = Rc::new(move |this, v, cx| {
             let mut look = look.clone();
             set(&mut look, v);
             change(this, look, cx);

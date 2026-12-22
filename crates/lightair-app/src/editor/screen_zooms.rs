@@ -419,7 +419,8 @@ impl EditSession {
         if locked {
             return m;
         }
-        let item = |name: String, ed: gpui::WeakEntity<Self>, f: Rc<dyn Fn(&mut Self, &mut Context<Self>)>| {
+        type Act<T> = Rc<dyn Fn(&mut T, &mut Context<T>)>;
+        let item = |name: String, ed: gpui::WeakEntity<Self>, f: Act<Self>| {
             PopupMenuItem::new(name).on_click(move |_, _, cx| {
                 if let Some(e) = ed.upgrade() {
                     e.update(cx, |e, cx| f(e, cx));

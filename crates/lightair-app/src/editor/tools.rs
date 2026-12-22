@@ -338,7 +338,7 @@ impl EditSession {
                     (still.crop, still.radius, still.border) = (c.crop_at(t), c.radius, c.border);
                     (still.flip_h, still.flip_v, still.tilt) = (c.flip_h, c.flip_v, c.tilt);
                     (still.blend, still.filter, still.effects) = (c.blend, c.filter, c.effects_at(t));
-                    (still.key, still.masks, still.grade) = (c.key.clone(), c.masks.clone(), c.grade.clone());
+                    (still.key, still.masks, still.grade) = (c.key, c.masks.clone(), c.grade.clone());
                 }
                 // an object of a raw take: where it was, with what's hidden on it
                 if let Some(c) = of.filter(|c| c.object.is_some()) {

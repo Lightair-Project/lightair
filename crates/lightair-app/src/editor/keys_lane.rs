@@ -15,9 +15,12 @@ use super::*;
 
 pub(super) const KEYS_H: f32 = 30.0;
 
+/// Key events by a take's folder and when the medium starts in its log.
+type Events = HashMap<(PathBuf, u64), Rc<Vec<KeyEv>>>;
+
 thread_local! {
     /// The key events of each take's input log, by when its medium starts in it, read once.
-    static EVENTS: RefCell<HashMap<(PathBuf, u64), Rc<Vec<KeyEv>>>> = Default::default();
+    static EVENTS: RefCell<Events> = Default::default();
 }
 
 fn events_of(folder: &Path, m: &Media) -> Rc<Vec<KeyEv>> {

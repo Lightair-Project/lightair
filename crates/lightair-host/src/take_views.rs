@@ -46,7 +46,8 @@ static CANVAS: Mutex<Option<Id>> = Mutex::new(None);
 static FRAMES: Mutex<VecDeque<Handed>> = Mutex::new(VecDeque::new());
 /// Where the captured pictures a take records went on the grid: by source, when each was captured and
 /// its time in the files (the program clock's, ns).
-static PLACED: Mutex<Option<HashMap<Id, VecDeque<(i64, i64)>>>> = Mutex::new(None);
+static PLACED: Mutex<Option<Placed>> = Mutex::new(None);
+type Placed = HashMap<Id, VecDeque<(i64, i64)>>;
 
 /// When each source's pictures came from their captures (the program clock's, ns).
 static ARRIVED: Mutex<Option<HashMap<Id, VecDeque<i64>>>> = Mutex::new(None);
