@@ -197,6 +197,43 @@ fn router() -> &'static Arc<Router> {
     ROUTER.get_or_init(Default::default)
 }
 
+/// For checks: a guest who is only a moving picture and a tone, from where a real one's decoded picture
+/// and sound come in; until the app quits.
+#[cfg(feature = "test-hooks")]
+pub fn made_up(id: Id) {
+    let key = id.to_string();
+    let run = move || {
+        let (w, h) = (640usize, 360usize);
+        let began = std::time::Instant::now();
+        let (mut y, c) = (vec![0u8; w * h], vec![110u8; w * h / 4]);
+        for n in 0u64.. {
+            // (a bar that goes across once a second, on a grey ramp)
+            let bar = (n as usize % 30) * w / 30;
+            for (i, p) in y.iter_mut().enumerate() {
+                let x = i % w;
+                *p = if (bar..bar + 24).contains(&x) { 235 } else { 60 + (x * 80 / w) as u8 };
+            }
+            let picture = lightair_guests::Picture {
+                width: w as u32,
+                height: h as u32,
+                y: (&y, w),
+                cb: (&c, w / 2),
+                cr: (&c, w / 2),
+                full_range: false,
+            };
+            router().picture(&key, &picture, n * 3_000);
+            let tone = |i: u64| ((n * 1_600 + i) as f32 * 330.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.2;
+            let sound: Vec<f32> = (0..1_600).map(tone).collect();
+            router().audio(&key, &sound, 1, 48_000);
+            let next = std::time::Duration::from_secs_f64((n + 1) as f64 / 30.0);
+            std::thread::sleep(next.saturating_sub(began.elapsed()));
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("lightair-guest-made".into()).spawn(run) {
+        tracing::warn!(%e, "a made-up guest");
+    }
+}
+
 /// The guest server (listening only while a link exists).
 pub fn service() -> &'static Guests {
     static SERVICE: OnceLock<Guests> = OnceLock::new();

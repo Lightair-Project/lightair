@@ -671,7 +671,11 @@ impl Library {
     pub(crate) fn check_newest(&mut self, what: &str, cx: &mut Context<Self>) {
         self.reload(cx);
         let Some(dir) = self.studio.read(cx).workspace_dir() else { return };
-        let Some(id) = self.indexes.get(&dir).and_then(|i| i.newest_first().first().map(|i| i.id)) else { return };
+        // (`editor <id>`: that item, not the newest)
+        let (what, named) = what.split_once(' ').unwrap_or((what, ""));
+        let named = serde_json::from_value(named.into()).ok();
+        let newest = || self.indexes.get(&dir).and_then(|i| i.newest_first().first().map(|i| i.id));
+        let Some(id) = named.or_else(newest) else { return };
         match what {
             "play" => self.play(&dir, id, cx),
             "editor" => self.open_in_editor = Some((dir, id)),

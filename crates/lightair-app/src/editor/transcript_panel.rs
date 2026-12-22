@@ -562,6 +562,17 @@ impl EditSession {
                 self.transcript_click(0, 3, clip, true, 0, cx);
             }
             "cut-marked" => self.cut_marked(cx),
+            // (every sound file's words made up: one each half second, numbered)
+            "made" => self.change_project(
+                |p| {
+                    for m in p.media.iter_mut().filter(|m| m.kind == MediaKind::Audio) {
+                        let word = |n: u64| speech::Word { start_ms: n * 500 + 50, end_ms: n * 500 + 400, text: format!("word{n}") };
+                        let words = (0..m.duration_ms / 500).map(word).collect();
+                        m.transcript = Some(speech::Transcript { language: "en".into(), words });
+                    }
+                },
+                cx,
+            ),
             _ => {}
         }
         cx.notify();

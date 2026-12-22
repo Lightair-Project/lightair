@@ -70,6 +70,94 @@ pub(super) fn wallpapers() -> Vec<std::path::PathBuf> {
 }
 
 impl EditSession {
+    /// Saved look `a` put on the take `mid`, and on the camera's layouts over it.
+    fn use_look(&mut self, mid: Id, a: SavedLook, cx: &mut Context<Self>) {
+        let saved_screen = a.screen.clone().filter(|_| self.medium(mid).is_some_and(|m| m.screen.is_some()));
+        self.change_look(
+            mid,
+            move |e| {
+                let backdrop = a.backdrop.clone().or_else(|| {
+                    lightair_render::sequence::Background::of_screen_backdrop(a.look.backdrop)
+                });
+                e.look = a.look;
+                e.pointer = a.pointer;
+                e.zoom_feel = a.zoom_feel;
+                e.set_backdrop(backdrop);
+            },
+            cx,
+        );
+        // (its zoom, and all of the pointer; the cameras it shrinks are this take's own)
+        if let Some(look) = saved_screen {
+            self.change_project(
+                |p| {
+                    let own = p.media(mid).and_then(|m| m.screen.as_ref()?.look.clone());
+                    let shrink = own.map(|l| l.shrink).unwrap_or_default();
+                    super::screen_zooms::set_look(p, mid, Some(lightair_model::ScreenZoomPointer { shrink, ..look }))
+                },
+                cx,
+            );
+        }
+        // the camera's layouts over the take take its style
+        if let Some(style) = a.camera {
+            let spans = self.spans_of(mid);
+            self.change(
+                |s| {
+                    for l in s.layouts.iter_mut().filter(|l| {
+                        spans.iter().any(|(x, y)| l.start_ms < *y && *x < l.end_ms)
+                    }) {
+                        l.style = style;
+                    }
+                },
+                cx,
+            );
+        }
+    }
+
+    /// The look the take `mid` has now, kept to use on others.
+    fn save_look(&mut self, mid: Id, cx: &mut Context<Self>) {
+        let e = self.medium(mid).map(|m| self.look_of(m));
+        let Some(e) = e else { return };
+        let count = saved_looks().len();
+        // the style of the first layout over the take
+        let spans = self.spans_of(mid);
+        let camera = self.seq().and_then(|s| {
+            s.layouts.iter().find(|l| spans.iter().any(|(x, y)| l.start_ms < *y && *x < l.end_ms)).map(|l| l.style)
+        });
+        let saved = SavedLook {
+            name: format!("Look {}", count + 1),
+            look: e.look,
+            pointer: e.pointer,
+            zoom_feel: e.zoom_feel,
+            backdrop: e.backdrop_now(),
+            screen: self.medium(mid).and_then(|m| m.screen.as_ref()?.look.clone()),
+            camera,
+        };
+        let _ = std::fs::create_dir_all(saved_dir());
+        let stamp =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        if let Ok(b) = serde_json::to_vec_pretty(&saved) {
+            let _ = std::fs::write(saved_dir().join(format!("{stamp}.json")), b);
+        }
+        SAVED.with(|c| *c.borrow_mut() = None);
+        cx.notify();
+    }
+
+    /// For checks: `save` keeps the look of the picked clip's take, `use <n>` puts the nth kept on it.
+    pub fn check_look(&mut self, what: &str, cx: &mut Context<Self>) {
+        let picked = self.picked_clips().into_iter().find_map(|c| Some(self.seq()?.clip(c)?.media));
+        let Some(mid) = picked else { return };
+        match what.split_once(' ') {
+            Some(("use", n)) => {
+                if let Some((_, a)) = n.parse().ok().and_then(|n: usize| saved_looks().into_iter().nth(n)) {
+                    self.use_look(mid, a, cx);
+                }
+            }
+            _ => self.save_look(mid, cx),
+        }
+    }
+}
+
+impl EditSession {
     /// A picture put behind the take (copied into the take's own folder first, so it stays with
     /// it), or taken away (`None`).
     pub(super) fn set_picture(&mut self, media: Id, from: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
@@ -395,7 +483,6 @@ impl EditSession {
         let mut saved_rows = div().flex().flex_col().gap_1();
         for (n, (path, saved)) in saved_looks().into_iter().enumerate() {
             let (apply, delete) = (saved.clone(), path.clone());
-            let saved_screen = saved.screen.clone().filter(|_| m.screen.is_some());
             saved_rows = saved_rows.child(
                 div()
                     .flex()
@@ -438,47 +525,7 @@ impl EditSession {
                             .tooltip(|w, cx| {
                                 gpui_kit::component::tooltip::Tooltip::new("Use this look on the take").build(w, cx)
                             })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let a = apply.clone();
-                                this.change_look(
-                                    mid,
-                                    move |e| {
-                                        let backdrop = a.backdrop.clone().or_else(|| {
-                                            lightair_render::sequence::Background::of_screen_backdrop(a.look.backdrop)
-                                        });
-                                        e.look = a.look;
-                                        e.pointer = a.pointer;
-                                        e.zoom_feel = a.zoom_feel;
-                                        e.set_backdrop(backdrop);
-                                    },
-                                    cx,
-                                );
-                                // (its zoom, and all of the pointer; the cameras it shrinks are this take's own)
-                                if let Some(look) = saved_screen.clone() {
-                                    this.change_project(
-                                        |p| {
-                                            let own = p.media(mid).and_then(|m| m.screen.as_ref()?.look.clone());
-                                            let shrink = own.map(|l| l.shrink).unwrap_or_default();
-                                            super::screen_zooms::set_look(p, mid, Some(lightair_model::ScreenZoomPointer { shrink, ..look }))
-                                        },
-                                        cx,
-                                    );
-                                }
-                                // the camera's layouts over the take take its style
-                                if let Some(style) = a.camera {
-                                    let spans = this.spans_of(mid);
-                                    this.change(
-                                        |s| {
-                                            for l in s.layouts.iter_mut().filter(|l| {
-                                                spans.iter().any(|(x, y)| l.start_ms < *y && *x < l.end_ms)
-                                            }) {
-                                                l.style = style;
-                                            }
-                                        },
-                                        cx,
-                                    );
-                                }
-                            })),
+                            .on_click(cx.listener(move |this, _, _, cx| this.use_look(mid, apply.clone(), cx))),
                     )
                     .child(
                         ui::icon_button(("ed-saved-del", n), "x", tok::text_tertiary())
@@ -495,33 +542,7 @@ impl EditSession {
         }
         saved_rows = saved_rows.child(
             Button::new("ed-save-look").label("Save current look").icon(ui::icon("plus")).xsmall().outline().on_click(
-                cx.listener(move |this, _, _, cx| {
-                    let e = this.medium(mid).map(|m| this.look_of(m));
-                    let Some(e) = e else { return };
-                    let count = saved_looks().len();
-                    // the style of the first layout over the take
-                    let spans = this.spans_of(mid);
-                    let camera = this.seq().and_then(|s| {
-                        s.layouts.iter().find(|l| spans.iter().any(|(x, y)| l.start_ms < *y && *x < l.end_ms)).map(|l| l.style)
-                    });
-                    let saved = SavedLook {
-                        name: format!("Look {}", count + 1),
-                        look: e.look,
-                        pointer: e.pointer,
-                        zoom_feel: e.zoom_feel,
-                        backdrop: e.backdrop_now(),
-                        screen: this.medium(mid).and_then(|m| m.screen.as_ref()?.look.clone()),
-                        camera,
-                    };
-                    let _ = std::fs::create_dir_all(saved_dir());
-                    let stamp =
-                        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-                    if let Ok(b) = serde_json::to_vec_pretty(&saved) {
-                        let _ = std::fs::write(saved_dir().join(format!("{stamp}.json")), b);
-                    }
-                    SAVED.with(|c| *c.borrow_mut() = None);
-                    cx.notify();
-                }),
+                cx.listener(move |this, _, _, cx| this.save_look(mid, cx)),
             ),
         );
         // a screen with a look of its own: Live's panel in place of the Pointer and Zoom folds

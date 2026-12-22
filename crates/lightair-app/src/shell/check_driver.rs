@@ -739,6 +739,7 @@ impl StudioWindow {
                 self.editor.update(cx, |e, cx| e.check_scenes(&what, cx));
             }
             // the Media panel and player (`editor-media <list|grid|pick n|rate n|reject|min n|quality q|drops n|chip|play|stop>`, `proxies|collect|versions …`)
+            "editor-look" => self.editor.update(cx, |e, cx| e.check_look(rest.trim(), cx)),
             "editor-media" => {
                 let what = rest.trim().to_string();
                 self.editor.update(cx, |e, cx| e.check_media(&what, cx));
@@ -830,6 +831,16 @@ impl StudioWindow {
             "studio-take" => self.record_raw_check(cx),
             "record" => self.record_click(cx),
             "record-menu" => self.toggle_record_menu(cx),
+            // the last clip saved, played on air
+            "replay" => self.studio.update(cx, |s, cx| s.replay_last_clip(cx)),
+            // the Guest sources as if a guest were on the call: a moving picture and a tone
+            #[cfg(feature = "test-hooks")]
+            "guests-made" => {
+                let ws = self.studio.read(cx).workspace().clone();
+                for s in ws.sources.values().filter(|s| s.kind == lightair_host::guests::KIND) {
+                    lightair_host::guests::made_up(s.id);
+                }
+            }
             "raw" => self.set_raw(rest.trim() == "on", cx),
             // the Library's newest recording: `library-newest play|editor|trash` (anything else: the
             // Trash's question away)

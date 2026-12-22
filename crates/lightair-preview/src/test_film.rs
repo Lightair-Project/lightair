@@ -89,6 +89,7 @@ impl Drop for Film {
 
 /// What every frame has: the grid, each cell its own shade, and its number as dots.
 fn still((w, h): (u32, u32), camera: bool) -> Vec<u8> {
+    let face = face();
     let mut px = vec![255u8; (w * h * 4) as usize];
     let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, c: [u8; 3]| {
         for y in y0..y1.min(h) {
@@ -113,7 +114,23 @@ fn still((w, h): (u32, u32), camera: bool) -> Vec<u8> {
             }
         }
     }
+    if let Some(face) = face.filter(|_| !camera) {
+        let (fw, fh) = face.dimensions();
+        for (x, y, p) in face.enumerate_pixels().filter(|(x, y, _)| x + FACE_AT.0 < w && y + FACE_AT.1 < h) {
+            let i = (((y + FACE_AT.1) * w + x + FACE_AT.0) * 4) as usize;
+            px[i..i + 3].copy_from_slice(&[p.0[2], p.0[1], p.0[0]]);
+        }
+        tracing::info!(fw, fh, "test film: a picture on it");
+    }
     px
+}
+
+/// Where the picture named by `LIGHTAIR_TEST_FACE` goes on the screens' films.
+const FACE_AT: (u32, u32) = (840, 360);
+
+/// That picture (a face, to see it hidden).
+fn face() -> Option<image::RgbaImage> {
+    Some(image::open(std::env::var_os("LIGHTAIR_TEST_FACE")?).ok()?.to_rgba8())
 }
 
 /// Frame `n`: `still` with its number along the top, and the captured pointer.

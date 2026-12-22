@@ -96,6 +96,61 @@ impl Engine {
         std::thread::Builder::new()
             .name("editor-sound".into())
             .spawn(move || {
+                let mut current: Option<Feed> = None;
+                let mut fill = move |data: &mut [f32], channels: usize| {
+                    data.fill(0.0);
+                    // a new session: from its first sample
+                    if let Ok(mut n) = taken.try_lock()
+                        && let Some(f) = n.take()
+                    {
+                        current = Some(f);
+                    }
+                    let Some(f) = current.as_mut() else { return };
+                    let s = &f.session;
+                    if s.stop.load(Ordering::Relaxed) {
+                        current = None;
+                        return;
+                    }
+                    if !s.go.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let want = data.len() / channels;
+                    let have = (f.rx.slots() / 2).min(want);
+                    let done = s.frames.load(Ordering::Relaxed);
+                    // a snippet: its envelope, then nothing
+                    let gain = |k: usize| -> f32 {
+                        let Some(limit) = s.limit else { return 1.0 };
+                        let i = done + k as u64;
+                        if i >= limit {
+                            return 0.0;
+                        }
+                        let up = (i as f32 / s.fades.0.max(1) as f32).min(1.0);
+                        let down = ((limit - i) as f32 / s.fades.1.max(1) as f32).min(1.0);
+                        up * down
+                    };
+                    if let Ok(chunk) = f.rx.read_chunk(have * 2) {
+                        let (a, b) = chunk.as_slices();
+                        let at = |i: usize| if i < a.len() { a[i] } else { b[i - a.len()] };
+                        for k in 0..have {
+                            let g = gain(k);
+                            let (l, r) = (at(k * 2) * g, at(k * 2 + 1) * g);
+                            if channels == 1 {
+                                data[k] = (l + r) * 0.5;
+                            } else {
+                                data[k * channels] = l;
+                                data[k * channels + 1] = r;
+                            }
+                        }
+                        chunk.commit_all();
+                    }
+                    // (sound not made in time isn't heard: the picture waits for it)
+                    s.frames.fetch_add(have as u64, Ordering::Relaxed);
+                };
+                if nowhere() {
+                    let _ = ready_tx.send(Some(RATE));
+                    drain(&woken, fill);
+                    return;
+                }
                 let Some(dev) =
                     lightair_host::devices::find_output(&chosen).or_else(|| lightair_host::devices::find_output(""))
                 else {
@@ -107,62 +162,13 @@ impl Engine {
                     return;
                 };
                 let (rate, channels) = (config.sample_rate(), config.channels() as usize);
-                let mut current: Option<Feed> = None;
                 let stream = dev.build_output_stream(
                     cpal::StreamConfig {
                         channels: channels as u16,
                         sample_rate: rate,
                         buffer_size: cpal::BufferSize::Default,
                     },
-                    move |data: &mut [f32], _| {
-                        data.fill(0.0);
-                        // a new session: from its first sample
-                        if let Ok(mut n) = taken.try_lock()
-                            && let Some(f) = n.take()
-                        {
-                            current = Some(f);
-                        }
-                        let Some(f) = current.as_mut() else { return };
-                        let s = &f.session;
-                        if s.stop.load(Ordering::Relaxed) {
-                            current = None;
-                            return;
-                        }
-                        if !s.go.load(Ordering::Relaxed) {
-                            return;
-                        }
-                        let want = data.len() / channels;
-                        let have = (f.rx.slots() / 2).min(want);
-                        let done = s.frames.load(Ordering::Relaxed);
-                        // a snippet: its envelope, then nothing
-                        let gain = |k: usize| -> f32 {
-                            let Some(limit) = s.limit else { return 1.0 };
-                            let i = done + k as u64;
-                            if i >= limit {
-                                return 0.0;
-                            }
-                            let up = (i as f32 / s.fades.0.max(1) as f32).min(1.0);
-                            let down = ((limit - i) as f32 / s.fades.1.max(1) as f32).min(1.0);
-                            up * down
-                        };
-                        if let Ok(chunk) = f.rx.read_chunk(have * 2) {
-                            let (a, b) = chunk.as_slices();
-                            let at = |i: usize| if i < a.len() { a[i] } else { b[i - a.len()] };
-                            for k in 0..have {
-                                let g = gain(k);
-                                let (l, r) = (at(k * 2) * g, at(k * 2 + 1) * g);
-                                if channels == 1 {
-                                    data[k] = (l + r) * 0.5;
-                                } else {
-                                    data[k * channels] = l;
-                                    data[k * channels + 1] = r;
-                                }
-                            }
-                            chunk.commit_all();
-                        }
-                        // (sound not made in time isn't heard: the picture waits for it)
-                        s.frames.fetch_add(have as u64, Ordering::Relaxed);
-                    },
+                    move |data: &mut [f32], _| fill(data, channels),
                     move |e| {
                         tracing::warn!(%e, "editor sound");
                         failed.store(true, Ordering::Relaxed);
@@ -196,6 +202,30 @@ impl Engine {
             .ok()?;
         let rate = ready_rx.recv_timeout(Duration::from_secs(3)).ok().flatten()?;
         Some(Engine { device, rate, next, wake, alive, broken })
+    }
+}
+
+/// For checks (`LIGHTAIR_SOUND_NOWHERE=1`): no output is opened; the sound goes by at its own pace and its
+/// level is told in the log.
+fn nowhere() -> bool {
+    crate::secrets::hook_var("LIGHTAIR_SOUND_NOWHERE").is_some_and(|v| v == "1")
+}
+
+/// Takes the sound `fill` gives as an output would, until the engine goes (`woken`).
+fn drain(woken: &mpsc::Receiver<()>, mut fill: impl FnMut(&mut [f32], usize)) {
+    let mut data = vec![0.0f32; RATE as usize / 100 * 2];
+    let (began, mut peak) = (std::time::Instant::now(), 0.0f32);
+    for n in 1u64.. {
+        if let Err(mpsc::TryRecvError::Disconnected) = woken.try_recv() {
+            return;
+        }
+        fill(&mut data, 2);
+        peak = data.iter().fold(peak, |p, v| p.max(v.abs()));
+        if n.is_multiple_of(50) && peak > 0.0 {
+            tracing::info!(db = 20.0 * f64::from(peak).log10(), "CHECK editor sound");
+            peak = 0.0;
+        }
+        std::thread::sleep(Duration::from_millis(n * 10).saturating_sub(began.elapsed()));
     }
 }
 
