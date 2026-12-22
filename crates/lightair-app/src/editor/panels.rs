@@ -329,6 +329,12 @@ impl Panel for EditorPane {
     fn inner_padding(&self, _: &App) -> bool {
         false
     }
+
+    /// Windows: the canvas while its frames are presented under the window's UI: they show through
+    /// where it paints nothing, so the panel's own background would cover them.
+    fn transparent(&self, cx: &App) -> bool {
+        self.pane == Pane::Canvas && !self.own_window && self.session.read(cx).presented_under()
+    }
 }
 
 impl EventEmitter<PanelEvent> for EditorPane {}

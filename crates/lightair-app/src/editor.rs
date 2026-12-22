@@ -3040,6 +3040,12 @@ impl EditSession {
             )
     }
 
+    /// Whether the player's frames are under the main window's UI now (Windows), the canvas's
+    /// panel left clear over them.
+    pub(super) fn presented_under(&self) -> bool {
+        !self.canvas_away && matches!(self.preview, Some(Picture::Presented(_)))
+    }
+
     fn player(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let presented_size = match &self.preview {
             Some(Picture::Presented(size)) => Some(*size),
