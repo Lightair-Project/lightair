@@ -24,8 +24,10 @@
 //!   (`show_landmarks`): `crate::stickers`. The landmarks are drawn over the first stickers
 //!   effect, or before every other effect here when there's none.
 //!
-//! Faces are found with Apple's Vision on a small copy of the source's picture every third
-//! frame, on a thread of each source's own; a picture made here (not a buffer) has none.
+//! Faces are found with Apple's Vision on a small copy of the source's picture, on a thread of each
+//! source's own: every third frame for framing. Face blur looks at every one and shows a picture only
+//! once its faces are known, a few hundredths of a second later, before any other effect here. A picture
+//! made here (not a buffer) can't be looked at: Face blur hides it whole.
 //!
 //! They're drawn on the picture before every other picture effect of the source. A source with
 //! them after another picture effect in its stack is still drawn so, and the log says once that
@@ -315,6 +317,9 @@ struct State {
     /// The faces seen (Face blur, Auto-frame), and Auto-frame's view as it moves (x, y, w, h
     /// in 0..1) and when it last moved.
     watch: Option<Watch>,
+    /// Face blur's pictures whose faces are still being looked for, and when it last showed one.
+    held: VecDeque<Held>,
+    shown: Option<Instant>,
     view: Option<[f32; 4]>,
     framed: Option<Instant>,
     /// The face the stickers and landmarks follow, and when the stickers' animations started.
@@ -322,13 +327,15 @@ struct State {
     started: Option<Instant>,
 }
 
-/// Every face in a source's picture, found on a thread of its own from a small copy of every
-/// third picture: by Apple's Vision (macOS), by Windows' own face detector (Windows, the copy
-/// scaled down on the GPU and read back).
+/// Every face in a source's picture, found on a thread of its own from a small copy of it: by
+/// Apple's Vision (macOS), by Windows' own face detector (Windows, the copy scaled down on the GPU
+/// and read back). Looks are numbered: Face blur shows a picture once the look that covers it is done.
 struct Watch {
-    to: std::sync::mpsc::SyncSender<(Vec<u8>, usize, usize, Instant)>,
-    /// The last look (`None` before the first).
-    found: std::sync::Arc<parking_lot::Mutex<Option<Looked>>>,
+    to: std::sync::mpsc::SyncSender<(u64, Vec<u8>, usize, usize)>,
+    /// The last few looks, oldest first.
+    found: std::sync::Arc<parking_lot::Mutex<VecDeque<Looked>>>,
+    /// The last look asked for.
+    given: u64,
     frames: u32,
     #[cfg(windows)]
     shrinker: lightair_host::buffers_small::Shrinker,
@@ -336,77 +343,95 @@ struct Watch {
 
 /// What one look at a picture gave.
 struct Looked {
+    n: u64,
     /// The faces (x, y, w, h, 0..1 from the top left); `None` when the detector couldn't look.
     faces: Option<Vec<[f32; 4]>>,
-    /// When the picture was handed over, and when the detector was done with it.
-    given: Instant,
+    /// When the detector was done with it.
     done: Instant,
 }
 
-/// How long a look counts. A picture is looked at every third frame and takes some tens of
-/// milliseconds, so a look is normally 50 to 200 ms old: this leaves room for several late ones in
-/// a row before Face blur hides the whole picture.
+/// How long a look counts for framing, and how long Face blur keeps showing its last picture while
+/// the detector takes its time, before it hides the whole picture.
 const LOOK_LASTS: Duration = Duration::from_millis(700);
+
+/// A picture waiting for its look.
+struct Held {
+    picture: wgpu::Texture,
+    /// The look that covers it: its own, or the next one after it.
+    needs: u64,
+    /// The part of the source's picture it shows (x, y, w, h, 0..1): a screen zoomed in.
+    view: [f32; 4],
+}
+
+/// The most pictures that wait.
+const MOST_HELD: usize = 12;
+/// This many done at once are shown one after the other; with more, the older ones are left out.
+const RUNS: usize = 3;
 
 impl Watch {
     fn new() -> Option<Watch> {
-        let (to, from) = std::sync::mpsc::sync_channel::<(Vec<u8>, usize, usize, Instant)>(1);
-        let found = std::sync::Arc::new(parking_lot::Mutex::new(None));
+        let (to, from) = std::sync::mpsc::sync_channel::<(u64, Vec<u8>, usize, usize)>(1);
+        let found = std::sync::Arc::new(parking_lot::Mutex::new(VecDeque::new()));
         let into = found.clone();
         std::thread::Builder::new()
             .name("lightair-faces".into())
             .spawn(move || {
-                while let Ok((mut bytes, w, h, given)) = from.recv() {
+                while let Ok((n, mut bytes, w, h)) = from.recv() {
                     while check_says(2) {
                         std::thread::sleep(Duration::from_millis(50));
                     }
                     let faces = lightair_host::vision::find(&mut bytes, w, h, w * 4).filter(|_| !check_says(1));
-                    *into.lock() = Some(Looked { faces, given, done: Instant::now() });
+                    let mut found = into.lock();
+                    found.push_back(Looked { n, faces, done: Instant::now() });
+                    while found.len() > MOST_HELD {
+                        found.pop_front();
+                    }
                 }
             })
             .ok()?;
         Some(Watch {
             to,
             found,
+            given: 0,
             frames: 0,
             #[cfg(windows)]
             shrinker: lightair_host::buffers_small::Shrinker::new(),
         })
     }
 
-    /// Hands the detector a small copy of `buffer` (every third time asked; dropped while it's
-    /// busy), scaled down on the GPU.
+    /// Hands the detector a small copy of `buffer` (one time in `every`; dropped while it's busy), scaled
+    /// down on the GPU. Whether it took it.
     #[cfg(windows)]
-    fn look(&mut self, buffer: &bridge::Buffer) {
+    fn look(&mut self, buffer: &bridge::Buffer, every: u32) -> bool {
         self.frames += 1;
-        if !self.frames.is_multiple_of(3) {
-            return;
+        if !self.frames.is_multiple_of(every) {
+            return false;
         }
         let (w, h) = buffer.size();
         if w == 0 || h == 0 {
-            return;
+            return false;
         }
         let step = (w as usize).div_ceil(WATCH_WIDTH).max(1);
         let (sw, sh) = (w as usize / step, h as usize / step);
-        if let Some(small) = self.shrinker.read(buffer, (sw as u32, sh as u32)) {
-            let _ = self.to.try_send((small, sw, sh, Instant::now()));
-        }
+        let small = self.shrinker.read(buffer, (sw as u32, sh as u32));
+        small.is_some_and(|small| self.give(small, sw, sh))
     }
 
-    /// Hands Vision a small copy of `buffer` (every third time asked; dropped while it's busy).
+    /// Hands Vision a small copy of `buffer` (one time in `every`; dropped while it's busy). Whether it
+    /// took it.
     #[cfg(target_os = "macos")]
-    fn look(&mut self, buffer: &bridge::Buffer) {
+    fn look(&mut self, buffer: &bridge::Buffer, every: u32) -> bool {
         use objc2_core_video::{
             CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight, CVPixelBufferGetWidth,
             CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
         };
         self.frames += 1;
-        if !self.frames.is_multiple_of(3) {
-            return;
+        if !self.frames.is_multiple_of(every) {
+            return false;
         }
         let (w, h) = (CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer));
         if w == 0 || h == 0 {
-            return;
+            return false;
         }
         let step = w.div_ceil(WATCH_WIDTH).max(1);
         let (sw, sh) = (w / step, h / step);
@@ -414,7 +439,7 @@ impl Watch {
         // SAFETY: the buffer's bytes are read only while it's locked, within its rows
         unsafe {
             if CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) != 0 {
-                return;
+                return false;
             }
             let base = CVPixelBufferGetBaseAddress(buffer) as *const u8;
             let stride = CVPixelBufferGetBytesPerRow(buffer);
@@ -428,23 +453,35 @@ impl Watch {
             }
             CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
         }
-        if small.len() == sw * sh * 4 {
-            let _ = self.to.try_send((small, sw, sh, Instant::now()));
-        }
+        small.len() == sw * sh * 4 && self.give(small, sw, sh)
+    }
+
+    fn give(&mut self, small: Vec<u8>, w: usize, h: usize) -> bool {
+        let took = self.to.try_send((self.given + 1, small, w, h)).is_ok();
+        self.given += u64::from(took);
+        took
     }
 
     /// The faces seen lately, for framing (none after a moment without any, or when they couldn't
     /// be looked for).
     fn faces(&self) -> Vec<[f32; 4]> {
         let f = self.found.lock();
-        f.as_ref().filter(|l| l.done.elapsed() < LOOK_LASTS).and_then(|l| l.faces.clone()).unwrap_or_default()
+        f.back().filter(|l| l.done.elapsed() < LOOK_LASTS).and_then(|l| l.faces.clone()).unwrap_or_default()
     }
 
-    /// The faces to hide, or `None` when where they are isn't known (no look yet, the detector
-    /// couldn't look, or the last picture it looked at is too old): everything is hidden then.
-    fn faces_to_hide(&self) -> Option<Vec<[f32; 4]>> {
+    /// The last look done.
+    fn done(&self) -> u64 {
+        self.found.lock().back().map_or(0, |l| l.n)
+    }
+
+    /// The faces to hide in a picture look `n` covers: those of that look and of the ones beside it, so
+    /// one that moved, or that a single look missed, is hidden where it was too. `None` when that look
+    /// failed: everything is hidden then.
+    fn around(&self, n: u64) -> Option<Vec<[f32; 4]>> {
         let f = self.found.lock();
-        f.as_ref().filter(|l| l.given.elapsed() < LOOK_LASTS).and_then(|l| l.faces.clone())
+        f.iter().find(|l| l.n == n)?.faces.as_ref()?;
+        let near = f.iter().filter(|l| l.n.abs_diff(n) <= 1);
+        Some(near.filter_map(|l| l.faces.as_ref()).flatten().copied().collect())
     }
 }
 
@@ -484,7 +521,8 @@ impl Timed {
 
     /// `shot` (of `buffer`, `source`'s picture, or a texture made here) with `source`'s timed
     /// effects drawn on it, in order; `None` when it has none on, or the GPU couldn't. `key`: what
-    /// they're kept by from frame to frame (the source's id, or a pointer's drawn on it).
+    /// they're kept by from frame to frame (the source's id, or a pointer's drawn on it). `view`: the
+    /// part of the source's picture `shot` shows (0..1).
     pub(crate) fn draw(
         &mut self,
         gpu: &Gpu,
@@ -493,6 +531,7 @@ impl Timed {
         shot: &Shot,
         buffer: Option<&bridge::Buffer>,
         masks: &HashMap<Id, wgpu::Texture>,
+        view: [f32; 4],
     ) -> Option<Shot> {
         let mut effects: Vec<&Effect> = source.effects.iter().filter(|e| e.enabled && is_timed(e)).collect();
         // the landmarks overlay: over the first stickers effect, else a step of its own first
@@ -502,6 +541,9 @@ impl Timed {
         if let Some(m) = &marks {
             effects.insert(0, m);
         }
+        // (faces first: what freezes, delays or moves the picture after it has them hidden already)
+        effects.sort_by_key(|e| e.kind != FACE_BLUR);
+        let blurs = effects.first().is_some_and(|e| e.kind == FACE_BLUR);
         if effects.is_empty() {
             self.states.remove(&key);
             return None;
@@ -531,6 +573,7 @@ impl Timed {
             }
             if (state.outs[n].width(), state.outs[n].height()) != size {
                 state.outs[n] = texture(device, size);
+                state.shown = None;
             }
             let out = state.outs[n].clone();
             match e.kind.as_str() {
@@ -647,19 +690,51 @@ impl Timed {
                     if state.watch.is_none() {
                         state.watch = Watch::new();
                     }
-                    if let (Some(watch), Some(b)) = (state.watch.as_mut(), buffer) {
-                        watch.look(b);
-                    }
+                    let looked = match (state.watch.as_mut(), buffer) {
+                        // (Face blur looks at every picture; framing at some)
+                        (Some(watch), Some(b)) if e.kind == FACE_BLUR => watch.look(b, 1),
+                        (Some(watch), Some(b)) if !blurs => watch.look(b, 3),
+                        _ => false,
+                    };
                     let watch = state.watch.as_ref();
                     let faces = watch.map(Watch::faces).unwrap_or_default();
                     bridge::set_face_seen(source.id, !faces.is_empty());
                     if e.kind == FACE_BLUR {
                         // (the Editor's: drawn alike)
-                        use lightair_render::face_blur::{Hide, Look, Pass};
-                        let look = e.settings.as_object().map(Look::of).unwrap_or_else(|| Look::of(&Default::default()));
-                        let pass = self.face_blur.get_or_insert_with(|| Pass::new(device, FORMAT));
-                        let hide = watch.and_then(Watch::faces_to_hide).map_or(Hide::All, |f| Hide::Faces(f, look));
-                        pass.draw(device, gpu.queue(), &current, &out, &hide, 1.0);
+                        use lightair_render::face_blur::{Hide, Look, Pass as Blur};
+                        let look =
+                            e.settings.as_object().map(Look::of).unwrap_or_else(|| Look::of(&Default::default()));
+                        let blur = self.face_blur.get_or_insert_with(|| Blur::new(device, FORMAT));
+                        let mut ready = None;
+                        if let (Some(watch), Some(_)) = (watch, buffer) {
+                            // it waits until its faces were looked for: a few hundredths of a second
+                            let picture = take(&mut state.spare, device, size);
+                            run(gpu, pass, &picture, &[Draw::copy(&current)]);
+                            let needs = watch.given + u64::from(!looked);
+                            state.held.retain(|h| (h.picture.width(), h.picture.height()) == size);
+                            state.held.push_back(Held { picture, needs, view });
+                            let done = watch.done();
+                            let there = state.held.iter().take_while(|h| h.needs <= done).count();
+                            let over = state.held.len().saturating_sub(MOST_HELD);
+                            for _ in 0..there.saturating_sub(RUNS).max(over) {
+                                state.spare.extend(state.held.pop_front().map(|h| h.picture));
+                            }
+                            ready = state.held.pop_front_if(|h| h.needs <= done);
+                        }
+                        if let Some(Held { picture, needs, view: [x, y, w, h] }) = ready {
+                            let inside = |f: [f32; 4]| [(f[0] - x) / w, (f[1] - y) / h, f[2] / w, f[3] / h];
+                            let hide = watch
+                                .and_then(|w| w.around(needs))
+                                .map_or(Hide::All, |f| Hide::Faces(f.into_iter().map(inside).collect(), look));
+                            blur.draw(device, gpu.queue(), &picture, &out, &hide, 1.0);
+                            state.spare.push(picture);
+                            state.shown = Some(now);
+                        } else if state.shown.is_none_or(|t| now.duration_since(t) > LOOK_LASTS) {
+                            // none was looked at yet, or not for too long: all of it is hidden
+                            state.shown = None;
+                            blur.draw(device, gpu.queue(), &current, &out, &Hide::All, 1.0);
+                        }
+                        // (else the last one shown stays)
                     } else if watch.is_none() {
                         continue;
                     } else {
@@ -767,11 +842,7 @@ fn run(gpu: &Gpu, pass: &Pass, target: &wgpu::Texture, draws: &[Draw]) {
                 d.gain,
                 0.0,
                 0.0,
-                if d.mask.is_some() {
-                    2.0
-                } else {
-                    0.0
-                },
+                if d.mask.is_some() { 2.0 } else { 0.0 },
                 d.block,
                 d.style,
                 0.0,

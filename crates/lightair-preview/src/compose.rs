@@ -116,6 +116,7 @@ use lightair_render::media::Picture;
 use lightair_render::scopes::{ScopeLink, ScopeTap};
 use lightair_render::scene::{Pictures, SceneRenderer, Shot};
 use lightair_render::shrink::{self, Shrunk};
+use lightair_render::screen_draw::WHOLE;
 use parking_lot::Mutex;
 
 use crate::avatars::{AvatarRenderer, TrackingView};
@@ -798,7 +799,7 @@ impl State {
             {
                 match native.picture(source, pts_ns) {
                     Some(shot) => {
-                        let shot = with_timed(Some(native), source.id, source, None, shot, &masks);
+                        let shot = with_timed(Some(native), source.id, source, None, shot, &masks, WHOLE);
                         self.missing.remove(id);
                         shots.insert(*id, shot);
                         kept.insert(*id);
@@ -1942,18 +1943,20 @@ fn with_looks(
             None => {
                 let Native { pointers, gpu, .. } = &mut *native;
                 let pointed = pointers.draw(gpu, object, source, buffer).unwrap_or_else(|| shot.clone());
-                let drawn = with_timed(Some(native), key, source, Some(buffer), pointed, masks);
+                let view = native.pointers.drawn(object).map_or(WHOLE, |d| d.view);
+                let drawn = with_timed(Some(native), key, source, Some(buffer), pointed, masks, view);
                 done.insert(key, drawn.clone());
                 drawn
             }
         };
         own.insert(object, drawn);
     }
-    if bare { with_timed(Some(native), source.id, source, Some(buffer), shot, masks) } else { shot }
+    if bare { with_timed(Some(native), source.id, source, Some(buffer), shot, masks, WHOLE) } else { shot }
 }
 
 /// `shot` (of `buffer`, `source`'s picture, if it's captured or provided) with the effects that
-/// work across frames drawn on it (`crate::timed`), when `source` has any; `key`: what they're
+/// work across frames drawn on it (`crate::timed`), when `source` has any; the last is the part of the
+/// source's picture it shows; `key`: what they're
 /// kept by.
 fn with_timed(
     native: Option<&mut Native>,
@@ -1962,8 +1965,9 @@ fn with_timed(
     buffer: Option<&bridge::Buffer>,
     shot: Shot,
     masks: &HashMap<Id, wgpu::Texture>,
+    (x, y, w, h): (f32, f32, f32, f32),
 ) -> Shot {
-    let drawn = native.and_then(|Native { timed, gpu, .. }| timed.draw(gpu, key, source, &shot, buffer, masks));
+    let drawn = native.and_then(|Native { timed, gpu, .. }| timed.draw(gpu, key, source, &shot, buffer, masks, [x, y, w, h]));
     // (Face blur that couldn't be drawn hides the picture whole: never a face it didn't look at)
     drawn.unwrap_or_else(|| if crate::timed::hides_faces(source) { crate::timed::hidden(shot.size) } else { shot })
 }
