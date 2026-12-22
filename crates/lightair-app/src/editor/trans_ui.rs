@@ -29,6 +29,22 @@ pub(super) enum TransGhost {
     Away { track: usize, x: f32 },
 }
 
+/// A transition's picture on its block: Live's own each have theirs.
+fn icon_of(kind: TransitionKind) -> &'static str {
+    use TransitionKind as K;
+    match kind {
+        K::Move => "move",
+        K::Stinger => "star",
+        K::Scene | K::Composition => "layers-2",
+        K::Slide | K::Push | K::Cover => "arrow-left",
+        K::SlideRight => "arrow-right",
+        K::SlideUp => "arrow-up",
+        K::SlideDown => "arrow-down",
+        K::DipToBlack | K::DipToWhite | K::DipToColour => "circle",
+        _ => "blend",
+    }
+}
+
 impl EditSession {
     /// The transition before `clip` (on its cut), if it has one and the cut is still there.
     fn transition_at(&self, clip: Id) -> Option<(Transition, Clip, Clip)> {
@@ -107,7 +123,7 @@ impl EditSession {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(tok::text())
                 .cursor_pointer()
-                .child(ui::icon("blend").flex_none().size(px(11.)))
+                .child(ui::icon(icon_of(tn.kind)).flex_none().size(px(11.)))
                 .when(w >= 44.0, |d| d.child(div().min_w_0().truncate().child(label)))
                 .when(picked && left_grip, |d| d.child(grip(false, cx)))
                 .when(picked && right_grip, |d| d.child(grip(true, cx)))

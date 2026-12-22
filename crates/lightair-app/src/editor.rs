@@ -3712,7 +3712,8 @@ impl EditSession {
                     (Some(content), _) => looks::content_name(content),
                     (None, Some(m)) => match c.stream.and_then(|n| m.tracks.get(n as usize)) {
                         Some(track) => format!("{} · {track}", m.name),
-                        None => m.name.clone(),
+                        // (a recording's: what it is; the project's media say of which)
+                        None => lightair_render::scene_clips::own_name(m).to_string(),
                     },
                     // a compound clip: its compound's name
                     (None, None) => match c.compound.and_then(|id| self.project.as_ref()?.compound(id)) {

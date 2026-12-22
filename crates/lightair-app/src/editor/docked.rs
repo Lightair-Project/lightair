@@ -35,7 +35,7 @@ pub(super) fn clip_name(s: &SeqRef, c: &Clip) -> String {
         Some(content) => looks::content_name(content),
         None => match c.compound.and_then(|id| s.compound(id)) {
             Some(inner) => inner.name.clone(),
-            None => s.media(c.media).map_or_else(|| "a clip".to_string(), |m| m.name.clone()),
+            None => s.media(c.media).map_or_else(|| "a clip".to_string(), |m| lightair_render::scene_clips::own_name(m).to_string()),
         },
     }
 }

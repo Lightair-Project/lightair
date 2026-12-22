@@ -322,6 +322,12 @@ impl StudioWindow {
             }
             // the Editor shown; files added to its project ("editor-add <paths…>")
             "editor" => self.show_place(super::Place::Editor, cx),
+            "live" => self.show_place(super::Place::Live, cx),
+            // the picked clips copied, or pasted at a time (ms): `editor-clipboard copy`, `… paste 4000`
+            "editor-clipboard" => {
+                let (what, at) = rest.trim().split_once(' ').unwrap_or((rest.trim(), ""));
+                self.editor.update(cx, |e, cx| if what == "copy" { e.copy_picked(cx) } else { e.paste_at(at.parse().ok(), cx) });
+            }
             // the dock of the place on screen: a layout, Window › a panel, a panel floated or
             // closed, the canvas in its own window, every dock and the Window menu logged
             "layout" => self.switch_mode(rest, window, cx),
@@ -452,6 +458,22 @@ impl StudioWindow {
                         let e = PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() });
                         let _ = cx.update(|window, cx| window.dispatch_event(e, cx));
                         executor.timer(Duration::from_millis(25)).await;
+                    }
+                })
+                .detach();
+            }
+            // a double-click in the window, in points: `double-click 600,300`
+            "double-click" => {
+                let nums: Vec<f32> = rest.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                let [x, y] = nums[..] else { return };
+                let (position, button, modifiers) = (point(px(x), px(y)), MouseButton::Left, Modifiers::default());
+                cx.spawn_in(window, async move |_, cx| {
+                    for click_count in [1, 2] {
+                        let down = PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count, first_mouse: false });
+                        let up = PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count });
+                        for e in [down, up] {
+                            let _ = cx.update(|window, cx| window.dispatch_event(e, cx));
+                        }
                     }
                 })
                 .detach();

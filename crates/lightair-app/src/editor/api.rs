@@ -1543,6 +1543,16 @@ impl Model {
     }
 
     fn clip_named(&self, key: &str) -> Result<Id, Refusal> {
+        // (a raw recording's scene by its name, when there's one of it)
+        let named = |s: &lightair_render::sequence::Sequence| {
+            let p = self.project.as_ref()?;
+            let of = |c: &&Clip| c.is_scene() && c.compound.and_then(|k| p.compound(k)).is_some_and(|k| k.name.eq_ignore_ascii_case(key));
+            let mut all = s.tracks.iter().flat_map(|t| &t.clips).filter(of);
+            all.next().filter(|_| all.next().is_none()).map(|c| c.id)
+        };
+        if let Some(scene) = self.seq().filter(|_| id_of(key).is_none()).and_then(named) {
+            return Ok(scene);
+        }
         let id = id_of(key)
             .ok_or_else(|| Refusal::Invalid(format!("{key} isn't a clip id (editor.timeline.get lists them)")))?;
         self.seq()
