@@ -156,3 +156,6 @@ impl Place {
         self.hidden_ms.is_some_and(|t| now_ms >= t + LET_GO_MS)
     }
 }
+
+#[cfg(test)]
+mod tests;

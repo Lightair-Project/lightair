@@ -1299,4 +1299,105 @@ mod round_trip {
         drop(transfers);
         let _ = std::fs::remove_dir_all(ws);
     }
+
+    // ------------------------------------------------------- what a phone must keep hidden
+
+    /// The files a phone gets, asking with `params`; or why not.
+    fn fetched(sync: &EditorSync, method: &str, mut params: Value, hides: &[&str]) -> Result<Vec<String>, String> {
+        if !hides.is_empty() {
+            params["hides"] = json!(hides);
+        }
+        let r = call(sync, method, params)?;
+        let names = r["transfer"]["manifest"].as_array().unwrap().iter();
+        Ok(names.map(|m| m["name"].as_str().unwrap().to_string()).collect())
+    }
+
+    /// The workspace's take with this in its `take.json` too.
+    fn take_with(ws: &Path, more: Value) -> PathBuf {
+        let folder = ws.join("recordings/Raw 10.32.lightair-raw");
+        let file = folder.join("take.json");
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        doc.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        std::fs::write(&file, doc.to_string()).unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_take_with_a_privacy_cut_goes_only_to_a_phone_that_keeps_it_hidden() {
+        let (ws, take, _, _) = workspace();
+        let (sync, _) = sync_for(&ws);
+        let ask = |hides: &[&str]| fetched(&sync, "takes.fetch", json!({"take": take}), hides);
+        assert!(ask(&[]).is_ok(), "a take that hides nothing goes to any");
+        // (one that can't be read hides all of it)
+        for privacy in [r#"{"cuts": [{"from_ms": 1000, "to_ms": 2000}]}"#, "{\"cuts\": [{"] {
+            std::fs::write(take_with(&ws, json!({})).join("privacy.json"), privacy).unwrap();
+            assert!(ask(&[]).unwrap_err().contains("privacy cut"), "{privacy}");
+            assert!(ask(&["face_blur"]).is_err(), "it hides something else");
+            assert!(ask(&["privacy_cut"]).unwrap().iter().any(|n| n.ends_with("/privacy.json")), "told when it was");
+        }
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn a_take_with_blurred_faces_goes_only_to_a_phone_that_keeps_them_hidden() {
+        let blur = json!([{"at_ms": 0, "on": true, "settings": {}}]);
+        let screen = json!({"name": "Screen", "file": "screen.mp4", "width": 2560, "height": 1440, "face_blur": blur});
+        for more in [json!({"video": [screen]}), json!({"guests": [{"key": "g", "name": "Maya", "face_blur": blur}]})] {
+            let (ws, take, _, _) = workspace();
+            let (sync, _) = sync_for(&ws);
+            take_with(&ws, more.clone());
+            let ask = |hides: &[&str]| fetched(&sync, "takes.fetch", json!({"take": take}), hides);
+            assert!(ask(&["privacy_cut"]).is_err(), "{more}");
+            assert!(ask(&["privacy_cut", "face_blur"]).is_ok(), "{more}");
+            let _ = std::fs::remove_dir_all(&ws);
+        }
+    }
+
+    #[test]
+    fn a_project_with_blurred_faces_goes_only_to_a_phone_that_keeps_them_hidden() {
+        use lightair_render::sequence::ClipEffect;
+        let (ws, _, _, _) = workspace();
+        let (sync, _) = sync_for(&ws);
+        // on a clip, on a track, on a clip in a compound clip
+        for on in ["clip", "track", "compound"] {
+            let mut p = Project::new(on, (1920, 1080), 30);
+            let canvas = p.canvases[0].id;
+            let mut s = p.first_mut();
+            let m = s.add_media(medium(&ws.join("recordings/Clip 1.mp4")));
+            let c = s.place(m, 0, None).unwrap();
+            let blur = ClipEffect::new(lightair_render::face_blur::KIND, Default::default());
+            match on {
+                "track" => s.seq.tracks[0].effects.push(blur),
+                _ => s.clip_mut(c).unwrap().effects.push(blur),
+            }
+            if on == "compound" {
+                p.make_compound(canvas, &[c], "Group").unwrap();
+            }
+            p.save(&ws).unwrap();
+            let ask = |hides: &[&str]| fetched(&sync, "edits.fetch", json!({"project": p.id}), hides);
+            assert!(ask(&[]).unwrap_err().contains("Face blur"), "{on}");
+            assert!(ask(&["face_blur"]).is_ok(), "{on}");
+        }
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    #[ignore = "fails: edits.fetch only looks for Face blur, so a project with a take's privacy cut goes, with the take's real files, to a phone that doesn't say it keeps cuts hidden"]
+    fn a_project_with_a_privacy_cut_goes_only_to_a_phone_that_keeps_it_hidden() {
+        let (ws, _, _, _) = workspace();
+        let (sync, _) = sync_for(&ws);
+        let folder = take_with(&ws, json!({}));
+        std::fs::write(folder.join("privacy.json"), r#"{"cuts": [{"from_ms": 100, "to_ms": 500}]}"#).unwrap();
+        let mut screen = medium(&folder.join("screen.mp4"));
+        screen.set_raw_take(&folder);
+        let mut p = Project::new("Cut", (1920, 1080), 30);
+        p.first_mut().add_parts(vec![lightair_render::sequence::Part::of(screen)], Some(0), None, None);
+        assert!(!lightair_render::covers::covers(p.first().seq).is_empty(), "its cover is on the timeline");
+        p.save(&ws).unwrap();
+        let ask = |hides: &[&str]| fetched(&sync, "edits.fetch", json!({"project": p.id}), hides);
+        let (with, without) = (ask(&["privacy_cut"]), ask(&[]));
+        let _ = std::fs::remove_dir_all(&ws);
+        assert!(with.is_ok(), "{with:?}");
+        assert!(without.is_err(), "sent: {without:?}");
+    }
 }

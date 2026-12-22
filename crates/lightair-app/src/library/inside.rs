@@ -648,3 +648,41 @@ impl Library {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // (not `super::*`: gpui's `test` attribute would shadow the standard one)
+    use std::path::Path;
+
+    use lightair_model::Id;
+    use lightair_render::sequence::{Media, Part};
+    use serde_json::json;
+
+    use super::needs_making;
+
+    /// A video of 10 s of the take in `folder`, as its Library card lists it.
+    fn part(folder: &Path, file: &str) -> Part {
+        let m: Media = serde_json::from_value(json!({"id": Id::new(), "name": "Part", "kind": "video",
+            "path": folder.join(file), "duration_ms": 10_000, "width": 640, "height": 360}))
+        .unwrap();
+        Part::of(m)
+    }
+
+    /// The export itself isn't made here (it needs an encoder): only that the file isn't copied.
+    #[test]
+    fn a_parts_file_is_never_copied_out_as_it_is_when_it_has_what_viewers_didnt_see() {
+        let folder = std::env::temp_dir().join(format!("lightair-part-{}.lightair-raw", Id::new()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let blur = json!([{"at_ms": 0, "on": true, "settings": {}}, {"at_ms": 500, "on": false, "settings": {}}]);
+        let take = json!({"video": [{"file": "Game.mp4"}, {"file": "Cam.mp4", "face_blur": blur},
+                                    {"file": "Late.mp4", "start_ms": 60_000}]});
+        std::fs::write(folder.join("take.json"), take.to_string()).unwrap();
+        let made = |file: &str| needs_making(&part(&folder, file));
+        let before = (made("Game.mp4"), made("Cam.mp4"), made("Chat.slot"));
+        std::fs::write(folder.join("privacy.json"), r#"{"cuts": [{"from_ms": 2000, "to_ms": 3000}]}"#).unwrap();
+        let after = (made("Game.mp4"), made("Late.mp4"));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(before, (false, true, true), "as recorded; blurred live; a place in a shared video");
+        assert_eq!(after, (true, false), "under a cut; begun after it");
+    }
+}

@@ -13,6 +13,7 @@ mod linked;
 mod model;
 mod more;
 mod names;
+mod raw_takes;
 mod tracks;
 mod trim;
 

@@ -154,3 +154,6 @@ pub fn make_now(workspace: &Path, item: &Item) -> Option<PathBuf> {
 pub fn hides(item: &Item) -> bool {
     hiding(item).is_some()
 }
+
+#[cfg(test)]
+mod tests;
