@@ -2022,7 +2022,11 @@ impl Studio {
                 tracing::warn!(?blank, "raw recording: pages that have drawn nothing");
                 let names = blank.iter().map(|n| format!("“{n}”")).collect::<Vec<_>>().join(", ");
                 self.issue = Some(
-                    format!("{names} hasn't drawn anything, so it's blank in the raw recording. Reload it in Live.").into(),
+                    match blank.len() {
+                        1 => format!("{names} hasn't drawn anything, so it's blank in the raw recording. Reload it in Live."),
+                        _ => format!("{names} haven't drawn anything, so they're blank in the raw recording. Reload them in Live."),
+                    }
+                    .into(),
                 );
             }
             t.settle_starts();

@@ -154,6 +154,16 @@ mod feeds {
     pub(super) static FEEDS: Mutex<Option<HashMap<Id, Id>>> = Mutex::new(None);
 }
 
+/// The canvas a take is recording what's on air in.
+static CANVAS: parking_lot::Mutex<Option<Id>> = parking_lot::Mutex::new(None);
+
+/// Whether a take records what `canvas` has on air: its compositor draws it all through, as for a
+/// stream or a recording, whether or not a window shows it (a source runs, and hands its pictures
+/// over, only while it's shown). Any thread.
+pub fn records_canvas(canvas: Id) -> bool {
+    *CANVAS.lock() == Some(canvas)
+}
+
 /// A source's newest captured frame (the compositor's capture): to its take's recording, when a
 /// take records it. Any thread.
 #[cfg(any(target_os = "macos", windows))]
@@ -231,6 +241,7 @@ impl StudioTake {
     /// options › Frame rate; their captures already run at it), else at `fps`. Nothing is
     /// recorded until sources are added.
     pub fn new(folder: &Path, canvas: Id, fps: (u32, u32), screen_fps: Option<u32>, encoders: &[String]) -> StudioTake {
+        *CANVAS.lock() = Some(canvas);
         StudioTake {
             tracks: Vec::new(),
             keys: Vec::new(),
@@ -532,6 +543,7 @@ impl StudioTake {
 
 impl Drop for StudioTake {
     fn drop(&mut self) {
+        *CANVAS.lock() = None;
         self.let_go();
     }
 }

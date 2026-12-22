@@ -253,7 +253,7 @@ fn scene_views(canvas: Id) -> Vec<(Arc<Shared>, SceneView)> {
 }
 
 /// The previews of `canvas` (`name`: its id as text), and whether something records or streams
-/// from it.
+/// from it, a raw recording of what's on air in it among them.
 fn viewers(canvas: Id, name: &str, primary: bool) -> (Vec<Arc<Shared>>, bool) {
     let hub = HUB.lock();
     let viewers = hub
@@ -265,7 +265,7 @@ fn viewers(canvas: Id, name: &str, primary: bool) -> (Vec<Arc<Shared>>, bool) {
         })
         .filter_map(|v| v.shared.upgrade())
         .collect();
-    (viewers, hub.in_use.contains(&canvas))
+    (viewers, hub.in_use.contains(&canvas) || lightair_host::studio_take::records_canvas(canvas))
 }
 
 /// The hub's thread: a compositor for each canvas of the document, and which are in use.
