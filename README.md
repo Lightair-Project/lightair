@@ -27,8 +27,8 @@ Lightair is one app for app demos, podcasts and streams. Record a **Studio take*
 
 | Platform | Get it | Needs |
 |---|---|---|
-| **macOS** | [Lightair-x.y.z.dmg](https://github.com/Lightair-Project/lightair/releases/latest) (signed and notarized) | macOS 14 or later, Apple silicon |
-| **Windows** | [Lightair-x.y.z-windows-x64.zip](https://github.com/Lightair-Project/lightair/releases/latest) (portable) | Windows 10 22H2 or 11, x64 |
+| **macOS** | [Lightair-x.y.z.dmg](https://github.com/Lightair-Project/lightair/releases) (signed and notarized) | macOS 14 or later, Apple silicon |
+| **Windows** | [Lightair-x.y.z-windows-x64-setup.exe](https://github.com/Lightair-Project/lightair/releases) (installer) | Windows 10 22H2 or 11, x64 |
 
 Lightair updates itself (Settings › About), and never installs an update while you're live.
 
@@ -101,6 +101,7 @@ On Windows, `cargo xtask dev` and `cargo run` (the Windows app is still being mo
 ## Learn more
 
 - [lightair.app](https://lightair.app): the website, with [Lightair for desktop](https://lightair.app/desktop) and the [changelog](https://lightair.app/changelog)
+- [docs.lightair.app](https://docs.lightair.app): the documentation, with a guide to [coming from OBS](https://docs.lightair.app/desktop/get-started/coming-from-obs)
 - [Brand](branding/README.md)
 
 ## License
