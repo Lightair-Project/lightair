@@ -85,7 +85,7 @@ impl Quick {
             Phase::Counting(_) => vec![first(START, "Cancel")],
             _ => vec![
                 first(START, "New recording"),
-                Item::new(LAST, "Last recording").enabled(self.kept.last.as_ref().is_some_and(|l| l.exists())).into(),
+                Item::new(LAST, "Last recording").enabled(self.has_last()).into(),
                 Row::Separator,
                 Item::new(ICONS, "Hide desktop icons").checked(self.kept.icons_hidden).into(),
                 Row::Separator,
@@ -101,11 +101,7 @@ impl Quick {
     pub fn picked(&mut self, id: u32, cx: &mut Context<Self>) {
         match id {
             START => self.click(cx),
-            LAST => {
-                if let Some(last) = self.kept.last.clone() {
-                    cx.defer(move |cx| home::show_recording(&last, cx));
-                }
-            }
+            LAST => self.show_last(cx),
             ICONS => {
                 self.kept.icons_hidden = !self.kept.icons_hidden;
                 self.kept.save();

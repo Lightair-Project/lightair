@@ -8,12 +8,14 @@
 //! - `kept`: what's remembered; `desk`: displays and windows; `inputs`: camera and microphones.
 //! - `pick`: choosing what to record (its drawing: `shade`); `bar`, `menu`, `bubble`, `cards`, `pill`.
 //! - `take`: countdown, recording, pausing, ending; `after`: where a finished recording goes.
+//! - `style`: the finished look; `make`: the video, in the background; `card`: the finished recording.
 //! - `home`: Lightair's own window, which hides instead of closing; `icon`: the icon and its menu.
 //! - `check`: all of it in one window of a test copy, on a made-up desktop.
 
 mod after;
 mod bar;
 mod bubble;
+mod card;
 mod cards;
 #[cfg(feature = "test-hooks")]
 pub mod check;
@@ -23,10 +25,12 @@ mod icon;
 mod inputs;
 mod kept;
 mod look;
+mod make;
 mod menu;
 mod pick;
 mod pill;
 mod shade;
+mod style;
 mod surfaces;
 mod take;
 
@@ -45,6 +49,7 @@ use desk::{Desk, Win};
 use kept::{Device, Kept, Kind};
 use surfaces::{Piece, Placed, Redraw};
 
+pub use style::{dress_of, edited};
 pub use surfaces::is_piece;
 pub use take::{busy, settle, stop_now};
 
@@ -179,6 +184,10 @@ pub struct Quick {
     prompting: Option<(&'static str, Instant)>,
     pub notice: Option<Notice>,
     said: u64,
+    /// The finished recordings shown, or with something asked of them; the newest last.
+    cards: Vec<card::Card>,
+    /// They're being looked after.
+    minding: bool,
     /// Where the bar's parts are in its window.
     pub anchors: Rc<RefCell<HashMap<Anchor, Bounds<Pixels>>>>,
     take: Option<Arc<QuickTake>>,
@@ -219,7 +228,10 @@ pub fn start(cx: &mut App) {
     if may_use_screen() {
         icon::put(&quick, cx);
     }
-    quick.update(cx, |q, cx| q.watch(cx));
+    quick.update(cx, |q, cx| {
+        q.watch(cx);
+        q.carry_on(cx);
+    });
 }
 
 /// Its shortcut was pressed (in any app): what a click on the icon does.
@@ -261,6 +273,8 @@ impl Quick {
             prompting: None,
             notice: None,
             said: 0,
+            cards: Vec::new(),
+            minding: false,
             anchors: Default::default(),
             take: None,
             seconds: 0,
@@ -285,8 +299,10 @@ impl Quick {
                     let live = lightair_host::outputs::runtime().any_stream_running();
                     if q.desk.made.is_none() && live != q.live {
                         q.live = live;
+                        make::live(live);
                         q.show_icon(cx);
                     }
+                    q.after_videos(cx);
                     if q.phase == Phase::Ready && q.kept.come_back.is_some() {
                         q.come_back(cx);
                     }
@@ -296,6 +312,24 @@ impl Quick {
                 }
                 cx.background_executor().timer(Duration::from_secs(1)).await;
             }
+        })
+        .detach();
+    }
+
+    /// What was still to be made when Lightair quit is, a moment after it started.
+    fn carry_on(&mut self, cx: &mut Context<Self>) {
+        if self.kept.pending.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+            let Ok(pending) = this.update(cx, |q, _| q.kept.pending.clone()) else { return };
+            let left = pending.clone();
+            let jobs = cx.background_executor().spawn(async move { make::carry_on(&pending) }).await;
+            let _ = this.update(cx, |q, _| {
+                q.kept.pending.retain(|f| !left.contains(f) || jobs.iter().any(|j| j.folder == *f));
+                q.kept.save();
+            });
         })
         .detach();
     }
@@ -814,9 +848,19 @@ impl Quick {
             }
             _ => {}
         }
+        let cards = self.cards_shown();
+        let there = screens.get(self.recorded_on).unwrap_or(on);
+        if !cards.is_empty() {
+            put(Piece::Cards, card::cards_at(&cards, there), there.unit, false);
+        }
         if self.notice.is_some() {
             let n = self.notice.as_ref().filter(|n| !n.by_icon).and(screens.get(self.recorded_on)).unwrap_or(on);
-            put(Piece::Notice, cards::notice_at(self.notice.as_ref(), n), n.unit, false);
+            let mut at = cards::notice_at(self.notice.as_ref(), n);
+            if !cards.is_empty() && self.notice.as_ref().is_some_and(|n| !n.by_icon) {
+                // (over the cards: their window begins above them)
+                at.y = card::cards_at(&cards, there).y - at.h + 60.0 * n.unit;
+            }
+            put(Piece::Notice, at, n.unit, false);
         }
         if let Some(m) = self.menu
             && let Some((frame, unit)) = self.menu_at(m)

@@ -1547,6 +1547,9 @@ impl EditSession {
         self.want_duck_curve();
         // fonts its texts use that aren't on this computer yet
         self.want_project_fonts();
+        if let Some(p) = &self.project {
+            crate::quick::edited(p, true, cx);
+        }
         cx.notify();
     }
 
@@ -1722,6 +1725,9 @@ impl EditSession {
     /// the model made itself).
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(proxies) = self.project.as_ref().map(|p| p.proxies) else { return };
+        if let Some(p) = &self.project {
+            crate::quick::edited(p, false, cx);
+        }
         {
             let mut pending = self.pending.lock().unwrap();
             pending.seq = self.owned_shown();
@@ -1880,6 +1886,8 @@ impl EditSession {
         }
         // (a raw recording goes in as it went on air: the magnet doesn't close its gaps)
         let timed = parts.iter().any(|p| !p.spans.is_empty());
+        // (on a canvas nothing was done on yet: the show's own size and rate, not the default)
+        let show = (timed && !matches!(put, Put::Keep)).then(|| self.show_of(&parts)).flatten();
         let place = |s: &mut SeqMut| match put {
             // the media kept, nothing placed
             Put::Keep => {
@@ -1894,7 +1902,16 @@ impl EditSession {
             }
             // the parts placed together, sounds apart, linked (lightair-render's add_parts)
             _ => {
+                if let Some((size, fps)) = show {
+                    s.size = size;
+                    s.set_rate(lightair_render::timecode::Rate::of_fps(fps), true);
+                }
+                // (a quick recording on a canvas of its own: with its finished look)
+                let dress = show.and_then(|_| crate::quick::dress_of(&parts.iter().find_map(|p| p.media.as_ref()?.take_folder())?));
                 s.add_parts(parts, at, track, looks.as_deref());
+                if let Some(dress) = dress {
+                    dress.put_on(s);
+                }
             }
         };
         if timed {
@@ -1902,6 +1919,18 @@ impl EditSession {
         } else {
             self.change(place, cx);
         }
+    }
+
+    /// The size and rate the show a raw recording's `parts` are from had, when they go into a project
+    /// nothing was done in yet (only made, by adding them say).
+    fn show_of(&self, parts: &[Part]) -> Option<((u32, u32), f64)> {
+        let p = self.project.as_ref()?;
+        let bare = |s: &Sequence| s.markers.is_empty() && s.tracks.iter().all(|t| t.clips.is_empty());
+        if self.undo.len() > 0 || p.canvases.len() != 1 || !p.media.is_empty() || !bare(&p.canvases[0].sequence) {
+            return None;
+        }
+        let folder = parts.iter().find_map(|p| p.media.as_ref()?.take_folder())?;
+        take_player::show_size(&folder)
     }
 
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {

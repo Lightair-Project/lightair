@@ -51,8 +51,14 @@ pub fn settle() {
         c.take.wait(Duration::from_secs(10));
         if let State::Done(f) = c.take.status().state {
             after::file(&f, c.raw, c.workspace.as_deref());
+            // (its video is made after the next start)
+            let mut kept = super::kept::Kept::load();
+            (kept.last, kept.last_video) = (Some(f.folder.clone()), None);
+            kept.pending.push(f.folder);
+            kept.save();
         }
     }
+    super::make::settle();
     super::icon::show_desktop_icons_again();
     surfaces::drop_icon();
 }
@@ -94,6 +100,7 @@ impl Quick {
         }
         setup.mic = self.mic().map(|m| Mic(SoundFrom::Device { id: m.id, channel: None }));
         setup.system_sound = self.sound_on();
+        setup.look = super::style::Style::kept().screen;
         #[cfg(feature = "test-hooks")]
         if self.desk.made.is_some() {
             super::check::feed(&mut setup);
@@ -117,6 +124,7 @@ impl Quick {
 
     fn count(&mut self, cx: &mut Context<Self>) {
         self.phase = Phase::Counting(Instant::now());
+        self.hide_cards(cx);
         self.menu = None;
         self.bubble_hot = false;
         self.readable.1 = 0;

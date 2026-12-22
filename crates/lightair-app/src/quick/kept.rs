@@ -61,11 +61,13 @@ pub struct BubbleKept {
     /// Its side, a share of the shorter side.
     pub size: f64,
     pub round: bool,
+    /// The corners of one that isn't round, a share of its side.
+    pub corners: f64,
 }
 
 impl Default for BubbleKept {
     fn default() -> Self {
-        Self { corner: Some(Corner::BottomRight), middle: (0.88, 0.82), size: 0.28, round: true }
+        Self { corner: Some(Corner::BottomRight), middle: (0.88, 0.82), size: 0.28, round: true, corners: 0.18 }
     }
 }
 
@@ -93,8 +95,11 @@ pub struct Kept {
     /// The bar was left for System Settings: for which permission, and when (Unix seconds). It comes
     /// back by itself once that's given, after macOS restarted Lightair for it too.
     pub come_back: Option<(String, i64)>,
-    /// The last recording's folder.
+    /// The last recording's folder, and its video once it's made.
     pub last: Option<PathBuf>,
+    pub last_video: Option<PathBuf>,
+    /// The recordings whose video isn't made yet, or whose parts are still to go (their folders).
+    pub pending: Vec<PathBuf>,
     /// Lightair hid the desktop's icons (they're shown again as it quits).
     pub icons_hidden: bool,
 }
@@ -116,6 +121,8 @@ impl Default for Kept {
             stays_said: false,
             come_back: None,
             last: None,
+            last_video: None,
+            pending: Vec::new(),
             icons_hidden: false,
         }
     }

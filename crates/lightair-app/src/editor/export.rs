@@ -129,6 +129,56 @@ enum Languages {
 /// The file's own sound (name, ISO 639-2), then each further language (its code, name, ISO 639-2).
 type Tracks = ((String, String), Vec<(Option<String>, String, String)>);
 
+/// Writes one canvas to `out` as `settings` say: the export itself, for the export panel and for a
+/// quick recording's video (`quick::make`) alike. `step` is told how far it is and says whether to go
+/// on. The file written.
+pub(super) fn write(
+    title: &str,
+    owned: &Owned,
+    out: &std::path::Path,
+    settings: &ExportSettings,
+    range: (u64, u64),
+    tracks: Option<Tracks>,
+    step: impl FnMut(f32) -> bool,
+) -> Result<PathBuf, String> {
+    // compositions: drawn frame-exact in a render process (render_process.rs)
+    if super::render_process::needed(&owned.media) {
+        if tracks.is_some() {
+            return Err("a canvas with compositions exports its languages one file each".to_string());
+        }
+        let job = super::render_process::Job {
+            name: title,
+            media: &owned.media,
+            seq: &owned.seq,
+            compounds: &owned.compounds,
+            multicams: &owned.multicams,
+            variables: &owned.variables,
+            values: &owned.values,
+        };
+        return super::render_process::export(job, out, settings, range, step);
+    }
+    let mut r = SequenceRenderer::new(owned.view()).map_err(|e| e.to_string())?;
+    r.export_languages(out, settings, range, tracks, step).map_err(|e| e.to_string())
+}
+
+/// An MP4 at the canvas's own size and rate, never smaller: H.264, which opens everywhere, as long as
+/// its level 5.2 holds it (what players and graphics cards decode: 36 864 blocks of 16 × 16 a
+/// picture and 2 073 600 a second, so 4K at 60), HEVC over that.
+pub(super) fn holding((w, h): (u32, u32), fps: f64, sound: bool) -> ExportSettings {
+    let blocks = w.div_ceil(16) as f64 * h.div_ceil(16) as f64;
+    let holds = w <= 4096 && h <= 4096 && blocks <= 36_864.0 && blocks * fps <= 2_073_600.0;
+    let standard = ExportSettings::default();
+    ExportSettings {
+        container: Container::Mp4,
+        video: if holds { VideoCodec::H264 } else { VideoCodec::Hevc },
+        size: None,
+        fps: None,
+        audio: sound.then_some(AudioCodec::Aac),
+        ..standard
+    }
+    .fixed()
+}
+
 /// The export panel, open.
 pub(super) struct ExportPanel {
     pub(super) settings: ExportSettings,
@@ -552,25 +602,7 @@ impl EditSession {
                         let _ = progress.send(Done::Progress((i as f32 + f) / n));
                         !stop.load(Ordering::Relaxed)
                     };
-                    // compositions: drawn frame-exact in a render process (render_process.rs)
-                    let written = if super::render_process::needed(&owned.media) {
-                        if tracks.is_some() {
-                            return Err("a canvas with compositions exports its languages one file each".to_string());
-                        }
-                        let job = super::render_process::Job {
-                            name: &title,
-                            media: &owned.media,
-                            seq: &owned.seq,
-                            compounds: &owned.compounds,
-                            multicams: &owned.multicams,
-                            variables: &owned.variables,
-                            values: &owned.values,
-                        };
-                        super::render_process::export(job, &out, &settings, range, step)?
-                    } else {
-                        let mut r = SequenceRenderer::new(owned.view()).map_err(|e| e.to_string())?;
-                        r.export_languages(&out, &settings, range, tracks.clone(), step).map_err(|e| e.to_string())?
-                    };
+                    let written = write(&title, &owned, &out, &settings, range, tracks.clone(), step)?;
                     let mut item = Item::new(Kind::Export, title, vec![ItemFile::new(written.clone())], chrono::Utc::now().timestamp_millis());
                     item.duration_ms = Some(range.1.saturating_sub(range.0));
                     let _ = Index::add_to(&ws, item);

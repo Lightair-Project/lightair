@@ -8,7 +8,8 @@
 //! `allow <screen|camera|mic|sound|input> <yes|no|ask>`, `setup <json>` (merged into what's
 //! remembered), `live <on|off>`, `icon <read|hidden>` (whether its time can be read), `take-away <window|mic|camera|display>`,
 //! `move-window <dx,dy>`, `pick <id>` (a row of the icon's menu), `rows` (that menu, logged), `state` (logged), `drawn`
-//! (how often each piece drew since the last time, logged), `raise` / `lower`, `windows-cost` (the pieces' real windows made
+//! (how often each piece drew since the last time, logged), `finish <folder>[ | full]` (a recording made elsewhere, as if it had
+//! just ended), `last`, `card <copy|open|find|edit|drop>`, `raise` / `lower`, `windows-cost` (the pieces' real windows made
 //! and timed, never shown), `windows-far` (made overlays too, clear and off every display), `close-main` / `show-main`.
 
 use std::cell::{Cell, RefCell};
@@ -643,6 +644,7 @@ pub fn command(line: &str, cx: &mut App) {
         }),
         ("live", _) => q.update(cx, |q, cx| {
             q.live = rest == "on";
+            super::make::live(q.live);
             q.sync(cx);
         }),
         ("icon", _) => READS.set(rest != "hidden"),
@@ -673,6 +675,36 @@ pub fn command(line: &str, cx: &mut App) {
             }
         }),
         ("pick", &[id]) => q.update(cx, |q, cx| q.picked(id as u32, cx)),
+        // `finish <folder>[ | <why>]`: as if the recording in it had just ended (`full`, `gone`)
+        ("finish", _) => {
+            let (folder, why) = rest.split_once(" | ").unwrap_or((rest, ""));
+            let folder = std::path::PathBuf::from(folder);
+            let take = std::fs::read(folder.join("take.json")).ok();
+            let take: serde_json::Value = take.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            let f = lightair_host::quick_take::Finished {
+                folder,
+                duration_ms: take["duration_ms"].as_u64().unwrap_or(0),
+                started_ms: take["started_ms"].as_i64().unwrap_or(0),
+                why: match why {
+                    "full" => lightair_host::quick_take::Ended::DiskFull,
+                    "gone" => lightair_host::quick_take::Ended::DisplayGone,
+                    _ => lightair_host::quick_take::Ended::Asked,
+                },
+            };
+            q.update(cx, |q, cx| q.after(f, cx));
+        }
+        ("last", _) => q.update(cx, |q, cx| q.show_last(cx)),
+        // `card <copy|open|find|edit|drag>`: a button of the newest card, `drag` its picture held
+        ("card", _) => q.update(cx, |q, cx| {
+            let Some(id) = q.cards.last().map(|c| c.id) else { return };
+            match rest {
+                "copy" => q.want(id, super::card::Want::Copy, cx),
+                "open" => q.want(id, super::card::Want::Open, cx),
+                "find" => q.want(id, super::card::Want::Find, cx),
+                "drop" => q.drag_over(id, cx),
+                _ => q.edit(id, cx),
+            }
+        }),
         ("rows", _) => {
             let rows: Vec<String> = q
                 .read(cx)
@@ -692,7 +724,7 @@ pub fn command(line: &str, cx: &mut App) {
             let q = q.read(cx);
             let take = q.take.as_ref().map(|t| t.status());
             let pieces: Vec<Piece> = q.wanted().iter().map(|p| p.piece).collect();
-            tracing::info!(phase = ?q.phase, target = ?q.target(), mic = ?q.mic(), camera = ?q.camera(), sound = q.sound_on(), menu = ?q.menu, ask = ?q.ask, ?pieces, notice = ?q.notice.as_ref().map(|n| (&n.title, &n.detail)), kept = ?q.kept, ?take, "CHECK quick state");
+            tracing::info!(phase = ?q.phase, target = ?q.target(), mic = ?q.mic(), camera = ?q.camera(), sound = q.sound_on(), menu = ?q.menu, ask = ?q.ask, ?pieces, notice = ?q.notice.as_ref().map(|n| (&n.title, &n.detail)), cards = ?q.cards_state(), kept = ?q.kept, ?take, "CHECK quick state");
         }
         ("drawn", _) => tracing::info!(drawn = ?surfaces::take_drawn(), "CHECK quick drawn"),
         ("close-main", _) => {

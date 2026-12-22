@@ -334,38 +334,19 @@ impl Still {
 
     /// The picture at `t`, 480 pixels wide.
     pub(crate) fn picture(&self, t: u64) -> Option<image::RgbaImage> {
-        let (w, h) = self.0.seq.size;
-        let size = (480, ((480.0 * h as f32 / w.max(1) as f32).round() as u32).max(2) & !1);
-        let mut r = SequenceRenderer::new_with(self.0.view(), Some(size)).ok()?;
-        r.set_frame_source(super::compositions::source());
-        let mut px = r.frame(t);
-        let out = r.out_size();
-        px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
-        image::RgbaImage::from_raw(out.0, out.1, px)
+        picture_of(&self.0, t, 480)
     }
 }
 
 /// The take as a project of its own: one canvas the size of its scene, its parts placed as
 /// "Open in Editor" places them, its zooms on the zoom track.
 fn compose(item: &Item, looks: Option<&Path>) -> Option<Owned> {
-    let parts = media_of(item);
-    if parts.is_empty() {
-        return None;
-    }
-    let size = studio_take_folder(item)
-        .and_then(|f| std::fs::read(f.join("scene.json")).ok())
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| Some((v["canvas"][0].as_u64()? as u32, v["canvas"][1].as_u64()? as u32)))
-        .filter(|(w, h)| *w > 0 && *h > 0)
-        .unwrap_or((1920, 1080));
-    let mut project = Project::new(&item.title, size, 60);
-    let canvas = project.canvases.first()?.id;
-    {
-        let mut s = project.seq_mut(canvas)?;
-        s.add_parts(parts, None, None, looks);
-        s.absorb_take_zooms();
-    }
-    let v = project.seq(canvas)?;
+    owned(&project_of(item, looks)?)
+}
+
+/// A project's first canvas, for the threads that draw it.
+fn owned(project: &Project) -> Option<Owned> {
+    let v = project.seq(project.canvases.first()?.id)?;
     Some(Owned {
         media: v.media.to_vec(),
         seq: v.seq.clone(),
@@ -374,4 +355,102 @@ fn compose(item: &Item, looks: Option<&Path>) -> Option<Owned> {
         variables: Vec::new(),
         values: Default::default(),
     })
+}
+
+/// A recording as a project of its own, not saved: how the Library plays it, how a quick recording's
+/// video is made and what its Edit opens.
+pub(crate) fn project_of(item: &Item, looks: Option<&Path>) -> Option<Project> {
+    let parts = media_of(item);
+    if parts.is_empty() {
+        return None;
+    }
+    let folder = studio_take_folder(item);
+    let dress = folder.as_deref().and_then(crate::quick::dress_of);
+    let show = folder.as_deref().filter(|_| dress.is_some()).and_then(show_size);
+    let size = show.map(|s| s.0).or_else(|| picture_size(&parts).filter(|_| folder.is_none())).unwrap_or_else(|| {
+        folder
+            .and_then(|f| std::fs::read(f.join("scene.json")).ok())
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| Some((v["canvas"][0].as_u64()? as u32, v["canvas"][1].as_u64()? as u32)))
+            .filter(|(w, h)| *w > 0 && *h > 0)
+            .unwrap_or((1920, 1080))
+    });
+    let mut project = Project::new(&item.title, size, 60);
+    let canvas = project.canvases.first()?.id;
+    {
+        let mut s = project.seq_mut(canvas)?;
+        if let Some((_, fps)) = show {
+            s.set_rate(lightair_render::timecode::Rate::of_fps(fps), true);
+        }
+        s.add_parts(parts, None, None, looks);
+        s.absorb_take_zooms();
+        if let Some(dress) = &dress {
+            dress.put_on(&mut s);
+        }
+    }
+    Some(project)
+}
+
+/// The size of a plain recording's picture.
+fn picture_size(parts: &[Part]) -> Option<(u32, u32)> {
+    let m = parts.iter().filter_map(|p| p.media.as_ref()).find(|m| m.width > 1 && m.height > 1)?;
+    Some((m.width & !1, m.height & !1))
+}
+
+/// The size and rate the show a raw recording in `folder` is from had.
+pub(super) fn show_size(folder: &Path) -> Option<((u32, u32), f64)> {
+    let size = lightair_store::raw_timeline::Timeline::read(folder)?.canvas;
+    // (the fastest of its files: each is recorded at the show's rate, or a screen's own)
+    let take: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("take.json")).ok()?).ok()?;
+    let rates = take["video"].as_array()?.iter().filter_map(|v| v["fps"].as_f64());
+    let fps = rates.fold(0.0, f64::max);
+    (size.0 >= 2 && size.1 >= 2 && fps >= 1.0).then_some((size, fps))
+}
+
+/// A quick recording's project made into its video, without a window.
+pub(crate) struct Film(Owned);
+
+impl Film {
+    pub(crate) fn of(project: &Project) -> Option<Film> {
+        owned(project).map(Film)
+    }
+
+    pub(crate) fn duration_ms(&self) -> u64 {
+        self.0.seq.duration_ms()
+    }
+
+    pub(crate) fn size(&self) -> (u32, u32) {
+        self.0.seq.size
+    }
+
+    pub(crate) fn fps(&self) -> f64 {
+        self.0.seq.fps
+    }
+
+    /// The picture at `t`, `wide` pixels wide.
+    pub(crate) fn picture(&self, t: u64, wide: u32) -> Option<image::RgbaImage> {
+        picture_of(&self.0, t, wide)
+    }
+
+    /// Exports it to `out`, as the export panel would with its canvas's settings.
+    pub(crate) fn export(&self, title: &str, out: &Path, step: impl FnMut(f32) -> bool) -> Result<PathBuf, String> {
+        let settings = self.0.seq.export.unwrap_or_default().fixed();
+        super::export::write(title, &self.0, out, &settings, (0, self.duration_ms()), None, step)
+    }
+}
+
+/// The settings of a quick recording's video ([`super::export::holding`]).
+pub(crate) fn film_settings(size: (u32, u32), fps: f64, sound: bool) -> lightair_render::exporter::ExportSettings {
+    super::export::holding(size, fps, sound)
+}
+
+fn picture_of(owned: &Owned, t: u64, wide: u32) -> Option<image::RgbaImage> {
+    let (w, h) = owned.seq.size;
+    let size = (wide, ((wide as f32 * h as f32 / w.max(1) as f32).round() as u32).max(2) & !1);
+    let mut r = SequenceRenderer::new_with(owned.view(), Some(size)).ok()?;
+    r.set_frame_source(super::compositions::source());
+    let mut px = r.frame(t);
+    let out = r.out_size();
+    px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
+    image::RgbaImage::from_raw(out.0, out.1, px)
 }

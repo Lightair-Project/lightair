@@ -24,8 +24,6 @@ pub const SNAP: f64 = 56.0;
 const GAP: f64 = 14.0;
 /// The room around it for its shadow and handle.
 const AROUND: f64 = 16.0;
-/// The rounded one's corners, a share of its side.
-const ROUNDED: f64 = 0.18;
 const TOOLS: (f64, f64) = (96.0, 34.0);
 
 /// Its window, from its own place.
@@ -96,7 +94,7 @@ impl Quick {
         let unit = self.desk.screens.get(self.lit.screen()).map_or(1.0, |s| s.unit);
         let border = (3.0 * unit / b.w * camera as f64) as f32;
         let kind = if self.kept.bubble.round { ShapeKind::Circle } else { ShapeKind::Rounded };
-        let shape = Shape { radius: (ROUNDED * 2.0) as f32, border, ..Shape::new(kind) };
+        let shape = Shape { radius: (self.kept.bubble.corners * 2.0) as f32, border, ..Shape::new(kind) };
         Some(quick_take::Bubble {
             middle: (((b.x + b.w / 2.0 - lit.x) / lit.w) as f32, ((b.y + b.h / 2.0 - lit.y) / lit.h) as f32),
             size: (b.h / lit.w.min(lit.h)) as f32,
@@ -165,7 +163,7 @@ impl Render for Bubble {
         let q = self.quick.read(cx);
         let Some((b, unit)) = q.bubble_frame() else { return look::piece(cx) };
         let side = (b.w / unit) as f32;
-        let round = if q.kept.bubble.round { side / 2. } else { side * ROUNDED as f32 };
+        let round = if q.kept.bubble.round { side / 2. } else { side * q.kept.bubble.corners as f32 };
         let picking = q.phase == Phase::Bar;
         let hot = picking && q.bubble_hot;
         let a = AROUND as f32;

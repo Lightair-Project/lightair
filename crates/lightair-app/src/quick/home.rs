@@ -3,11 +3,16 @@
 //! was. Quitting is ⌘Q, the icon's menu and the Dock's.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::*;
+use lightair_model::Id;
+use lightair_render::sequence::Project;
 use lightair_store::recordings::Index;
 
+use super::after::Mark;
+use super::make::Job;
 use super::{Notice, global};
 use crate::shell::{Place, StudioWindow};
 use crate::studio::Studio;
@@ -159,6 +164,41 @@ pub fn show_recording(folder: &Path, cx: &mut App) {
         return;
     };
     with_view(cx, |w, cx| w.library.update(cx, |l, cx| l.play(&dir, id, cx)));
+}
+
+/// Lightair at its Editor with a quick recording as a project of its own: the one made for it before,
+/// when it's there, else a new one. What was open is saved, and stays as it was.
+pub fn edit(job: Arc<Job>, cx: &mut App) {
+    let Some(ws) = workspace(cx) else { return show(cx) };
+    let made = cx.background_executor().spawn(async move {
+        let before = Mark::read(&job.folder).and_then(|m| m.project);
+        if let Some(id) = before.filter(|id| Project::load(&ws, *id).is_ok()) {
+            return Some(id);
+        }
+        let mut p = job.project()?.clone();
+        // (one deleted from the Editor isn't brought back by its number)
+        p.id = Id::new();
+        p.proxies = crate::prefs::load_from(&crate::prefs::path()).editor.proxies;
+        p.save(&ws).inspect_err(|e| tracing::warn!(%e, "quick record: its project couldn't be saved")).ok()?;
+        Mark::change(&job.folder, |m| m.project = Some(p.id));
+        Some(p.id)
+    });
+    cx.spawn(async move |cx| {
+        let made = made.await;
+        cx.update(|cx| {
+            with_view(cx, |w, cx| {
+                w.show_place(Place::Editor, cx);
+                if let Some(id) = made {
+                    w.editor.update(cx, |e, cx| e.open_project(id, cx));
+                }
+            });
+            show(cx);
+            if let Some(q) = global(cx).filter(|_| made.is_none()) {
+                q.update(cx, |q, cx| q.say(Notice::warning("The recording couldn’t be opened", None), cx));
+            }
+        });
+    })
+    .detach();
 }
 
 /// A click on Lightair in the Dock. GPUI tells of it only when no window at all is on screen, and one of

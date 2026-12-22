@@ -32,6 +32,8 @@ pub enum Piece {
     Level,
     Ask,
     Pill,
+    /// The finished recordings.
+    Cards,
     Notice,
     Menu,
 }
@@ -47,8 +49,9 @@ impl Piece {
             Piece::Level => 5,
             Piece::Ask => 6,
             Piece::Pill => 7,
-            Piece::Notice => 8,
-            Piece::Menu => 9,
+            Piece::Cards => 8,
+            Piece::Notice => 9,
+            Piece::Menu => 10,
         }
     }
 
@@ -63,8 +66,9 @@ impl Piece {
             Piece::Level => 5,
             Piece::Ask => 6,
             Piece::Pill => 7,
-            Piece::Notice => 8,
-            Piece::Menu => 9,
+            Piece::Cards => 8,
+            Piece::Notice => 9,
+            Piece::Menu => 10,
         }
     }
 }
@@ -86,7 +90,7 @@ pub struct Placed {
 }
 
 /// How often each kind of piece drew, for the at-rest check (by its bit's place).
-static DRAWN: [std::sync::atomic::AtomicU32; 10] = [const { std::sync::atomic::AtomicU32::new(0) }; 10];
+static DRAWN: [std::sync::atomic::AtomicU32; 11] = [const { std::sync::atomic::AtomicU32::new(0) }; 11];
 
 pub fn drawn(piece: Piece) {
     DRAWN[piece.bit().trailing_zeros() as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -95,7 +99,8 @@ pub fn drawn(piece: Piece) {
 /// The draws since it was last asked, by kind.
 #[cfg(feature = "test-hooks")]
 pub fn take_drawn() -> Vec<(&'static str, u32)> {
-    const NAMES: [&str; 10] = ["shade", "bubble", "tools", "count", "bar", "level", "ask", "pill", "notice", "menu"];
+    const NAMES: [&str; 11] =
+        ["shade", "bubble", "tools", "count", "bar", "level", "ask", "pill", "cards", "notice", "menu"];
     NAMES
         .into_iter()
         .zip(&DRAWN)
@@ -235,6 +240,7 @@ pub fn view(piece: Piece, quick: &Entity<Quick>, cx: &mut App) -> AnyView {
         Piece::Level => cx.new(|cx| super::bar::Level::new(q, cx)).into(),
         Piece::Ask => cx.new(|cx| super::cards::AskCard::new(q, cx)).into(),
         Piece::Pill => cx.new(|cx| super::pill::Pill::new(q, cx)).into(),
+        Piece::Cards => cx.new(|cx| super::card::Cards::new(q, cx)).into(),
         Piece::Notice => cx.new(|cx| super::cards::NoticeCard::new(q, cx)).into(),
         Piece::Menu => cx.new(|cx| super::menu::MenuView::new(q, cx)).into(),
     }
