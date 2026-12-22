@@ -465,6 +465,7 @@ impl Quick {
 
     /// Edit: Lightair at its Editor with the recording as a project of its own.
     pub(super) fn edit(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.read_again(id);
         let Some(c) = self.cards.iter().find(|c| c.id == id) else { return };
         let job = c.job.clone();
         job.keep_parts();
@@ -472,13 +473,21 @@ impl Quick {
         cx.defer(move |cx| home::edit(job, cx));
     }
 
-    fn try_again(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(c) = self.cards.iter_mut().find(|c| c.id == id) else { return };
-        c.touched = Instant::now();
-        // (its files read again: what was wrong with them may be put right)
-        if let Some(fresh) = Job::of(&c.job.folder, None) {
+    /// A recording whose video couldn't be made is read from its files again: what was wrong with them
+    /// may be put right.
+    fn read_again(&mut self, id: u64) {
+        if let Some(c) = self.cards.iter_mut().find(|c| c.id == id)
+            && matches!(c.job.stage(), Stage::Failed(_))
+            && let Some(fresh) = Job::of(&c.job.folder, None)
+        {
             c.job = fresh;
         }
+    }
+
+    pub(super) fn try_again(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.read_again(id);
+        let Some(c) = self.cards.iter_mut().find(|c| c.id == id) else { return };
+        c.touched = Instant::now();
         c.job.make();
         self.redraw(&[Piece::Cards], cx);
     }

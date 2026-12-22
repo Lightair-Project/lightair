@@ -739,6 +739,7 @@ pub fn command(line: &str, cx: &mut App) {
                 "open" => q.want(id, super::card::Want::Open, cx),
                 "find" => q.want(id, super::card::Want::Find, cx),
                 "drop" => q.drag_over(id, cx),
+                "again" => q.try_again(id, cx),
                 _ => q.edit(id, cx),
             }
         }),
