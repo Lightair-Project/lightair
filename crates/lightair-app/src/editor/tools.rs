@@ -78,6 +78,23 @@ fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
 /// into a ⋯ menu.
 const NARROW_BAR: f32 = 1240.0;
 
+/// A frozen frame's picture in the workspace, from a frame of `name` at `at` of it.
+fn frozen_file(ws: &std::path::Path, name: &str, at: u64, rgba: Vec<u8>, size: (u32, u32)) -> Result<Media, String> {
+    let dir = ws.join("edits").join("frames");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name_of = |n: u32| match n {
+        0 => format!("{} {at}.png", name.replace(['/', ':', '\\'], "-")),
+        n => format!("{} {at} ({n}).png", name.replace(['/', ':', '\\'], "-")),
+    };
+    // (never over another one's: scenes share names, and an edit since makes another picture)
+    let out = (0..).map(|n| dir.join(name_of(n))).find(|p| !p.exists()).ok_or("no name is free")?;
+    let png = image::RgbaImage::from_raw(size.0, size.1, rgba).ok_or("the frame couldn't be read")?;
+    png.save(&out).map_err(|e| e.to_string())?;
+    let mut m = Media::from_file(&out).map_err(|e| e.to_string())?;
+    m.name = format!("{name} (frozen)");
+    Ok(m)
+}
+
 impl EditSession {
     /// The clips the tools work on: what's picked, else what's under the playhead.
     fn targets(&self) -> Vec<Id> {
@@ -170,10 +187,16 @@ impl EditSession {
     pub(super) fn freeze(&mut self, cx: &mut Context<Self>) {
         let t = self.playhead;
         let Some(seq) = self.view() else { return };
+        let here = |c: &Clip| c.start_ms <= t && t < c.end_ms();
+        // (a recording's scene: the canvas's picture of it)
+        let scene = self.targets().into_iter().find_map(|id| seq.clip(id).filter(|c| c.is_scene() && here(c))).cloned();
+        if let Some(scene) = scene {
+            return self.freeze_scene(scene, cx);
+        }
         let target = self.targets().into_iter().find_map(|id| {
             let c = seq.clip(id)?;
             let m = seq.media(c.media)?;
-            (c.content.is_none() && m.kind == MediaKind::Video && c.start_ms <= t && t < c.end_ms()).then(|| (c.clone(), m.clone()))
+            (c.content.is_none() && m.kind == MediaKind::Video && here(c)).then(|| (c.clone(), m.clone()))
         });
         let (Some((clip, media)), Some(ws)) = (target, self.workspace.clone()) else {
             self.note = Some("Put the playhead over a video clip to freeze its frame.".into());
@@ -211,17 +234,47 @@ impl EditSession {
                 if let Some(b) = blur.as_ref().filter(|_| shown.is_none()) {
                     rgba = lightair_render::face_blur::still(b, &media, at, 60, &rgba, size).ok_or("its faces couldn't be found to blur them")?;
                 }
-                let dir = ws.join("edits").join("frames");
-                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                let out = dir.join(format!("{} {at}.png", media.name.replace(['/', ':', '\\'], "-")));
-                let png = image::RgbaImage::from_raw(size.0, size.1, rgba).ok_or("the frame couldn't be read")?;
-                png.save(&out).map_err(|e| e.to_string())?;
-                let mut m = Media::from_file(&out).map_err(|e| e.to_string())?;
-                m.name = format!("{} (frozen)", media.name);
+                let m = frozen_file(&ws, &media.name, at, rgba, size)?;
                 Ok::<_, String>((m, shown.map(|(_, _, hidden)| hidden)))
             })();
             let hidden = r.as_ref().ok().map(|(_, h): &(Media, Option<Vec<_>>)| h.clone()).unwrap_or_default();
             let _ = tx.send(Done::Frozen(clip.id, t, r.map(|(m, _)| m), hidden));
+        });
+        cx.notify();
+    }
+
+    /// [`EditSession::freeze`] for a recording's scene: what the canvas shows of it at the playhead, its
+    /// faces hidden where they are.
+    fn freeze_scene(&mut self, clip: Clip, cx: &mut Context<Self>) {
+        let t = self.playhead;
+        let at = clip.source_held(t);
+        let project = self.project.as_ref();
+        let scene = clip.compound.and_then(|id| project?.compound(id)).cloned();
+        let (Some(scene), Some(mut o), Some(ws)) = (scene, self.owned(), self.workspace.clone()) else { return };
+        let on = |cuts: Vec<(u64, u64)>, t: u64| cuts.iter().any(|(a, b)| (*a..*b).contains(&t));
+        use lightair_render::covers;
+        // (under a cover on the canvas or in the scene, or where one would have to be)
+        if on(covers::hidden(o.view(), &clip), at) || on(covers::covers(&o.seq), t) || on(covers::covers(&scene.sequence), at) {
+            self.note = Some("A privacy cut hides this frame. Remove the cut here first to freeze it.".into());
+            cx.notify();
+            return;
+        }
+        // (what's behind the scene stays the canvas's)
+        let name = scene.name;
+        o.seq = scene.sequence;
+        o.seq.background = None;
+        let tx = self.tx.clone();
+        self.note = Some("Freezing the frame…".into());
+        std::thread::spawn(move || {
+            let r = (|| {
+                if !lightair_render::face_blur::prepare_at(o.view(), at) {
+                    return Err("its faces couldn't be found to blur them".to_string());
+                }
+                let mut r = SequenceRenderer::new(o.view()).map_err(|e| e.to_string())?;
+                let (rgba, size) = r.whole_still(at).ok_or("the frame couldn't be read")?;
+                frozen_file(&ws, &name, at, rgba, size)
+            })();
+            let _ = tx.send(Done::Frozen(clip.id, t, r, None));
         });
         cx.notify();
     }
@@ -237,20 +290,56 @@ impl EditSession {
         };
         self.note = None;
         let mut made = None;
+        // (inside a scene the show's clock goes on, its sound with it: the frame is over the clip's next
+        // 3 s, and nothing after it moves)
+        let inside = self.outer_scene().is_some();
+        // (its sound opens with it; a raw take's objects are linked too, and only this one stands still)
+        let linked = |s: &Sequence| -> Vec<Id> {
+            let alone = !self.linkage || inside || s.clip(clip).is_none_or(|c| c.object.is_some());
+            let sound = |c: &Id| s.find(*c).is_some_and(|(t, _)| s.tracks[t].kind == TrackKind::Audio && !s.tracks[t].locked);
+            let with = if alone { Vec::new() } else { s.linked(clip) };
+            with.into_iter().filter(|c| *c != clip && sound(c)).collect()
+        };
+        let sounds = self.seq().map(linked).unwrap_or_default();
         self.change(
             |s| {
                 let Some((track, _)) = s.find(clip) else { return };
                 let of = s.clip(clip).cloned();
-                if s.clip(clip).is_some_and(|c| c.start_ms < t) {
-                    s.split(clip, t);
+                let mut long = 3_000;
+                if inside {
+                    let end = s.clip(clip).map_or(t, |c| c.end_ms());
+                    long = long.min(end.saturating_sub(t)).max(1);
+                    if t + long < end {
+                        s.split(clip, t + long);
+                    }
                 }
-                // what's after moves on by the frame's 3 s
-                for c in s.tracks[track].clips.iter_mut().filter(|c| c.start_ms >= t) {
-                    c.start_ms += 3_000;
+                let mut tracks = vec![track];
+                tracks.extend(sounds.iter().filter_map(|c| s.find(*c)).map(|f| f.0));
+                tracks.sort_unstable();
+                tracks.dedup();
+                let halves: Vec<Id> = [clip].into_iter().chain(sounds).collect();
+                split_together(s, &halves, t);
+                if inside {
+                    s.tracks[track].clips.retain(|c| !(t..t + long).contains(&c.start_ms));
+                } else {
+                    // what's after moves on by the frame's 3 s
+                    for on in tracks {
+                        for c in s.tracks[on].clips.iter_mut().filter(|c| c.start_ms >= t) {
+                            c.start_ms += long;
+                        }
+                    }
                 }
                 let id = s.add_media(m);
-                let mut still = Clip::new(id, t, 3_000);
-                still.out_ms = 3_000;
+                let mut still = Clip::new(id, t, long);
+                still.out_ms = long;
+                // a scene: as its clip is shown
+                if let Some(c) = of.as_ref().filter(|c| c.is_scene()) {
+                    still.transform = c.transform_at(t);
+                    (still.crop, still.radius, still.border) = (c.crop_at(t), c.radius, c.border);
+                    (still.flip_h, still.flip_v, still.tilt) = (c.flip_h, c.flip_v, c.tilt);
+                    (still.blend, still.filter, still.effects) = (c.blend, c.filter, c.effects_at(t));
+                    (still.key, still.masks, still.grade) = (c.key.clone(), c.masks.clone(), c.grade.clone());
+                }
                 // an object of a raw take: where it was, with what's hidden on it
                 if let Some(c) = of.filter(|c| c.object.is_some()) {
                     still.transform = c.transform_at(t);

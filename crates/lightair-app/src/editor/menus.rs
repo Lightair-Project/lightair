@@ -178,7 +178,7 @@ pub(super) fn clip_menu(menu: PopupMenu, ed: &Ed, cx: &mut Context<PopupMenu>) -
         .item(entry(ed, if f.muted { "Unmute" } else { "Mute" }, if f.muted { "volume-2" } else { "volume-x" }, "", false, move |e, _, cx| e.set_muted(!f.muted, cx)))
         .separator();
     // (a picture's: a sound clip, or a compound of sound, has none to freeze or turn)
-    if f.picture && !f.scene {
+    if f.picture {
         menu = menu.item(entry(ed, "Freeze frame", "snowflake", "", false, |e, _, cx| e.freeze(cx)));
     }
     if f.reversible {

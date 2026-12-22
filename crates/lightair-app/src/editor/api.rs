@@ -1553,8 +1553,9 @@ impl Model {
         if let Some(scene) = self.seq().filter(|_| id_of(key).is_none()).and_then(named) {
             return Ok(scene);
         }
-        let id = id_of(key)
-            .ok_or_else(|| Refusal::Invalid(format!("{key} isn't a clip id (editor.timeline.get lists them)")))?;
+        let id = id_of(key).ok_or_else(|| {
+            Refusal::Invalid(format!("{key} isn't a clip id, nor the name of one scene here (editor.timeline.get lists them)"))
+        })?;
         self.seq()
             .and_then(|s| s.clip(id))
             .map(|c| c.id)

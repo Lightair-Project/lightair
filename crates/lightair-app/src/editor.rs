@@ -1533,6 +1533,9 @@ impl EditSession {
         if p.canvas(self.canvas).is_none() {
             self.canvas = p.canvases[0].id;
         }
+        // (out of any scene or compound clip of the one open before)
+        self.compound_trail.clear();
+        self.scene_view.clear();
         if let Some(mut s) = p.seq_mut(self.canvas) {
             s.absorb_take_zooms();
         }
