@@ -649,6 +649,26 @@ fn with_or_without(settings: &Value, key: &str, value: Option<Value>) -> Value {
     s
 }
 
+/// "Raw take", as the Capture section's labels.
+fn take_label() -> Div {
+    div().flex_none().w(px(CAPTURE_LABEL_W)).text_size(px(12.)).text_color(tok::text_secondary()).child("Raw take")
+}
+
+/// The fastest refresh rate of the displays (Hz; 0 when none is known), looked at again at most
+/// every 10 s (a display plugged in or its rate changed).
+fn fastest_display_hz() -> f64 {
+    static SEEN: std::sync::Mutex<Option<(std::time::Instant, f64)>> = std::sync::Mutex::new(None);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, hz)) = *seen
+        && at.elapsed() < std::time::Duration::from_secs(10)
+    {
+        return hz;
+    }
+    let hz = crate::setup::displays().iter().filter_map(|d| d.hz).fold(0.0, f64::max);
+    *seen = Some((std::time::Instant::now(), hz));
+    hz
+}
+
 /// A frame rate as the Inspector writes it: "60", "29.97".
 fn rate_text(fps: f64) -> String {
     if (fps - fps.round()).abs() < 0.01 { format!("{:.0}", fps.round()) } else { format!("{fps:.2}") }
@@ -962,6 +982,66 @@ impl StudioWindow {
             .child(ui::switch(id, on).on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx))))
     }
 
+    /// How often a raw take records this screen: the canvas's rate, or 30, 60 or 120 (120 only
+    /// where a display shows 120; docs/plans/screen-studio-leftovers.md, SS3-2).
+    fn take_rate_row(&self, source: &Source, cx: &mut Context<Self>) -> Div {
+        let (id, settings) = (source.id, source.settings.clone());
+        let now = kinds::take_fps(&settings);
+        let canvas = match self.studio.read(cx).workspace().primary_canvas().fps().round() as u32 {
+            24 => "Canvas · 24",
+            25 => "Canvas · 25",
+            30 => "Canvas · 30",
+            50 => "Canvas · 50",
+            60 => "Canvas · 60",
+            100 => "Canvas · 100",
+            120 => "Canvas · 120",
+            _ => "Canvas",
+        };
+        let fastest = fastest_display_hz();
+        let mut rates = vec![(canvas, None), ("30", Some(30)), ("60", Some(60))];
+        let offers_120 = fastest >= 119.0 || now == Some(120);
+        if offers_120 {
+            rates.push(("120", Some(120)));
+        }
+        let mut about = "How often a raw take records this screen. Canvas follows the canvas's rate. 120 needs a 120 Hz display, and makes bigger files and more work for the Mac. Cameras record at their own rate.".to_string();
+        if !offers_120 && fastest > 0.0 {
+            about += &format!(" This display runs at {fastest:.0} Hz, so 120 isn't offered.");
+        }
+        let options = rates.iter().map(|(name, fps)| (*name, *fps == now)).collect();
+        let pick = move |this: &mut Self, i: usize, cx: &mut Context<Self>| {
+            let settings = with_or_without(&settings, kinds::TAKE_FPS, rates[i].1.map(|f| json!(f)));
+            this.exec(Command::SetSourceSettings { source: id, settings }, cx)
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(take_label())
+            .child(div().flex_1().min_w_0().child(crate::zoom_clicks::choices("capture-take-fps", options, pick, cx)))
+            .child(ui::info("capture-take-info", about))
+    }
+
+    /// A camera's Background section: whether a raw take keeps its background blur or removal
+    /// apart, so the Editor can change it.
+    pub(super) fn background_section(&self, source: &Source, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if source.kind != kinds::CAMERA {
+            return None;
+        }
+        let on = kinds::take_background(&source.settings);
+        let settings = with_or_without(&source.settings, kinds::TAKE_BACKGROUND, on.then_some(json!(false)));
+        let cmd = Command::SetSourceSettings { source: source.id, settings };
+        let row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_h(px(24.))
+            .child(take_label())
+            .child(ui::switch_small("background-take", on).on_click(cx.listener(move |this, _, _, cx| this.exec(cmd.clone(), cx))))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(tok::text()).child(if on { "Can be changed later" } else { "Recorded as it is" }))
+            .child(ui::info("background-take-info", "On: a raw take keeps this camera's background blur or removal apart, so it can be changed in the Editor. Off: the camera is recorded as it is."));
+        Some(self.section("Background", None, cx).child(row).into_any_element())
+    }
+
     /// The Capture section for a camera, capture card or screen: how it's captured, and what runs.
     pub(super) fn capture_section(&self, source: &Source, cx: &mut Context<Self>) -> Option<AnyElement> {
         let camera = source.kind == kinds::CAMERA;
@@ -1032,6 +1112,9 @@ impl StudioWindow {
             options.push((format!("{} fps", rate_text(f)), on, set("fps", Some(json!(f)))));
         }
         section = section.child(self.capture_menu("capture-fps", "Frame rate", value, detail, options, None, cx));
+        if !camera {
+            section = section.child(self.take_rate_row(source, cx));
+        }
 
         if camera && COLOUR_CHOOSABLE {
             let range = match s["color_range"].as_str() {

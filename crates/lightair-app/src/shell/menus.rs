@@ -62,7 +62,12 @@ impl StudioWindow {
         copy.objects = original
             .objects
             .iter()
-            .map(|l| lightair_model::Object { id: ids[&l.id], parent: l.parent.map(|p| ids[&p]), ..l.clone() })
+            .map(|l| lightair_model::Object {
+                id: ids[&l.id],
+                parent: l.parent.map(|p| ids[&p]),
+                screen: l.screen.clone().map(|s| s.renamed(|c| ids.get(&c).copied())),
+                ..l.clone()
+            })
             .collect();
         let id = copy.id;
         self.exec(Command::AddScene { scene: copy, index: Some(index + 1) }, cx);
@@ -192,7 +197,7 @@ impl StudioWindow {
             .iter()
             .rev()
             .filter(|l| !l.is_empty())
-            .find(|l| self.frame_of(scene, l, canvas).is_some_and(|lo| lo.visible && geo::contains(&lo, p)))
+            .find(|l| self.is_under(scene, l, canvas, p, studio.selection().contains(&l.id)))
             .map(|l| l.id);
         let selection = studio.selection();
         match hit {

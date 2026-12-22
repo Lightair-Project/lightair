@@ -865,13 +865,14 @@ impl StudioWindow {
             }
             Ok("palette") => self.open_palette(window, cx),
             Ok("scene-screen") => {
-                // the scene's Inspector with its screen zoom & pointer on (the zoom always in)
+                // the first screen of the scene in the Inspector, its zoom on (by a key)
                 self.show_place(super::Place::Live, cx);
                 let scene = self.studio.read(cx).selected_scene;
                 if let Some(scene) = scene {
                     let look = lightair_model::ScreenZoomPointer { zoom: lightair_model::ScreenZoomPointer::ZOOM_TOGGLE, ..Default::default() };
-                    self.exec(lightair_model::Command::SetScreenZoomPointer { scene, screen: Some(look) }, cx);
-                    self.select_object(None, cx);
+                    self.exec(lightair_model::Command::SetScreenZoomPointer { scene, object: None, screen: Some(look) }, cx);
+                    let screen = self.studio.read(cx).workspace().scene(scene).and_then(|s| s.objects.iter().find(|o| o.screen.is_some())).map(|o| o.id);
+                    self.select_object(screen, cx);
                 }
             }
             Ok("library") => self.show_place(super::Place::Library, cx),

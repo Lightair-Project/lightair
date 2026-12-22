@@ -35,6 +35,7 @@ mod mixer;
 mod moments_log;
 mod native_preview;
 mod number_field;
+mod zoom_clicks;
 mod now_playing;
 #[cfg(target_os = "macos")]
 mod plugin_editor;

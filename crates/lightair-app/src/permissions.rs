@@ -404,13 +404,13 @@ pub fn all() -> Vec<Permission> {
         Permission {
             key: "input",
             name: "Input monitoring",
-            why: "Screen zoom and pointer: following clicks and typing in screen captures",
+            why: "Zoom and clicks: following clicks and typing in screen captures",
             state: input,
         },
         Permission {
             key: "accessibility",
             name: "Accessibility",
-            why: "Screen zoom: telling typing into a text field from other keys, and its caret. PiAir: using the computer",
+            why: "Zoom and clicks: telling typing into a text field from other keys, and its caret. PiAir: using the computer",
             state: accessibility,
         },
         Permission { key: "music", name: "Control Spotify and Music", why: "The Now playing widget (checked while one of them is open)", state: music },

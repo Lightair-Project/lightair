@@ -50,6 +50,7 @@ mod cant_read;
 mod hierarchy;
 mod inspector;
 mod object_props;
+pub(crate) use object_props::PALETTE;
 mod canvas_text;
 mod colour_field;
 mod connections;
@@ -440,6 +441,8 @@ pub struct StudioWindow {
     /// An effect the mixer asked to see: the Inspector scrolls to its card, then the card pops.
     effect_focus: Rc<RefCell<Option<effects::EffectFocus>>>,
     sliders: RefCell<HashMap<String, inspector::BoundSlider>>,
+    /// A screen's Zoom and clicks panel.
+    zoom_clicks: crate::zoom_clicks::State<Self>,
     /// An Inspector number being dragged, or typed into.
     /// The inspector's number being dragged or typed (crate::number_field).
     number_fields: crate::number_field::Fields<StudioWindow>,
@@ -1138,6 +1141,7 @@ impl StudioWindow {
             motion_frame: Default::default(),
             effect_focus: Default::default(),
             sliders: RefCell::default(),
+            zoom_clicks: Default::default(),
             number_fields: Default::default(),
             effect_sheet: None,
             presence: Default::default(),
@@ -1992,9 +1996,12 @@ impl StudioWindow {
             .filter(|l| self.frame_of(scene, l, canvas).is_some_and(|lo| geo::contains(&lo, (x, y))));
         let hit =
             selected_empty.or_else(|| {
-                scene.objects.iter().rev().filter(|l| !l.is_empty() && !scene.locked(l.id)).find(|l| {
-                    self.frame_of(scene, l, canvas).is_some_and(|lo| lo.visible && geo::contains(&lo, (x, y)))
-                })
+                scene
+                    .objects
+                    .iter()
+                    .rev()
+                    .filter(|l| !l.is_empty() && !scene.locked(l.id))
+                    .find(|l| self.is_under(scene, l, canvas, (x, y), studio.selection().contains(&l.id)))
             });
         // double-click a text object: type into it right there
         if ev.click_count == 2
@@ -4270,6 +4277,17 @@ impl StudioWindow {
         Some(frame)
     }
 
+    /// Whether `object`'s picture is under a point of the canvas, where it's drawn: a camera
+    /// shrinking with a screen's zoom is picked where it's seen, and what it left uncovered isn't
+    /// it. A selected one is grabbed anywhere in its frame too, which stays where it's placed.
+    fn is_under(&self, scene: &Scene, object: &Object, canvas: Id, p: (f32, f32), selected: bool) -> bool {
+        let Some(frame) = self.frame_of(scene, object, canvas).filter(|f| f.visible) else { return false };
+        match lightair_host::show::shrunk(canvas, object.id) {
+            Some(s) => geo::contains(&s.layout(&frame), p) || (selected && geo::contains(&frame, p)),
+            None => geo::contains(&frame, p),
+        }
+    }
+
     /// Keeps the compositor showing the object being cropped whole (crop mode), or not.
     fn sync_crop_preview(&mut self, cx: &mut Context<Self>) {
         let studio = self.studio.read(cx);
@@ -6050,8 +6068,7 @@ impl StudioWindow {
                         cx,
                     )
                     .child(self.transition_picker(workspace, &scene, cx));
-                let screen = self.screen_zoom_pointer_section(workspace, &scene, cx);
-                body.child(header).child(info).child(screen).child(transition).into_any_element()
+                body.child(header).child(info).child(transition).into_any_element()
             }
             _ => body.child(div().text_color(tok::text_tertiary()).child("Nothing selected")).into_any_element(),
         };

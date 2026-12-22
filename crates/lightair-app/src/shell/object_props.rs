@@ -102,7 +102,7 @@ pub(super) fn is_media(kind: &str) -> bool {
 
 
 /// Swatches offered for text and colour objects (RGB).
-pub(super) const PALETTE: &[u32] = &[0xFFFFFF, 0x0B0B0F, 0xFF4A3B, 0xFFB020, 0x2BD67B, 0x3B82F6, 0x8B5CF6, 0xF472B6];
+pub(crate) const PALETTE: &[u32] = &[0xFFFFFF, 0x0B0B0F, 0xFF4A3B, 0xFFB020, 0x2BD67B, 0x3B82F6, 0x8B5CF6, 0xF472B6];
 
 /// `settings` with `key` set (a merged copy: the engine updates the source from the whole object).
 fn with(settings: &Value, key: &str, value: Value) -> Value {

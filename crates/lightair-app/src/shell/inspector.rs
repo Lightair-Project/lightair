@@ -141,6 +141,16 @@ impl StudioWindow {
             )
     }
 
+    /// Section `title` goes straight to what it holds next frame: its rows are easing on their own.
+    pub(super) fn follow_section(&self, title: &'static str) {
+        if let Some(fold) = self.section_folds.borrow_mut().get_mut(title)
+            && !self.collapsed.borrow().contains(title)
+        {
+            fold.jump = true;
+        }
+        self.motion_frame.set(true);
+    }
+
     /// A labelled number: drag it sideways to change it (⇧ ten times faster, ⌥ finer; one undo
     /// step per drag), or click it to type one (Enter or clicking away keeps it, Escape doesn't).
     /// `step`: the change per point dragged.
@@ -600,6 +610,9 @@ impl StudioWindow {
             col = col.child(source);
         }
         col = col.children(source.as_ref().and_then(|i| self.capture_section(i, cx)));
+        if source.as_ref().is_some_and(|i| lightair_model::kinds::is_screen(&i.kind)) {
+            col = col.child(self.zoom_clicks_section(workspace, scene, object, cx));
+        }
         col = col.child(transform);
         // under an avatar: what of it this follows
         if let Some(parent) = object.parent.and_then(|p| scene.object(p))
@@ -611,6 +624,7 @@ impl StudioWindow {
             if let Some(content) = self.content_section(source, cx) {
                 col = col.child(content);
             }
+            col = col.children(self.background_section(source, cx));
             col = col.child(self.effects_section(source, cx));
         }
         if workspace.canvases.len() > 1 {
