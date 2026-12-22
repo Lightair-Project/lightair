@@ -122,18 +122,22 @@ impl EditSession {
         );
     }
 
+    /// A picture track hidden, or shown again.
+    pub(super) fn toggle_hidden(&mut self, ti: usize, cx: &mut Context<Self>) {
+        self.change(
+            |s| {
+                let hidden = s.tracks.get(ti).is_some_and(|t| t.hidden);
+                s.set_hidden(ti, !hidden);
+            },
+            cx,
+        );
+    }
+
     /// A track and its clips taken away (a kind's last track stays, emptied).
     fn delete_track(&mut self, ti: usize, cx: &mut Context<Self>) {
         self.pick_only(None);
         self.change(
-            |s| {
-                let Some(kind) = s.tracks.get(ti).map(|t| t.kind) else { return };
-                if s.tracks.iter().filter(|t| t.kind == kind).count() > 1 {
-                    s.tracks.remove(ti);
-                } else {
-                    s.tracks[ti].clips.clear();
-                }
-            },
+            |s| s.delete_track(ti),
             cx,
         );
     }
@@ -230,7 +234,7 @@ pub(super) fn track_menu(menu: PopupMenu, ed: &Ed, ti: usize, window: &mut Windo
         .item(entry(ed, "Add audio track", "music", "", false, |e, _, cx| e.add_track(TrackKind::Audio, cx)))
         .separator();
     menu = match track.kind {
-        TrackKind::Video => menu.item(entry(ed, if track.hidden { "Show track" } else { "Hide track" }, if track.hidden { "eye" } else { "eye-off" }, "", false, toggle(|t| t.hidden = !t.hidden))),
+        TrackKind::Video => menu.item(entry(ed, if track.hidden { "Show track" } else { "Hide track" }, if track.hidden { "eye" } else { "eye-off" }, "", false, move |e, _, cx| e.toggle_hidden(ti, cx))),
         TrackKind::Audio => menu.item(entry(ed, if track.muted { "Unmute track" } else { "Mute track" }, if track.muted { "volume-2" } else { "volume-x" }, "", false, toggle(|t| t.muted = !t.muted))),
     };
     menu.item(entry(ed, if track.locked { "Unlock track" } else { "Lock track" }, if track.locked { "lock-open" } else { "lock" }, "", false, toggle(|t| t.locked = !t.locked)))

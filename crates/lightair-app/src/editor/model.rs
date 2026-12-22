@@ -308,6 +308,9 @@ impl Model {
     /// The undo step for a change from `before`, if something changed.
     fn step(&mut self, before: Version) -> bool {
         if self.same_as(&before) {
+            if let Some(p) = &mut self.project {
+                p.forget_acts();
+            }
             return false;
         }
         self.keep_covered(&before);

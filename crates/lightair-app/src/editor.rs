@@ -2347,6 +2347,10 @@ impl EditSession {
                         Drag::Slide { clip, grab_ms } => trim::slide(seq, &before, clip, t as i64 - grab_ms, len, alone),
                         _ => {}
                     }
+                    // (after: each starts again from the timeline as it was)
+                    if let Drag::Ripple { clip, .. } | Drag::Roll { left: clip } | Drag::Slip { clip, .. } | Drag::Slide { clip, .. } = drag {
+                        seq.act_on_cover(clip);
+                    }
                 }
                 self.after_drag_change();
             }
@@ -3458,14 +3462,14 @@ impl EditSession {
                 .flatten()
                 .and_then(|c| cameras.iter().position(|m| *m == c.media))
                 .map(|i| format!("Camera {}", (b'A' + i.min(25) as u8) as char));
-            let toggle = |icon: &'static str, on: bool, id: usize, f: fn(&mut lightair_render::sequence::Track), cx: &mut Context<Self>| {
+            let toggle = |icon: &'static str, on: bool, id: usize, f: fn(&mut Self, usize, &mut Context<Self>), cx: &mut Context<Self>| {
                 // (narrower than a toolbar's: the name gets the room)
                 ui::icon_button(("ed-tr", ti * 4 + id), icon, if on { tok::text_tertiary() } else { tok::text_secondary() })
                     .size(px(18.))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // (the header's own click picks the track: not this one)
                         cx.stop_propagation();
-                        this.change(|s| if let Some(t) = s.tracks.get_mut(ti) { f(t) }, cx)
+                        f(this, ti, cx)
                     }))
             };
             // M and S on a sound track: lit when on
@@ -3553,10 +3557,10 @@ impl EditSession {
                     // in the Track Inspector
                     let solo = letter("S", track.solo, 3, |t| t.solo = !t.solo, cx);
                     let shown = match track.kind {
-                        TrackKind::Video => [solo.into_any_element(), toggle(if track.hidden { "eye-off" } else { "eye" }, track.hidden, 0, |t| t.hidden = !t.hidden, cx).into_any_element()],
+                        TrackKind::Video => [solo.into_any_element(), toggle(if track.hidden { "eye-off" } else { "eye" }, track.hidden, 0, |this, ti, cx| this.toggle_hidden(ti, cx), cx).into_any_element()],
                         TrackKind::Audio => [letter("M", track.muted, 1, |t| t.muted = !t.muted, cx).into_any_element(), solo.into_any_element()],
                     };
-                    let lock = toggle(if track.locked { "lock" } else { "lock-open" }, track.locked, 2, |t| t.locked = !t.locked, cx);
+                    let lock = toggle(if track.locked { "lock" } else { "lock-open" }, track.locked, 2, |this, ti, cx| this.change(|s| if let Some(t) = s.tracks.get_mut(ti) { t.locked = !t.locked }, cx), cx);
                     // a sound track's level while it plays
                     let meter = (track.kind == TrackKind::Audio).then(|| mixer::level_bar(level.unwrap_or((0.0, 0.0)), 48.0));
                     let camera = camera.map(|c| div().flex_none().text_size(px(10.)).text_color(tok::text_tertiary()).child(c));
