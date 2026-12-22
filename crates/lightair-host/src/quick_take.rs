@@ -675,6 +675,12 @@ impl Run {
 const MIC: &str = "Microphone";
 const SYSTEM: &str = "Computer sound";
 
+fn discarded(shared: &Shared) {
+    let mut s = shared.status.lock();
+    (s.state, s.folder) = (State::Discarded, None);
+    s.parts.clear();
+}
+
 fn run(mut setup: Setup, shared: &Shared, asked: &Receiver<Ask>) {
     let fail = |why: String| {
         tracing::warn!(why, "quick recording: failed");
@@ -710,7 +716,7 @@ fn run(mut setup: Setup, shared: &Shared, asked: &Receiver<Ask>) {
                 *shared.clock.lock() = None;
                 let thrown = run.throw_away();
                 match thrown {
-                    Ok(()) => shared.status.lock().state = State::Discarded,
+                    Ok(()) => discarded(shared),
                     Err(why) => fail(why),
                 }
                 return;
@@ -758,7 +764,7 @@ fn run(mut setup: Setup, shared: &Shared, asked: &Receiver<Ask>) {
         let thrown = run.throw_away();
         match (ended, thrown) {
             (_, Err(why)) => fail(why),
-            (Ended::Asked, _) => shared.status.lock().state = State::Discarded,
+            (Ended::Asked, _) => discarded(shared),
             (Ended::WindowClosed, _) => fail("The window was closed.".into()),
             (Ended::DisplayGone, _) => fail("The display was unplugged.".into()),
             (Ended::DiskFull, _) => fail("There's no room left on the disk to record to.".into()),

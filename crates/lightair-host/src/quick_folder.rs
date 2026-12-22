@@ -185,8 +185,11 @@ fn name_of(file: &Path) -> Option<String> {
 /// Whole or not at all: it's written again and again while the recording runs.
 fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let part = path.with_extension("part");
-    std::fs::write(&part, bytes)?;
-    std::fs::rename(part, path)
+    let written = std::fs::write(&part, bytes).and_then(|_| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(part);
+    }
+    written
 }
 
 impl Sidecars {
@@ -211,6 +214,7 @@ impl Sidecars {
     pub fn finish(self, clock: &FileClock) -> std::io::Result<u64> {
         let ms = (clock.length(crate::clock::now_ns() as i64) / 1_000_000) as u64;
         if let Err(e) = self.keep_zooms(ms) {
+            let _ = std::fs::remove_file(self.folder.join(views::FILE).with_extension("part"));
             tracing::warn!(%e, "quick recording: its zooms couldn't be kept");
         }
         self.write_take(ms, clock)?;

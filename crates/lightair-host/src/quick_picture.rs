@@ -32,8 +32,9 @@ use crate::quick_clock::{At, FileClock};
 
 /// The largest side a picture is recorded at.
 const LONGEST: u32 = 3840;
-/// Pictures waiting for the encoder at most (a capture has eight buffers in all).
-const QUEUED: usize = 3;
+/// Pictures waiting for the encoder at most, through a moment when it has much else to do (a capture
+/// has eight buffers in all: the newest, and those the encoder works on, are the others).
+const QUEUED: usize = 5;
 /// How often the last picture is repeated while no new one comes.
 const STILL: Duration = Duration::from_millis(250);
 /// How long after the end the last pictures captured may still arrive.
@@ -134,7 +135,7 @@ impl Sink {
         Sink {
             hub: hub.clone(),
             #[cfg(windows)]
-            copier: crate::buffers::Copier::new().ahead(QUEUED),
+            copier: crate::buffers::Copier::new().ahead(3),
         }
     }
 
@@ -476,6 +477,7 @@ impl PictureFile {
                 waits: None,
                 put_at: Instant::now(),
                 passed: 0,
+                slowest: Duration::ZERO,
             };
             thread("lightair-quick-picture", move || run.run(&frames, &woken))?
         };
@@ -520,13 +522,21 @@ pub(crate) fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> Result<Jo
     std::thread::Builder::new().name(name.into()).spawn(f).map_err(|e| format!("Couldn't start a thread ({e})."))
 }
 
+/// The most pixels a second a file is encoded in H.264 with: 2560×1440 at 60.
+const H264_PIXELS: u64 = 2560 * 1440 * 60;
+
 /// The time of the picture encoded before the recording starts.
 const WARM_NS: i64 = -10_000_000_000;
 
 fn settings(size: (u32, u32), fps: u32) -> VideoSettings {
     use crate::own_outputs::{Carry, encoded_colour};
+    // a Mac's media engine does about 500 million pixels a second in H.264, all it's asked for
+    // together: a 4K screen at 60 alone is that. In HEVC it does more.
+    let pixels = size.0 as u64 * size.1 as u64 * fps as u64;
+    let large = cfg!(target_os = "macos") && pixels > H264_PIXELS;
+    let codec = if large { VideoCodec::Hevc { main10: false } } else { VideoCodec::H264 };
     // (no reordering: the first picture is out at once)
-    let mut s = VideoSettings::streaming(VideoCodec::H264, size.0, size.1, fps, kbps(size, fps));
+    let mut s = VideoSettings::streaming(codec, size.0, size.1, fps, kbps(size, fps));
     s.keyframe_interval_s = 1.0;
     s.color = encoded_colour(Default::default(), Carry::File { range: None }, true);
     s
@@ -558,6 +568,8 @@ struct Pictures {
     put_at: Instant,
     /// Pictures another took the place of: the screen is drawn faster than the file.
     passed: u64,
+    /// The longest the encoder took to take one.
+    slowest: Duration,
 }
 
 impl Pictures {
@@ -637,7 +649,10 @@ impl Pictures {
             self.next_key = slot + self.num;
         }
         let pts = (slot as i128 * 1_000_000_000 / self.num as i128) as i64;
-        if let Err(e) = self.encoder.encode(&t.buffer, pts, key) {
+        let began = Instant::now();
+        let encoded = self.encoder.encode(&t.buffer, pts, key);
+        self.slowest = self.slowest.max(began.elapsed());
+        if let Err(e) = encoded {
             self.progress.lost.fetch_add(1, Ordering::Relaxed);
             tracing::debug!(%e, "quick recording: a picture was refused");
             if key {
@@ -681,7 +696,12 @@ impl Pictures {
             self.put(last);
         }
         self.encoder.flush();
-        tracing::debug!(passed = self.passed, "quick recording: pictures drawn faster than the file is");
+        tracing::debug!(
+            passed = self.passed,
+            refused = self.progress.lost.load(Ordering::Relaxed),
+            slowest_ms = self.slowest.as_secs_f64() * 1000.0,
+            "quick recording: a file's pictures are all encoded"
+        );
     }
 }
 

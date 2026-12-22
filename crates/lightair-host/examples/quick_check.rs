@@ -18,6 +18,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("window") => window::run(&args[1..]),
         Some("record") => record::run(&args[1..]),
+        Some("read") => read::run(&args[1..]),
         _ => eprintln!("quick_check record out=<folder> [secs=] [target=window|area] [sound=1] [camera=1] [script=]"),
     }
 }
@@ -25,6 +26,59 @@ fn main() {
 #[cfg(not(all(target_os = "macos", feature = "test-hooks")))]
 fn main() {
     eprintln!("quick_check runs on macOS, built with --features test-hooks,lightair-platform/test-hooks");
+}
+
+/// Opens a finished folder with the Editor's own reader, says what it made of it, and draws frames of
+/// it (`<folder> <out>.rgba <ms>…`, 640 wide).
+#[cfg(all(target_os = "macos", feature = "test-hooks"))]
+mod read {
+    use lightair_render::sequence::{Media, Project};
+
+    pub fn run(args: &[String]) {
+        let folder = std::path::Path::new(&args[0]);
+        let mut p =
+            Project::new("Quick", lightair_store::raw_timeline::Timeline::read(folder).expect("a timeline").canvas, 60);
+        p.first_mut().add_parts(Media::studio_take_layout(folder), Some(0), None, None);
+        let seq = &p.canvases[0].sequence;
+        for t in &seq.tracks {
+            for c in &t.clips {
+                let m = p.media.iter().find(|m| m.id == c.media);
+                println!(
+                    "{:?} {:?} hidden {}: {}..{} ms of {:?}, at {:?}, {} zooms on it",
+                    t.kind,
+                    t.name,
+                    t.hidden,
+                    c.start_ms,
+                    c.start_ms + c.out_ms - c.in_ms,
+                    m.map(|m| (m.duration_ms, m.width, m.height)),
+                    (c.transform.x, c.transform.y, c.transform.scale),
+                    c.zooms.len()
+                );
+            }
+        }
+        for z in &seq.zooms {
+            println!(
+                "canvas zoom {}..{} ×{} at {:?}, {} camera(s) staying put",
+                z.start_ms,
+                z.end_ms,
+                z.scale,
+                z.focus,
+                z.stay.len()
+            );
+        }
+        println!(
+            "item: {:?}",
+            lightair_store::recordings::studio_take_item(folder).map(|i| (i.kind, i.files.len(), i.duration_ms))
+        );
+        if let Some(out) = args.get(1) {
+            let mut r = lightair_render::seqrender::SequenceRenderer::new_with(p.first(), Some((640, 640)))
+                .expect("a renderer");
+            let all: Vec<u8> =
+                args[2..].iter().filter_map(|t| t.parse().ok()).flat_map(|t| r.frame(t).to_vec()).collect();
+            println!("frames of {:?}", all.len() / 4 / args[2..].len().max(1));
+            std::fs::write(out, all).expect("the frames written");
+        }
+    }
 }
 
 /// What's drawn: a counter and the clock as bits, over a grid with a bar moving across it.
