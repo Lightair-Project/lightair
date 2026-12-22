@@ -256,12 +256,11 @@ const NOBODY: f32 = -48.0;
 /// computer's as it was, 12 dB lower while someone speaks (the Editor's own ducking). Both are
 /// the clips' own settings, to be changed in the Editor.
 fn sound(s: &mut SeqMut) {
-    let of = |c: &Clip| s.media.iter().find(|m| m.id == c.media).map(|m| m.path.clone());
+    let of = |c: &Clip| s.media.iter().find(|m| m.id == c.media);
     let mut heard: Vec<(usize, bool, PathBuf)> = Vec::new();
     for (i, t) in s.seq.tracks.iter().enumerate().filter(|(_, t)| t.kind == TrackKind::Audio) {
-        let Some(path) = t.clips.first().and_then(of) else { continue };
-        let theirs = t.name.as_deref().is_some_and(|n| n.contains("Microphone"));
-        heard.push((i, theirs, path));
+        let Some(m) = t.clips.first().and_then(of) else { continue };
+        heard.push((i, m.name.ends_with("Microphone"), m.path.clone()));
     }
     let mic = heard.iter().any(|(_, mic, _)| *mic);
     for (i, is_mic, path) in heard {
@@ -288,8 +287,10 @@ fn measured(file: &Path) -> Option<lightair_render::loudness::Loudness> {
     let format = wav.format();
     let channels = format.channels.max(1) as usize;
     let mut meter = lightair_render::loudness::Meter::new(format.rate);
+    // (one channel is shared out over two in the mix, each 3 dB lower)
+    let share = if channels == 1 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
     while let Some(some) = wav.read(48_000) {
-        let stereo: Vec<f32> = some.chunks_exact(channels).flat_map(|f| [f[0], f[channels - 1]]).collect();
+        let stereo: Vec<f32> = some.chunks_exact(channels).flat_map(|f| [f[0] * share, f[channels - 1] * share]).collect();
         meter.push(&stereo);
     }
     Some(meter.loudness())

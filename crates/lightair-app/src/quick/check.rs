@@ -181,9 +181,12 @@ pub fn feed(setup: &mut Setup) {
     let hub = Arc::new(Hub::default());
     let weak = Arc::downgrade(&hub);
     std::thread::spawn(move || {
-        let (w, h) = (1800usize, 1200usize);
+        // (`LIGHTAIR_CHECK_FILM=3024x1964`: another size)
+        let size = std::env::var("LIGHTAIR_CHECK_FILM").ok();
+        let size = size.and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
+        let (w, h): (usize, usize) = size.unwrap_or((1800, 1200));
         let began = Instant::now();
-        let mut px = vec![90u8; w * h * 4];
+        let mut px = page(w, h);
         for n in 1u32.. {
             let Some(hub) = weak.upgrade() else { break };
             // the frame's number as bits along the top
@@ -209,6 +212,40 @@ pub fn feed(setup: &mut Setup) {
         tone(into, 880.0, 2);
         setup.fed_system_sound = Some(SoundFrom::Fed(fed));
     }
+}
+
+/// What the made-up screen shows: a page of colours, a chart and a list.
+fn page(w: usize, h: usize) -> Vec<u8> {
+    let mut px = vec![255u8; w * h * 4];
+    let mut fill = |x: usize, y: usize, bw: usize, bh: usize, c: u32| {
+        for row in y..(y + bh).min(h) {
+            for p in px[(row * w + x) * 4..(row * w + (x + bw).min(w)) * 4].as_chunks_mut::<4>().0 {
+                *p = [c as u8, (c >> 8) as u8, (c >> 16) as u8, 255];
+            }
+        }
+    };
+    fill(0, 0, w, h, 0xF6F7FB);
+    fill(0, 0, w, 90, 0xE2E4EE);
+    fill(0, 90, 330, h - 90, 0xEDEFF6);
+    for (i, k) in [180, 140, 205, 155, 125].into_iter().enumerate() {
+        fill(56, 180 + 86 * i, k, 26, if i == 1 { 0x5B6CF0 } else { 0xB9BED2 });
+    }
+    for (i, c) in [0x5B6CF0, 0x18A999, 0xF2994A, 0xE4577B].into_iter().enumerate() {
+        fill(400 + 240 * i, 250, 210, 125, c);
+    }
+    fill(530, 430, 270, 92, 0x20243C);
+    for (i, c) in [0x18A999, 0xF2994A, 0xE4577B].into_iter().enumerate() {
+        let y = 590 + 172 * i;
+        fill(400, y, 930, 140, 0xFFFFFF);
+        fill(440, y + 40, 60, 60, c);
+        fill(540, y + 38, 360, 26, 0x8F95AC);
+        fill(540, y + 78, 550, 26, 0xC6CADA);
+    }
+    fill(1410, 160, 330, 390, 0xFFFFFF);
+    for (i, k) in [110, 180, 150, 260, 210].into_iter().enumerate() {
+        fill(1455 + 52 * i, 510 - k, 36, k, 0x8190F4);
+    }
+    px
 }
 
 fn tone(mut into: SoundFeed, hz: f64, channels: usize) {

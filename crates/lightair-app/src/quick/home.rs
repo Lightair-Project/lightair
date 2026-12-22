@@ -194,7 +194,7 @@ pub fn edit(job: Arc<Job>, cx: &mut App) {
             });
             show(cx);
             if let Some(q) = global(cx).filter(|_| made.is_none()) {
-                q.update(cx, |q, cx| q.say(Notice::warning("The recording couldn’t be opened", None), cx));
+                q.update(cx, |q, cx| q.say(Notice::warning("The recording couldn't be opened", None), cx));
             }
         });
     })

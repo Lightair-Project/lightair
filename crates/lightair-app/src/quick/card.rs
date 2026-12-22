@@ -120,7 +120,7 @@ impl Card {
         }
         match self.job.stage() {
             Stage::Failed(_) => {
-                Some(("The video couldn’t be made".into(), "The recording is safe in the Library.".into()))
+                Some(("The video couldn't be made".into(), "The recording is safe in the Library.".into()))
             }
             _ => None,
         }
@@ -159,10 +159,32 @@ pub fn cards_at(cards: &[&Card], s: &Screen) -> Frame {
     Frame::new(s.work.x, (s.work.y + s.work.h - h).round(), w.round(), h.round())
 }
 
+/// Where a notice as large as `n` (its own room for a shadow, `around`, included) goes over the cards.
+pub fn over_cards(cards: &[&Card], n: Frame, around: f64, s: &Screen) -> Frame {
+    let u = s.unit;
+    let low = WORDS as f64 - cards.first().map_or(0.0, |c| c.middle() as f64);
+    let top = cards_at(cards, s).y + (AROUND + low) * u;
+    Frame::new(s.work.x + (EDGE - around) * u, (top - (BETWEEN - around) * u - n.h).round(), n.w, n.h)
+}
+
 impl Quick {
     /// The cards on the screen, the newest last.
     pub fn cards_shown(&self) -> Vec<&Card> {
-        self.cards.iter().filter(|c| !c.away).collect()
+        let shown = self.cards.iter().filter(|c| !c.away);
+        // (on a low display only as many as there's room for)
+        let Some(s) = self.desk.screens.get(self.recorded_on).or(self.desk.screens.first()) else { return Vec::new() };
+        let room = s.work.h / s.unit - EDGE;
+        let mut high = 0.0;
+        let mut cards: Vec<&Card> = Vec::new();
+        for c in shown.rev() {
+            high += c.high() - WORDS as f64 + BETWEEN;
+            if !cards.is_empty() && high > room {
+                break;
+            }
+            cards.push(c);
+        }
+        cards.reverse();
+        cards
     }
 
     /// Shows a recording's card. `early`: why it ended by itself.
@@ -271,7 +293,7 @@ impl Quick {
         }
         let last = self.kept.last.clone();
         let Some(job) = last.and_then(|l| Job::of(&l, self.kept.last_video.as_deref())) else {
-            return self.say(Notice::warning("The last recording isn’t there any more", None), cx);
+            return self.say(Notice::warning("The last recording isn't there any more", None), cx);
         };
         // (its video wasn't made: the disk was full then, or Lightair quit)
         if job.video().is_none() {
@@ -427,7 +449,7 @@ impl Quick {
             Want::Find => lightair_platform::files::reveal(&video).is_ok(),
         };
         if !done {
-            self.say(Notice::warning(format!("{} didn’t work", want.face().0), None), cx);
+            self.say(Notice::warning(format!("{} didn't work", want.face().0), None), cx);
         }
         self.redraw(&[Piece::Cards], cx);
     }
@@ -779,15 +801,12 @@ impl Render for Cards {
         surfaces::drawn(Piece::Cards);
         let now = Instant::now();
         let mut moving = false;
-        let at: Vec<(f32, f32)> = self.quick.update(cx, |q, _| {
-            let shown = q.cards.iter_mut().filter(|c| !c.away);
-            let at = shown.map(|c| {
+        self.quick.update(cx, |q, _| {
+            for c in q.cards.iter_mut().filter(|c| !c.away) {
                 let to = c.middle();
-                let middle = c.middle.toward(to, now);
+                c.middle.toward(to, now);
                 moving |= c.middle.moving(now) || c.slide.moving(now);
-                (c.slide.value(now), middle)
-            });
-            at.collect()
+            }
         });
         if moving {
             window.request_animation_frame();
@@ -797,9 +816,9 @@ impl Render for Cards {
         let pressed = q.cards.iter().any(|c| c.press.is_some());
         let out = (EDGE + WIDE + AROUND) as f32;
         let mut col = div().absolute().left_0().bottom(px(EDGE as f32)).flex().flex_col().gap(px(BETWEEN as f32));
-        for (c, (slide, middle)) in cards.into_iter().zip(at) {
-            let left = EDGE as f32 - out * (1.0 - slide);
-            col = col.child(div().ml(px(left)).child(self.card(c, middle)));
+        for c in cards {
+            let left = EDGE as f32 - out * (1.0 - c.slide.value(now));
+            col = col.child(div().ml(px(left)).child(self.card(c, c.middle.value(now))));
         }
         let follow = self.quick.clone();
         look::piece(cx).overflow_hidden().child(col).when(pressed, |d| {

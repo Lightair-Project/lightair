@@ -9,7 +9,7 @@ use super::surfaces::{self, Piece};
 use super::{Ask, Notice, Quick, bar, home, look};
 
 /// The room around a card for its shadow.
-const AROUND: f64 = 26.0;
+pub const AROUND: f64 = 26.0;
 
 // ---------------------------------------------------------------- 3, 2, 1
 

@@ -857,8 +857,7 @@ impl Quick {
             let n = self.notice.as_ref().filter(|n| !n.by_icon).and(screens.get(self.recorded_on)).unwrap_or(on);
             let mut at = cards::notice_at(self.notice.as_ref(), n);
             if !cards.is_empty() && self.notice.as_ref().is_some_and(|n| !n.by_icon) {
-                // (over the cards: their window begins above them)
-                at.y = card::cards_at(&cards, there).y - at.h + 60.0 * n.unit;
+                at = card::over_cards(&cards, at, cards::AROUND, there);
             }
             put(Piece::Notice, at, n.unit, false);
         }

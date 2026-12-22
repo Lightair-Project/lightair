@@ -24,7 +24,7 @@ use lightair_host::outputs::runtime;
 use lightair_host::quick_take;
 use lightair_model::Id;
 use lightair_render::media;
-use lightair_render::sequence::{Media, Project};
+use lightair_render::sequence::{Media, MediaKind, Project};
 use lightair_store::recordings::{File, Index, Item, Kind, is_raw_folder, studio_take_item, thumbnails_dir};
 
 use super::after::Mark;
@@ -220,7 +220,7 @@ impl Job {
             if self.has_parts()
                 && let Some(p) = self.project()
             {
-                return Film::of(p)?.picture(at, STILL);
+                return Film::of(p)?.picture(outside_zooms(p, at), STILL);
             }
             let video = self.video()?;
             let m = Media::from_file(&video).ok()?;
@@ -240,10 +240,17 @@ impl Job {
         if live || recording || runtime().any_recording_running() { Pace::Played } else { Pace::Free }
     }
 
-    fn run(&self) -> Result<PathBuf, String> {
+    /// It's an older one nobody waits for, and one with a card waits: that's made first.
+    fn gives_way(&self) -> bool {
+        let old = |j: &Job| j.left.load(Ordering::Relaxed) && !j.asked.load(Ordering::Relaxed);
+        old(self) && queue().waiting.iter().any(|j| !old(j) && !matches!(j.pace(), Pace::Wait))
+    }
+
+    fn run(&self) -> Result<PathBuf, Stop> {
         let _ = std::fs::remove_file(self.folder.join(HALF));
         let project = self.project().ok_or("Its files couldn't be read.")?;
         let film = Film::of(project).ok_or("Its files couldn't be read.")?;
+        parts_read(project)?;
         let settings = project.canvases[0].sequence.export.unwrap_or_default();
         let sound = settings.audio.is_some();
         let needs = settings.estimate(film.size(), film.fps(), film.duration_ms()).unwrap_or(0);
@@ -254,13 +261,17 @@ impl Job {
         let half = self.folder.join(HALF);
         let frame = Duration::from_secs_f64(1.0 / film.fps().max(1.0));
         let mut last = Instant::now();
-        let mut stopped = false;
+        let mut stopped = None;
         let began = Instant::now();
         let written = film.export(&project.name, &half, |f| {
             self.done.store((f * 1000.0) as u32, Ordering::Relaxed);
             loop {
                 if queue().quitting {
-                    stopped = true;
+                    stopped = Some(Stop::Quitting);
+                    return false;
+                }
+                if self.gives_way() {
+                    stopped = Some(Stop::GivesWay);
                     return false;
                 }
                 match self.pace() {
@@ -275,8 +286,8 @@ impl Job {
             last = Instant::now();
             true
         });
-        if stopped {
-            return Err(String::new());
+        if let Some(why) = stopped {
+            return Err(why);
         }
         let written = written.map_err(|e| if free() < ROOM { NO_ROOM.to_string() } else { e })?;
         tracing::info!(
@@ -329,6 +340,11 @@ impl Job {
         if !quick || !is_raw_folder(&self.folder) || video.starts_with(&self.folder) {
             return;
         }
+        if !self.project().is_some_and(|p| parts_whole(p, &self.folder)) {
+            return tracing::warn!(
+                "quick record: the parts stay, one of them is missing or shorter than the recording"
+            );
+        }
         let sizes = self.project().map(|p| {
             let s = &p.canvases[0].sequence;
             (s.size, s.duration_ms(), s.export.is_some_and(|e| e.audio.is_some()))
@@ -357,6 +373,22 @@ impl Job {
     }
 }
 
+/// Why a video wasn't made.
+enum Stop {
+    /// In plain words.
+    Failed(String),
+    /// Lightair quits: it's made after the next start.
+    Quitting,
+    /// Another's turn: it's made after that.
+    GivesWay,
+}
+
+impl<T: Into<String>> From<T> for Stop {
+    fn from(why: T) -> Stop {
+        Stop::Failed(why.into())
+    }
+}
+
 enum Pace {
     Wait,
     Played,
@@ -379,6 +411,42 @@ fn project_in(folder: &Path, video: Option<PathBuf>) -> Option<Project> {
     let mut p = project_of(&item, None)?;
     style::mark(&mut p, folder);
     Some(p)
+}
+
+/// Whether the recording's screen can be read: without it, or from a damaged file, the video would be
+/// black.
+fn parts_read(p: &Project) -> Result<(), String> {
+    if !p.media.iter().any(|m| m.screen.is_some()) {
+        return Err("The screen's file can't be read.".into());
+    }
+    for m in p.media.iter().filter(|m| m.kind == MediaKind::Video) {
+        media::frame_at(&m.path, m.duration_ms / 2, (64, 64)).map_err(|e| format!("{} can't be read: {e}", m.name))?;
+    }
+    Ok(())
+}
+
+/// Whether every file the recording in `folder` has is in its project and lasts as long as it does: with
+/// one missing or ending early, its video isn't all there was.
+fn parts_whole(p: &Project, folder: &Path) -> bool {
+    let take: serde_json::Value =
+        std::fs::read(folder.join("take.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let named = |list: &serde_json::Value, of: fn(&serde_json::Value) -> Option<&str>| -> Vec<PathBuf> {
+        list.as_array().into_iter().flatten().filter_map(of).map(|f| folder.join(f)).collect()
+    };
+    let mut files = named(&take["video"], |v| v["file"].as_str());
+    files.extend(named(&take["audio"], |a| a.as_str()));
+    let ms = p.canvases[0].sequence.duration_ms();
+    files.iter().all(|f| p.media.iter().any(|m| m.path == *f && m.duration_ms + 500 >= ms))
+}
+
+/// The moment nearest `at` that no zoom is in: the whole picture says best what was recorded.
+fn outside_zooms(p: &Project, at: u64) -> u64 {
+    let seq = &p.canvases[0].sequence;
+    // (a zoom is still going out for a moment after it)
+    let zoomed = |t: u64| seq.zooms.iter().any(|z| z.start_ms <= t + 100 && t < z.end_ms + 1_200);
+    let end = seq.duration_ms().saturating_sub(1);
+    let free = (0..=end / 100).map(|n| n * 100).filter(|t| !zoomed(*t));
+    free.min_by_key(|t| t.abs_diff(at)).unwrap_or(at)
 }
 
 /// The video's place: beside the folder, with its name.
@@ -446,9 +514,12 @@ fn work() {
                     q.running = false;
                     return;
                 }
-                // (what's asked for first, then the oldest that may)
-                let asked = q.waiting.iter().position(|j| j.asked.load(Ordering::Relaxed));
-                let next = asked.or_else(|| q.waiting.iter().position(|j| !matches!(j.pace(), Pace::Wait)));
+                // (what's asked for first, then one with a card, then the oldest that may)
+                let find = |f: &dyn Fn(&Job) -> bool| q.waiting.iter().position(|j| f(j));
+                let may = |j: &Job| !matches!(j.pace(), Pace::Wait);
+                let next = find(&|j| j.asked.load(Ordering::Relaxed))
+                    .or_else(|| find(&|j| !j.left.load(Ordering::Relaxed) && may(j)))
+                    .or_else(|| find(&may));
                 if let Some(job) = next.and_then(|n| q.waiting.remove(n)) {
                     q.now = Some(job.clone());
                     break job;
@@ -464,6 +535,7 @@ fn work() {
         // (a picture that can't be drawn is this video's problem, not the next one's)
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
             .unwrap_or_else(|_| Err("It couldn't be drawn.".into()));
+        let mut again = false;
         match made {
             Ok(video) => {
                 job.file(&video);
@@ -472,16 +544,25 @@ fn work() {
                 job.set(Stage::Made(video));
                 job.let_parts_go();
             }
-            // (quitting: it's made after the next start)
-            Err(why) if why.is_empty() => job.set(Stage::Not),
-            Err(why) => {
+            Err(Stop::Quitting) => job.set(Stage::Not),
+            Err(Stop::GivesWay) => {
+                job.done.store(0, Ordering::Relaxed);
+                job.set(Stage::Waiting);
+                again = true;
+            }
+            Err(Stop::Failed(why)) => {
                 let _ = std::fs::remove_file(job.folder.join(HALF));
                 tracing::warn!(why, "quick record: the video couldn't be made");
                 job.set(Stage::Failed(why));
             }
         }
-        job.asked.store(false, Ordering::Relaxed);
-        queue().now = None;
+        let mut q = queue();
+        q.now = None;
+        if again {
+            q.waiting.push_back(job);
+        } else {
+            job.asked.store(false, Ordering::Relaxed);
+        }
     }
 }
 
