@@ -3397,7 +3397,7 @@ impl EditSession {
                 };
                 // a multicam cut: the multicam and the angle it shows
                 let (icon, what) = if c.angle.is_some() { ("layout-grid", "Multicam") } else { (icon, what) };
-                let shown_name = self.angle_name(&c).unwrap_or_else(|| m.name.clone());
+                let shown_name = self.angle_name(&c).unwrap_or_else(|| lightair_render::scene_clips::own_name(&m).to_string());
                 let head_row = self.inspector_head(icon, shown_name, format!("{what} · {}", short(c.len_ms())));
                 // a file that can't be read: why, and Replace file…, under the head
                 head = Some(match self.cant_read_card(&m, cx) {
@@ -3709,6 +3709,8 @@ impl EditSession {
                     _ if c.cover.is_some() => lightair_render::covers::NAME.to_string(),
                     // a multicam cut: the multicam and the angle it shows
                     _ if c.angle.is_some() => self.angle_name(c).unwrap_or_else(|| "Multicam".into()),
+                    // (a recording's shape: the object it was)
+                    (Some(Content::Shape(_)), _) if c.was.is_some() => c.was.as_ref().map(|w| w.name.clone()).unwrap_or_default(),
                     (Some(content), _) => looks::content_name(content),
                     (None, Some(m)) => match c.stream.and_then(|n| m.tracks.get(n as usize)) {
                         Some(track) => format!("{} · {track}", m.name),
@@ -3886,7 +3888,8 @@ impl EditSession {
                                 .children(comp_start.into_iter().flatten())
                                 // a scene: how it's laid out
                                 .children(self.scene_glyph(c, 16.0))
-                                .child(div().min_w_0().truncate().child(title))
+                                // (a short scene: its layout alone, not a letter of its name)
+                                .when(!c.is_scene() || width >= 56.0, |d| d.child(div().min_w_0().truncate().child(title)))
                                 .children(summary.as_ref().filter(|(names, _)| !names.is_empty()).map(|(names, _)| div().flex_none().ml(px(-4.)).opacity(0.7).child(format!("· {names}"))))
                                 .children(changed)
                                 .when_some(slip, |d, ms| {

@@ -251,6 +251,10 @@ impl StudioWindow {
     pub(super) fn recording_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.studio.read(cx).last_studio_take.as_ref()?;
         let coming = self.guests_still_coming(cx);
+        // (not over the Editor's timeline: whoever is there has found it)
+        if self.place == super::Place::Editor && coming.is_none() {
+            return None;
+        }
         let detail = match &coming {
             // guests' own recordings, still on their way
             Some(coming) => format!("{coming} · their pages must stay open"),

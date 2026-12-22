@@ -14,7 +14,7 @@ use lightair_render::seqrender::{SequenceRenderer, Shown};
 use lightair_render::sequence::{Canvas, Clip, Sequence, TakeRole, TrackKind};
 
 use super::speed::Strip;
-use super::{Done, EditSession, HEADER_W, Owned};
+use super::{Done, EditSession, HEADER_W, Owned, RULER_H};
 use crate::ui::tok;
 
 /// A scene's clip.
@@ -292,11 +292,13 @@ impl EditSession {
         };
         let (from, to) = (self.x_of(scene.in_ms).max(0.0), self.x_of(scene.out_ms));
         let wide = self.timeline_bounds.borrow().map_or(1200.0, |b| f32::from(b.size.width) - HEADER_W);
+        // (under the ruler and the lanes, which are the scene's own)
+        let top = RULER_H + self.tray_h();
         let end = |left: f32, width: f32, inside: Option<Div>, left_edge: bool| {
             (width > 0.5).then(|| {
                 div()
                     .absolute()
-                    .top_0()
+                    .top(px(top))
                     .bottom_0()
                     .left(px(HEADER_W + left))
                     .w(px(width))
@@ -306,7 +308,7 @@ impl EditSession {
                     .overflow_hidden()
                     .flex()
                     .justify_center()
-                    .pt(px(28.))
+                    .pt(px(6.))
                     .text_size(px(11.))
                     .text_color(tok::text_secondary())
                     .children(inside)
@@ -321,7 +323,7 @@ impl EditSession {
             named(after, after_w).map(|n| {
                 div()
                     .absolute()
-                    .top(px(28.))
+                    .top(px(top + 6.0))
                     .left(px(HEADER_W + to.max(0.0) + 8.0))
                     .text_size(px(11.))
                     .text_color(tok::text_secondary())
