@@ -892,13 +892,15 @@ impl Host {
         let specs = strips
             .into_iter()
             .map(|(id, name, channels, role, tap, strip)| {
+                // (both the file's name and the one kept with it)
+                let name = lightair_model::secrets::name(&name);
                 let mut file = format!("{base} - {}.wav", clean(&name));
                 let mut n = 2;
                 while !used.insert(file.clone()) {
                     file = format!("{base} - {} {n}.wav", clean(&name));
                     n += 1;
                 }
-                // the file, and whose sound it is (its name as it was, not read back from the file's)
+                // the file, and whose sound it is (its name as written, but for what's secret in it)
                 files.push((folder.join(&file), name, role, strip));
                 crate::audio_host::TrackFileSpec { id, path: folder.join(file), channels, tap, float }
             })
@@ -1328,7 +1330,7 @@ pub fn strip_settings(t: &lightair_model::Track) -> serde_json::Value {
         .map(|e| {
             let mut settings = e.settings.clone();
             lightair_model::secrets::clean_effect(&mut settings);
-            serde_json::json!({ "id": e.id, "kind": e.kind, "name": e.name, "enabled": e.enabled, "settings": settings })
+            serde_json::json!({ "id": e.id, "kind": e.kind, "name": lightair_model::secrets::name(&e.name), "enabled": e.enabled, "settings": settings })
         })
         .collect();
     serde_json::json!({

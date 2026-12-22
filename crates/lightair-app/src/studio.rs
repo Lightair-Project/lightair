@@ -3127,16 +3127,17 @@ fn show_guests(workspace: &lightair_model::Workspace) -> Vec<(String, String, u3
         .filter(|s| s.kind == lightair_host::guests::KIND)
         .map(|s| {
             let strip = workspace.tracks.iter().find(|k| k.source == s.id).and_then(|k| k.color);
-            (s.id.to_string(), s.name.clone(), strip.unwrap_or_else(|| lightair_render::guests::colour_for(&s.name)))
+            (s.id.to_string(), lightair_model::secrets::name(&s.name), strip.unwrap_or_else(|| lightair_render::guests::colour_for(&s.name)))
         })
         .collect()
 }
 
-/// Whose sound as heard on the call the strip named `name` is (a guest's key), if a guest's.
+/// Whose sound as heard on the call the strip named `name` (as a recording keeps it) is (a guest's
+/// key), if a guest's.
 fn guest_strip(workspace: &lightair_model::Workspace, guests: &[(String, String, u32)], name: &str) -> Option<String> {
     workspace
         .tracks
         .iter()
-        .find(|k| k.name == name && guests.iter().any(|g| g.0 == k.source.to_string()))
+        .find(|k| lightair_model::secrets::name(&k.name) == name && guests.iter().any(|g| g.0 == k.source.to_string()))
         .map(|k| k.source.to_string())
 }
