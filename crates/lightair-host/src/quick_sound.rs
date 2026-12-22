@@ -167,9 +167,9 @@ impl Device {
         if self.open.is_some() && !silent && !self.gone.load(Ordering::Acquire) {
             return None;
         }
-        self.open = None;
+        let lost = self.open.take().is_some();
         if self.tried.is_some_and(|t| t.elapsed() < RETRY) {
-            return None;
+            return lost.then(|| Err("it stopped".into()));
         }
         self.tried = Some(Instant::now());
         self.gone = Arc::default();

@@ -601,10 +601,13 @@ impl Run {
             Target::Window(_) => Ended::WindowClosed,
             _ => Ended::DisplayGone,
         };
-        if sources.screen.hub.ended().is_some()
-            || self.input.as_ref().and_then(Input::gone_for).is_some_and(|g| g > GONE)
-        {
+        if self.input.as_ref().and_then(Input::gone_for).is_some_and(|g| g > GONE) {
             return Some(gone);
+        }
+        if let Some(why) = sources.screen.hub.ended() {
+            // (still there: the system took the capture away, or the person did from its menu)
+            let there = screen::place(target).is_some();
+            return Some(if there { Ended::Problem(format!("the screen's capture was stopped: {why}")) } else { gone });
         }
         let started = self.clock.started()?;
         if self.counted.is_none() {
