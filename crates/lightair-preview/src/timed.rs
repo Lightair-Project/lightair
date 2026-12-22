@@ -301,25 +301,39 @@ struct State {
 /// third picture: by Apple's Vision (macOS), by Windows' own face detector (Windows, the copy
 /// scaled down on the GPU and read back).
 struct Watch {
-    to: std::sync::mpsc::SyncSender<(Vec<u8>, usize, usize)>,
-    /// The faces found last (x, y, w, h, 0..1 from the top left), and when.
-    found: std::sync::Arc<parking_lot::Mutex<(Vec<[f32; 4]>, Instant)>>,
+    to: std::sync::mpsc::SyncSender<(Vec<u8>, usize, usize, Instant)>,
+    /// The last look (`None` before the first).
+    found: std::sync::Arc<parking_lot::Mutex<Option<Looked>>>,
     frames: u32,
     #[cfg(windows)]
     shrinker: lightair_host::buffers_small::Shrinker,
 }
 
+/// What one look at a picture gave.
+struct Looked {
+    /// The faces (x, y, w, h, 0..1 from the top left); `None` when the detector couldn't look.
+    faces: Option<Vec<[f32; 4]>>,
+    /// When the picture was handed over, and when the detector was done with it.
+    given: Instant,
+    done: Instant,
+}
+
+/// How long a look counts. A picture is looked at every third frame and takes some tens of
+/// milliseconds, so a look is normally 50 to 200 ms old: this leaves room for several late ones in
+/// a row before Face blur hides the whole picture.
+const LOOK_LASTS: Duration = Duration::from_millis(700);
+
 impl Watch {
     fn new() -> Option<Watch> {
-        let (to, from) = std::sync::mpsc::sync_channel::<(Vec<u8>, usize, usize)>(1);
-        let found = std::sync::Arc::new(parking_lot::Mutex::new((Vec::new(), Instant::now())));
+        let (to, from) = std::sync::mpsc::sync_channel::<(Vec<u8>, usize, usize, Instant)>(1);
+        let found = std::sync::Arc::new(parking_lot::Mutex::new(None));
         let into = found.clone();
         std::thread::Builder::new()
             .name("lightair-faces".into())
             .spawn(move || {
-                while let Ok((mut bytes, w, h)) = from.recv() {
-                    let faces = lightair_host::vision::faces(&mut bytes, w, h, w * 4);
-                    *into.lock() = (faces, Instant::now());
+                while let Ok((mut bytes, w, h, given)) = from.recv() {
+                    let faces = lightair_host::vision::find(&mut bytes, w, h, w * 4);
+                    *into.lock() = Some(Looked { faces, given, done: Instant::now() });
                 }
             })
             .ok()?;
@@ -347,7 +361,7 @@ impl Watch {
         let step = (w as usize).div_ceil(WATCH_WIDTH).max(1);
         let (sw, sh) = (w as usize / step, h as usize / step);
         if let Some(small) = self.shrinker.read(buffer, (sw as u32, sh as u32)) {
-            let _ = self.to.try_send((small, sw, sh));
+            let _ = self.to.try_send((small, sw, sh, Instant::now()));
         }
     }
 
@@ -387,14 +401,22 @@ impl Watch {
             CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly);
         }
         if small.len() == sw * sh * 4 {
-            let _ = self.to.try_send((small, sw, sh));
+            let _ = self.to.try_send((small, sw, sh, Instant::now()));
         }
     }
 
-    /// The faces seen lately (none after a moment without any).
+    /// The faces seen lately, for framing (none after a moment without any, or when they couldn't
+    /// be looked for).
     fn faces(&self) -> Vec<[f32; 4]> {
         let f = self.found.lock();
-        if f.1.elapsed() < Duration::from_millis(700) { f.0.clone() } else { Vec::new() }
+        f.as_ref().filter(|l| l.done.elapsed() < LOOK_LASTS).and_then(|l| l.faces.clone()).unwrap_or_default()
+    }
+
+    /// The faces to hide, or `None` when where they are isn't known (no look yet, the detector
+    /// couldn't look, or the last picture it looked at is too old): everything is hidden then.
+    fn faces_to_hide(&self) -> Option<Vec<[f32; 4]>> {
+        let f = self.found.lock();
+        f.as_ref().filter(|l| l.given.elapsed() < LOOK_LASTS).and_then(|l| l.faces.clone())
     }
 }
 
@@ -592,18 +614,21 @@ impl Timed {
                     if state.watch.is_none() {
                         state.watch = Watch::new();
                     }
-                    let Some(watch) = state.watch.as_mut() else { continue };
-                    if let Some(b) = buffer {
+                    if let (Some(watch), Some(b)) = (state.watch.as_mut(), buffer) {
                         watch.look(b);
                     }
-                    let faces = watch.faces();
+                    let watch = state.watch.as_ref();
+                    let faces = watch.map(Watch::faces).unwrap_or_default();
                     bridge::set_face_seen(source.id, !faces.is_empty());
                     if e.kind == FACE_BLUR {
                         // (the Editor's: drawn alike)
                         use lightair_render::face_blur::{Hide, Look, Pass};
                         let look = e.settings.as_object().map(Look::of).unwrap_or_else(|| Look::of(&Default::default()));
                         let pass = self.face_blur.get_or_insert_with(|| Pass::new(device, FORMAT));
-                        pass.draw(device, gpu.queue(), &current, &out, &Hide::Faces(faces, look), 1.0);
+                        let hide = watch.and_then(Watch::faces_to_hide).map_or(Hide::All, |f| Hide::Faces(f, look));
+                        pass.draw(device, gpu.queue(), &current, &out, &hide, 1.0);
+                    } else if watch.is_none() {
+                        continue;
                     } else {
                         // the biggest face (the person in front)
                         let face = faces.into_iter().max_by(|a, b| (a[2] * a[3]).total_cmp(&(b[2] * b[3])));

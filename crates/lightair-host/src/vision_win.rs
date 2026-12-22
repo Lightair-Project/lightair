@@ -16,13 +16,14 @@ thread_local! {
 }
 
 /// The faces in `bgra` (`width` × `height`, rows `stride` bytes apart): each one's box (x, y,
-/// width, height, 0–1 from the top left). None when Windows has no face detector.
+/// width, height, 0–1 from the top left). Also none when they couldn't be looked for (Windows has
+/// no face detector): what hides faces asks [`find`].
 pub fn faces(bgra: &mut [u8], width: usize, height: usize, stride: usize) -> Vec<[f32; 4]> {
     find(bgra, width, height, stride).unwrap_or_default()
 }
 
-/// [`faces`], or `None` when they couldn't be looked for (none found is an empty list): the
-/// Editor's Face blur hides the whole picture then.
+/// [`faces`], or `None` when they couldn't be looked for (none found is an empty list): Face
+/// blur, live and in the Editor, hides the whole picture then.
 pub fn find(bgra: &mut [u8], width: usize, height: usize, stride: usize) -> Option<Vec<[f32; 4]>> {
     if width < 16 || height < 16 || bgra.len() < stride * (height - 1) + width * 4 {
         return None;
