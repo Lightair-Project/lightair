@@ -144,6 +144,7 @@ impl Engine {
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
+                    state.reconciler.follow_sight();
                     if ticked.elapsed() >= TICK {
                         ticked = Instant::now();
                         state.reconciler.tick();

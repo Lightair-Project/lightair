@@ -253,7 +253,7 @@ impl ShellPanel {
                 loop {
                     // (looked at often only while it shows a live picture: none, ten times a second)
                     let wait = if seen == 0 { 100 } else { 8 };
-                    cx.background_executor().timer(std::time::Duration::from_millis(wait)).await;
+                    crate::pace::every(wait, cx.background_executor()).await;
                     let frames = this.update(cx, |p, cx| p.shell.upgrade().map(|s| s.read(cx).live_frames(p.region)));
                     match frames {
                         Ok(Some(n)) if n != seen => {

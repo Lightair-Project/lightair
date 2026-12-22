@@ -760,7 +760,7 @@ impl StudioWindow {
         // Face effects' "no face in view" hints.
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                crate::pace::every(700, cx.background_executor()).await;
                 if this
                     .update(cx, |this, cx| {
                         this.refresh_presence(cx);
@@ -784,7 +784,7 @@ impl StudioWindow {
             let mut n = 0u32;
             let mut shown = Timed::default();
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(33)).await;
+                crate::pace::every(33, cx.background_executor()).await;
                 n = n.wrapping_add(1);
                 let alive = this.update(cx, |this, cx| {
                     // the Library's stills, as soon as their picture has come (nothing shown)
@@ -852,7 +852,7 @@ impl StudioWindow {
                 if let Some(b) = &mut badge {
                     b.show(zoom.is_some());
                 }
-                cx.background_executor().timer(std::time::Duration::from_millis(if zoom.is_some() { 16 } else { 100 })).await;
+                crate::pace::every(if zoom.is_some() { 16 } else { 100 }, cx.background_executor()).await;
                 if this.upgrade().is_none() {
                     break;
                 }
@@ -861,7 +861,7 @@ impl StudioWindow {
         .detach();
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(40)).await;
+                crate::pace::every(40, cx.background_executor()).await;
                 // macOS's camera effects follow the scene on air (at once, not on a slow timer)
                 if this.update(cx, |this, cx| {
                     this.sync_macos_effects(cx);
@@ -3298,9 +3298,14 @@ impl StudioWindow {
                 // (Quick Record's pieces show nothing of Lightair's)
                 .filter(|w| !crate::quick::is_piece(w.window_id()))
                 .any(|w| w.update(cx, |_, window, _| window.is_visible()).unwrap_or(false));
+        let runs = || runtime().any_stream_running() || runtime().any_recording_running() || crate::quick::busy();
+        crate::pace::set_resting(!awake && !runs());
         if awake != self.awake {
             self.awake = awake;
             self.apply_activity();
+            if let Some(n) = self.native.borrow_mut().as_mut() {
+                n.set_awake(awake);
+            }
         }
     }
 

@@ -416,6 +416,9 @@ impl NativePreview {
         }
     }
 
+    /// The window is in sight or not (the meters go on here: they cost little).
+    pub fn set_awake(&mut self, _: bool) {}
+
     /// A canvas gone: its visual and swap chain go too.
     pub fn forget(&mut self, canvas: Id) {
         if let Some(p) = self.pictures.remove(&canvas) {

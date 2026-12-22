@@ -668,6 +668,9 @@ pub fn end_multitrack_at(at_ns: u64) {
 /// Samples dropped because a file's writer fell behind (never expected).
 pub static STEM_OVERRUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The longest the audio thread sleeps at once on its timer (what's asked of it waits this long).
+const MOST_WAIT_NS: u64 = 25_000_000;
+
 fn rt_loop(
     mut renderer: la::Renderer,
     mut commands: rtrb::Consumer<ToRt>,
@@ -699,6 +702,8 @@ fn rt_loop(
     // the engine's output is stamped this far behind real time: what the inputs buffer
     let latency_ns = PRIME as f64 * ns_per_frame;
     let mut load = 0f64;
+    // resting, and mixing the blocks that gathered
+    let mut behind_now = false;
     // an output's block, lined up
     let (mut al, mut ar) = (vec![0f32; la::MAX_BLOCK], vec![0f32; la::MAX_BLOCK]);
     while !stop.load(Ordering::Relaxed) {
@@ -818,10 +823,21 @@ fn rt_loop(
                 MASTER_DRIFT.store(0, Ordering::Relaxed);
             }
             let due = clock.next_ns();
-            if (now as f64) < due {
-                std::thread::sleep(Duration::from_nanos(((due - now as f64) as u64).min(2_000_000)));
+            // resting: a few blocks at once, a few blocks late (the inputs keep more ahead)
+            let gathers = RESTING.load(Ordering::Relaxed)
+                && block * REST_BLOCKS as usize <= PRIME / 2
+                && monitor.is_none()
+                && extras.is_empty()
+                && listens.is_empty()
+                && stems.is_none()
+                && !taps.iter().any(|t| t.soon);
+            behind_now &= now as f64 >= due;
+            let wake = if gathers && !behind_now { due + (REST_BLOCKS - 1.0) * period_ns } else { due };
+            if (now as f64) < wake {
+                std::thread::sleep(Duration::from_nanos(((wake - now as f64) as u64).min(MOST_WAIT_NS)));
                 continue;
             }
+            behind_now = gathers;
             if now as f64 - due > period_ns * 20.0 {
                 // far behind (the machine stalled): skip ahead rather than race
                 clock.jump(now as f64);
@@ -994,6 +1010,8 @@ const TAP_PACKETS: usize = 128;
 struct MixTapRt {
     id: u64,
     mix: usize,
+    /// Its blocks are sent on as they come (not gathered to measure).
+    soon: bool,
     /// For a mix-minus ([`tap_mix_minus`]): the input whose tracks are left out of Program, and
     /// which of the block's mix-minus sets is this tap's.
     minus: Option<la::NodeId>,
@@ -1024,6 +1042,7 @@ impl Drop for MixTap {
         TAPS_CHANGED.store(true, Ordering::Release);
         self.stop.store(true, Ordering::Release);
         if let Some(t) = self.thread.take() {
+            t.thread().unpark();
             let _ = t.join();
         }
     }
@@ -1037,8 +1056,35 @@ impl Drop for MixTap {
 /// clock, they're resampled by the difference (so a block may be a frame longer or shorter),
 /// and the frames handed out keep pace with Lightair's clock over hours.
 pub fn tap_mix(mix: usize, f: impl FnMut(&[f32], u64) + Send + 'static) -> MixTap {
-    tap(mix, None, f)
+    tap(mix, None, SOON, f)
 }
+
+/// [`tap_mix`] for what only measures the sound (loudness, a level now and then): the same blocks,
+/// a few at a time, for a tenth of the wakes.
+pub fn tap_mix_gathered(mix: usize, f: impl FnMut(&[f32], u64) + Send + 'static) -> MixTap {
+    tap(mix, None, GATHERED, f)
+}
+
+/// Nobody sees the meters and nothing is sent anywhere ([`set_resting`]).
+static RESTING: AtomicBool = AtomicBool::new(false);
+/// The blocks mixed together while resting: fewer than the inputs keep ahead ([`PRIME`]).
+const REST_BLOCKS: f64 = 4.0;
+
+/// Lightair is out of sight and nothing runs: the mixer goes on (its inputs, levels and loudness),
+/// a few blocks at a time, for a quarter of the wakes. Anything that plays or takes its sound as it's
+/// made keeps it going block by block all the same.
+pub fn set_resting(resting: bool) {
+    RESTING.store(resting, Ordering::Relaxed);
+}
+
+/// Whether Lightair is out of sight with nothing running ([`set_resting`]).
+pub fn resting() -> bool {
+    RESTING.load(Ordering::Relaxed)
+}
+
+/// How often a tap looks for its blocks: often for what sends them on, seldom for what measures.
+const SOON: Duration = Duration::from_millis(2);
+const GATHERED: Duration = Duration::from_millis(40);
 
 /// The most mix-minus taps at once (the engine's limit).
 const MOST_MINUS: usize = 16;
@@ -1050,15 +1096,15 @@ const MOST_MINUS: usize = 16;
 /// program: everything but themselves. The engine makes it only while a tap exists (a sound that
 /// reaches Program through a bus isn't taken out). More than 16 at once are silent.
 pub fn tap_mix_minus(source: Id, f: impl FnMut(&[f32], u64) + Send + 'static) -> MixTap {
-    tap(0, Some(crate::audio::node(source)), f)
+    tap(0, Some(crate::audio::node(source)), SOON, f)
 }
 
-fn tap(mix: usize, minus: Option<la::NodeId>, mut f: impl FnMut(&[f32], u64) + Send + 'static) -> MixTap {
+fn tap(mix: usize, minus: Option<la::NodeId>, every: Duration, mut f: impl FnMut(&[f32], u64) + Send + 'static) -> MixTap {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (ring, mut packets) = rtrb::RingBuffer::<MixPacket>::new(TAP_PACKETS);
     let align = Delay::new(ALIGN_MOST, la::MAX_BLOCK);
-    TAPS_NEW.lock().push(MixTapRt { id, mix, minus, slot: usize::MAX, ring, align });
+    TAPS_NEW.lock().push(MixTapRt { id, mix, soon: every == SOON, minus, slot: usize::MAX, ring, align });
     TAPS_CHANGED.store(true, Ordering::Release);
     let stop = Arc::new(AtomicBool::new(false));
     let s = stop.clone();
@@ -1079,7 +1125,8 @@ fn tap(mix: usize, minus: Option<la::NodeId>, mut f: impl FnMut(&[f32], u64) + S
                     any = true;
                 }
                 if !any {
-                    std::thread::sleep(Duration::from_millis(2));
+                    // (parked: letting go of the tap doesn't wait this out)
+                    std::thread::park_timeout(every);
                 }
             }
         })
@@ -1455,6 +1502,11 @@ impl AudioHost {
             }
             Err(_) => None,
         }
+    }
+
+    /// Whether the direct monitor's device is open.
+    pub fn monitored(&self) -> bool {
+        self.monitor.is_some()
     }
 
     /// Plays `source` (the cue mix, or [`la::PROGRAM`]) straight to output `device` ("" for

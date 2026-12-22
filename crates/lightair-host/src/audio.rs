@@ -13,6 +13,16 @@ pub fn node(id: Id) -> la::NodeId {
     id.0.as_u128()
 }
 
+/// Whether anything is listened to in the headphones (a strip with Cue on): without, the cue mix
+/// is silence.
+pub fn cued(workspace: &Workspace) -> bool {
+    let a = &workspace.audio;
+    workspace.tracks.iter().any(|t| t.cue)
+        || a.buses.iter().any(|b| b.cue)
+        || a.mixes.iter().any(|m| m.cue)
+        || a.master.cue
+}
+
 /// The cue mix: tracks with Cue on, heard on the monitoring device (headphones).
 pub const CUE: la::NodeId = 1;
 
@@ -269,11 +279,7 @@ pub fn spec(workspace: &Workspace) -> la::GraphSpec {
             ..la::Mix::new(node(m.id))
         })
         .collect();
-    let a = &workspace.audio;
-    let cued = workspace.tracks.iter().any(|t| t.cue)
-        || a.buses.iter().any(|b| b.cue)
-        || a.mixes.iter().any(|m| m.cue)
-        || master.cue;
+    let cued = cued(workspace);
     if cued {
         mixes.push(la::Mix { name: "Cue".into(), ..la::Mix::new(CUE) });
     }

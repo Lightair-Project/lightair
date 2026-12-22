@@ -2170,7 +2170,7 @@ impl MeterOverlay {
         // (`tick`: one window redraw for both); on its own when it doesn't
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(33)).await;
+                crate::pace::every(33, cx.background_executor()).await;
                 let alive = this.update(cx, |m, cx| {
                     if m.moved.elapsed() >= std::time::Duration::from_millis(meter_ms() + 17) && !m.still() {
                         m.moved = Instant::now();

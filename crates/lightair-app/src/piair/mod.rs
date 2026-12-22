@@ -965,7 +965,8 @@ impl Host {
                 let mut listeners: std::collections::HashMap<Id, Listener> = std::collections::HashMap::new();
                 let mut failed: std::collections::HashMap<Id, (Instant, String)> = std::collections::HashMap::new();
                 loop {
-                    std::thread::sleep(Duration::from_millis(20));
+                    // (not running, there's only the end of what it was saying to hear of)
+                    std::thread::sleep(Duration::from_millis(if host.running() { 20 } else { 250 }));
                     for e in piair_voice::take_events(piair_voice::Channel::Cohost) {
                         let (u, state) = match e {
                             piair_voice::Event::Playing(u) => (u, "playing"),

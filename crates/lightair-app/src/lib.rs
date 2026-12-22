@@ -54,6 +54,7 @@ mod grants;
 mod helpers_host;
 mod isolation;
 mod links;
+mod pace;
 mod permission_ask;
 mod plugin_activity;
 mod scripts_host;
@@ -207,8 +208,14 @@ pub fn run() {
         // before the engine starts: nothing to restart
         s.reconciler.set_audio_block(block, &lightair_model::Workspace::new(""));
     });
-    // iPhones and iPads by USB, among the cameras
-    lightair_platform::devices::allow_ios_screens();
+    // iPhones and iPads by USB, among the cameras. Away from here, and once the window and the
+    // show's own cameras have started: macOS answers through a helper of its own, and just after
+    // Lightair quit that helper is still closing, so it made a Lightair opened again wait up to five
+    // seconds for its window. (A phone's screen in the show opens as it arrives.)
+    let _ = std::thread::Builder::new().name("ios-screens".into()).spawn(|| {
+        std::thread::sleep(Duration::from_secs(2));
+        lightair_platform::devices::allow_ios_screens();
+    });
     let preview = Preview::attach();
     preview.set_rate(prefs.preview_fps);
     // Lightair's own compositor draws the program in the window
@@ -355,6 +362,7 @@ pub fn run() {
                 cx.new(|cx| StudioWindow::new(studio, preview, window, cx))
             })
             .expect("open window");
+            tracing::info!("window open");
             shell::quit_sheet::start(&view, cx);
             quick::home::start(main, &view, &studio_for_note, cx);
             quick::start(cx);

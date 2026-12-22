@@ -34,7 +34,7 @@ impl MomentsRecorder {
     pub fn start(first_file: Option<&Path>, hub: &lightair_live::Hub) -> MomentsRecorder {
         let level = Arc::new(parking_lot::Mutex::new((0.0f64, 0u64)));
         let sum = level.clone();
-        let tap = lightair_host::audio_host::tap_mix(0, move |interleaved, _| {
+        let tap = lightair_host::audio_host::tap_mix_gathered(0, move |interleaved, _| {
             let squares: f64 = interleaved.iter().map(|s| (*s as f64) * (*s as f64)).sum();
             let mut l = sum.lock();
             l.0 += squares;

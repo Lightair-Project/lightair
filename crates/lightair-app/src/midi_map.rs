@@ -165,6 +165,7 @@ fn watch(wanted: Arc<AtomicBool>, tx: Sender<Incoming>) {
                 move |_, bytes, _| {
                     if let Some((kind, channel, number, value)) = message(bytes) {
                         let _ = tx.send(Incoming { device: device.clone(), kind, channel, number, value });
+                        crate::pace::wake();
                     }
                 },
                 (),

@@ -458,6 +458,7 @@ mod imp {
                 } else {
                     s.pressed.push(action);
                 }
+                crate::pace::wake();
             }
         }
         0
@@ -619,6 +620,7 @@ mod win {
                 WM_HOTKEY => {
                     if let Some(action) = keys.get(&(msg.wParam as i32)).copied() {
                         state().lock().unwrap().pressed.push(action);
+                        crate::pace::wake();
                     }
                 }
                 WM_APP => {

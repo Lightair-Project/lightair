@@ -336,6 +336,8 @@ pub struct WebPage {
     page: Mutex<Option<lightair_web::Page>>,
     /// On screen somewhere.
     showing: AtomicBool,
+    /// Lightair is out of sight and nothing takes its picture: the page stays open, but isn't painted.
+    resting: AtomicBool,
     hidden_since: Mutex<Option<Instant>>,
     options: Mutex<lightair_web::PageOptions>,
     texture: Option<lightair_web::TextureSink>,
@@ -388,6 +390,7 @@ impl WebPage {
             source,
             page: Mutex::new(None),
             showing: AtomicBool::new(false),
+            resting: AtomicBool::new(false),
             hidden_since: Mutex::new(None),
             options: Mutex::new(options),
             texture,
@@ -444,6 +447,17 @@ impl WebPage {
         }
     }
 
+    /// Nobody sees the page or takes its picture for now (`rests`), though it's on air: it isn't painted
+    /// meanwhile, but stays open as it is (closed, it would load again when Lightair is back).
+    pub fn rest(&self, rests: bool) {
+        if self.resting.swap(rests, Ordering::Relaxed) != rests
+            && self.showing.load(Ordering::Relaxed)
+            && let Some(page) = self.page.lock().as_ref()
+        {
+            page.set_visible(!rests);
+        }
+    }
+
     /// A few times a second: paints again when the compositor wants a frame the page hasn't
     /// painted since (a still page paints once), and closes the page once nothing has shown it
     /// for a moment.
@@ -495,7 +509,7 @@ impl WebPage {
             }
         }
         if let Some(p) = page.as_ref() {
-            p.set_visible(true);
+            p.set_visible(!self.resting.load(Ordering::Relaxed));
         }
     }
 }

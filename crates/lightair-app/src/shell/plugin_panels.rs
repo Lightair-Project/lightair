@@ -29,7 +29,7 @@ impl PluginPanels {
         // redraw when a script starts, stops or changes a panel
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                crate::pace::every(300, cx.background_executor()).await;
                 let ok = this.update(cx, |this, cx| {
                     let g = sh::generation();
                     if g != this.seen {

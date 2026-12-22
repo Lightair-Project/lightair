@@ -178,7 +178,7 @@ pub fn attach(sample_rate: u32, channels: usize) {
     *STREAM.lock() = Some(Loudness::new(sample_rate, channels));
     let mut left = Vec::with_capacity(crate::audio_host::BLOCK * 4);
     let mut right = Vec::with_capacity(crate::audio_host::BLOCK * 4);
-    let tap = crate::audio_host::tap_mix(0, move |interleaved, _| {
+    let tap = crate::audio_host::tap_mix_gathered(0, move |interleaved, _| {
         left.clear();
         right.clear();
         for frame in interleaved.as_chunks::<2>().0 {

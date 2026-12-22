@@ -185,7 +185,7 @@ impl SoundboardPanel {
         // waiting, one question at a time)
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(300)).await;
+                crate::pace::every(300, cx.background_executor()).await;
                 let Ok(()) = this.update(cx, |p, cx| p.ask_playing(cx)) else {
                     break;
                 };

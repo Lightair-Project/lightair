@@ -245,6 +245,10 @@ struct Under {
 
 // ---------------------------------------------------------------- the host
 
+/// How long the headphones' device stays open once nothing is listened to (opening it takes a
+/// moment, and a strip is often listened to again soon).
+const UNHEARD: Duration = Duration::from_secs(30);
+
 /// The document host, owned by the engine thread (the app calls it the `reconciler`).
 pub struct Host {
     /// The transition the next program change uses instead of its scene's or the workspace's
@@ -266,6 +270,10 @@ pub struct Host {
     /// The direct monitor wanted: output device ("" default) and whether it plays the program
     /// (else the cue mix).
     monitor: Option<(String, bool)>,
+    /// Whether nobody saw what's on air when that was last followed, and what was shown then.
+    sight: (bool, u64),
+    /// When nothing was listened to in the headphones any more: their device closes a while after.
+    unheard: Option<Instant>,
     /// The monitor follows the monitoring device chosen (`crate::monitoring`): no device was
     /// given for direct monitoring, and the mixer is the only way to the headphones.
     monitor_follows: bool,
@@ -309,6 +317,8 @@ impl Host {
             sample_rate,
             audio: None,
             monitor: None,
+            sight: (false, 0),
+            unheard: None,
             monitor_follows: false,
             shown_changes: 0,
             audio_block: None,
@@ -416,6 +426,14 @@ impl Host {
             let chosen = if chosen == "default" { String::new() } else { chosen };
             if chosen != device {
                 self.set_headphones(None, program);
+            }
+        }
+        // nothing listened to for a while: the headphones' device closes
+        if self.unheard.is_some_and(|t| t.elapsed() >= UNHEARD) {
+            let monitor = self.monitor_spec(self.workspace.clone().as_deref());
+            self.unheard = None;
+            if let Some(host) = self.audio.as_mut() {
+                let _ = host.set_headphones(monitor);
             }
         }
         for rt in self.runtimes.values_mut() {
@@ -531,6 +549,26 @@ impl Host {
     /// Works out which sources are on air and showing, and tells their runtimes what changed:
     /// media plays (or stops) on air, a web page is open while it shows, a timer autostarts on
     /// air.
+    /// Pages on air aren't painted while nobody sees them: Lightair out of sight, nothing recording,
+    /// streaming or taking the picture, no preview or phone showing them. Looked at after each piece
+    /// of work, so a recording that starts then has them painting from its start.
+    pub fn follow_sight(&mut self) {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let unseen = crate::audio_host::resting() && !crate::own_outputs::any();
+            let now = (unseen, crate::show::shown_changes());
+            if std::mem::replace(&mut self.sight, now) == now {
+                return;
+            }
+            let shown = if unseen { crate::show::shown() } else { HashSet::new() };
+            for (id, rt) in &self.runtimes {
+                if let Runtime::Web { page, .. } = rt {
+                    page.rest(unseen && !shown.contains(id));
+                }
+            }
+        }
+    }
+
     fn sync_on_air(&mut self) {
         let Some(ws) = self.workspace.clone() else { return };
         // (a scene shown inside another counts as on air with it)
@@ -722,9 +760,24 @@ impl Host {
 
     // ------------------------------------------------------------ the mixer
 
-    /// The direct monitor as the audio engine takes it.
-    fn monitor_spec(&self) -> Option<(String, lightair_audio::NodeId)> {
-        self.monitor.clone().map(|(d, program)| (d, if program { lightair_audio::PROGRAM } else { crate::audio::CUE }))
+    /// The direct monitor as the audio engine takes it. Only while something is listened to (and
+    /// [`UNHEARD`] after): a device kept open to play silence wakes the computer hundreds of times
+    /// a second, whatever else Lightair does.
+    fn monitor_spec(&mut self, workspace: Option<&Workspace>) -> Option<(String, lightair_audio::NodeId)> {
+        let (device, program) = self.monitor.clone()?;
+        if program {
+            self.unheard = None;
+            return Some((device, lightair_audio::PROGRAM));
+        }
+        if workspace.is_some_and(crate::audio::cued) {
+            self.unheard = None;
+        } else {
+            let open = self.audio.as_ref().is_some_and(AudioHost::monitored);
+            if !open || self.unheard.get_or_insert_with(Instant::now).elapsed() >= UNHEARD {
+                return None;
+            }
+        }
+        Some((device, crate::audio::CUE))
     }
 
     /// The privacy cut went on or off ([`crate::program::privacy`]): the sent mixes' sound follows.
@@ -746,7 +799,7 @@ impl Host {
             let block = self.audio_block.unwrap_or(crate::audio_host::BLOCK);
             self.audio = AudioHost::start(self.sample_rate, block);
         }
-        let monitor = self.monitor_spec();
+        let monitor = self.monitor_spec(Some(workspace));
         let Some(host) = self.audio.as_mut() else { return };
         if let Err(e) = host.set_headphones(monitor) {
             tracing::warn!(%e, "direct monitoring unavailable");
@@ -932,7 +985,7 @@ impl Host {
         self.monitor_follows = device.is_none();
         let device = device.unwrap_or_else(|| crate::monitoring::current().1);
         self.monitor = Some((if device == "default" { String::new() } else { device }, program));
-        let monitor = self.monitor_spec();
+        let monitor = self.monitor_spec(self.workspace.clone().as_deref());
         if let Some(host) = self.audio.as_mut()
             && let Err(e) = host.set_headphones(monitor)
         {

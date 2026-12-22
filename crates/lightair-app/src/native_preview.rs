@@ -187,6 +187,7 @@ pub struct NativePreview {
     /// Where things were last placed (shown again as they were when the canvas comes back).
     last: Placed,
     visible: bool,
+    awake: bool,
     /// The mixer's meters: each strip's views, and what the meter thread draws.
     meters: HashMap<Id, MeterViews>,
     meter_jobs: std::sync::Arc<parking_lot::Mutex<HashMap<Id, MeterJob>>>,
@@ -244,6 +245,7 @@ impl NativePreview {
                 visible: true,
                 meters: HashMap::new(),
                 meter_jobs: Default::default(),
+                awake: true,
                 meters_shown: true,
                 meters_active: true,
                 meter_thread: None,
@@ -352,6 +354,15 @@ impl NativePreview {
             let (well, pictures) = self.last.clone();
             self.place(well, &pictures);
             self.apply_meters();
+        }
+    }
+
+    /// The window is in sight or not: the meters stand while it isn't (and stay where they are).
+    pub fn set_awake(&mut self, awake: bool) {
+        self.awake = awake;
+        self.meters_on.store(self.meters_shown && awake, std::sync::atomic::Ordering::Relaxed);
+        if awake && let Some(t) = &self.meter_thread {
+            t.unpark();
         }
     }
 
@@ -636,7 +647,7 @@ impl NativePreview {
             return;
         }
         self.meters_shown = shown;
-        self.meters_on.store(shown, std::sync::atomic::Ordering::Relaxed);
+        self.meters_on.store(shown && self.awake, std::sync::atomic::Ordering::Relaxed);
         if shown && let Some(t) = &self.meter_thread {
             t.unpark();
         }
@@ -805,6 +816,7 @@ impl NativePreview {
     }
     pub fn place(&mut self, _: Option<gpui_kit::Bounds<gpui_kit::Pixels>>, _: &[(lightair_model::Id, gpui_kit::Bounds<gpui_kit::Pixels>)]) {}
     pub fn set_visible(&mut self, _: bool) {}
+    pub fn set_awake(&mut self, _: bool) {}
     pub fn restyle(&mut self, _: gpui_kit::Hsla, _: gpui_kit::Hsla) {}
     pub fn refit(&mut self) {}
     pub fn player_visual(&mut self) -> *mut std::ffi::c_void {
