@@ -419,6 +419,12 @@ pub fn all() -> Vec<Permission> {
     ]
 }
 
+/// One permission as it stands now, by its key; allowed where the system has none for it. Never
+/// waits on macOS (but for the first time any is asked).
+pub fn state(key: &str) -> State {
+    all().iter().find(|p| p.key == key).map_or(State::Allowed, |p| p.state)
+}
+
 /// Asks macOS for it where it can be asked (the prompt), else opens its System Settings pane.
 pub fn ask(key: &str) {
     use lightair_host::access::{Media, allowed, ask as ask_av};

@@ -55,6 +55,10 @@ pub struct Preferences {
     /// Shortcuts that work while Lightair isn't in front.
     #[serde(alias = "global_hotkeys")]
     pub global_shortcuts: Vec<GlobalShortcut>,
+    /// Quick Record has been given its own keys: once, so taking them away lasts. (Missing in
+    /// preferences from before it: not yet.)
+    #[serde(default)]
+    pub quick_keys_given: bool,
     /// The privacy cut's options (the cut itself is never saved).
     pub privacy: PrivacyCut,
     /// The workspace open last: the one Lightair opens next.
@@ -301,6 +305,13 @@ pub struct GlobalShortcut {
     pub keys: String,
 }
 
+fn quick_shortcut() -> GlobalShortcut {
+    GlobalShortcut {
+        action: crate::shortcuts::GlobalAction::QuickRecord,
+        keys: crate::shortcuts::QUICK_KEYS.into(),
+    }
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -315,7 +326,8 @@ impl Default for Preferences {
             audio_block: 256,
             input_buffer: 0,
             camera: CameraDefaults::default(),
-            global_shortcuts: Vec::new(),
+            global_shortcuts: vec![quick_shortcut()],
+            quick_keys_given: true,
             last_workspace: None,
             privacy: PrivacyCut::default(),
             macos_background_before: None,
@@ -351,7 +363,15 @@ pub fn path() -> PathBuf {
 
 /// Reads preferences, falling back to defaults for a missing or unreadable file.
 pub fn load_from(path: &Path) -> Preferences {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let mut prefs: Preferences =
+        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    if !std::mem::replace(&mut prefs.quick_keys_given, true) {
+        let quick = quick_shortcut();
+        if !prefs.global_shortcuts.iter().any(|s| s.action == quick.action || s.keys == quick.keys) {
+            prefs.global_shortcuts.push(quick);
+        }
+    }
+    prefs
 }
 
 /// Writes preferences atomically.

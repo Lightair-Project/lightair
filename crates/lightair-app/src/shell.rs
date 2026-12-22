@@ -403,7 +403,7 @@ pub struct StudioWindow {
     window_visible: bool,
     /// Library, Live or Editor.
     place: Place,
-    library: Entity<crate::library::Library>,
+    pub(crate) library: Entity<crate::library::Library>,
     pub(crate) editor: Entity<crate::editor::EditSession>,
     /// The Editor's panels, reading `editor`.
     editor_view: Entity<crate::editor::EditorView>,
@@ -1708,6 +1708,7 @@ impl StudioWindow {
                     }
                 }
             }
+            A::QuickRecord => cx.defer(crate::quick::shortcut),
             A::PiAirStop => self.piair.kill_switch(),
             A::SkipSpeech => crate::voice::stop(false),
             A::TrackKey(i) => self.track_key_pressed(i, cx),
@@ -3293,7 +3294,12 @@ impl StudioWindow {
     /// window may show the stage: the canvas full screen).
     fn sync_activity(&mut self, cx: &mut Context<Self>) {
         let awake = self.window_visible
-            || cx.windows().into_iter().any(|w| w.update(cx, |_, window, _| window.is_visible()).unwrap_or(false));
+            || cx
+                .windows()
+                .into_iter()
+                // (Quick Record's pieces show nothing of Lightair's)
+                .filter(|w| !crate::quick::is_piece(w.window_id()))
+                .any(|w| w.update(cx, |_, window, _| window.is_visible()).unwrap_or(false));
         if awake != self.awake {
             self.awake = awake;
             self.apply_activity();

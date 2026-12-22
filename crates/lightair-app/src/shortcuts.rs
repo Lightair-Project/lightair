@@ -41,7 +41,13 @@ pub enum GlobalAction {
     Privacy,
     /// A mixer track's push to talk, push to mute or mute key (its place in `TRACK_KEYS`).
     TrackKey(u16),
+    /// Quick Record: opens its bar, or stops the recording it started (`quick`).
+    QuickRecord,
 }
+
+/// Quick Record's keys until the person picks others (⌃⌘R; Ctrl+Alt+R on Windows): given once, as
+/// one of theirs, so they can be changed or taken away (`prefs`).
+pub const QUICK_KEYS: &str = if cfg!(windows) { "ctrl-alt-r" } else { "ctrl-cmd-r" };
 
 /// The privacy cut's keys until the streamer picks others (⌃⌘P; Ctrl+P is taken, so Ctrl+Alt+P on Windows).
 pub const PRIVACY_KEYS: &str = if cfg!(windows) { "ctrl-alt-p" } else { "ctrl-cmd-p" };
@@ -63,6 +69,7 @@ impl GlobalAction {
     }
 
     pub const ALL: &'static [GlobalAction] = &[
+        GlobalAction::QuickRecord,
         GlobalAction::ToggleRecording,
         GlobalAction::ToggleLive,
         GlobalAction::StartAll,
@@ -89,6 +96,7 @@ impl GlobalAction {
 
     pub fn label(self) -> String {
         match self {
+            GlobalAction::QuickRecord => "Quick Record".into(),
             GlobalAction::ToggleRecording => "Start or stop recording".into(),
             GlobalAction::ToggleLive => "Go live or end".into(),
             GlobalAction::StartAll => "Start every destination".into(),
@@ -128,6 +136,10 @@ static TRACK_KEYS: std::sync::Mutex<Vec<(lightair_model::Id, bool, String)>> = s
 pub fn register_all(base: &[(GlobalAction, String)]) -> Vec<GlobalAction> {
     *BASE.lock().unwrap() = base.to_vec();
     let mut all = base.to_vec();
+    // (a copy started for a check leaves Quick Record's keys to the Lightair people use)
+    if crate::secrets::open_hook().is_some() {
+        all.retain(|(a, _)| *a != GlobalAction::QuickRecord);
+    }
     // PiAir's kill switch is always on a key: its own unless the streamer gave it another
     if !all.iter().any(|(a, k)| *a == GlobalAction::PiAirStop || k == PIAIR_STOP_KEYS) {
         all.push((GlobalAction::PiAirStop, PIAIR_STOP_KEYS.to_string()));
@@ -228,6 +240,11 @@ pub fn set_expression_keys(keys: Vec<(lightair_model::Id, String, String)>) -> V
 /// The avatar and expression a shortcut belongs to.
 pub fn expression_for(i: u16) -> Option<(lightair_model::Id, String)> {
     EXPRESSIONS.lock().unwrap().get(i as usize).map(|(s, e, _)| (*s, e.clone()))
+}
+
+/// The keys Settings gives an action, if any.
+pub fn keys_of(action: GlobalAction) -> Option<String> {
+    BASE.lock().unwrap().iter().find(|(a, _)| *a == action).map(|(_, k)| k.clone())
 }
 
 /// What already has these keys: Settings' shortcuts or an automation (for the check before an

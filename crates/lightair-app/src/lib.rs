@@ -67,6 +67,7 @@ mod show_panel;
 mod widget_feeds;
 mod midi_map;
 mod ptz;
+mod quick;
 mod keys;
 mod l10n;
 mod secrets;
@@ -151,7 +152,7 @@ pub fn run() {
     // the computer stays awake while any stream or recording runs
     lightair_host::awake::watch(|| {
         let outputs = lightair_host::outputs::runtime();
-        outputs.any_stream_running() || outputs.any_recording_running()
+        outputs.any_stream_running() || outputs.any_recording_running() || quick::busy()
     });
     // how platforms' servers are looked up (Settings › Streaming: the system, or encrypted DNS),
     // before anything goes online
@@ -309,12 +310,15 @@ pub fn run() {
                 {
                     tracing::error!("saving on quit failed; quitting anyway");
                 }
+                // a quick recording just stopped is put in the Library; the icon goes
+                quick::settle();
                 // a clean quit: the next launch has nothing to say about this one
                 crash::quit_cleanly();
                 async {}
             })
             .detach();
-            // closing the main window quits (a panel's own window docks it again: shell/panel_window)
+            // closing the main window hides it (quick/home.rs); if the system takes it away all the
+            // same, Lightair quits (a panel's own window docks it again: shell/panel_window)
             let main_window: std::rc::Rc<std::cell::Cell<Option<WindowId>>> = Default::default();
             let main_id = main_window.clone();
             cx.on_window_closed(move |cx, closed| {
@@ -346,12 +350,14 @@ pub fn run() {
             let preview = preview.clone();
             let studio_for_note = studio.clone();
             let (main, view) = gpui_kit::open_window(options, cx, |window, cx| {
-                // the close button asks first while live or recording (shell/quit_sheet.rs)
+                // the close button hides it (shell/quit_sheet.rs)
                 window.on_window_should_close(cx, |_, cx| shell::quit_sheet::allow_close(cx));
                 cx.new(|cx| StudioWindow::new(studio, preview, window, cx))
             })
             .expect("open window");
-            shell::quit_sheet::start(main, &view, cx);
+            shell::quit_sheet::start(&view, cx);
+            quick::home::start(main, &view, &studio_for_note, cx);
+            quick::start(cx);
             // the Mac shut down with something running: the recording was finished first
             if let Some(note) = shell::quit_sheet::shutdown_note() {
                 studio_for_note.update(cx, |s, _| s.issue = Some(note.into()));

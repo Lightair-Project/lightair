@@ -462,7 +462,12 @@ impl StudioWindow {
                 this.export_workspace_with_packages(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowPackages, _, cx| this.show_panel("packages", cx)))
-            .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+            .on_action(cx.listener(|_, _: &CloseWindow, window, cx| {
+                // hidden, like its close button
+                if super::quit_sheet::allow_close(cx) {
+                    window.remove_window();
+                }
+            }))
             .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &ZoomWindow, window, _| window.zoom_window()))
             .on_action(cx.listener(|this, _: &AddSceneMenu, _, cx| this.add_scene(cx)))

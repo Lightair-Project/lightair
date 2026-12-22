@@ -1,7 +1,7 @@
 //! Quitting while live or recording (docs/plans/quit-while-live.md): ⌘Q, the Quit menu and the
-//! window's close button ask first (the sheet); a quit Apple Event is refused with a banner, or
-//! stops everything and quits (`quit saving no`); the system shutting down finishes the
-//! recording and quits.
+//! icon's menu ask first (the sheet); a quit Apple Event is refused with a banner, or stops
+//! everything and quits (`quit saving no`); the system shutting down finishes the recording and
+//! quits. The window's close button only hides it (`quick::home`). A quick recording counts too.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,13 +34,13 @@ enum Msg {
     Ask,
 }
 
-struct QuitTarget(WeakEntity<StudioWindow>, AnyWindowHandle);
+struct QuitTarget(WeakEntity<StudioWindow>);
 impl Global for QuitTarget {}
 
-/// Whether a stream or a recording runs.
+/// Whether a stream or a recording runs (a quick recording too).
 pub fn busy() -> bool {
     let rt = runtime();
-    rt.any_stream_running() || rt.any_recording_running()
+    rt.any_stream_running() || rt.any_recording_running() || crate::quick::busy()
 }
 
 /// Quits for good (the question has been answered).
@@ -49,22 +49,22 @@ pub fn finish_quit(cx: &mut App) {
     cx.quit();
 }
 
-/// Every hand-made quit (⌘Q, the menu, the close button) goes through here.
+/// Every hand-made quit (⌘Q, the menus, the icon's) goes through here.
 pub fn request_quit(cx: &mut App) {
     if !busy() {
         return finish_quit(cx);
     }
     let Some(target) = cx.try_global::<QuitTarget>() else { return finish_quit(cx) };
-    let (weak, handle) = (target.0.clone(), target.1);
+    let weak = target.0.clone();
     let _ = weak.update(cx, |w, cx| w.open_quit_sheet(cx));
-    let _ = handle.update(cx, |_, window, _| window.activate_window());
-    cx.activate(true);
+    // (the sheet is in the window, which may be hidden)
+    crate::quick::home::show(cx);
 }
 
 /// Called once with the main window: the sheet's home, the close button's veto and the
 /// messages from the system's quit question.
-pub fn start(window: AnyWindowHandle, view: &Entity<StudioWindow>, cx: &mut App) {
-    cx.set_global(QuitTarget(view.downgrade(), window));
+pub fn start(view: &Entity<StudioWindow>, cx: &mut App) {
+    cx.set_global(QuitTarget(view.downgrade()));
     let (tx, mut rx) = unbounded();
     let _ = TO_UI.set(tx);
     let weak = view.downgrade();
@@ -74,7 +74,10 @@ pub fn start(window: AnyWindowHandle, view: &Entity<StudioWindow>, cx: &mut App)
             cx.update(|cx| {
                 let _ = weak.update(cx, |w, cx| match msg {
                     Msg::Refused => w.show_quit_banner(cx),
-                    Msg::Ask => w.open_quit_sheet(cx),
+                    Msg::Ask => {
+                        w.open_quit_sheet(cx);
+                        cx.defer(crate::quick::home::show);
+                    }
                 });
             });
         }
@@ -84,13 +87,10 @@ pub fn start(window: AnyWindowHandle, view: &Entity<StudioWindow>, cx: &mut App)
     mac::install();
 }
 
-/// The close button / Alt+F4: closes at once when nothing runs, else asks.
+/// The close button, ⌘W and Alt+F4: whether the window really closes. It hides instead, and what
+/// runs goes on (but once a quit is agreed it goes).
 pub fn allow_close(cx: &mut App) -> bool {
-    if APPROVED.load(Ordering::SeqCst) || !busy() {
-        return true;
-    }
-    request_quit(cx);
-    false
+    APPROVED.load(Ordering::SeqCst) || !crate::quick::home::close(cx)
 }
 
 /// Asks every stream and recording to stop (the same calls the Stop buttons end in).
@@ -98,6 +98,7 @@ pub fn allow_close(cx: &mut App) -> bool {
 fn stop_all_now() {
     lightair_host::own_outputs::stop_all_streams();
     lightair_host::own_outputs::stop_recordings();
+    crate::quick::stop_now();
 }
 
 /// Stops everything and waits (at most `limit`) for it to end: for the system's shutdown and
@@ -109,6 +110,7 @@ fn stop_and_wait(limit: Duration) {
     while busy() && start.elapsed() < limit {
         std::thread::sleep(Duration::from_millis(50));
     }
+    crate::quick::settle();
 }
 
 fn marker() -> std::path::PathBuf {
@@ -121,7 +123,8 @@ pub fn shutdown_note() -> Option<&'static str> {
 }
 
 struct Row {
-    key: OutputKey,
+    /// `None`: a quick recording.
+    key: Option<OutputKey>,
     name: String,
     stream: bool,
 }
@@ -152,7 +155,7 @@ impl StudioWindow {
             if status.state.is_running() {
                 let name =
                     ws.outputs.destinations.iter().find(|d| d.id == id).map_or("Stream".into(), |d| d.name.clone());
-                rows.push(Row { key: OutputKey::Stream(id), name, stream: true });
+                rows.push(Row { key: Some(OutputKey::Stream(id)), name, stream: true });
             }
         }
         let rec = runtime().recording();
@@ -160,10 +163,13 @@ impl StudioWindow {
             let file = rec.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
             let canvas = ws.primary_canvas().id;
             rows.push(Row {
-                key: OutputKey::Recording(canvas),
+                key: Some(OutputKey::Recording(canvas)),
                 name: format!("Recording · {}", file.unwrap_or_default()),
                 stream: false,
             });
+        }
+        if crate::quick::busy() {
+            rows.push(Row { key: None, name: "Quick recording".into(), stream: false });
         }
         rows
     }
@@ -215,6 +221,7 @@ impl StudioWindow {
                 s.toggle_recording(cx);
             }
         });
+        crate::quick::stop_now();
         self.quit_tick(cx);
         cx.notify();
     }
@@ -281,8 +288,8 @@ impl StudioWindow {
         };
         let mut list = div().flex().flex_col().gap_1p5();
         for (i, row) in sheet.rows.iter().take(4).enumerate() {
-            let status = runtime().get(row.key);
-            let running = status.state.is_running();
+            let status = row.key.map(|k| runtime().get(k)).unwrap_or_default();
+            let running = if row.key.is_some() { status.state.is_running() } else { crate::quick::busy() };
             let ended = stopping.is_some() && !running;
             let ending = stopping.is_some() && running;
             let colour = if row.stream { tok::live() } else { tok::warn() };
