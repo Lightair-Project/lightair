@@ -49,6 +49,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError, bounde
 use lightair_encode::apple::{
     AudioEncoder, AudioSettings, EncodedAudio, Hardware, InputFormat, VideoEncoder, VideoOutput, VideoSettings,
 };
+use lightair_encode::share::{Rank, Seat, Share};
 #[cfg(windows)]
 use lightair_encode::windows::{
     AudioEncoder, AudioSettings, EncodedAudio, Hardware, InputFormat, VideoEncoder, VideoOutput, VideoSettings,
@@ -341,11 +342,28 @@ fn input_for(_codec: VideoCodec, _color: &Color) -> InputFormat {
     InputFormat::Bgra
 }
 
+/// The media engine, shared by every encoder here (`lightair_encode::share`).
+static SHARE: Share = Share::new();
+
+/// Pictures an encoder always holds: a few with B-frames; on Windows its pipeline's too.
+fn holds(reorder: bool) -> u64 {
+    let frames = if reorder { 3 } else { 0 };
+    if cfg!(windows) { frames + 3 } else { frames }
+}
+
+/// A raw recording's parts keep one picture in this many now (1: all of them): fewer when the media
+/// engine can't take everything, so what's live and the finished video lose nothing.
+pub fn parts_keep_one_in() -> u32 {
+    SHARE.step()
+}
+
 type Subs = Arc<Mutex<Vec<(u64, Arc<dyn Sink>)>>>;
 
 /// A canvas's video encoder and the outputs it feeds.
 struct VideoPipe {
     key: VideoKey,
+    /// Its place on the media engine: what's live goes first, a raw recording's parts last.
+    seat: Arc<Seat>,
     /// The canvas whose frames it encodes (another when the primary canvas moves).
     canvas: Mutex<Id>,
     encoder: Engine,
@@ -751,36 +769,42 @@ impl VideoPipe {
         canvas: Id,
         settings: VideoSettings,
         gop: Option<(Arc<Gop>, usize)>,
+        rank: Rank,
     ) -> Result<Arc<VideoPipe>, String> {
         let fast_scale = key.fast_scale;
+        let seat = SHARE.sit(rank, u64::from(key.width) * u64::from(key.height), holds(key.reorder));
+        let came = seat.clone();
         let subs: Subs = Arc::default();
         let skipped = Arc::new(AtomicU32::new(0));
         let format: Arc<Mutex<Option<Arc<VideoFormat>>>> = Arc::default();
         let out_ns = Arc::new(AtomicI64::new(i64::MIN));
         let (s, k, o) = (subs.clone(), skipped.clone(), out_ns.clone());
-        let sink = move |out: VideoOutput| match out {
-            VideoOutput::Packet(p) => {
-                let fmt = match p.format {
-                    Some(new) => {
-                        *format.lock() = Some(new.clone());
-                        new
+        let sink = move |out: VideoOutput| {
+            came.came();
+            match out {
+                VideoOutput::Packet(p) => {
+                    let fmt = match p.format {
+                        Some(new) => {
+                            *format.lock() = Some(new.clone());
+                            new
+                        }
+                        None => match format.lock().clone() {
+                            Some(f) => f,
+                            None => return,
+                        },
+                    };
+                    let pkt = Arc::new(Pkt { data: p.data, pts: p.pts_ns, dts: p.dts_ns, key: p.keyframe });
+                    let subs = s.lock();
+                    o.fetch_max(p.pts_ns, Ordering::AcqRel);
+                    for (_, sink) in subs.iter() {
+                        sink.video(&pkt, &fmt);
                     }
-                    None => match format.lock().clone() {
-                        Some(f) => f,
-                        None => return,
-                    },
-                };
-                let pkt = Arc::new(Pkt { data: p.data, pts: p.pts_ns, dts: p.dts_ns, key: p.keyframe });
-                let subs = s.lock();
-                o.fetch_max(p.pts_ns, Ordering::AcqRel);
-                for (_, sink) in subs.iter() {
-                    sink.video(&pkt, &fmt);
                 }
+                VideoOutput::Dropped { .. } => {
+                    k.fetch_add(1, Ordering::Relaxed);
+                }
+                VideoOutput::Failed(e) => tracing::warn!(%e, "own outputs: a picture wasn't encoded"),
             }
-            VideoOutput::Dropped { .. } => {
-                k.fetch_add(1, Ordering::Relaxed);
-            }
-            VideoOutput::Failed(e) => tracing::warn!(%e, "own outputs: a picture wasn't encoded"),
         };
         let sink = Arc::new(Mutex::new(sink));
         let make_sink = || -> lightair_encode::encoder::VideoSink {
@@ -790,9 +814,14 @@ impl VideoPipe {
         let name = settings.codec.name();
         let encoder = open_engine(settings, key.software, key.cbr, key.maker, fast_scale, make_sink, &skipped)
             .map_err(|e| format!("Couldn't open the {name} encoder ({e})."))?;
+        // (ProRes has an engine of its own, and software none)
+        if !encoder.using_hardware() || matches!(key.codec, VideoCodec::ProRes(_)) {
+            SHARE.leave(&seat);
+        }
         tracing::info!(%canvas, codec = name, width = key.width, height = key.height, kbps = key.kbps,
             hardware = encoder.using_hardware(), "own outputs: video encoder open");
         Ok(Arc::new(VideoPipe {
+            seat,
             canvas: Mutex::new(canvas),
             encoder,
             subs,
@@ -812,6 +841,14 @@ impl VideoPipe {
     /// Encodes `frame` (`None`: the last one again) as canvas frame `slot`, shown at `pts`.
     fn push(&self, frame: Option<&Buffer>, slot: i64, pts: i64) {
         if slot.rem_euclid(self.key.divisor as i64) != 0 {
+            return;
+        }
+        // (a repeated picture counts like any other: it's encoded again)
+        if !SHARE.goes(&self.seat, slot, now_ns()) {
+            // a part's lower rate is its own to say (`parts_keep_one_in`); a video's loss is counted
+            if self.seat.rank() == Rank::Video {
+                self.skipped.fetch_add(1, Ordering::Relaxed);
+            }
             return;
         }
         // an HDR encoder: the canvas's float frame drawn with this one (none, as under a privacy
@@ -870,7 +907,9 @@ impl VideoPipe {
             }
             pictures::Fed::Encoded(result) => {
                 self.fed.fetch_add(1, Ordering::Relaxed);
+                self.seat.fed();
                 if let Err(e) = result {
+                    self.seat.came();
                     self.skipped.fetch_add(1, Ordering::Relaxed);
                     tracing::debug!(%e, "own outputs: frame refused");
                 }
@@ -964,15 +1003,30 @@ impl VideoPipe {
     }
 }
 
+impl Drop for VideoPipe {
+    fn drop(&mut self) {
+        SHARE.leave(&self.seat);
+    }
+}
+
 // ---------------------------------------------------------------- the canvases' frames
 
 /// What takes a canvas's frames on the canvas's thread: a video encoder or a tap.
 trait Consumer: Send + Sync {
     /// `frame` (`None`: the last one again) as canvas frame `slot`, shown at `pts`. Never blocks.
     fn push(&self, frame: Option<&Buffer>, slot: i64, pts: i64);
+
+    /// Before the canvas's other encoders: what's live never waits for a file's encoder.
+    fn first(&self) -> bool {
+        false
+    }
 }
 
 impl Consumer for VideoPipe {
+    fn first(&self) -> bool {
+        self.seat.rank() == Rank::Live
+    }
+
     fn push(&self, frame: Option<&Buffer>, slot: i64, pts: i64) {
         VideoPipe::push(self, frame, slot, pts);
     }
@@ -1188,8 +1242,10 @@ fn run_canvas(rx: Receiver<(Frame, i64, Option<Id>)>, pipes: Consumers, fps: (u3
                 fresh = Instant::now();
                 let pipes = pipes.lock().clone();
                 let began = Instant::now();
-                for p in &pipes {
-                    p.push(Some(&frame.0), place, pts);
+                for first in [true, false] {
+                    for p in pipes.iter().filter(|p| p.first() == first) {
+                        p.push(Some(&frame.0), place, pts);
+                    }
                 }
                 let took = began.elapsed();
                 if took > period {
@@ -2512,7 +2568,8 @@ impl Watch {
             let backup = self.out.failover_tick();
             let failing_over = self.out.failing_over();
             if sent_at.elapsed() >= Duration::from_secs(2) {
-                send_kbps = (s.sent_bytes.saturating_sub(sent_bytes) * 8 / 1000 / sent_at.elapsed().as_secs().max(1)) as u32;
+                send_kbps =
+                    (s.sent_bytes.saturating_sub(sent_bytes) * 8 / 1000 / sent_at.elapsed().as_secs().max(1)) as u32;
                 (sent_bytes, sent_at) = (s.sent_bytes, Instant::now());
             }
             let frames = self.frames.load(Ordering::Relaxed);
@@ -2899,9 +2956,8 @@ impl State {
         let adv = enc.advanced;
         // an HDR canvas's recording on HEVC: Main 10 (8 bits can't carry HDR)
         let hdr_file = matches!(carry, Carry::File { .. })
-            && crate::show::snapshot().is_some_and(|s| {
-                s.workspace.canvas_colour(canvas).is_hdr() && !s.workspace.outputs.recording.sdr_copy
-            });
+            && crate::show::snapshot()
+                .is_some_and(|s| s.workspace.canvas_colour(canvas).is_hdr() && !s.workspace.outputs.recording.sdr_copy);
         let codec = match (video_codec(&enc.video_encoder), &track) {
             (VideoCodec::Hevc { .. }, Some(t)) => VideoCodec::Hevc { main10: t.tune.main10 },
             (VideoCodec::Hevc { .. }, None) => VideoCodec::Hevc {
@@ -2965,7 +3021,13 @@ impl State {
             // (an alpha layer is encoded from the compositor's BGRA as it is: BT.709, limited)
             color: if alpha { Color::SRGB } else { colour_of(canvas, carry, codec) },
         };
+        let rank = match carry {
+            Carry::Stream => Rank::Live,
+            _ if crate::studio_take::is_part(canvas) => Rank::Part,
+            _ => Rank::Video,
+        };
         if let Some(p) = self.videos.iter().find(|p| p.matches(&key) && *p.canvas.lock() == canvas) {
+            p.seat.raise(rank);
             return Ok(p.clone());
         }
         // keyframes come on the program clock (`VideoPipe::push`): the encoder's own never first
@@ -3003,7 +3065,7 @@ impl State {
                 lightair_encode::HdrMetadata::mastered_for(peak.round() as u32)
             }),
         };
-        let pipe = VideoPipe::open(key, canvas, settings, track.map(|t| (t.gop, t.place)))?;
+        let pipe = VideoPipe::open(key, canvas, settings, track.map(|t| (t.gop, t.place)), rank)?;
         self.videos.push(pipe.clone());
         add_to_feed(canvas, pipe.clone(), (num, den));
         Ok(pipe)
@@ -4446,6 +4508,12 @@ pub fn save_clip() -> usize {
 /// The stats sampler: sizes and skipped frames for the interface, and finished outputs and
 /// unused encoders let go.
 pub fn sample() {
+    static STEP: AtomicU32 = AtomicU32::new(1);
+    let step = parts_keep_one_in();
+    let was = STEP.swap(step, Ordering::Relaxed);
+    if was != step {
+        tracing::info!(was, now = step, "own outputs: the media engine is shared: the parts keep one picture in");
+    }
     with(|st| {
         st.cleanup();
         for (canvas, r) in &st.recordings {

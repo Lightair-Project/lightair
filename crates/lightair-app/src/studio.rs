@@ -65,6 +65,9 @@ pub struct Notice {
 /// A recording's parts being kept (docs/plans/raw-recording.md): their folder, the Library entry,
 /// and what's logged beside them.
 struct StudioTakeRun {
+    /// Since when its parts keep fewer pictures than they could (the media engine is full), and whether
+    /// the person was told.
+    fewer: (Option<std::time::Instant>, bool),
     workspace: Option<PathBuf>,
     folder: PathBuf,
     item: Item,
@@ -1690,6 +1693,7 @@ impl Studio {
         let now = std::time::Instant::now();
         let started = at.unwrap_or(now);
         self.studio_take = Some(StudioTakeRun {
+            fewer: (None, false),
             workspace: workspace_dir,
             folder,
             item,

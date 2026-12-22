@@ -340,6 +340,30 @@ impl Studio {
         Ok(Parts { folder, timeline, cuts, widgets, data, wants })
     }
 
+    /// What to say, once a recording, when its parts keep fewer pictures for a while: the media engine
+    /// can't take everything, and what's live and the finished video go first.
+    fn parts_keep_fewer(&mut self) -> Option<String> {
+        #[cfg(any(target_os = "macos", windows))]
+        let one_in = lightair_host::own_outputs::parts_keep_one_in();
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let one_in = 1;
+        let shape = self.workspace().primary_canvas();
+        let fps = f64::from(shape.fps_num) / f64::from(shape.fps_den.max(1)) / f64::from(one_in);
+        let live = runtime().any_stream_running();
+        let t = self.studio_take.as_mut().filter(|t| !t.stopping)?;
+        if one_in == 1 {
+            t.fewer.0 = None;
+            return None;
+        }
+        let since = *t.fewer.0.get_or_insert_with(std::time::Instant::now);
+        if t.fewer.1 || since.elapsed() < std::time::Duration::from_secs(3) {
+            return None;
+        }
+        t.fewer.1 = true;
+        let whole = if live { "the stream and the video lose" } else { "the finished video loses" };
+        Some(format!("The parts are kept at about {fps:.0} pictures a second, so {whole} none: this computer can't encode more."))
+    }
+
     /// Tells the person when a video or a part stops being recorded, once each; what else records goes
     /// on. A recording none of whose files goes on has ended.
     pub(super) fn tell_failures(&mut self, cx: &mut Context<Self>) {
@@ -390,6 +414,7 @@ impl Studio {
             }
         }
         said.extend(parts_missing(&lost));
+        said.extend(self.parts_keep_fewer());
         if !said.is_empty() {
             let text = said.join(" ");
             tracing::warn!(%text, "recording: something isn't recorded any more");
