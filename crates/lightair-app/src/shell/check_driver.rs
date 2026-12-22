@@ -33,7 +33,7 @@
 //! (this run only), `language <system|tag>` (this run only; the Help menu logged in it), `settings-general`, `settings-recording`, `settings-streaming`, `settings-permissions`, `settings-search <text>`, `settings-page <name>` (a search left in place), `dns <system|cloudflare|google|quad9|mullvad|custom>`
 //! (Settings › Streaming's DNS choice), `vcam-panel`, `vcam-shows`, `vcam-window` (the virtual camera's
 //! panel, its list of scenes, its window), `soak-dest <rtmp address> <key>` / `soak-record-folder <dir>` / `soak-sample <file>` (`cargo xtask soak`), `settings-camera`, `canvas-edit [n]` (Settings › Canvases,
-//! the nth canvas's editor open), `studio-mode [off]`, `scopes [preview]` (the Studio's Scopes panel open on the Program or the Preview).
+//! the nth canvas's editor open), `input <move|click|key> …` (a made-up pointer on test films), `studio-mode [off]`, `scopes [preview]` (the Studio's Scopes panel open on the Program or the Preview).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -450,6 +450,28 @@ impl StudioWindow {
                     }
                 })
                 .detach();
+            }
+            // the made-up pointer, clicks and keys (`LIGHTAIR_TEST_INPUT`), in display points, for
+            // screens that are test films (display `test:<x>,<y>,<w>x<h>`): `input move <x,y>`,
+            // `input click <x,y>`, `input key <code> [modifiers]`
+            #[cfg(feature = "test-hooks")]
+            "input" => {
+                use lightair_platform::input::{Event, scripted::send};
+                let (what, at) = rest.split_once(' ').unwrap_or((rest, ""));
+                let n: Vec<f32> = at.split([',', ' ']).filter_map(|n| n.trim().parse().ok()).collect();
+                match (what, &n[..]) {
+                    ("move", &[x, y]) => send(Event::Move { x, y }),
+                    ("click", &[x, y]) => {
+                        send(Event::Down { button: 0, x, y });
+                        send(Event::Up { button: 0, x, y });
+                    }
+                    ("key", &[code, ref more @ ..]) => {
+                        let (code, modifiers) = (code as u16, more.first().copied().unwrap_or(0.0) as u16);
+                        send(Event::KeyDown { code, modifiers });
+                        send(Event::KeyUp { code, modifiers });
+                    }
+                    _ => {}
+                }
             }
             // a mouse drag in the window ("mouse-drag 600,500>700,500", in points; "alt" after: with ⌥)
             "mouse-drag" => {

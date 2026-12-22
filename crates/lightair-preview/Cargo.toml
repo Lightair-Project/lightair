@@ -6,7 +6,13 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Films made here in place of a screen or a camera (test_film.rs), for checks. lightair-app's
+# `test-hooks`, on by default, turns it on; the shipped app is built without it.
+test-hooks = ["lightair-platform/test-hooks"]
+
 [dependencies]
+lightair-platform.workspace = true
 lightair-host.workspace = true
 lightair-model.workspace = true
 tracing.workspace = true

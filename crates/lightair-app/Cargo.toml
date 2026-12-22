@@ -21,7 +21,7 @@ default = ["test-hooks"]
 # Environment hooks for development and checks (`LIGHTAIR_OPEN`, the check driver, test events
 # and keys, the Keychain off, Chromium switches, …; `secrets::test_hooks`). On for `cargo run`,
 # tests and `cargo xtask bundle`; the shipped app (`cargo xtask dist`) is built without it.
-test-hooks = ["lightair-web/test-hooks", "lightair-phone-camera/test-hooks", "lightair-host/test-hooks"]
+test-hooks = ["lightair-web/test-hooks", "lightair-phone-camera/test-hooks", "lightair-host/test-hooks", "lightair-preview/test-hooks"]
 
 [build-dependencies]
 # Windows: the icon and version information in lightair.exe
