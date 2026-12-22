@@ -8,8 +8,8 @@
 //! `allow <screen|camera|mic|sound|input> <yes|no|ask>`, `setup <json>` (merged into what's
 //! remembered), `live <on|off>`, `icon <read|hidden>` (whether its time can be read), `take-away <window|mic|camera|display>`,
 //! `move-window <dx,dy>`, `pick <id>` (a row of the icon's menu), `rows` (that menu, logged), `state` (logged), `drawn`
-//! (how often each piece drew since the last time, logged), `raise` / `lower`, `windows-cost` (the pieces' real windows made and
-//! timed far off every display), `close-main` / `show-main`.
+//! (how often each piece drew since the last time, logged), `raise` / `lower`, `windows-cost` (the pieces' real windows made
+//! and timed, never shown), `windows-far` (made overlays too, clear and off every display), `close-main` / `show-main`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -162,6 +162,10 @@ fn person(w: usize, h: usize) -> Vec<u8> {
 
 /// Gives a recording made-up pictures and sounds in place of everything of the person's.
 pub fn feed(setup: &mut Setup) {
+    // (never captured: only a display that's there keeps the recorder from thinking it was unplugged)
+    if let Some(d) = lightair_capture::screen::displays().into_iter().find(|d| d.main) {
+        setup.target = lightair_capture::screen::Target::Display(d.uuid);
+    }
     let hub = Arc::new(Hub::default());
     let weak = Arc::downgrade(&hub);
     std::thread::spawn(move || {
@@ -681,32 +685,46 @@ pub fn command(line: &str, cx: &mut App) {
         }
         ("show-main", _) => home::show(cx),
         ("windows-cost", _) => windows_cost(&q, cx),
+        #[cfg(target_os = "macos")]
+        ("windows-far", _) => windows_far(&q, cx),
         _ => tracing::warn!(line, "CHECK quick: no such command"),
     }
 }
 
-/// The time the pieces' own windows take, made as they are for real but far off every display, where
-/// nobody sees them, and never with the keyboard.
+/// The time the pieces' own windows take to be made and first drawn, as they are for real. They're never
+/// shown.
 fn windows_cost(q: &Entity<Quick>, cx: &mut App) {
-    const FAR: f64 = -30_000.0;
-    let mut wanted = q.read(cx).wanted();
-    for w in &mut wanted {
-        w.frame.x += FAR;
-        w.keys = false;
-    }
+    let wanted = q.read(cx).wanted();
     let began = Instant::now();
     let mut each = Vec::new();
     let mut made = Vec::new();
     for w in wanted {
         let at = Instant::now();
-        made.extend(surfaces::open_far(w, q, cx));
+        made.extend(surfaces::open_unseen(w, q, cx));
         each.push((w.piece, at.elapsed().as_micros() as u64));
     }
     tracing::info!(us = began.elapsed().as_micros() as u64, ?each, "CHECK quick windows made and first drawn");
+    for w in made {
+        let _ = w.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+/// The pieces' windows made overlays, shown, moved and closed as they are for real, but far off every
+/// display, clear and with clicks going through (`surfaces::open_far`): what became of each is logged.
+#[cfg(target_os = "macos")]
+fn windows_far(q: &Entity<Quick>, cx: &mut App) {
+    let made: Vec<(Placed, AnyWindowHandle)> =
+        q.read(cx).wanted().into_iter().filter_map(|w| Some((w, surfaces::open_far(w, q, cx)?))).collect();
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(Duration::from_millis(300)).await;
-        for w in made {
-            let _ = w.update(cx, |_, window, _| window.remove_window());
+        cx.background_executor().timer(Duration::from_millis(400)).await;
+        for (w, window) in made {
+            let is = window.update(cx, |_, window, _| {
+                let b = window.bounds();
+                let size = (f32::from(b.size.width), f32::from(b.size.height));
+                window.remove_window();
+                (f32::from(b.origin.x), f32::from(b.origin.y), size, window.is_window_active())
+            });
+            tracing::info!(piece = ?w.piece, asked = ?(w.frame.w, w.frame.h), ?is, "CHECK quick overlay");
         }
     })
     .detach();

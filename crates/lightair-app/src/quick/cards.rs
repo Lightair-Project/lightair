@@ -100,9 +100,7 @@ impl Render for AskCard {
         let Some(ask) = self.quick.read(cx).ask else { return look::piece(cx) };
         let (title, line) = match ask {
             Ask::Screen => ("Let Lightair see your screen", "Turn it on in System Settings, then come back."),
-            Ask::ScreenLater => {
-                ("Let Lightair see your screen", "macOS restarts Lightair for this. Do it after the show.")
-            }
+            Ask::ScreenLater => ("Let Lightair see your screen", "Do it after the show: macOS restarts Lightair."),
             Ask::Zooms => ("Zoom in where you click?", "Turn on Input Monitoring in System Settings."),
         };
         let buttons = div().flex().justify_end().gap(px(8.));
@@ -141,7 +139,7 @@ impl Render for AskCard {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(title),
                         )
-                        .child(div().whitespace_nowrap().text_color(look::text_quiet()).child(line)),
+                        .child(div().text_color(look::text_quiet()).child(line)),
                 )
                 .child(buttons),
         )

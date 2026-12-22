@@ -21,13 +21,13 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// Its size as the system says it.
+    /// Its size in pixels: what a recording of it measures.
     pub fn size_text(&self) -> String {
-        size_text((self.frame.w, self.frame.h))
+        size_text((self.frame.w * self.pixels, self.frame.h * self.pixels))
     }
 }
 
-/// `1512 × 982`.
+/// `3024 × 1964`.
 pub fn size_text((w, h): (f64, f64)) -> String {
     format!("{} × {}", w.round() as i64, h.round() as i64)
 }

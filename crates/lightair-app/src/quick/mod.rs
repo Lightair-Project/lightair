@@ -406,6 +406,12 @@ impl Quick {
         match k.key.as_str() {
             "escape" => self.back(cx),
             "enter" if self.menu.is_some() && self.row.is_some() => self.take_row(cx),
+            // (the white button of what's asked)
+            "enter" if self.phase == Phase::Bar && self.ask.is_some() => match self.ask {
+                Some(Ask::Screen) => self.settings("screen", cx),
+                Some(Ask::Zooms) => self.settings("input", cx),
+                _ => self.close(cx),
+            },
             "enter" if self.phase == Phase::Bar && self.menu != Some(menu::Menu::Pill) => self.record(cx),
             "down" => self.step_row(1, cx),
             "up" => self.step_row(-1, cx),
@@ -513,6 +519,11 @@ impl Quick {
                 self.sync(cx);
             }
         }
+    }
+
+    /// macOS is asking for this now: it shows as on meanwhile.
+    pub fn is_prompting(&self, what: &str) -> bool {
+        self.prompting.is_some_and(|(p, _)| p == what)
     }
 
     /// Asks macOS for something it hasn't asked about yet.
@@ -691,7 +702,7 @@ impl Quick {
                         break;
                     }
                 }
-                cx.background_executor().timer(Duration::from_millis(25)).await;
+                cx.background_executor().timer(Duration::from_millis(12)).await;
             }
         })
         .detach();
@@ -731,6 +742,10 @@ impl Quick {
 
     /// Says something for a few seconds.
     pub fn say(&mut self, notice: Notice, cx: &mut Context<Self>) {
+        // (nothing has looked at the displays before the bar was first opened)
+        if self.desk.screens.is_empty() {
+            self.desk.look();
+        }
         self.said += 1;
         let id = self.said;
         self.notice = Some(Notice { id, ..notice });

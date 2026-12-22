@@ -1,6 +1,7 @@
 //! The dimming over a display: what isn't chosen is darker, what's chosen is lit with a white edge,
 //! an area with its handles and size. It takes the pointer, so nothing under it is clicked.
 
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use lightair_platform::overlay::Frame;
 
@@ -122,12 +123,17 @@ impl Render for Shade {
                     );
                 }
                 if let Some((w, h)) = q.area_size() {
-                    // in its bottom right corner, or under it when it's too small for that
+                    // in its bottom right corner (the left one with the camera in the right), or under it
+                    // when it's too small for that
                     let inside = b.size.width > px(150.) && b.size.height > px(80.);
-                    let right = px((s.frame.w / s.unit) as f32) - b.right();
+                    let across = px((s.frame.w / s.unit) as f32);
+                    let corner =
+                        Frame::new(f.x + f.w - 130. * s.unit, f.y + f.h - 48. * s.unit, 130. * s.unit, 48. * s.unit);
+                    let taken = q.bubble_frame().is_some_and(|(c, _)| c.overlaps(&corner)) && q.face.is_some();
+                    let edge = px(if inside { 16. } else { 0. });
                     let chip = div()
                         .absolute()
-                        .right(if inside { right + px(16.) } else { right })
+                        .map(|d| if taken { d.left(b.left() + edge) } else { d.right(across - b.right() + edge) })
                         .top(if inside { b.bottom() - px(40.) } else { b.bottom() + px(12.) })
                         .flex()
                         .items_center()

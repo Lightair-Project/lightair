@@ -310,14 +310,43 @@ pub fn sync(quick: &Entity<Quick>, cx: &mut App) {
     }
 }
 
-/// A piece's window as [`sync`] makes them, for a check's timing.
+/// A piece's window as [`sync`] makes them, first drawn but never shown: for a check's timing.
 #[cfg(feature = "test-hooks")]
-pub fn open_far(w: Placed, quick: &Entity<Quick>, cx: &mut App) -> Option<AnyWindowHandle> {
-    open(w, quick, cx)
+pub fn open_unseen(w: Placed, quick: &Entity<Quick>, cx: &mut App) -> Option<AnyWindowHandle> {
+    make(w, quick, cx)
 }
 
-/// Makes a piece's window and has it shown.
-fn open(w: Placed, quick: &Entity<Quick>, cx: &mut App) -> Option<AnyWindowHandle> {
+/// The same, then made an overlay, placed and shown as they are for real, but where nobody can see
+/// it: far off every display, clear, and with every click going through it. Never with the keyboard.
+#[cfg(all(feature = "test-hooks", target_os = "macos"))]
+pub fn open_far(mut w: Placed, quick: &Entity<Quick>, cx: &mut App) -> Option<AnyWindowHandle> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let window = make(w, quick, cx)?;
+    let clear = window.update(cx, |_, window, _| unsafe {
+        let Ok(RawWindowHandle::AppKit(h)) = HasWindowHandle::window_handle(window).map(|h| h.as_raw()) else {
+            return false;
+        };
+        let ns: *mut AnyObject = msg_send![h.ns_view.as_ptr() as *mut AnyObject, window];
+        if ns.is_null() {
+            return false;
+        }
+        let _: () = msg_send![ns, setAlphaValue: 0.0f64];
+        true
+    });
+    if !clear.unwrap_or(false) {
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+        return None;
+    }
+    w.frame.x -= 30_000.0;
+    w.keys = false;
+    adopt(window, w, true, cx);
+    Some(window)
+}
+
+/// Makes a piece's window, not shown yet.
+fn make(w: Placed, quick: &Entity<Quick>, cx: &mut App) -> Option<AnyWindowHandle> {
     let at = |v: f64| px((v / w.unit) as f32);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -354,22 +383,33 @@ fn open(w: Placed, quick: &Entity<Quick>, cx: &mut App) -> Option<AnyWindowHandl
             Root { quick: q, piece, view, focus }
         })
     });
-    let window: AnyWindowHandle = match opened {
-        Ok(w) => w.into(),
+    match opened {
+        Ok(w) => Some(w.into()),
         Err(e) => {
             tracing::warn!(%e, "quick record: a window couldn't be made");
-            return None;
+            None
         }
-    };
-    let handle = window.update(cx, |_, window, _| handle_of(window)).ok().flatten()?;
+    }
+}
+
+/// Makes a piece's window and has it shown.
+fn open(w: Placed, quick: &Entity<Quick>, cx: &mut App) -> Option<AnyWindowHandle> {
+    let window = make(w, quick, cx)?;
+    adopt(window, w, false, cx);
+    Some(window)
+}
+
+/// Has a piece's window shown as an overlay (`through`: everything goes through it).
+fn adopt(window: AnyWindowHandle, w: Placed, through: bool, cx: &mut App) {
+    let handle = window.update(cx, |_, window, _| handle_of(window)).ok().flatten();
+    let Some(handle) = handle else { return };
     let options = Options {
         order: w.piece.order(),
-        click_through: w.piece == Piece::Level || w.piece == Piece::Count,
+        click_through: through || w.piece == Piece::Level || w.piece == Piece::Count,
         keys: matches!(w.piece, Piece::Bar | Piece::Count) || w.keys,
         ..Options::default()
     };
     post(Op::Adopt { id: window.window_id(), handle, options, frame: w.frame, keys: w.keys });
-    Some(window)
 }
 
 /// A window as the platform's own calls take it.

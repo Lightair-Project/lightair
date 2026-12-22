@@ -143,8 +143,10 @@ impl Render for Bar {
         let q = self.quick.read(cx);
         let now = Instant::now();
         let (kind, open) = (q.kind(), q.menu);
-        let (camera, mic) = (q.camera().is_some(), q.mic().is_some());
-        let sound = q.sound_on();
+        let heard = q.mic().is_some();
+        let camera = q.camera().is_some() || q.is_prompting("camera");
+        let mic = heard || q.is_prompting("microphone");
+        let sound = q.sound_on() || q.is_prompting("audio");
         let ready = q.can_record() && q.ask != Some(super::Ask::Screen);
 
         let mut moving = false;
@@ -180,7 +182,7 @@ impl Render for Bar {
             );
         }
 
-        let level = self.level.toward(if mic { 1.0 } else { 0.0 }, now);
+        let level = self.level.toward(if heard { 1.0 } else { 0.0 }, now);
         moving |= self.level.moving(now);
         let device = |id, on: bool, menu: Menu, anchor, name, icons: (&'static str, &'static str)| {
             let colour = if on { look::text() } else { look::text_quiet() };
