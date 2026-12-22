@@ -66,7 +66,9 @@ pub struct Setup {
     pub system_sound: bool,
     /// How its zooms, pointer, clicks and keys are to look in the Editor (the last one used).
     pub look: ScreenZoomPointer,
-    /// Sound made elsewhere in place of the computer's (a check's).
+    /// Pictures made elsewhere in place of the target's, and sound in place of the computer's: a
+    /// check's, which must never show the person's own.
+    pub fed_screen: Option<Arc<Hub>>,
     pub fed_system_sound: Option<SoundFrom>,
 }
 
@@ -81,6 +83,7 @@ impl Setup {
             mic: None,
             system_sound: false,
             look: ScreenZoomPointer::default(),
+            fed_screen: None,
             fed_system_sound: None,
         }
     }
@@ -435,6 +438,7 @@ fn open(setup: &mut Setup) -> Result<(Sources, Option<CameraSetup>), String> {
         bubble: c.bubble,
         effects: c.effects.clone(),
     });
+    let fed = setup.fed_screen.take();
     let target = &setup.target;
     // all at once: a camera takes a second or more
     std::thread::scope(|s| {
@@ -447,7 +451,10 @@ fn open(setup: &mut Setup) -> Result<(Sources, Option<CameraSetup>), String> {
         });
         let mic = s.spawn(move || mic.map(|m| SoundSource::open(m.0)));
         let system = s.spawn(move || system.map(SoundSource::open));
-        let screen = quick_picture::screen(target, fps);
+        let screen = match fed {
+            Some(hub) => quick_picture::fed(hub),
+            None => quick_picture::screen(target, fps),
+        };
         let mut wrong = Vec::new();
         let camera = match camera.join().ok().flatten() {
             Some(Ok(c)) => Some(c),

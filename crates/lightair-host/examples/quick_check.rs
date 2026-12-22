@@ -9,7 +9,8 @@
 //!
 //! `record` opens the window in a process of its own (so it isn't left out as Lightair's own is),
 //! records it and prints what became of it. `target=area` records an area of the display inside the
-//! window, whose surroundings are magenta. `script`: "seconds what" steps, split by `;` (see `step`).
+//! window, whose surroundings are magenta; `target=film` opens no window and records made-up pictures in
+//! place of a screen's (for the long ones). `script`: "seconds what" steps, split by `;` (see `step`).
 
 #[cfg(all(target_os = "macos", feature = "test-hooks"))]
 fn main() {
@@ -350,20 +351,20 @@ mod record {
         });
     }
 
-    /// A made-up camera, 1280×720 at 30 a second.
-    fn camera(hub: Arc<Hub>, stop: Arc<AtomicBool>) {
+    /// Made-up pictures, `fps` a second: a camera's, or a screen's.
+    fn film(hub: Arc<Hub>, size: (u32, u32), fps: u64, stop: Arc<AtomicBool>) {
         std::thread::spawn(move || {
-            let mut film = super::draw::Film::new((1280, 720), 0, 10);
+            let mut film = super::draw::Film::new(size, 0, 10);
             let began = Instant::now();
             let mut n = 0u64;
             while !stop.load(Ordering::Relaxed) {
                 n += 1;
                 let ns = now_ns();
-                let content = Rect { x: 0.0, y: 0.0, width: 1280.0, height: 720.0 };
+                let content = Rect { x: 0.0, y: 0.0, width: size.0 as f64, height: size.1 as f64 };
                 let buffer = film.frame(n, ns / 1_000_000);
-                hub.give(Taken { buffer, ns: ns as i64, size: (1280, 720), content });
+                hub.give(Taken { buffer, ns: ns as i64, size, content });
                 std::thread::sleep(
-                    (began + Duration::from_nanos(n * 1_000_000_000 / 30)).saturating_duration_since(Instant::now()),
+                    (began + Duration::from_nanos(n * 1_000_000_000 / fps)).saturating_duration_since(Instant::now()),
                 );
             }
         });
@@ -405,14 +406,15 @@ mod record {
         let num = |k: &str, d: f64| opts.get(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(d);
         let on = |k: &str| opts.get(k).is_some_and(|v| *v == "1");
         let out = std::path::PathBuf::from(opts.get("out").expect("out="));
-        let at = (num("x", 60.0), num("y", 80.0), num("w", 960.0), num("h", 600.0));
+        let at = (num("x", 60.0), num("y", 80.0), num("w", 800.0), num("h", 500.0));
         let area = opts.get("target") == Some(&"area");
         let inset = if area { 40 } else { 0 };
         // (an area: over everything, so only it is there)
-        let mut window = Window::open(at, inset, if area { 1100 } else { 3 });
+        let fed = opts.get("target") == Some(&"film");
+        let mut window = (!fed).then(|| Window::open(at, inset, if area { 1100 } else { 3 }));
         std::thread::sleep(Duration::from_millis(400));
         let main = screen::displays().into_iter().find(|d| d.main).expect("a main display");
-        let target = if area {
+        let target = if area && let Some(window) = &window {
             let px = |v: f64| (v * window.scale) as u32;
             Target::Area(Area {
                 display: main.uuid,
@@ -421,8 +423,11 @@ mod record {
                 width: px(at.2) - 2 * inset,
                 height: px(at.3) - 2 * inset,
             })
-        } else {
+        } else if let Some(window) = &window {
             Target::Window(window.id)
+        } else {
+            // (never captured: its pictures are a film's)
+            Target::Display(main.uuid)
         };
         println!("target {target:?} at {:?}", screen::place(&target));
         let (stop, off) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
@@ -430,6 +435,11 @@ mod record {
         let mut all = Vec::new();
         for _ in 0..takes {
             let mut setup = Setup::new(out.clone(), target.clone());
+            if fed {
+                let hub = Arc::new(Hub::default());
+                film(hub.clone(), (num("fw", 1920.0) as u32, num("fh", 1200.0) as u32), 60, stop.clone());
+                setup.fed_screen = Some(hub);
+            }
             if on("sound") {
                 let (a, fed) = feed();
                 tone(a, 1000.0, 44_100, 1, num("ppm", 200.0), off.clone(), stop.clone());
@@ -440,7 +450,7 @@ mod record {
             }
             if on("camera") {
                 let hub = Arc::new(Hub::default());
-                camera(hub.clone(), stop.clone());
+                film(hub.clone(), (1280, 720), 30, stop.clone());
                 let from = CameraFrom::Fed(hub, 30);
                 setup.camera = Some(Camera { from, height: None, bubble: Bubble::default(), effects: Vec::new() });
             }
@@ -508,7 +518,7 @@ mod record {
     /// `pause`, `resume`, `restart`, `start`, `discard`, `stop`, `mic-off`, `mic-on`, `click <x> <y>`
     /// (points in the target, wherever that is now), `key <code>`, `status`, and for the window `move`,
     /// `size`, `still`, `go`, `close`.
-    fn step(what: &str, take: &QuickTake, window: &mut Window, off: &AtomicBool) {
+    fn step(what: &str, take: &QuickTake, window: &mut Option<Window>, off: &AtomicBool) {
         let words: Vec<&str> = what.split_whitespace().collect();
         let n = |i: usize| words.get(i).and_then(|w| w.parse::<f32>().ok()).unwrap_or(0.0);
         match words[0] {
@@ -526,7 +536,8 @@ mod record {
             "mic-on" => off.store(false, Ordering::Relaxed),
             "status" => println!("{:?}", take.status()),
             "click" => {
-                let Some(p) = screen::place(&Target::Window(window.id)) else { return };
+                let place = |w: &Window| screen::place(&Target::Window(w.id));
+                let Some(p) = window.as_ref().and_then(place) else { return };
                 let (x, y) = (p.x as f32 + n(1), p.y as f32 + n(2));
                 scripted::send(Event::Move { x, y });
                 std::thread::sleep(Duration::from_millis(30));
@@ -535,7 +546,11 @@ mod record {
                 scripted::send(Event::Up { button: 0, x, y });
             }
             "key" => scripted::send(Event::KeyDown { code: n(1) as u16, modifiers: modifiers::SHIFT }),
-            _ => window.tell(what),
+            _ => {
+                if let Some(w) = window {
+                    w.tell(what);
+                }
+            }
         }
     }
 

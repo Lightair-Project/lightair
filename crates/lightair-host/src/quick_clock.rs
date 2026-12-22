@@ -132,12 +132,13 @@ impl FileClock {
         let (mut a, b) = (from.max(start), to.min(m.end.unwrap_or(to)));
         let mut out = Vec::new();
         for &(p, q) in &m.pauses {
-            if p > a && a < b {
-                out.push((a, p.min(b)));
+            if a >= b || p >= b {
+                break;
             }
-            if p < b {
-                a = a.max(q.unwrap_or(i64::MAX));
+            if p > a {
+                out.push((a, p));
             }
+            a = a.max(q.unwrap_or(i64::MAX));
         }
         if a < b {
             out.push((a, b));
