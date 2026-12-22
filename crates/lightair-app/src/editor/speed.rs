@@ -222,15 +222,12 @@ impl EditSession {
         let pps = self.pps();
         let first = ((-left).max(0.0) / tw).floor() * tw;
         let end = width.min(4000.0 - left);
-        // (nothing a cover hides, nor a picture from inside a privacy cut the clip leaves out)
-        let covers: Vec<(u64, u64)> = self.seq().map(lightair_render::covers::covers).unwrap_or_default();
-        let x_of = |t: f32| (t - c.start_ms as f32) / 1000.0 * pps;
+        // (nothing of a privacy cut the person hasn't uncovered, in the clip's own time)
+        let covers: Vec<(u64, u64)> = self.view().map(|v| lightair_render::covers::hidden(v, c)).unwrap_or_default();
+        let x_of = |s: f32| (s - c.in_ms as f32) / c.speed.max(0.05) / 1000.0 * pps;
         let hidden = |i: usize| {
-            let sample = (i as u64 * strip.every_ms) as f32;
-            let at = c.start_ms as f32 + (sample - c.in_ms as f32) / c.speed.max(0.05);
-            covers.iter().any(|(a, b)| (*a as f32..*b as f32).contains(&at))
-                || ((sample < c.in_ms as f32 || sample >= c.out_ms as f32)
-                    && m.is_some_and(|m| lightair_render::covers::is_covered(m, sample as u64)))
+            let sample = i as u64 * strip.every_ms;
+            covers.iter().any(|(a, b)| (*a..*b).contains(&sample))
         };
         let mut tiles = div().absolute().top_0().left_0().w(px(width)).h(px(height)).overflow_hidden();
         let last = strip.images.len().saturating_sub(1);
@@ -244,7 +241,7 @@ impl EditSession {
             }
             x += tw;
         }
-        // under a cover: the clip's own colour
+        // where it's hidden: the clip's own colour
         for (a, b) in &covers {
             let (from, to) = (x_of(*a as f32).max(0.0), x_of(*b as f32).min(width));
             if to > from {

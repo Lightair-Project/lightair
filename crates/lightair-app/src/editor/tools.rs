@@ -182,8 +182,8 @@ impl EditSession {
         };
         let at = clip.source_held(t);
         // (a frame a privacy cut's cover hides would be a picture of its own, with no cover)
-        let hidden = self.seq().is_some_and(|s| lightair_render::covers::covers(s).iter().any(|(a, b)| (*a..*b).contains(&t)));
-        if hidden && lightair_render::covers::is_covered(&media, at) {
+        let hidden = self.view().is_some_and(|s| lightair_render::covers::hidden(s, &clip).iter().any(|(a, b)| (*a..*b).contains(&at)));
+        if hidden {
             self.note = Some("A privacy cut hides this frame. Remove the cut here first to freeze it.".into());
             cx.notify();
             return;

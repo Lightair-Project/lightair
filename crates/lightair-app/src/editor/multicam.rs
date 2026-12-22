@@ -308,9 +308,9 @@ impl EditSession {
                 let strip = self.strips.get(&(m.path.clone(), lightair_render::face_blur::on(&c.effects).is_some()))?.clone()?;
                 let n = ((s / strip.every_ms) as usize).min(strip.images.len().saturating_sub(1));
                 // (nothing a privacy cut's cover hides)
-                let covers = lightair_render::covers::covers(view.seq);
+                let covers = lightair_render::covers::hidden(view, &c);
                 let sample = n as u64 * strip.every_ms;
-                if covers.iter().any(|(a, b)| (*a..*b).contains(&t))
+                if covers.iter().any(|(a, b)| (*a..*b).contains(&c.source_held(t)))
                     || (lightair_render::covers::is_covered(m, sample) && !lightair_render::covers::is_covered(m, s))
                 {
                     return None;
