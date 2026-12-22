@@ -556,7 +556,7 @@ impl Library {
                     .px_1()
                     .text_size(px(12.))
                     .text_color(tok::text_tertiary())
-                    .child("Reading the take…")
+                    .child("Reading its parts…")
                     .into_any_element(),
             );
         };
@@ -569,6 +569,37 @@ impl Library {
             .bg(tok::bg_panel())
             .border_1()
             .border_color(tok::border());
+        // the finished video first (one a canvas, with several), then everything in it
+        let videos: Vec<(String, PathBuf)> = item
+            .videos()
+            .filter(|f| f.path.exists())
+            .map(|f| (f.canvas.clone().unwrap_or_else(|| "Video".into()), f.path.clone()))
+            .collect();
+        for (k, (name, path)) in videos.iter().enumerate() {
+            let (path, title) = (path.clone(), item.title.clone());
+            list = list.child(
+                div()
+                    .id(("lib-video", n * 64 + k))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .px_1p5()
+                    .py_1()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(tok::bg_raised()))
+                    .child(ui::icon("play").size(px(13.)).text_color(tok::text()))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).font_weight(FontWeight::MEDIUM).child(name.clone()))
+                    .child(div().flex_none().text_size(px(10.)).text_color(tok::text_tertiary()).child("Finished"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.play_file(path.clone(), title.clone(), cx);
+                    })),
+            );
+        }
+        if !videos.is_empty() {
+            list = list.child(div().h(px(1.)).mx_1p5().my_0p5().bg(tok::border()));
+        }
         for (k, p) in parts.iter().enumerate() {
             let id = n * 64 + k;
             let (send, export) = (p.clone(), p.clone());

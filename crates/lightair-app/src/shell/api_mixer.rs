@@ -591,7 +591,7 @@ impl StudioWindow {
         if let Some(v) = p.get("sync_ms").and_then(Value::as_f64) {
             t.sync_ms = v.round().clamp(0.0, 1000.0) as i32;
         }
-        // REC: its own sound file in recordings, and in raw recordings
+        // REC: its own sound file with Raw off, and with it on
         if let Some(v) = p.get("record").and_then(Value::as_bool) {
             t.record = v;
         }

@@ -617,12 +617,12 @@ impl StudioWindow {
                         return;
                     }
                     cx.background_executor().timer(std::time::Duration::from_millis(2500)).await;
-                    let _ = this.update(cx, |this, cx| this.studio_take(cx));
+                    let _ = this.update(cx, |this, cx| this.record_raw_check(cx));
                     cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
                     let _ = this.update(cx, |this, cx| this.show_place(super::Place::Editor, cx));
                     cx.background_executor().timer(std::time::Duration::from_secs(7)).await;
                     let _ = this.update(cx, |this, cx| {
-                        this.studio_take(cx);
+                        this.record_raw_check(cx);
                         this.show_place(super::Place::Live, cx);
                     });
                     tracing::info!("CHECK studio-take-self: done");
@@ -948,10 +948,10 @@ impl StudioWindow {
                 if let Some(main) = p.scenes.iter().find(|s| s.name == "Main") {
                     self.exec(lightair_model::Command::SetProgram { scene: Some(main.id) }, cx);
                 }
-                self.studio_take(cx);
+                self.record_raw_check(cx);
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(std::time::Duration::from_secs(8)).await;
-                    let _ = this.update(cx, |this, cx| this.studio_take(cx));
+                    let _ = this.update(cx, |this, cx| this.record_raw_check(cx));
                 })
                 .detach();
             }

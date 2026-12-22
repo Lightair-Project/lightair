@@ -19,8 +19,10 @@ pub enum GlobalAction {
     /// Start or stop the *n*th destination in Outputs' order (1-based).
     Destination(u8),
     Take,
-    /// Start or stop a Studio take (docs/plans/screen-studio.md).
-    StudioTake,
+    /// Turns Raw on or off: whether Record also keeps every part, for the Editor. (Keys set for
+    /// "Start or stop a raw recording", from before Raw was a switch, do this now.)
+    #[serde(alias = "studio-take")]
+    Raw,
     AddMarker,
     SaveClip,
     MuteMics,
@@ -79,7 +81,7 @@ impl GlobalAction {
         GlobalAction::Destination(3),
         GlobalAction::Destination(4),
         GlobalAction::Take,
-        GlobalAction::StudioTake,
+        GlobalAction::Raw,
         GlobalAction::AddMarker,
         GlobalAction::SaveClip,
         GlobalAction::MuteMics,
@@ -103,7 +105,7 @@ impl GlobalAction {
             GlobalAction::StopAll => "Stop every destination".into(),
             GlobalAction::Destination(n) => format!("Start or stop destination {n}"),
             GlobalAction::Take => "Take (cued scene on air)".into(),
-            GlobalAction::StudioTake => "Start or stop a raw recording".into(),
+            GlobalAction::Raw => "Turn Raw on or off".into(),
             GlobalAction::AddMarker => "Add marker".into(),
             GlobalAction::SaveClip => "Save clip".into(),
             GlobalAction::MuteMics => "Mute or unmute microphones".into(),

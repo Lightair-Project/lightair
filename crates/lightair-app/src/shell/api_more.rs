@@ -1,5 +1,5 @@
-//! Remote API methods for avatars, the AI co-host, the screen zoom and the document commands'
-//! list (docs/mcp.md §5): `avatar.*`, `cohost.*`, `screen.zoom_to`, `screen.zoom_release`,
+//! Remote API methods for avatars, the AI co-host, the screen zoom, Record's Raw switch and the
+//! document commands' list (docs/mcp.md §5): `record.raw`, `avatar.*`, `cohost.*`, `screen.zoom_to`, `screen.zoom_release`,
 //! `commands.list`.
 
 use std::time::Duration;
@@ -20,6 +20,19 @@ impl StudioWindow {
     pub(super) fn more_api(&mut self, call: &Call, cx: &mut Context<Self>) -> Option<Reply> {
         let p = &call.params;
         Some(match call.method.as_str() {
+            // whether recordings also keep every part, for the Editor (Record's Raw switch); `on` sets it
+            "record.raw" => (|| {
+                if let Some(raw) = p.get("on").and_then(Value::as_bool) {
+                    let rec = &self.studio.read(cx).workspace().outputs.recording;
+                    if rec.raw != raw {
+                        let settings = lightair_model::RecordingSettings { raw, ..rec.clone() };
+                        let label = if raw { "Turn Raw on" } else { "Turn Raw off" };
+                        self.remote_exec(call.client, label, vec![Command::SetRecordingSettings { settings }], cx)?;
+                    }
+                }
+                let studio = self.studio.read(cx);
+                Ok(json!({"raw": studio.workspace().outputs.recording.raw, "keeping_parts": studio.is_taking()}))
+            })(),
             "commands.list" => Ok(json!({"commands": lightair_model::command_list::command_list(text(p, "filter"))})),
             "avatar.library" => Ok(json!({"avatars": self.avatar_library.avatars.iter().map(|e| json!({
                 "id": e.id, "name": e.name, "file": e.file, "kind": e.kind(),

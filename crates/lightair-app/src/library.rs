@@ -45,6 +45,7 @@ struct Read {
     workspaces: Vec<WorkspaceEntry>,
     indexes: HashMap<PathBuf, Index>,
     sizes: HashMap<PathBuf, u64>,
+    raw_sizes: HashMap<Id, (u64, u64)>,
     checkouts: HashMap<PathBuf, HashMap<String, String>>,
 }
 
@@ -52,9 +53,20 @@ impl Read {
     fn from_disk(current: Option<&Path>) -> Read {
         let workspaces = list_workspaces(current);
         let indexes: HashMap<PathBuf, Index> = workspaces.iter().map(|p| (p.dir.clone(), Index::load(&p.dir))).collect();
-        let sizes = indexes.iter().map(|(d, i)| (d.clone(), i.bytes())).collect();
+        let (mut sizes, mut raw_sizes) = (HashMap::new(), HashMap::new());
+        for (dir, index) in &indexes {
+            let mut all = 0;
+            for i in &index.items {
+                let (video, rest) = i.sizes();
+                all += video + rest;
+                if i.kind == Kind::StudioTake {
+                    raw_sizes.insert(i.id, (video, rest));
+                }
+            }
+            sizes.insert(dir.clone(), all);
+        }
         let checkouts = workspaces.iter().map(|p| (p.dir.clone(), checkouts(&p.dir))).collect();
-        Read { workspaces, indexes, sizes, checkouts }
+        Read { workspaces, indexes, sizes, raw_sizes, checkouts }
     }
 }
 
@@ -151,6 +163,8 @@ pub struct Library {
     checkouts: HashMap<PathBuf, HashMap<String, String>>,
     /// Bytes per workspace (counted on reload).
     sizes: HashMap<PathBuf, u64>,
+    /// Of each recording made with Raw on: its finished video's bytes, and its parts'.
+    raw_sizes: HashMap<Id, (u64, u64)>,
     seen_version: Option<u64>,
     /// Reads of the workspaces so far (the last one counts), and the Library version being read
     /// off the window's thread.
@@ -278,10 +292,16 @@ fn bytes_label(b: u64) -> String {
     }
 }
 
+/// Whether items of `kind` show under the filter `shown`: a recording with its parts kept is a
+/// recording too.
+fn of_kind(kind: Kind, shown: Kind) -> bool {
+    kind == shown || (shown == Kind::Recording && kind == Kind::StudioTake)
+}
+
 fn kind_icon(kind: Kind) -> &'static str {
     match kind {
         Kind::Recording => "video",
-        Kind::StudioTake => "mouse-pointer-2",
+        Kind::StudioTake => "video",
         Kind::Clip => "scissors",
         Kind::Multitrack => "audio-lines",
         Kind::Export => "film",
@@ -304,6 +324,7 @@ impl Library {
             indexes: HashMap::new(),
             checkouts: HashMap::new(),
             sizes: HashMap::new(),
+            raw_sizes: HashMap::new(),
             seen_version: None,
             reads: 0,
             reading: None,
@@ -379,6 +400,7 @@ impl Library {
         self.workspaces = read.workspaces;
         self.indexes = read.indexes;
         self.sizes = read.sizes;
+        self.raw_sizes = read.raw_sizes;
         self.checkouts = read.checkouts;
         self.indexes_gen += 1;
         if self.selected.as_ref().is_some_and(|s| !self.workspaces.iter().any(|p| &p.dir == s)) {
@@ -433,7 +455,7 @@ impl Library {
             .iter()
             .filter(|(dir, _)| self.selected.as_ref().is_none_or(|s| s == *dir))
             .flat_map(|(dir, index)| index.items.iter().map(move |i| (dir.clone(), i.clone())))
-            .filter(|(_, i)| self.kind.is_none_or(|k| i.kind == k) && i.matches(query))
+            .filter(|(_, i)| self.kind.is_none_or(|k| of_kind(i.kind, k)) && i.matches(query))
             .collect();
         out.sort_by_key(|(_, i)| std::cmp::Reverse(i.started_ms));
         let out = std::rc::Rc::new(out);
@@ -460,8 +482,14 @@ impl Library {
 
     pub(crate) fn play(&mut self, workspace: &Path, id: Id, cx: &mut Context<Self>) {
         let Some(item) = self.indexes.get(workspace).and_then(|i| i.get(id)).cloned() else { return };
-        // a Studio take: as it'll look once edited (its looks are the workspace's)
-        if item.kind == lightair_store::recordings::Kind::StudioTake && item.files.iter().any(|f| f.path.exists()) {
+        // its finished video
+        let video = item.videos().map(|f| f.path.clone()).find(|p| p.exists());
+        if let Some(video) = video {
+            return self.play_file(video, item.title, cx);
+        }
+        // only parts (from before Raw was a switch, or its video is gone): as they'll look once edited
+        // (their looks are the workspace's)
+        if item.kind == Kind::StudioTake && item.files.iter().any(|f| f.path.exists()) {
             let looks = workspace.join("recordings").join("edits");
             if let Some(folder) = inside::studio_take_folder(&item) {
                 let duration_ms = item.duration_ms.unwrap_or(0);
@@ -527,7 +555,7 @@ impl Library {
 
     fn reveal(&mut self, workspace: &Path, id: Id, cx: &mut Context<Self>) {
         let Some(item) = self.indexes.get(workspace).and_then(|i| i.get(id)) else { return };
-        let target = item.files.iter().map(|f| f.path.clone()).find(|p| p.exists());
+        let target = item.main_file().map(Path::to_path_buf);
         match target {
             Some(p) => {
                 if let Err(e) = lightair_platform::files::reveal(&p) {
@@ -542,7 +570,7 @@ impl Library {
     /// The item's file on the clipboard, as a file (pastes into Messages, Mail, Slack, Finder).
     fn copy_file(&mut self, workspace: &Path, id: Id, cx: &mut Context<Self>) {
         let Some(item) = self.indexes.get(workspace).and_then(|i| i.get(id)) else { return };
-        let target = item.files.iter().map(|f| f.path.clone()).find(|p| p.is_file());
+        let target = item.main_file().map(Path::to_path_buf);
         self.note = Some(match target {
             Some(p) if lightair_platform::clipboard::copy_file(&p) => "Copied the file.".into(),
             Some(_) => "Couldn't copy the file.".into(),
@@ -890,11 +918,24 @@ impl Library {
         let checked_out = self.checkouts.get(workspace).and_then(|c| c.get(&item.id.to_string())).cloned();
         let (missing, thumbnail) = self.on_disk(workspace, item);
         let when = Local.timestamp_millis_opt(item.started_ms).single().map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
-        // its canvases (a recording of several), or what a studio_take recorded (screen, camera)
-        let canvases: Vec<String> = item.files.iter().filter_map(|f| f.canvas.clone().or_else(|| f.track.clone())).collect();
-        let mut detail = vec![when, item.kind.label().to_string()];
-        if !canvases.is_empty() {
-            detail.push(canvases.join(" + "));
+        // its canvases (a recording of several)
+        let raw = item.kind == Kind::StudioTake;
+        let mut detail = vec![when];
+        match self.raw_sizes.get(&id).filter(|_| raw) {
+            // with its parts kept: how large each side is
+            Some((video, parts)) => {
+                if *video > 0 {
+                    detail.push(format!("Video {}", bytes_label(*video)));
+                }
+                detail.push(format!("Parts {}", bytes_label(*parts)));
+            }
+            None => {
+                detail.push(if raw { Kind::Recording } else { item.kind }.label().to_string());
+                let canvases: Vec<String> = item.files.iter().filter_map(|f| f.canvas.clone()).collect();
+                if !canvases.is_empty() {
+                    detail.push(canvases.join(" + "));
+                }
+            }
         }
         let renaming = self.renaming.as_ref().filter(|(d, i, _)| *d == dir && *i == id).map(|(_, _, input)| input.clone());
         let workspace_name = (self.selected.is_none())
@@ -1075,11 +1116,26 @@ impl Library {
                 Some(input) => TextInput::new(&input).small().into_any_element(),
                 None => div()
                     .px_0p5()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(item.title.clone())
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(item.title.clone()))
+                    // its parts are kept
+                    .when(raw, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(tok::border_strong())
+                                .text_size(px(10.))
+                                .line_height(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(tok::text_secondary())
+                                .child("Raw"),
+                        )
+                    })
                     .into_any_element(),
             })
             .child(
@@ -1135,8 +1191,9 @@ impl Library {
                         .hover(|d| d.text_color(tok::text()))
                         .child(ui::icon(if open { "chevron-down" } else { "chevron-right" }).size(px(12.)))
                         .child(match self.inside.get(&item.id).and_then(Option::as_ref) {
+                            Some(p) if p.len() == 1 => "1 part".to_string(),
                             Some(p) => format!("{} parts", p.len()),
-                            None => "What's inside".to_string(),
+                            None => "Parts".to_string(),
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1190,6 +1247,9 @@ impl Library {
         let items: Vec<&Item> = self.confirm_trash.iter().filter_map(|(p, id)| self.indexes.get(p)?.get(*id)).collect();
         let item = *items.first()?;
         let files: usize = items.iter().map(|i| i.files.iter().filter(|f| f.path.exists()).count()).sum();
+        // (a recording with its parts: both go)
+        let with_parts = items.len() == 1 && item.kind == Kind::StudioTake;
+        let video = item.videos().any(|f| f.path.exists());
         let title = if items.len() == 1 { format!("Move “{}” to the {}?", item.title, trash_name()) } else { format!("Move {} items to the {}?", items.len(), trash_name()) };
         Some(
             div()
@@ -1221,9 +1281,14 @@ impl Library {
                         )
                         .child(div().text_color(tok::text_secondary()).child(format!(
                             "Its {} go to the {}, where you can put {} back. It leaves the Library.",
-                            if files == 1 { "file".to_string() } else { format!("{files} files") },
+                            match files {
+                                _ if with_parts && video => "video and its parts".to_string(),
+                                _ if with_parts => "parts".to_string(),
+                                1 => "file".to_string(),
+                                n => format!("{n} files"),
+                            },
                             trash_name(),
-                            if files == 1 { "it" } else { "them" },
+                            if files == 1 && !with_parts { "it" } else { "them" },
                         )))
                         .child(
                             div()

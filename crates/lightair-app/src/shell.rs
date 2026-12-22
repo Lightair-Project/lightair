@@ -71,6 +71,7 @@ mod panel_window;
 mod projectors;
 mod vcam_panel;
 mod privacy;
+mod record;
 mod studio_mode;
 mod scopes_panel;
 mod live_api;
@@ -407,8 +408,8 @@ pub struct StudioWindow {
     pub(crate) editor: Entity<crate::editor::EditSession>,
     /// The Editor's panels, reading `editor`.
     editor_view: Entity<crate::editor::EditorView>,
-    /// A Studio studio_take's countdown: when it began.
-    studio_take_countdown: Option<Instant>,
+    /// Record's menu (Raw).
+    record_menu: record::RecordMenu,
     /// A program preview made for the Library's stills, and the stills it's for.
     thumbnail_shot: Option<(Preview, Vec<crate::studio::ThumbnailRequest>)>,
     /// Screen bounds of each visible canvas's stage, from the last frame.
@@ -1076,7 +1077,7 @@ impl StudioWindow {
             editor_view: cx.new(|cx| crate::editor::EditorView::new(editor.clone(), cx)),
             editor,
             thumbnail_shot: None,
-            studio_take_countdown: None,
+            record_menu: Default::default(),
             stage_bounds: Rc::default(),
             stage_centre: Rc::default(),
             active_canvas: Some(primary),
@@ -1755,7 +1756,7 @@ impl StudioWindow {
                 }
             }
             A::Take => self.take(cx),
-            A::StudioTake => self.studio_take(cx),
+            A::Raw => self.toggle_raw(cx),
             A::AddMarker => self.studio.update(cx, |s, cx| s.add_marker(cx)),
             A::SaveClip => self.studio.update(cx, |s, cx| s.save_clip(cx)),
             A::MuteMics => self.studio.update(cx, |s, cx| s.toggle_mics(cx)),
@@ -2780,8 +2781,8 @@ impl StudioWindow {
     }
 
     /// What the window shows that changes with time by itself: the seconds on the clocks while
-    /// recording, live or taking, the take's countdown, End live's armed prompt (it disarms
-    /// after 3 s) and the dragged files' badge (it goes after 0.4 s). Redrawn when it changes.
+    /// recording or live, End live's armed prompt (it disarms after 3 s) and the dragged files'
+    /// badge (it goes after 0.4 s). Redrawn when it changes.
     fn timed(&self, cx: &App) -> Timed {
         let studio = self.studio.read(cx);
         let rec = runtime().recording();
@@ -2794,7 +2795,6 @@ impl StudioWindow {
             recording: (Some(std::mem::discriminant(&rec.state)), recorded, rec.paused),
             live,
             take: studio.studio_take_elapsed().map(|t| t.as_secs()),
-            countdown: self.studio_take_countdown.map(|t| t.elapsed().as_secs()),
             armed: self.confirm_end.is_some_and(|t| t.elapsed().as_secs_f32() < 3.0),
             badge: self.file_drag.is_some_and(|(n, t)| n > 1 && t.elapsed() < std::time::Duration::from_millis(400)),
         }
@@ -3226,8 +3226,7 @@ impl Render for StudioWindow {
             .children(self.connect_cloudflare_overlay(cx))
             .children(self.onboarding_overlay(cx))
             .children(self.palette_overlay(cx))
-            .children(self.studio_take_countdown_overlay())
-            .children(self.studio_take_card(cx));
+            .children(self.recording_card(cx));
         // a sheet or overlay drawn here is still moving: draw again next frame (only then)
         if self.motion_frame.take() {
             window.request_animation_frame();
@@ -3244,7 +3243,6 @@ struct Timed {
     /// Live: the seconds its clock shows.
     live: Option<Option<u64>>,
     take: Option<u64>,
-    countdown: Option<u64>,
     armed: bool,
     badge: bool,
 }
@@ -3436,123 +3434,6 @@ impl StudioWindow {
         self.exec(Command::Batch { label: "Add screen recording scenes".into(), commands }, cx);
     }
 
-    /// Starts a Studio studio_take after a 3-second countdown (again during it: cancels), or stops one.
-    pub(crate) fn studio_take(&mut self, cx: &mut Context<Self>) {
-        if self.studio.read(cx).is_taking() {
-            self.studio.update(cx, |s, cx| s.toggle_studio_take(cx));
-        } else if self.studio_take_countdown.take().is_none() {
-            self.studio_take_countdown = Some(Instant::now());
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.studio_take_countdown.take().is_some() {
-                        this.studio.update(cx, |s, cx| s.toggle_studio_take(cx));
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-        cx.notify();
-    }
-
-    /// The countdown's number over the window.
-    fn studio_take_countdown_overlay(&self) -> Option<AnyElement> {
-        let started = self.studio_take_countdown?;
-        let left = 3u64.saturating_sub(started.elapsed().as_secs()).max(1);
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_1()
-                        .size(px(160.))
-                        .justify_center()
-                        .rounded_full()
-                        .bg(rgba(0x0000_00b0))
-                        .child(div().text_size(px(64.)).font_weight(FontWeight::BOLD).text_color(rgb(0xFFFFFF)).child(left.to_string()))
-                        .child(div().text_size(px(11.)).text_color(rgb(0xDDDDDD)).child("Record raw")))
-                .into_any_element(),
-        )
-    }
-
-    /// After a take: where it went.
-    fn studio_take_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (_, id) = self.studio.read(cx).last_studio_take.clone()?;
-        let _ = id;
-        Some(
-            div()
-                .absolute()
-                .right(px(16.))
-                .bottom(px(40.))
-                .flex()
-                .items_center()
-                .gap_3()
-                .p_3()
-                .rounded(px(12.))
-                .bg(tok::bg_panel())
-                .border_1()
-                .border_color(tok::border_strong())
-                .shadow_lg()
-                .child(ui::icon("circle-check").size(px(18.)).text_color(tok::ok()))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(div().font_weight(FontWeight::MEDIUM).child("Raw recording saved"))
-                        .child(div().text_size(px(11.)).text_color(tok::text_tertiary()).child(match self.guests_still_coming(cx) {
-                            // guests' own recordings, still on their way
-                            Some(coming) => format!("{coming} · their pages must stay open"),
-                            None => "Everything on air, each track's sound and the pointer, in the Library".into(),
-                        })),
-                )
-                // guests' recordings still coming: what's still coming from whom
-                .when(self.guests_still_coming(cx).is_some(), |d| {
-                    d.child(Button::new("take-card-guests").label("Guests' recordings").small().ghost().on_click(cx.listener(
-                        |this, _, _, cx| this.open_guest_recordings(cx),
-                    )))
-                })
-                .child(Button::new("take-card-library").label("Show").small().outline().on_click(cx.listener(|this, _, _, cx| {
-                    this.studio.update(cx, |s, _| s.last_studio_take = None);
-                    this.show_place(Place::Library, cx);
-                })))
-                .child(ui::icon_button("take-card-close", "x", tok::text_tertiary()).on_click(cx.listener(|this, _, _, cx| {
-                    this.studio.update(cx, |s, _| s.last_studio_take = None);
-                    cx.notify();
-                })))
-            .into_any_element(),
-        )
-    }
-
-    /// The record button: starts what the mode says, stops whatever is recording.
-    pub(crate) fn record_click(&mut self, cx: &mut Context<Self>) {
-        // stopping with guests' recordings still coming: warned once
-        if self.guests_stop_check(cx) {
-            return;
-        }
-        let busy = {
-            let s = self.studio.read(cx);
-            s.is_taking() || s.is_recording()
-        };
-        if self.studio_take_countdown.is_some() || self.studio.read(cx).is_taking() {
-            self.studio_take(cx);
-        } else if busy {
-            self.studio.update(cx, |s, cx| s.toggle_recording(cx));
-        } else {
-            // what Record records: the show, or raw (the workspace's recording settings)
-            match self.studio.read(cx).workspace().outputs.recording.raw {
-                false => self.studio.update(cx, |s, cx| s.toggle_recording(cx)),
-                true => self.studio_take(cx),
-            }
-        }
-    }
-
     /// `el` shown or hidden by width: it grows from nothing to its own width and fades in, or
     /// shrinks and fades away (`None` once gone), and a change in its own width (a label
     /// changing) eases too. `gap`: the gap the row puts before it, which grows and shrinks with
@@ -3613,153 +3494,6 @@ impl StudioWindow {
                 .child(div().flex().flex_none().when(tall, |d| d.h_full()).child(el))
                 .into_any_element(),
         )
-    }
-
-    /// [● Record | ⌄]: the record button, and the mode beside it.
-    /// (`compact`: idle, just its symbol, the label in the tooltip.)
-    fn record_control(
-        &self,
-        rec: &lightair_host::outputs::OutputStatus,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-        let studio = self.studio.read(cx);
-        let clock = |t: u64| format!("{:02}:{:02}:{:02}", t / 3600, (t / 60) % 60, t % 60);
-        let raw = studio.workspace().outputs.recording.raw;
-        // (symbol, label, tooltip)
-        let (stop, label, tip): (bool, String, &str) = if let Some(t) = studio.studio_take_elapsed() {
-            let time = clock(t.as_secs());
-            (true, if studio.studio_take_paused() { format!("❚❚ {time}") } else { time }, "Stop the raw recording")
-        } else if let Some(started) = self.studio_take_countdown {
-            (true, format!("{}", 3u64.saturating_sub(started.elapsed().as_secs()).max(1)), "Cancel")
-        } else {
-            match rec.state {
-                OutputState::Active { since } | OutputState::Reconnecting { since } => {
-                    let time = clock(rec.recorded(since).as_secs());
-                    (true, if rec.paused { format!("❚❚ {time}") } else { time }, "Stop recording")
-                }
-                OutputState::Starting | OutputState::Stopping => (true, "…".into(), ""),
-                _ if studio.is_recording() => (true, "Audio".into(), "Stop recording"),
-                _ => match raw {
-                    false => (false, "Record".into(), if cfg!(windows) { "Record the show as it's on air: one video with the master's sound, and a sound file for each strip whose REC is lit (Ctrl+R)" } else { "Record the show as it's on air: one video with the master's sound, and a sound file for each strip whose REC is lit (⌘R)" }),
-                    true => (false, "Record raw".into(), if cfg!(windows) { "Record for the Editor: everything on air, each on its own, picture only; each strip whose REC is lit and the master as sound files; the pointer, clicks and keys (Ctrl+R)" } else { "Record for the Editor: everything on air, each on its own, picture only; each strip whose REC is lit and the master as sound files; the pointer, clicks and keys (⌘R)" }),
-                },
-            }
-        };
-        let active = stop;
-        // red and the stop square ease in as it records, out as it stops; the button's width
-        // follows its label (`revealed`)
-        let now = Instant::now();
-        let on = ui::motion::remembered(&"record-on".into(), if active { 1.0 } else { 0.0 }, now);
-        let t = on.value(now);
-        let shown = !(compact && !stop);
-        if on.moving(now) {
-            self.motion_frame.set(true);
-        }
-        let symbol = div().flex_none().size(px(10.0 - t)).rounded(px(5.0 - 3.0 * t)).bg(ui::motion::mix_color(
-            tok::live(),
-            rgb(0xFFFFFF).into(),
-            t,
-        ));
-        let me = cx.entity().downgrade();
-        let main = div()
-            .id("record")
-            .flex()
-            .items_center()
-            .gap_1p5()
-            .h_full()
-            .pl_2p5()
-            .pr_2()
-            .rounded_l(px(7.))
-            // (its right corners round as the mode menu beside it goes, while it records)
-            .rounded_r(px(7. * t))
-            .cursor_pointer()
-            .when(t > 0.0, |d| d.bg(ui::motion::mix_color(tok::bg_panel(), tok::live(), t)).text_color(ui::motion::mix_color(tok::text(), rgb(0xFFFFFF).into(), t)))
-            .when(t <= 0.0, |d| d.hover(|d| d.bg(tok::bg_selected())))
-            .child(symbol)
-            .when(shown, |d| {
-                d.child(div().flex_none().whitespace_nowrap().text_size(px(13.)).when(active, |d| d.font_family(crate::ui::MONO)).child(label))
-            })
-            .when(!tip.is_empty(), |d| d.tooltip(move |w, cx| Tooltip::new(tip).build(w, cx)))
-            .on_click(cx.listener(|this, _, _, cx| this.record_click(cx)));
-        // guests' own recordings, while a show with guests records or they're still coming: the
-        // overview opens from this menu (which stays while recording then)
-        let guests = self.guest_recordings_count(cx);
-        let guests_label = guests.map(|(here, n)| format!("Guests' recordings — {here} of {n} here"));
-        let chevron = Button::new("record-mode")
-            .icon(ui::icon("chevron-down"))
-            .xsmall()
-            .ghost()
-            .disabled(active && guests.is_none())
-            .tooltip(if active { "Guests' recordings" } else { "What Record records" })
-            .dropdown_menu(move |menu, _, _| {
-                // the mode is the workspace's (the mixer's REC buttons follow it)
-                let pick = |to_raw: bool| {
-                    let me = me.clone();
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        if let Some(me) = me.upgrade() {
-                            me.update(cx, |this, cx| {
-                                this.studio.update(cx, |s, cx| {
-                                    let settings = lightair_model::RecordingSettings {
-                                        raw: to_raw,
-                                        ..s.workspace().outputs.recording.clone()
-                                    };
-                                    let _ = s.execute(Command::SetRecordingSettings { settings }, cx);
-                                });
-                                cx.notify();
-                            });
-                        }
-                    }
-                };
-                let mut menu = menu
-                    .min_w(px(260.))
-                    .item(PopupMenuItem::new("Record").icon(ui::icon("circle")).checked(!raw).disabled(active).on_click(pick(false)))
-                    .label("The show as it's on air, its sound inside")
-                    .separator()
-                    .item(PopupMenuItem::new("Record raw").icon(ui::icon("mouse-pointer-2")).checked(raw).disabled(active).on_click(pick(true)))
-                    .label("Everything on air, each on its own, for the Editor");
-                if let Some(label) = guests_label.clone() {
-                    let me = me.clone();
-                    menu = menu.separator().item(PopupMenuItem::new(label).icon(ui::icon("upload")).on_click(move |_, _, cx| {
-                        if let Some(me) = me.upgrade() {
-                            me.update(cx, |this, cx| this.open_guest_recordings(cx));
-                        }
-                    }));
-                }
-                menu
-            });
-        div()
-            .flex()
-            .items_center()
-            .h(px(30.))
-            .rounded(px(8.))
-            .bg(tok::bg_panel())
-            .border_1()
-            .border_color(ui::motion::mix_color(tok::border(), tok::live(), t))
-            // (where it is: guests' recordings open under it)
-            .child({
-                let at = self.guests_ui.chip.clone();
-                canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
-            })
-            .relative()
-            .children(self.revealed("record-main", true, 0.0, false, true, main))
-            // what Record records: only while it doesn't (it shrinks away as recording starts),
-            // unless guests' recordings are part of the show
-            .children(self.revealed(
-                "record-mode",
-                !active || guests.is_some(),
-                0.0,
-                false,
-                true,
-                div()
-                    .flex()
-                    .items_center()
-                    .h_full()
-                    .child(div().w(px(1.)).h(px(16.)).bg(tok::border()))
-                    .child(div().px_0p5().child(chevron)),
-            ))
-            .into_any_element()
     }
 
     /// [Clip | Replay]: saving the last seconds, and playing the last clip on air, in one
@@ -4047,7 +3781,7 @@ impl StudioWindow {
             }
             // what's on the right, as wide as each is drawn (the frame rate is in the footer now)
             let live = if streaming_now { 130.0 } else { 76.0 };
-            let tools = if recording && !taking { 84.0 } else { 0.0 };
+            let tools = if recording { 84.0 } else { 0.0 };
             // "● Record ⌄" about 100 wide, just "● ⌄" 58; recording, its time shows too
             let record = if recording || taking { 160.0 } else if compact { 58.0 } else { 104.0 };
             // [shield Privacy | ⌄]
@@ -4081,14 +3815,15 @@ impl StudioWindow {
                         .tooltip(|w, cx| Tooltip::new(crate::ui::keys_label("Add marker (⌘M)").into_owned()).build(w, cx))
                         .on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, cx| s.add_marker(cx)))),
                 )
-                .when(!taking, |d| d.child(
+                // (only a video goes on in a new file: parts stay whole)
+                .when(self.studio.read(cx).is_recording_video(), |d| d.child(
                     ui::icon_button("rec-split", "split", tok::text_secondary())
                         .tooltip(|w, cx| Tooltip::new("Continue in a new file").build(w, cx))
                         .on_click(cx.listener(|this, _, _, cx| this.studio.update(cx, |s, cx| s.split_recording(cx)))),
                 ))
         };
         // Pause, marker and split grow in beside Record while it records, and shrink away after
-        let recording_tools = self.revealed("rec-tools", recording && !taking, 12.0, true, false, recording_tools);
+        let recording_tools = self.revealed("rec-tools", recording, 12.0, true, false, recording_tools);
 
         let live_since = runtime().stream_since();
         let streaming = runtime().any_stream_running();

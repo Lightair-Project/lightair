@@ -29,7 +29,7 @@ pub(super) enum PaletteAction {
     AddTimer,
     AddVertical,
     AddScreenLayouts,
-    StudioTake,
+    Raw,
     ImportObs,
     Transition(TransitionKind),
     Undo,
@@ -125,7 +125,7 @@ fn entries(workspace: &Workspace, cue_scenes: bool) -> Vec<Entry> {
         ("Add timer object", "", "timer", AddTimer),
         ("Add vertical canvas", "", "smartphone", AddVertical),
         ("Add screen recording scenes", "", "monitor", AddScreenLayouts),
-        ("Start or stop a raw recording", "", "mouse-pointer-2", StudioTake),
+        ("Turn Raw on or off", "", "layers", Raw),
         ("Import OBS scenes", "", "import", ImportObs),
         ("Undo", "⌘Z", "undo-2", Undo),
         ("Redo", "⇧⌘Z", "redo-2", Redo),
@@ -340,7 +340,7 @@ impl StudioWindow {
             AddTimer => self.add_timer(cx),
             AddVertical => self.add_vertical(cx),
             AddScreenLayouts => self.add_screen_layouts(cx),
-            StudioTake => self.studio_take(cx),
+            Raw => self.toggle_raw(cx),
             ImportObs => self.import_obs(window, cx),
             Transition(kind) => {
                 let current = self.studio.read(cx).workspace().transition;

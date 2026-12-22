@@ -841,7 +841,7 @@ impl MixerPanel {
             .child("REC")
             .tooltip(move |w, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(if raw {
-                    "Record this mix to its own sound file in raw recordings"
+                    "Keep this mix as its own sound file, with Raw on"
                 } else {
                     "Record this mix to its own sound file"
                 })
@@ -1095,7 +1095,7 @@ impl MixerPanel {
                     "ch-rec",
                     "REC",
                     if workspace.outputs.recording.raw {
-                        "Its own sound file in raw recordings (every track's is, unless turned off)"
+                        "Its own sound file, with Raw on (every track's is, unless turned off)"
                     } else {
                         "Its own sound file beside the recording (the video has the master inside)"
                     },

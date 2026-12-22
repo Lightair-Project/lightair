@@ -17,6 +17,8 @@ use lightair_model::{Command, CommandError, Document, Id, Workspace, diff};
 use lightair_store::Package;
 use lightair_store::recordings::{self, File as ItemFile, Index, Item, Kind, Marker};
 
+mod recording;
+
 /// A recording on its way into the Library (docs/plans/screen-studio.md, "Library"). Its entry
 /// is written when it starts (so a crash still leaves it findable) and again when it finishes.
 struct Pending {
@@ -31,10 +33,26 @@ struct Pending {
     /// The chat and the program's level noted each second, and the markers, for the Editor's
     /// Highlights (`moments_log`).
     moments: Option<crate::moments_log::MomentsRecorder>,
+    /// Raw: its parts are kept too, and its files join their Library entry (`StudioTakeRun::item`).
+    raw: bool,
+    /// The canvases whose video stopped by itself (said once each).
+    failed: Vec<Id>,
+    /// When each canvas's first picture is from.
+    began: HashMap<Id, std::time::Instant>,
 }
 
-/// A Studio studio_take in progress (docs/plans/screen-studio.md, 4.2): its folder, Library entry,
-/// and the source it logs.
+impl Pending {
+    /// Its finished videos' files, as its Library entry with their parts lists them.
+    fn videos(&self) -> Vec<ItemFile> {
+        self.item
+            .files
+            .iter()
+            .filter(|f| crate::moments_log::is_video(&f.path))
+            .map(|f| ItemFile { program: true, ..f.clone() })
+            .collect()
+    }
+}
+
 /// A status-line notice that's a warning or an error (a glyph, and for a stopped recording a
 /// "Show file" link). Shown while `issue` still says `text`.
 #[derive(Clone)]
@@ -44,6 +62,8 @@ pub struct Notice {
     pub file: Option<std::path::PathBuf>,
 }
 
+/// A recording's parts being kept (docs/plans/raw-recording.md): their folder, the Library entry,
+/// and what's logged beside them.
 struct StudioTakeRun {
     workspace: Option<PathBuf>,
     folder: PathBuf,
@@ -96,6 +116,8 @@ struct StudioTakeRun {
     /// The widgets shown so far, by source: the widget (its id in the widget server) kept as data
     /// (`lightair_widgets::take`), or `None` where its picture is recorded.
     widgets: std::collections::HashMap<Id, Option<String>>,
+    /// The parts that stopped by themselves (their file, their source), said once each.
+    failed: Vec<(Id, Id)>,
 }
 
 /// `source`'s Face blur as it is now, for a take to keep: on or off, and its settings.
@@ -174,13 +196,149 @@ impl StudioTakeRun {
         }
     }
 
-    /// Its timeline as it is so far, written.
-    fn save_timeline(&mut self) {
+    /// What `take.json` says: its files, whose each is and when each starts, `duration_ms` in all;
+    /// `videos` beside it ([`Self::videos_json`]); when its sound files began and their rate, once
+    /// known.
+    fn sidecar(
+        &self,
+        workspace: &Workspace,
+        videos: &[serde_json::Value],
+        duration_ms: u64,
+        sound: Option<(u64, u32)>,
+    ) -> serde_json::Value {
+        // its remote guests (their own recordings arrive in guests/<key>/ after the show): who,
+        // and their colour (their strip's, else their badge's); their strip's sound as heard on
+        // the call is marked theirs
+        let guests = show_guests(workspace);
+        let guest_of = |name: &str| guest_strip(workspace, &guests, name);
+        // (read after the last `keep_views`, which finds them)
+        #[cfg(any(target_os = "macos", windows))]
+        let stalls = self.keeper.stalls_doc(|at| {
+            let began = lightair_host::clock::ns_of(self.started);
+            let at = std::time::Duration::from_nanos((at - began).max(0) as u64);
+            self.file_time(at).map(|t| t.as_millis() as u64)
+        });
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let stalls = serde_json::Value::Null;
+        serde_json::json!({
+            "started_ms": self.item.started_ms,
+            "duration_ms": duration_ms,
+            // the finished videos beside it
+            "program": videos,
+            "video": self.tracks.iter().map(|k| {
+                // a camera captured as it is: its effects kept beside its file, not in it
+                let bare_camera = k.source_kind == lightair_model::kinds::CAMERA;
+                serde_json::json!({
+                "name": k.name,
+                // screen, camera, guest (a remote guest as on air) or video (anything else)
+                "kind": k.kind,
+                "source_kind": k.source_kind,
+                "file": k.file.file_name().map(|n| n.to_string_lossy().into_owned()),
+                "input": k.source,
+                "width": k.width,
+                "height": k.height,
+                // its size as it was captured, which its object's crop counts in
+                "captured": k.captured,
+                // a screen with the system's pointer in its picture (no look on it drew one)
+                "pointer": (k.screen && pointer_in_picture(workspace, k.source)).then_some(true),
+                // the rate it was recorded at (a screen's may be above the canvas's)
+                "fps": k.fps.0 as f64 / k.fps.1.max(1) as f64,
+                // when its file started (it first showed), on the take's clock
+                "start_ms": k.start_ms,
+                // when it lost its place in the video it shared (`file` is then its `.slot`)
+                "until_ms": k.until_ms,
+                // a web page that never drew: nothing in its picture
+                "blank": self.blank.get(&k.source).is_some_and(|b| b.1).then_some(true),
+                // see-through where nothing of it covers the picture
+                "alpha": k.alpha,
+                // a remote guest's key, to tell their own recording's files apart
+                "guest": (k.kind == "guest").then(|| k.source.to_string()),
+                // the camera's background blur or removal, kept beside its file (not baked), unless
+                // its Background › Raw take is off
+                "background": workspace
+                    .sources
+                    .get(&k.source)
+                    .filter(|s| bare_camera && lightair_model::kinds::take_background(&s.settings))
+                    .and_then(|s| lightair_host::studio_take::background_of(s)),
+                // the camera's other picture effects as they were live (not baked), for the
+                // Editor to draw as the same effects
+                // Face blur, which isn't in its file: on or off, with its settings, from each moment
+                // it changed (the take's clock)
+                "face_blur": (k.kind != "guest").then(|| self.blurs_json(&k.source.to_string())).flatten(),
+                "effects": if bare_camera {
+                    workspace.sources.get(&k.source).map(|s| lightair_host::studio_take::effects_of(s))
+                } else {
+                    None
+                },
+            })}).collect::<Vec<_>>(),
+            // the tracks' files: what plays (buses, mixes and the master are kept beside, not played)
+            "audio": self.audio.iter().filter(|(_, _, role, _)| *role == "track").filter_map(|(f, _, _, _)| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>(),
+            // whose sound each file is, what that is, and an unbaked file's strip settings
+            "audio_tracks": self.audio.iter().map(|(f, name, role, strip)| serde_json::json!({
+                "file": f.file_name().map(|n| n.to_string_lossy().into_owned()),
+                "name": name,
+                "role": role,
+                "strip": strip,
+                "guest": if *role == "track" { guest_of(name) } else { None },
+            })).collect::<Vec<_>>(),
+            "guests": guests.iter().map(|(key, name, colour)| serde_json::json!({
+                "key": key,
+                "name": name,
+                "colour": colour,
+                // (on their picture on air; their own recording comes without it)
+                "face_blur": self.blurs_json(key),
+            })).collect::<Vec<_>>(),
+            // when the sound files begin: on Lightair's clock, and on the take's
+            "audio_start_ns": sound.map(|s| s.0),
+            "audio_start_ms": sound.map(|s| (s.0 as i64 - lightair_host::clock::ns_of(self.started)) as f64 / 1e6),
+            "sample_rate": sound.map(|s| s.1),
+            "input": "input.bin",
+            "markers": self.item.markers,
+            // where it was paused, on the files' clock (each a cut in the files)
+            "pauses_ms": self.pauses.iter().map(|&(a, _)| (a - self.paused_before(a)).as_millis() as u64).collect::<Vec<_>>(),
+            // and how long each was (guests' own recordings run through them)
+            "pauses": self.pauses.iter().map(|&(a, b)| serde_json::json!({
+                "at_ms": (a - self.paused_before(a)).as_millis() as u64,
+                "len_ms": b.map_or(0, |b| b.saturating_sub(a).as_millis() as u64),
+            })).collect::<Vec<_>>(),
+            // where every file missed pictures at once, for how long, and what stood still
+            "stalls": stalls,
+        })
+    }
+
+    /// Its timeline and `take.json` as they are so far, written (the second under another name:
+    /// [`recordings::UNFINISHED`]).
+    fn save_so_far(&mut self, workspace: &Workspace, videos: &[serde_json::Value]) {
         self.timeline_saved = std::time::Instant::now();
         let at = self.elapsed().as_millis() as u64;
         if let Some(Err(e)) = self.timeline.as_ref().map(|t| t.save(at)) {
             tracing::warn!(%e, "raw recording: its timeline couldn't be written yet");
         }
+        if let Err(e) = write_json(&self.folder.join(recordings::UNFINISHED), &self.sidecar(workspace, videos, at, None)) {
+            tracing::warn!(%e, "raw recording: what it's made of couldn't be written yet");
+        }
+    }
+
+    /// The finished videos beside it, for `take.json`: each file, its canvas (with several), and when
+    /// its first picture is from on the take's clock (ms; a file that goes on from another has none).
+    fn videos_json(&self, pending: Option<&Pending>) -> Vec<serde_json::Value> {
+        let Some(p) = pending.filter(|p| p.raw) else { return Vec::new() };
+        let start_ns = lightair_host::clock::ns_of(self.started);
+        let mut begun = Vec::new();
+        p.videos()
+            .iter()
+            .map(|f| {
+                let canvas = p.canvases.iter().find(|(_, label)| *label == f.canvas).map(|(c, _)| *c);
+                let first = canvas.filter(|c| !begun.contains(c));
+                begun.extend(first);
+                let began = first.and_then(|c| p.began.get(&c));
+                serde_json::json!({
+                    "file": f.path.file_name().map(|n| n.to_string_lossy().into_owned()),
+                    "canvas": f.canvas.as_deref().map(lightair_model::secrets::name),
+                    "start_ms": began.map(|b| (lightair_host::clock::ns_of(*b) - start_ns) as f64 / 1e6),
+                })
+            })
+            .collect()
     }
 
     fn paused(&self) -> bool {
@@ -640,6 +798,7 @@ pub struct Studio {
 
 impl Studio {
     pub fn open(engine: Arc<Engine>, dir: PathBuf, starter: fn() -> Workspace) -> Self {
+        finish_cut_short(&dir);
         let (workspace, package, issue) = match lightair_store::Package::open(&dir, starter) {
             Ok(opened) => {
                 let issue = (opened.recovered > 0)
@@ -1081,6 +1240,7 @@ impl Studio {
             return Ok(());
         }
         let opened = lightair_store::Package::open(dir, self.starter).map_err(|e| e.to_string())?;
+        finish_cut_short(dir);
         self.compact();
         self.package = Some(opened.package);
         self.doc = Document::new(opened.workspace);
@@ -1163,6 +1323,9 @@ impl Studio {
 
     /// Compacts and waits for it to be on disk (the package writes on its own thread): on quit.
     pub fn save_and_wait(&mut self) {
+        // (a recording stopped for the quit: its Library entry as it ended)
+        self.track_recording();
+        self.track_studio_take();
         self.compact_package();
         if let Some(dir) = self.workspace_dir() {
             crate::packages::record_show(&dir, self.doc.workspace());
@@ -1431,159 +1594,27 @@ impl Studio {
     pub fn is_recording(&self) -> bool {
         runtime().any_recording_running()
             || lightair_host::audio_host::STEMS_RUNNING.load(std::sync::atomic::Ordering::Relaxed)
+            || self.is_taking()
     }
 
-    pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
-        if self.studio_take.is_some() {
-            return self.toggle_studio_take(cx);
-        }
-        if self.is_recording() {
-            let status = runtime().recording();
-            let show = show_guests(self.workspace());
-            if let Some(p) = &mut self.pending {
-                p.stopped = true;
-                if let OutputState::Active { since } | OutputState::Reconnecting { since } = status.state {
-                    p.item.duration_ms = Some(status.recorded(since).as_millis() as u64);
-                }
-                // its remote guests, whose own recordings arrive beside it (guests/): who they were
-                if let Some(folder) = p.item.files.first().map(|f| f.path.with_extension(""))
-                    && folder.join("guests").is_dir()
-                {
-                    let guests = show.clone();
-                    let (started, len) = (p.item.started_ms, p.item.duration_ms.unwrap_or(0));
-                    let rec = format!("rec-{started}");
-                    std::thread::spawn(move || {
-                        let _ = lightair_store::raw_guests::write_meta(&folder, started, len, &rec, &guests);
-                    });
-                }
-            }
-            self.engine.post(|s| s.outputs.stop_recording());
-            self.finish_multitrack(cx);
-            return;
-        }
-        // widgets' placeholders (samples shown while setting them up) aren't recorded
-        if let Some(w) = &self.widgets {
-            w.clear_placeholders();
-        }
-        let workspace = self.workspace().clone();
-        let settings = workspace.outputs.recording.clone();
-        let container = match settings.container.as_str() {
-            "mkv" => Container::Mkv,
-            "mov" => Container::Mov,
-            _ => Container::HybridMp4,
-        };
-        // Every chosen canvas, each to its own file; with several, the canvas's name tells
-        // them apart ("Lightair 2026-11-12 10-00-00 Vertical.mp4").
-        let targets = settings.targets(&workspace);
-        let several = targets.len() > 1;
-        let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
-        // Make the journal durable before outputs start (docs/14, "Saving, autosave & recovery").
-        self.flush();
-        // A sound file for each strip whose REC is lit (and, audio only, the master) beside the
-        // video, which has the master inside.
-        let mut multitrack = false;
-        let lit = workspace.tracks.iter().any(|t| t.record)
-            || workspace.audio.buses.iter().any(|b| b.record)
-            || workspace.audio.mixes.iter().any(|m| m.record);
-        if lit || settings.audio_only {
-            let (p, folder, base) = (workspace.clone(), self.recording_folder(), format!("Lightair {stamp}"));
-            let master = settings.audio_only;
-            match self.engine.call(move |s| s.reconciler.start_multitrack(&p, &folder, &base, false, master)) {
-                Ok(files) => {
-                    let files = files.into_iter().map(|(f, name, _, strip)| (f, name, fresh_plugin_states(strip))).collect();
-                    self.multitrack_files = Some((format!("Lightair {stamp}"), files));
-                    multitrack = true;
-                }
-                Err(e) => self.issue = Some(format!("Multitrack audio didn't start: {e}").into()),
-            }
-        }
-        // its Library entry
-        if let Some(dir) = self.workspace_dir() {
-            let kind = if settings.audio_only { Kind::Multitrack } else { Kind::Recording };
-            let title = format!("{} · {}", workspace.name, chrono::Local::now().format("%-d %b, %H:%M"));
-            let mut item = Item::new(kind, title, Vec::new(), chrono::Utc::now().timestamp_millis());
-            let thumbnail_due = (!settings.audio_only).then(|| {
-                item.thumbnail = Some(recordings::thumbnails_dir(&dir).join(format!("{}.png", item.id)));
-                std::time::Instant::now() + std::time::Duration::from_secs(3)
-            });
-            self.pending = Some(Pending {
-                workspace: dir,
-                item,
-                canvases: if settings.audio_only {
-                    Vec::new()
-                } else {
-                    targets
-                        .iter()
-                        .map(|c| {
-                            (*c, several.then(|| workspace.canvas(*c).map(|f| f.name.clone()).unwrap_or_default()))
-                        })
-                        .collect()
-                },
-                stopped: false,
-                multitrack,
-                thumbnail_due,
-                moments: None,
-            });
-        }
-        if settings.audio_only {
-            cx.notify();
-            return;
-        }
-        for canvas in targets {
-            let label = several.then(|| workspace.canvas(canvas).map(|f| f.name.clone()).unwrap_or_default());
-            let name = match &label {
-                Some(l) => format!("Lightair {stamp} {}.{}", lightair_model::file_safe(l), container.extension()),
-                None => format!("Lightair {stamp}.{}", container.extension()),
-            };
-            let Some(shape) = workspace.canvas(canvas) else { continue };
-            let path = self.recording_folder().join(&name);
-            if let Some(p) = &mut self.pending {
-                p.item.files.push(ItemFile { canvas: label.clone(), ..ItemFile::new(path) });
-            }
-            let cfg = RecordingConfig {
-                canvas,
-                path: self.recording_folder().join(name),
-                label,
-                split_minutes: settings.split_minutes,
-                split_gb: settings.split_gb,
-                container,
-                encoders: crate::encoding::for_recording(&self.engine.capabilities.encoders, &settings, shape),
-                // the mixer hands its first five mixes over as 1-5, in mixer order
-                extra_mixes: settings
-                    .file_mixes
-                    .iter()
-                    .filter_map(|m| crate::encoding::output_mix(&workspace, *m))
-                    .collect(),
-                sound: true,
-            };
-            self.engine.post(move |s| {
-                let video = s.reconciler.canvas_video(canvas);
-                if let Err(e) = s.outputs.start_recording(&cfg, video) {
-                    tracing::error!(%e, "recording failed to start");
-                }
-            });
-        }
-        if let Some(p) = &mut self.pending {
-            let first = p.item.files.first().map(|f| f.path.clone());
-            p.moments = Some(crate::moments_log::MomentsRecorder::start(first.as_deref(), &self.chat));
-            let (dir, item) = (p.workspace.clone(), p.item.clone());
-            self.index_add(&dir, item);
-        }
-        cx.notify();
+    /// Whether a finished video is being recorded (not only sound, or only parts): it can go on in a
+    /// new file.
+    pub fn is_recording_video(&self) -> bool {
+        self.workspace().canvases.iter().any(|c| runtime().get(OutputKey::Recording(c.id)).state.is_running())
     }
 
-    /// A Studio studio_take is being recorded (and isn't stopping yet).
-    /// Whether the Studio take is paused.
+    /// Whether the recording whose parts are being kept is paused.
     pub fn studio_take_paused(&self) -> bool {
         self.studio_take.as_ref().is_some_and(|t| !t.stopping && t.paused())
     }
 
+    /// Whether a recording's parts are being kept (Raw), and it isn't stopping yet.
     pub fn is_taking(&self) -> bool {
         self.studio_take.as_ref().is_some_and(|t| !t.stopping)
     }
 
-    /// The Studio take being recorded, for the Outputs panel: how long it has recorded, whether
-    /// it's paused, how many videos it records and their size so far (as the last tick read it).
+    /// The parts being kept, for the Outputs panel: how long they've recorded, whether they're paused,
+    /// how many pictures there are and the parts' size so far (as the last tick read it).
     pub fn studio_take_status(&self) -> Option<(std::time::Duration, bool, usize, u64)> {
         let t = self.studio_take.as_ref().filter(|t| !t.stopping)?;
         Some((t.elapsed(), t.paused(), t.tracks.len(), t.bytes))
@@ -1594,100 +1625,25 @@ impl Studio {
         self.studio_take.as_ref().filter(|t| !t.stopping).map(StudioTakeRun::elapsed)
     }
 
-    /// Starts or stops a Studio take: each screen and camera in the program to its own file,
-    /// the multitrack audio, and the pointer, clicks and keys, in a studio_take folder.
-    pub fn toggle_studio_take(&mut self, cx: &mut Context<Self>) {
-        if self.studio_take.is_some() {
-            self.stop_studio_take(cx);
-            return;
-        }
-        if self.is_recording() {
-            self.issue = Some("Stop the recording first.".into());
-            cx.notify();
-            return;
-        }
-        let workspace = self.workspace().clone();
-        let stamp = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
-        let folder = self.recording_folder().join(format!("Raw {stamp}.{}", lightair_store::recordings::RAW_EXT));
+    /// Follows a recording's parts from here on: everything beside their files (the scene, the pointer,
+    /// clicks and keys, what the screens show, the widgets' data) and the Library entry, which the
+    /// videos join.
+    fn keep_parts(
+        &mut self,
+        workspace: &Arc<Workspace>,
+        parts: recording::Parts,
+        at: Option<std::time::Instant>,
+        tracks: Vec<lightair_host::studio_take::Track>,
+        audio: Vec<(PathBuf, String, &'static str, Option<serde_json::Value>)>,
+        title: String,
+    ) {
+        let recording::Parts { folder, timeline, cuts, widgets, data, .. } = parts;
         let fps = (workspace.primary_canvas().fps_num, workspace.primary_canvas().fps_den);
-        self.flush();
-        // every object on air, and when: its pictures copied into the take as it begins
-        if let Err(e) = std::fs::create_dir_all(&folder) {
-            self.issue = Some(format!("The raw recording didn't start: can't create its folder ({e})").into());
-            cx.notify();
-            return;
-        }
-        let mut timeline = lightair_store::raw_timeline::TimelineRecorder::new(&workspace, &folder);
-        // (a privacy cut on already covers it from its start: said before anything is recorded)
-        let mut cuts = lightair_store::privacy_cuts::CutsRecorder::new(&folder);
-        let cut = lightair_host::program::privacy::get();
-        if let Err(e) = cuts.note(cut.map(|c| c.slate), &workspace, 0) {
-            let _ = std::fs::remove_dir_all(&folder);
-            self.issue = Some(format!("The raw recording didn't start: its privacy cut can't be kept ({e})").into());
-            cx.notify();
-            return;
-        }
-        // the widgets that are kept as data, with no picture (their recording starts with the take)
-        let mut data = Vec::new();
-        let mut widgets = std::collections::HashMap::new();
-        for (source, name) in take_showing(&workspace, &cuts) {
-            let Some(kept) = widget_data(&source) else { continue };
-            match kept.and_then(|k| self.widgets.is_some().then_some(k).ok_or("Lightair's widgets aren't running".into())) {
-                Ok(k) => {
-                    timeline.kept_as_data(source.id, widget_folder(source.id), k.effects.clone());
-                    cuts.kept_as_data(source.id, widget_folder(source.id), k.effects.clone());
-                    widgets.insert(source.id, Some(k.id.clone()));
-                    data.push((source, name, k));
-                }
-                Err(why) => {
-                    cuts.kept_as_picture(source.id, name.clone(), why.clone());
-                    timeline.kept_as_picture(source.id, name, why);
-                    widgets.insert(source.id, None);
-                }
-            }
-        }
-        timeline.note(&workspace, 0);
-        cuts.changed(&workspace, 0);
-        // only a take with nothing at all is refused: no object on air and no sound in the mixer
-        if timeline.is_empty() && workspace.tracks.is_empty() {
-            let _ = std::fs::remove_dir_all(&folder);
-            self.issue = Some("There's nothing to record: nothing is on air and the mixer has no sound.".into());
-            cx.notify();
-            return;
-        }
-        let wants = take_wants(&workspace, &timeline, &cuts);
-        let canvas = workspace.primary_canvas().id;
-        let (f, caps) = (folder.clone(), self.engine.capabilities.encoders.clone());
-        let started = self.engine.call(move |s| {
-            let mut take = lightair_host::studio_take::StudioTake::new(&f, canvas, fps, &caps);
-            take.add(wants, 0, false, &mut s.outputs)?;
-            let tracks = take.tracks.clone();
-            s.studio_take = Some(take);
-            Ok::<_, String>(tracks)
-        });
-        let tracks = match started {
-            Ok(t) => t,
-            Err(e) => {
-                self.issue = Some(format!("The raw recording didn't start: {e}").into());
-                cx.notify();
-                return;
-            }
-        };
         // the scene as it is: what the studio_take doesn't record (images, text, colours) rebuilt in
         // the Editor, and where everything was
-        if let Some(scene) = lightair_store::studio_take_scene::StudioTakeScene::of(&workspace, &folder) {
+        if let Some(scene) = lightair_store::studio_take_scene::StudioTakeScene::of(workspace, &folder) {
             let _ = scene.write(&folder);
         }
-        // its sound: a file for each strip whose raw REC is lit, and the master's (the video files
-        // are picture only)
-        let (p, f) = (workspace.clone(), folder.clone());
-        let audio = match self.engine.call(move |s| s.reconciler.start_multitrack(&p, &f, "Audio", true, true)) {
-            Ok(files) => files.into_iter().map(|(f, name, role, strip)| (f, name, role, fresh_plugin_states(strip))).collect(),
-            Err(e) => {
-                self.issue = Some(format!("The raw recording's sound didn't start: {e}").into());
-                Vec::new()
-            }
-        };
         // the pointer, clicks and keys
         let recorder_began = std::time::Instant::now();
         let recorder = lightair_platform::input::Recorder::start(120);
@@ -1716,22 +1672,23 @@ impl Studio {
         );
         // how its screen zooms live, for the take's own zooms
         let zoom =
-            tracks.iter().find(|t| t.screen).and_then(|t| lightair_host::pointer::look_for(&workspace, t.source)).cloned();
+            tracks.iter().find(|t| t.screen).and_then(|t| lightair_host::pointer::look_for(workspace, t.source)).cloned();
         let views = lightair_store::views::Writer::create(&folder.join(lightair_store::views::FILE))
             .inspect_err(|e| tracing::warn!(%e, "raw recording: what its screens show can't be kept"))
             .ok();
-        let title = format!("Raw · {}", chrono::Local::now().format("%-d %b, %H:%M"));
-        let mut item = Item::new(Kind::StudioTake, title, track_files(&tracks), chrono::Utc::now().timestamp_millis());
+        let mut files = track_files(&tracks);
+        files.extend(self.pending.iter().filter(|p| p.raw).flat_map(Pending::videos));
+        let mut item = Item::new(Kind::StudioTake, title, files, chrono::Utc::now().timestamp_millis());
         let workspace_dir = self.workspace_dir();
         if let Some(dir) = &workspace_dir {
             item.thumbnail = Some(recordings::thumbnails_dir(dir).join(format!("{}.png", item.id)));
             // written now, so a studio_take cut short is still in the Library
             self.index_add(dir, item.clone());
         }
-        // the take's clock is its files': from the first picture written
+        // the clock is the files': from the first picture written (until one is, from when they all
+        // begin; with no pictures, from then on)
         let now = std::time::Instant::now();
-        let started = tracks.iter().filter_map(|t| t.began()).min().unwrap_or(now);
-        tracing::info!(ms = (now - started).as_millis() as u64, "raw recording: its files began before the rest was ready");
+        let started = at.unwrap_or(now);
         self.studio_take = Some(StudioTakeRun {
             workspace: workspace_dir,
             folder,
@@ -1744,8 +1701,8 @@ impl Studio {
             #[cfg(any(target_os = "macos", windows))]
             keeper: lightair_host::take_views::Keeper::new(fps),
             rests: Default::default(),
-            clocked: false,
-            timeline_saved: now,
+            clocked: tracks.is_empty(),
+            timeline_saved: now - std::time::Duration::from_secs(2),
             tracks,
             audio,
             stopping: false,
@@ -1759,19 +1716,20 @@ impl Studio {
             blurs: Default::default(),
             blank: Default::default(),
             widgets,
+            failed: Vec::new(),
         });
         if let Some(t) = &mut self.studio_take {
-            t.note_blurs(&workspace, 0);
+            t.note_blurs(workspace, 0);
         }
         for (source, name, kept) in data {
             self.record_widget(&source, &name, kept);
         }
-        cx.notify();
     }
 
     fn stop_studio_take(&mut self, cx: &mut Context<Self>) {
         // (the cameras' background effects as they are now, for the take to keep)
         let workspace = self.workspace().clone();
+        self.note_starts();
         let Some(t) = &mut self.studio_take else { return };
         if t.stopping {
             return;
@@ -1794,6 +1752,9 @@ impl Studio {
         }
         self.engine.post(|s| s.outputs.stop_recording());
         let report = self.engine.call(|s| s.reconciler.stop_multitrack());
+        // what the person is to know of it
+        let mut trouble = (report.is_none() && self.studio_take.as_ref().is_some_and(|t| !t.audio.is_empty()))
+            .then(|| "The sound files couldn't be finished: some of their sound may be missing.".to_string());
         let chat = self.chat.clone();
         let Some(t) = &mut self.studio_take else { return };
         // what was on air and when, and the chat and events the take's widgets were fed
@@ -1806,7 +1767,7 @@ impl Studio {
         }
         if let Some(Err(e)) = t.cuts.take().map(|c| c.finish(duration_ms)) {
             tracing::warn!(%e, "raw recording: its privacy cuts");
-            self.issue = Some(format!("The raw recording's privacy cuts couldn't all be written ({e}): check it before you share it.").into());
+            trouble = Some(format!("The privacy cuts couldn't all be written for the Editor ({e}): check the recording there before you share it."));
         }
         let events: Vec<serde_json::Value> = chat
             .since(t.chat_from)
@@ -1853,97 +1814,17 @@ impl Studio {
                 self.widgets.as_ref().map(|w| w.finish_recording(id, duration_ms, pauses.clone(), None))
             {
                 tracing::warn!(%why, "raw recording: a widget's data");
-                self.issue = Some(format!("A widget isn't whole in the raw recording: {why}").into());
+                trouble.get_or_insert(format!("A widget isn't whole in the recording's parts: {why}"));
             }
         }
-        // its remote guests (their own recordings arrive in guests/<key>/ after the show): who,
-        // and their colour (their strip's, else their badge's); their strip's sound as heard on
-        // the call is marked theirs
-        let guests = show_guests(&workspace);
-        let guest_of = |name: &str| guest_strip(&workspace, &guests, name);
-        let sidecar = serde_json::json!({
-            "started_ms": t.item.started_ms,
-            "duration_ms": t.item.duration_ms,
-            "video": t.tracks.iter().map(|k| {
-                // a camera captured as it is: its effects kept beside its file, not in it
-                let bare_camera = k.source_kind == lightair_model::kinds::CAMERA;
-                serde_json::json!({
-                "name": k.name,
-                // screen, camera, guest (a remote guest as on air) or video (anything else)
-                "kind": k.kind,
-                "source_kind": k.source_kind,
-                "file": k.file.file_name().map(|n| n.to_string_lossy().into_owned()),
-                "input": k.source,
-                "width": k.width,
-                "height": k.height,
-                // its size as it was captured, which its object's crop counts in
-                "captured": k.captured,
-                // a screen with the system's pointer in its picture (no look on it drew one)
-                "pointer": (k.screen && pointer_in_picture(&workspace, k.source)).then_some(true),
-                // the rate it was recorded at (a screen's may be above the canvas's)
-                "fps": k.fps.0 as f64 / k.fps.1.max(1) as f64,
-                // when its file started (it first showed), on the take's clock
-                "start_ms": k.start_ms,
-                // when it lost its place in the video it shared (`file` is then its `.slot`)
-                "until_ms": k.until_ms,
-                // a web page that never drew: nothing in its picture
-                "blank": t.blank.get(&k.source).is_some_and(|b| b.1).then_some(true),
-                // see-through where nothing of it covers the picture
-                "alpha": k.alpha,
-                // a remote guest's key, to tell their own recording's files apart
-                "guest": (k.kind == "guest").then(|| k.source.to_string()),
-                // the camera's background blur or removal, kept beside its file (not baked), unless
-                // its Background › Raw take is off
-                "background": workspace
-                    .sources
-                    .get(&k.source)
-                    .filter(|s| bare_camera && lightair_model::kinds::take_background(&s.settings))
-                    .and_then(|s| lightair_host::studio_take::background_of(s)),
-                // the camera's other picture effects as they were live (not baked), for the
-                // Editor to draw as the same effects
-                // Face blur, which isn't in its file: on or off, with its settings, from each moment
-                // it changed (the take's clock)
-                "face_blur": (k.kind != "guest").then(|| t.blurs_json(&k.source.to_string())).flatten(),
-                "effects": if bare_camera {
-                    workspace.sources.get(&k.source).map(|s| lightair_host::studio_take::effects_of(s))
-                } else {
-                    None
-                },
-            })}).collect::<Vec<_>>(),
-            // the tracks' files: what plays (buses, mixes and the master are kept beside, not played)
-            "audio": t.audio.iter().filter(|(_, _, role, _)| *role == "track").filter_map(|(f, _, _, _)| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect::<Vec<_>>(),
-            // whose sound each file is, what that is, and an unbaked file's strip settings
-            "audio_tracks": t.audio.iter().map(|(f, name, role, strip)| serde_json::json!({
-                "file": f.file_name().map(|n| n.to_string_lossy().into_owned()),
-                "name": name,
-                "role": role,
-                "strip": strip,
-                "guest": if *role == "track" { guest_of(name) } else { None },
-            })).collect::<Vec<_>>(),
-            "guests": guests.iter().map(|(key, name, colour)| serde_json::json!({
-                "key": key,
-                "name": name,
-                "colour": colour,
-                // (on their picture on air; their own recording comes without it)
-                "face_blur": t.blurs_json(key),
-            })).collect::<Vec<_>>(),
-            "audio_start_ns": report.as_ref().map(|r| r.start_ns),
-            "sample_rate": report.as_ref().map(|r| r.sample_rate),
-            "input": "input.bin",
-            "markers": t.item.markers,
-            // where it was paused, on the files' clock (each a cut in the files)
-            "pauses_ms": t.pauses.iter().map(|&(a, _)| (a - t.paused_before(a)).as_millis() as u64).collect::<Vec<_>>(),
-            // and how long each was (guests' own recordings run through them)
-            "pauses": t.pauses.iter().map(|&(a, b)| serde_json::json!({
-                "at_ms": (a - t.paused_before(a)).as_millis() as u64,
-                "len_ms": b.map_or(0, |b| b.saturating_sub(a).as_millis() as u64),
-            })).collect::<Vec<_>>(),
-        });
+        let videos = t.videos_json(self.pending.as_ref());
+        let sidecar = t.sidecar(&workspace, &videos, duration_ms, report.as_ref().map(|r| (r.start_ns, r.sample_rate)));
         let studio_take_json = t.folder.join("take.json");
         let timeline_json = t.folder.join(lightair_store::raw_timeline::FILE);
         let events_json = t.folder.join("events.json");
-        if let Ok(text) = serde_json::to_string_pretty(&sidecar) {
-            let _ = std::fs::write(&studio_take_json, text);
+        match write_json(&studio_take_json, &sidecar) {
+            Ok(()) => drop(std::fs::remove_file(t.folder.join(recordings::UNFINISHED))),
+            Err(e) => tracing::error!(%e, "raw recording: what it's made of couldn't be written"),
         }
         // its look, with the zooms its screen had live: the Editor and the export zoom where the
         // picture did (not on every click when the scene's zoom is off or on its key)
@@ -1969,6 +1850,9 @@ impl Studio {
         t.item.files.push(ItemFile::new(events_json));
         if edit_saved {
             t.item.files.push(ItemFile::new(edit_json));
+        }
+        if let Some(text) = trouble {
+            self.set_notice(text, true, None);
         }
         cx.notify();
     }
@@ -2033,19 +1917,23 @@ impl Studio {
         let added = self.engine.call(move |s| match s.studio_take.as_mut() {
             Some(take) => {
                 take.note(&showing, at);
-                take.add(wants, at, paused, &mut s.outputs).map(|_| take.tracks.clone())
+                take.add(wants, at, paused, &mut s.outputs)
+                    .map(|_| (take.tracks.clone(), std::mem::take(&mut take.failed)))
             }
             None => Err("the take has ended".into()),
         });
         let Some(t) = &mut self.studio_take else { return };
         match added {
-            Ok(tracks) => {
+            Ok((tracks, failed)) => {
                 t.tracks = tracks;
                 t.settle_starts();
                 t.note_blurs(&workspace, at);
                 let new: Vec<ItemFile> =
                     track_files(&t.tracks).into_iter().filter(|f| !t.item.files.iter().any(|x| x.path == f.path)).collect();
                 t.item.files.extend(new);
+                if let Some(text) = recording::parts_missing(&failed) {
+                    self.set_notice(text, true, None);
+                }
             }
             Err(e) => tracing::warn!(%e, "raw recording: a source shown during the take isn't recorded"),
         }
@@ -2122,9 +2010,24 @@ impl Studio {
         }
     }
 
-    /// Follows the take: its source log to disk every second, the still, and its Library entry
-    /// once its files have stopped.
+    /// Notes when each finished video's first picture is from, beside the parts.
+    fn note_starts(&mut self) {
+        #[cfg(any(target_os = "macos", windows))]
+        if let Some(p) = self.pending.as_mut().filter(|p| p.raw && !p.stopped) {
+            for (canvas, _) in &p.canvases {
+                if !p.began.contains_key(canvas)
+                    && let Some(at) = lightair_host::own_outputs::recording_began(*canvas)
+                {
+                    p.began.insert(*canvas, at);
+                }
+            }
+        }
+    }
+
+    /// Follows the parts being kept: their logs to disk every second, the still, and the Library
+    /// entry once every file has stopped (the videos' too).
     fn track_studio_take(&mut self) {
+        self.note_starts();
         // a widget that can't be kept as data any more: its picture from now
         let failed = self.studio_take.as_ref().filter(|t| !t.stopping).is_some_and(|t| {
             let w = self.widgets.as_ref();
@@ -2141,8 +2044,8 @@ impl Studio {
                 let names = blank.iter().map(|n| format!("“{n}”")).collect::<Vec<_>>().join(", ");
                 self.issue = Some(
                     match blank.len() {
-                        1 => format!("{names} hasn't drawn anything, so it's blank in the raw recording. Reload it in Live."),
-                        _ => format!("{names} haven't drawn anything, so they're blank in the raw recording. Reload them in Live."),
+                        1 => format!("{names} hasn't drawn anything, so it's blank in the recording. Reload it in Live."),
+                        _ => format!("{names} haven't drawn anything, so they're blank in the recording. Reload them in Live."),
                     }
                     .into(),
                 );
@@ -2154,9 +2057,12 @@ impl Studio {
             }
             // (one that stops abruptly has it up to here)
             if t.timeline_saved.elapsed() > std::time::Duration::from_secs(2) {
-                t.save_timeline();
+                let videos = t.videos_json(self.pending.as_ref());
+                t.save_so_far(self.doc.workspace(), &videos);
             }
-            t.bytes = track_files(&t.tracks).iter().filter_map(|f| std::fs::metadata(&f.path).ok()).map(|m| m.len()).sum();
+            let files = track_files(&t.tracks);
+            let files = files.iter().map(|f| &f.path).chain(t.audio.iter().map(|a| &a.0));
+            t.bytes = files.filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
         }
         if let Some(r) = t.recorder.as_ref().filter(|_| t.clocked) {
             let records = t.records(r.take());
@@ -2173,6 +2079,10 @@ impl Studio {
             }
         }
         let Some(t) = &self.studio_take else { return };
+        // (the videos are on their way into its entry)
+        if self.pending.as_ref().is_some_and(|p| p.raw) {
+            return;
+        }
         if !t.stopping || !self.engine.call(|s| s.studio_take.as_ref().is_none_or(|t| t.finished())) {
             return;
         }
@@ -2183,18 +2093,17 @@ impl Studio {
             t.item.thumbnail = None;
         }
         t.item.files.retain(|f| f.path.exists());
+        let name = t.item.main_file().filter(|_| t.item.videos().next().is_some()).unwrap_or(&t.folder);
+        let name = name.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if let Some(dir) = t.workspace {
             let id = t.item.id;
             self.index_add(&dir, t.item);
             self.last_studio_take = Some((dir, id));
         }
-        self.issue = Some(
-            format!(
-                "Raw recording saved: {}",
-                t.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-            )
-            .into(),
-        );
+        // (a warning about it stays)
+        if self.notice_shown().is_none() {
+            self.issue = Some(format!("Recording saved: {name}").into());
+        }
     }
 
     /// Writes an item to a workspace's recordings index (and tells the Library).
@@ -2211,12 +2120,17 @@ impl Studio {
     fn watch_recording(&mut self, cx: &mut Context<Self>) {
         use crate::rec_watch::{Action, Inputs};
         let workspace = self.workspace();
-        let recording = runtime().any_recording_running() && self.studio_take.is_none();
+        let recording = runtime().any_recording_running() || self.is_taking();
         let (mut bytes, mut behind) = (0, false);
         for c in &workspace.canvases {
             let s = runtime().get(OutputKey::Recording(c.id));
             bytes += s.bytes;
             behind |= s.write_behind;
+        }
+        // (and the parts, when they're kept: what fills the drive is all of it)
+        if let Some(t) = &self.studio_take {
+            bytes += t.bytes;
+            behind |= t.tracks.iter().any(|k| runtime().get(OutputKey::Recording(k.key)).write_behind);
         }
         // a test copy can pretend the drive holds so many bytes, filling `LIGHTAIR_TEST_FILL`
         // times faster than it is written
@@ -2309,13 +2223,27 @@ impl Studio {
             };
             m.tick(recorded, &chat);
         }
+        let mut split = false;
         for (canvas, label) in &p.canvases {
             if let Some(path) = runtime().get(OutputKey::Recording(*canvas)).path
                 && !p.item.files.iter().any(|f| f.path == path)
             {
                 p.item.files.push(ItemFile { canvas: label.clone(), ..ItemFile::new(path) });
+                split = true;
             }
         }
+        // (a new file is in the Library entry from its start: one cut short has them all)
+        if split {
+            let (dir, mut item) = (p.workspace.clone(), p.item.clone());
+            if p.raw
+                && let Some(t) = &mut self.studio_take
+            {
+                add_files(&mut t.item, p.videos());
+                item = t.item.clone();
+            }
+            self.index_add(&dir, item);
+        }
+        let Some(p) = &mut self.pending else { return };
         if p.thumbnail_due.is_some_and(|t| t <= std::time::Instant::now()) {
             p.thumbnail_due = None;
             if let Some(path) = p.item.thumbnail.clone() {
@@ -2328,6 +2256,19 @@ impl Studio {
             return;
         }
         let Some(mut p) = self.pending.take() else { return };
+        // with the parts kept: theirs is the entry
+        if p.raw {
+            p.item.files.retain(|f| f.path.exists());
+            let mut files = p.videos();
+            if let Some(m) = p.moments.take() {
+                let videos: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
+                files.extend(m.finish(&videos).into_iter().map(ItemFile::new));
+            }
+            if let Some(t) = &mut self.studio_take {
+                add_files(&mut t.item, files);
+            }
+            return;
+        }
         // a still that never came (stopped within seconds): none
         if p.thumbnail_due.is_some() {
             p.item.thumbnail = None;
@@ -2455,6 +2396,8 @@ impl Studio {
     pub fn split_recording(&mut self, cx: &mut Context<Self>) {
         if self.engine.call(|s| s.outputs.split_recording()) {
             self.issue = Some("Continuing in a new file".into());
+        } else if self.is_taking() {
+            self.issue = Some("There's no video to continue in a new file: parts stay whole.".into());
         }
         cx.notify();
     }
@@ -2718,6 +2661,7 @@ impl Studio {
         });
         self.run_restarts(cx);
         self.announce_clips();
+        self.tell_failures(cx);
         self.track_recording();
         self.watch_recording(cx);
         self.track_studio_take();
@@ -3126,6 +3070,30 @@ fn fresh_plugin_states(strip: Option<serde_json::Value>) -> Option<serde_json::V
         }
     }
     Some(strip)
+}
+
+/// `value` written to `path` whole (through a file beside it, so one cut short leaves the last).
+fn write_json(path: &Path, value: &serde_json::Value) -> std::io::Result<()> {
+    let part = path.with_extension("tmp");
+    std::fs::write(&part, serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?)?;
+    std::fs::rename(part, path)
+}
+
+/// Adds `files` to `item`, those it doesn't have.
+fn add_files(item: &mut Item, files: Vec<ItemFile>) {
+    for f in files {
+        if !item.files.iter().any(|x| x.path == f.path) {
+            item.files.push(f);
+        }
+    }
+}
+
+/// The workspace's raw recordings that ended with Lightair, made whole as far as they got.
+fn finish_cut_short(workspace: &Path) {
+    let n = recordings::finish_cut_short(workspace);
+    if n > 0 {
+        tracing::warn!(n, "raw recordings cut short: made whole as far as they got");
+    }
 }
 
 /// A take's videos and the overlays' places in the ones they share, as its Library entry lists

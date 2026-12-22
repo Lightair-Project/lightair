@@ -1952,12 +1952,12 @@ impl StudioWindow {
             }))
             .child(row(
                 "Which strips",
-                Some("Light REC on a strip in the mixer: its sound goes to a WAV file of its own beside the video, lined up to the sample. None lit: just the video. Each strip's Bake (in its Inspector) decides whether the file is as heard or its clean input."),
+                Some("Light REC on a strip in the mixer: its sound goes to a WAV file of its own beside the video, lined up to the sample. None lit: just the video. With Raw on, REC chooses which sounds are kept with the parts. Each strip's Bake (in its Inspector) decides whether the file is as heard or its clean input."),
                 div(),
             ))
             .child(row(
                 "Audio only",
-                Some("Podcasts and music: the files of the strips whose REC is lit, and the master, no video."),
+                Some("Podcasts and music: the files of the strips whose REC is lit, and the master, no video. With Raw on, every part is kept too."),
                 switch("rec-audio-only", only).on_click(cx.listener(move |this, _, _, cx| this.exec(o.clone(), cx))),
             ))
             .child(row(
@@ -3044,7 +3044,7 @@ impl StudioWindow {
             .child(licences_group())
     }
 
-    /// Whether Lightair is live or recording (a stream, a recording, a Studio take, the virtual
+    /// Whether Lightair is live or recording (a stream, a recording, a recording's parts, the virtual
     /// camera on): an update never installs then, only once Lightair quits.
     fn live_or_recording(&self, cx: &App) -> bool {
         use lightair_host::outputs::{OutputKey, runtime};

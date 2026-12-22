@@ -84,7 +84,7 @@ fn recording_rows(
         )
         .child(labelled(
             "REC",
-            switch_row(key, rec, if raw { "in raw recordings" } else { "in recordings" })
+            switch_row(key, rec, if raw { "with Raw on" } else { "in recordings" })
                 .id(key)
                 .on_click(move |_, window, cx| flip_rec(window, cx)),
         ));

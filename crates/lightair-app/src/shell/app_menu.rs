@@ -112,7 +112,7 @@ actions!(
         ToggleRecord,
         PauseRecord,
         SplitRecord,
-        StudioTakeMenu,
+        ToggleRaw,
         GoLiveMenu,
         SaveClipMenu,
         KeyboardShortcuts,
@@ -350,7 +350,7 @@ pub(super) fn place_menus(
             act("Add Marker", AddMarker),
             act("Continue in a New File", SplitRecord),
             MenuItem::separator(),
-            act("Record Raw", StudioTakeMenu),
+            act("Turn Raw On or Off", ToggleRaw),
             MenuItem::separator(),
             act("Go Live…", GoLiveMenu),
             act("Save Clip", SaveClipMenu),
@@ -486,7 +486,7 @@ impl StudioWindow {
             .on_action(
                 cx.listener(|this, _: &SplitRecord, _, cx| this.studio.update(cx, |s, cx| s.split_recording(cx))),
             )
-            .on_action(cx.listener(|this, _: &StudioTakeMenu, _, cx| this.studio_take(cx)))
+            .on_action(cx.listener(|this, _: &ToggleRaw, _, cx| this.toggle_raw(cx)))
             .on_action(cx.listener(|this, _: &GoLiveMenu, _, cx| this.open_go_live(cx)))
             .on_action(cx.listener(|this, _: &SaveClipMenu, _, cx| this.studio.update(cx, |s, cx| s.save_clip(cx))))
     }

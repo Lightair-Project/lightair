@@ -796,8 +796,12 @@ impl StudioWindow {
                 };
                 self.cohost_window.update(cx, |w, cx| w.open(page, window, cx));
             }
-            // a Studio take started or stopped, and the Toggle zoom key, as their global shortcuts do
-            "studio-take" => self.studio.update(cx, |s, cx| s.toggle_studio_take(cx)),
+            // a recording with Raw on started, or the one running stopped; Record's button; its menu; Raw
+            // on or off; and the Toggle zoom key, as its global shortcut does
+            "studio-take" => self.record_raw_check(cx),
+            "record" => self.record_click(cx),
+            "record-menu" => self.toggle_record_menu(cx),
+            "raw" => self.set_raw(rest.trim() == "on", cx),
             // quitting while live or recording: the ⌘Q question, and its two answers
             "quit-request" => self.open_quit_sheet(cx),
             "quit-keep" => self.quit_sheet_answer(false, cx),

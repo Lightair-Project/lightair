@@ -982,7 +982,7 @@ impl OutputsPanel {
             platforms::warm_twitch_auto();
         }
         // elapsed times, sizes and the recording drive, twice a second while a recording, a
-        // stream or a Studio take runs (the virtual camera shows none here)
+        // stream runs (the virtual camera shows none here)
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
@@ -3319,40 +3319,8 @@ impl Render for OutputsPanel {
         let container = settings.container.to_uppercase();
         let folder_name = folder.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
         let mut recordings = div().flex().flex_col().gap_0p5();
-        // a Studio take records each screen and camera on its own, not the canvases: it stands for
-        // them while it runs
         let take = studio.studio_take_status();
-        if let Some((time, paused, videos, bytes)) = take {
-            let s = time.as_secs();
-            let (state, colour) = if paused {
-                ("Paused".to_string(), tok::warn())
-            } else {
-                (format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60), tok::live())
-            };
-            let what = if videos == 1 { "1 video".to_string() } else { format!("{videos} videos") };
-            recordings = recordings.child(
-                card("out-rec-take".into())
-                    .child(
-                        div()
-                            .size(px(28.))
-                            .flex_none()
-                            .rounded(px(7.))
-                            .bg(tok::bg_selected())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(div().size(px(10.)).rounded_full().bg(colour)),
-                    )
-                    .child(name("Raw recording".into()))
-                    .child(status((state, colour)))
-                    .tooltip(ui::tip(if bytes > 0 {
-                        format!("{what} · {}", crate::storage::bytes(bytes, true))
-                    } else {
-                        format!("{what}, saved to {folder_name}")
-                    })),
-            );
-        }
-        for (i, f) in workspace.canvases.iter().enumerate().filter(|_| take.is_none()) {
+        for (i, f) in workspace.canvases.iter().enumerate() {
             let fid = f.id;
             let on = targets.contains(&fid);
             let st = runtime().get(OutputKey::Recording(fid));
@@ -3429,6 +3397,41 @@ impl Render for OutputsPanel {
                                 })),
                         )
                     }),
+            );
+        }
+        // Raw: the parts kept beside the videos, while they are
+        if let Some((time, paused, pictures, bytes)) = take {
+            let s = time.as_secs();
+            let (state, colour) = if paused {
+                ("Paused".to_string(), tok::warn())
+            } else {
+                (format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60), tok::live())
+            };
+            let what = match pictures {
+                0 => "Sound files".to_string(),
+                1 => "1 picture and the sound files".into(),
+                n => format!("{n} pictures and the sound files"),
+            };
+            recordings = recordings.child(
+                card("out-rec-raw".into())
+                    .child(
+                        div()
+                            .size(px(28.))
+                            .flex_none()
+                            .rounded(px(7.))
+                            .bg(tok::bg_selected())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(ui::icon("layers").size(px(14.)).text_color(colour)),
+                    )
+                    .child(name("Raw".into()))
+                    .child(status((state, colour)))
+                    .tooltip(ui::tip(if bytes > 0 {
+                        format!("Every part, for the Editor: {} · {} so far", what.to_lowercase(), crate::storage::bytes(bytes, true))
+                    } else {
+                        format!("Every part, for the Editor: {}, saved to {folder_name}", what.to_lowercase())
+                    })),
             );
         }
         let open_folder = folder.clone();
