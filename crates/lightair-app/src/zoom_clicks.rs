@@ -773,6 +773,12 @@ pub(crate) fn row(name: &'static str, tip: &'static str, control: impl IntoEleme
         .child(div().flex_1().min_w_0().child(control))
 }
 
+/// A setting's name over its control, which has the whole width: several words side by side.
+pub(crate) fn stacked(name: &'static str, tip: &'static str, control: impl IntoElement) -> Div {
+    let name = div().flex().child(named(name, tip).text_color(tok::text_secondary()));
+    div().flex().flex_col().gap_1().child(name).child(control)
+}
+
 fn slider_row(name: &'static str, tip: &'static str, slider: Slider, value: String) -> Div {
     let value = div()
         .flex_none()

@@ -391,10 +391,7 @@ impl EditSession {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.pick_screen_zoom(clip, i, cx)
-                        }),
+                        cx.listener(move |this, _, _, cx| this.pick_screen_zoom(clip, i, cx)),
                     )
                     .context_menu({
                         let ed = cx.entity().downgrade();
@@ -490,16 +487,16 @@ impl EditSession {
         let body = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .px_3()
             .pt_1()
             .pb_4()
-            .child(zoom_clicks::row(
+            .child(zoom_clicks::stacked(
                 "How far",
                 "",
                 zoom_clicks::choices("ed-sz-far", fars, move |this: &mut Self, n, cx| this.change_screen_zoom(|z| z.scale = far[n].1, cx), cx),
             ))
-            .child(zoom_clicks::row(
+            .child(zoom_clicks::stacked(
                 "Looks at",
                 "Pointer: the view follows it. One place: drag the frame in the player to where it should look, its corners to say how far.",
                 zoom_clicks::choices(
@@ -512,7 +509,7 @@ impl EditSession {
                     cx,
                 ),
             ))
-            .child(zoom_clicks::row(
+            .child(zoom_clicks::stacked(
                 "Motion",
                 "As live plays the move just as it was. Changing how far, where or when makes it the Editor's own.",
                 zoom_clicks::choices(
@@ -539,13 +536,13 @@ impl EditSession {
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .pt_2()
-                    .child(Button::new("ed-sz-canvas").label("Move to canvas zooms").small().outline().on_click(cx.listener(move |this, _, _, cx| {
+                    .flex_wrap()
+                    .gap_2()
+                    .pt_1()
+                    .child(Button::new("ed-sz-canvas").label("Move to canvas zooms").xsmall().outline().on_click(cx.listener(move |this, _, _, cx| {
                         this.move_to_canvas(clip, Some(i), cx)
                     })))
-                    .child(Button::new("ed-sz-del").label("Delete").small().outline().on_click(cx.listener(|this, _, _, cx| {
+                    .child(Button::new("ed-sz-del").label("Delete").xsmall().outline().on_click(cx.listener(|this, _, _, cx| {
                         this.delete_screen_zoom(cx);
                     }))),
             );
@@ -581,16 +578,12 @@ impl EditSession {
         let now = s.look.clone();
         let on = now.is_some();
         let differs = self.project.as_ref().is_some_and(|p| changed(p, mid));
-        body = body.child(
+        body = body.child(super::looks::ruled(
             div()
-                .mt_2()
-                .pt_3()
-                .border_t_1()
-                .border_color(tok::border())
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_1().min_w_0().child(label("ZOOM AND CLICKS")))
+                .child(super::looks::title_text("ZOOM AND CLICKS").flex_1().min_w_0())
                 .when(differs, |d| {
                     d.child(
                         ui::icon_button("ed-zc-live", "rotate-ccw", tok::text_secondary())
@@ -605,7 +598,7 @@ impl EditSession {
                     let look = this.zoom_clicks.flipped(mid, now.as_ref());
                     this.change_project(|p| set_look(p, mid, look), cx)
                 }))),
-        );
+        ));
         let Some(look) = &s.look else { return body };
         // the cameras beside it in its scene, by the objects they were
         let cameras = s
