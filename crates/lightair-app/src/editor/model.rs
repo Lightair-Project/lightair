@@ -107,7 +107,7 @@ impl Model {
     /// guest's camera is heard on their own voice's track; the other cameras take the sound
     /// tracks with clips that are left, in order.
     pub(super) fn follow_mics(&self) -> Vec<Id> {
-        let Some(seq) = self.seq() else { return Vec::new() };
+        let (Some(seq), Some(shown)) = (self.sound_seq(), self.seq()) else { return Vec::new() };
         let with_sound: Vec<Id> = seq
             .tracks
             .iter()
@@ -122,7 +122,7 @@ impl Model {
                 .find(|t| t.clips.iter().any(|c| !c.muted && guest_of(c.media).as_deref() == Some(key)))
                 .map(|t| t.id)
         };
-        let cameras = seq.cameras();
+        let cameras = shown.cameras();
         // no cameras known (a sequence that isn't a take's): every sound track with clips, in order
         if cameras.is_empty() {
             return with_sound;
@@ -140,9 +140,16 @@ impl Model {
     /// The canvas shown, owned (for a thread).
     pub(super) fn owned(&self) -> Option<Owned> {
         let v = self.view()?;
+        let mut seq = v.seq.clone();
+        // (inside a scene: with the recording's sound under it, which is on the show's own tracks)
+        if let Some((outer, scene)) = self.outer_scene() {
+            let sound = lightair_render::scene_clips::sound_under(outer, scene, seq.duration_ms());
+            seq.tracks.retain(|t| t.kind == lightair_render::sequence::TrackKind::Video || !t.clips.is_empty());
+            seq.tracks.extend(sound);
+        }
         Some(Owned {
             media: v.media.to_vec(),
-            seq: v.seq.clone(),
+            seq,
             compounds: v.compounds.to_vec(),
             multicams: v.multicams.to_vec(),
             variables: v.variables.to_vec(),
@@ -296,12 +303,12 @@ impl Model {
         self.redo.clear();
     }
 
-    /// What a raw recording's privacy cuts covered `before` an edit, and what the edit brought,
-    /// is covered still (`lightair_render::covers`): part of the same step.
+    /// What goes with an edit's clips, part of the same step (`Project::settle`): a raw recording's sound
+    /// with its scenes, and what its privacy cuts covered `before`, or the edit brought, covered still.
     pub(super) fn keep_covered(&mut self, before: &Version) {
         let was = lightair_render::covers::Before { canvases: &before.canvases, compounds: &before.compounds };
-        if self.project.as_mut().is_some_and(|p| p.keep_covered(&was)) {
-            tracing::info!("a privacy cut's cover kept over what an edit moved or added");
+        if self.project.as_mut().is_some_and(|p| p.settle(&was)) {
+            tracing::info!("what goes with the edit's scenes and privacy cuts went along");
         }
     }
 
@@ -418,6 +425,14 @@ impl Model {
     /// closes up on each track. How much of `clip` went (ms).
     pub(super) fn cut_with_links(s: &mut SeqMut, clip: Id, ranges: &[(u64, u64)], alone: bool) -> u64 {
         let Some(c) = s.clip(clip).cloned() else { return 0 };
+        // a raw recording's sound, under its scenes: out of the scenes, and the sound follows
+        if !alone && c.scene.is_some() && !c.is_scene() {
+            let at = |src: u64| c.start_ms + c.rel_of(src.clamp(c.in_ms, c.out_ms).saturating_sub(c.in_ms) as f64).round() as u64;
+            let spans: Vec<(u64, u64)> = ranges.iter().map(|(a, b)| (at(*a), at(*b))).filter(|(a, b)| b > a).collect();
+            if let Some(gone) = s.cut_scenes(clip, &spans) {
+                return gone;
+            }
+        }
         // each range on the timeline, as the clip named plays it (worked out before anything moves)
         let at = |src: u64| {
             c.start_ms + c.rel_of(src.clamp(c.in_ms, c.out_ms).saturating_sub(c.in_ms) as f64).round() as u64

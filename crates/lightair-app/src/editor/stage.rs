@@ -120,6 +120,21 @@ impl EditSession {
         if self.playing.is_some() {
             return;
         }
+        // something of a scene, double-clicked: the scene opened with it picked; clicked: the scene picked
+        if self.region_zoom().is_none()
+            && !self.hiding
+            && let Some(q) = self.to_result(pos).and_then(|p| self.picture_at(p))
+            && let Some(scene) = self.on_timeline(q.clip).filter(|s| *s != q.clip)
+        {
+            self.stage_drag = None;
+            if clicks == 2 {
+                self.open_scene(scene, Some(q.clip), cx);
+            } else {
+                self.pick_only(Some(scene));
+                cx.notify();
+            }
+            return;
+        }
         // a text's words, double-clicked: typed right there
         if clicks == 2
             && self.region_zoom().is_none()

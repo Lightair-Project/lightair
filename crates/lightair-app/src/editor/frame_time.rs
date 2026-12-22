@@ -51,7 +51,8 @@ impl EditSession {
     /// `ms` as the canvas's timecode.
     pub(super) fn tc(&self, ms: u64) -> String {
         match self.seq() {
-            Some(s) => s.timecode(ms),
+            // (inside a scene, the show's own clock)
+            Some(s) => s.timecode((ms as i64 + self.clock_from()).max(0) as u64),
             None => Rate::default().timecode(ms, false),
         }
     }

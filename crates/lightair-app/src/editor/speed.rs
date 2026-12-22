@@ -93,6 +93,34 @@ pub(super) struct Strip {
 const STRIP_H: u32 = 80;
 
 impl EditSession {
+    /// The Speed tab: one speed, a ramp, and a take's typing and quiet stretches made faster.
+    pub(super) fn speed_section(&self, c: &lightair_render::sequence::Clip, mut body: Div, cx: &mut Context<Self>) -> Div {
+        let cid = c.id;
+        let speed_title = super::looks::label("SPEED").when(c.speed_ramped(), |d| super::looks::with_hint(d, "Ramped: its keys set the speed. Choosing a speed here replaces the ramp."));
+        body = body.child(speed_title).child(self.chips(
+            "ed-speed",
+            &[("0.25×", 25), ("0.5×", 50), ("1×", 100), ("1.5×", 150), ("2×", 200), ("4×", 400), ("8×", 800)],
+            // (ramped: no one speed)
+            if c.speed_ramped() { -1 } else { (c.speed * 100.0).round() as i32 },
+            move |this, v, cx| {
+                // one speed for the clip and its linked clips: a ramp they had goes
+                let group = this.keyed_clips(cid, "speed");
+                let mut ok = true;
+                this.change(|s| ok = super::kit::one_speed(s, &group, v as f32 / 100.0), cx);
+                if !ok {
+                    this.note = Some("Slower would run into the next clip: make room first.".into());
+                    cx.notify();
+                }
+            },
+            cx,
+        ));
+        // a ramp: speed keyed over the clip (◇ at two moments, then shape the curve)
+        if !c.is_scene() {
+            body = body.child(super::looks::label("RAMP")).child(self.keyed(c, "speed", "Speed", std::rc::Rc::new(|v| format!("{v:.2}×")), 0.1, (0.1, 16.0), cx));
+        }
+        self.speedup_section(c, body, cx)
+    }
+
     /// Filmstrips for the videos on video tracks, read on threads (once per file).
     pub(super) fn want_strips(&mut self) {
         let Some(seq) = self.view() else { return };
@@ -214,7 +242,7 @@ impl EditSession {
     pub(super) fn filmstrip(&self, c: &lightair_render::sequence::Clip, m: Option<&Media>, left: f32, width: f32, height: f32, flat: Hsla) -> Option<AnyElement> {
         let blurred = lightair_render::face_blur::on(&c.effects).is_some()
             || self.seq().and_then(|s| s.find(c.id).map(|(t, _)| lightair_render::face_blur::on(&s.tracks[t].effects).is_some())).unwrap_or(false);
-        let strip = match self.comp_strip_of.get(&c.id) {
+        let strip = match self.comp_strip_of.get(&c.id).or_else(|| self.scene_strip_of.get(&c.id)) {
             Some(key) => self.comp_strips.get(key)?.clone()?,
             None => self.strips.get(&(m?.path.clone(), blurred))?.clone()?,
         };

@@ -17,7 +17,7 @@ use lightair_model::{Id, ScreenZoomPointer};
 use lightair_render::edit::{CanvasFeel, Focus, Look};
 use lightair_render::exporter::ExportSettings;
 use lightair_render::sequence::{
-    Background, Clip, Gradient, GradientKind, Media, Project, SeqMut, SeqRef, Sequence, TrackKind, Transform,
+    Background, Canvas, Clip, Gradient, GradientKind, Media, Project, SeqMut, SeqRef, Sequence, TrackKind, Transform,
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,8 +90,15 @@ fn fitted(medium: &Media, canvas: (u32, u32)) -> (f32, f32) {
     (mw * k, mh * k)
 }
 
-fn screen_of(media: &[Media], seq: &Sequence) -> Option<Placed> {
-    let clips = seq.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.content.is_none());
+/// Every clip a recording has on the canvas: on its tracks, and in the scene it opens as.
+fn clips<'a>(seq: &'a Sequence, scenes: &'a [Canvas]) -> impl Iterator<Item = &'a Clip> + 'a {
+    let on = move || seq.tracks.iter().flat_map(|t| &t.clips);
+    let inside = on().filter(|c| c.is_scene()).filter_map(move |c| scenes.iter().find(|k| Some(k.id) == c.compound));
+    on().chain(inside.flat_map(|k| &k.sequence.tracks).flat_map(|t| &t.clips))
+}
+
+fn screen_of(media: &[Media], seq: &Sequence, scenes: &[Canvas]) -> Option<Placed> {
+    let clips = clips(seq, scenes).filter(|c| c.content.is_none());
     let (clip, medium) =
         clips.filter_map(|c| Some((c, media.iter().find(|m| m.id == c.media)?))).find(|(_, m)| m.screen.is_some())?;
     let base = fitted(medium, seq.size);
@@ -109,9 +116,9 @@ fn left(aspect: f32, room: f32) -> f32 {
 }
 
 /// The takes' cameras among the clips.
-fn cameras<'a>(screen: &'a Placed, seq: &'a Sequence) -> impl Iterator<Item = &'a Clip> + 'a {
+fn cameras<'a>(screen: &'a Placed, seq: &'a Sequence, scenes: &'a [Canvas]) -> impl Iterator<Item = &'a Clip> + 'a {
     let named = screen.medium.screen.iter().flat_map(|s| &s.cameras).map(|c| c.0).collect::<Vec<Id>>();
-    seq.tracks.iter().flat_map(|t| &t.clips).filter(move |c| c.object.is_some_and(|o| named.contains(&o)))
+    clips(seq, scenes).filter(move |c| c.object.is_some_and(|o| named.contains(&o)))
 }
 
 /// How high a camera's picture is drawn (canvas pixels).
@@ -145,7 +152,7 @@ impl Style {
     /// where it wouldn't leave the padding free; the backdrop is the canvas's own. The camera stays where
     /// it was put, and the zooms keep looking at what they looked at.
     pub fn put_on(&self, s: &mut SeqMut) {
-        let Some(at) = screen_of(s.media, s.seq) else { return };
+        let Some(at) = screen_of(s.media, s.seq, &s.compounds) else { return };
         // what each zoom looks at, on the screen
         let looks: Vec<Option<(f32, f32)>> = (s.seq.zooms.iter())
             .map(|z| match z.focus {
@@ -166,11 +173,12 @@ impl Style {
         }
         if !at.whole {
             s.seq.background = self.backdrop.clone();
+            s.compounds.all_mut().iter_mut().for_each(|k| k.sequence.background = self.backdrop.clone());
             let (cw, ch) = (s.seq.size.0 as f32, s.seq.size.1 as f32);
             let room = 2.0 * self.frame.padding * ch;
             let fits = ((cw - room) / at.size.0.max(1.0)).min((ch - room) / at.size.1.max(1.0)).clamp(0.05, 1.0);
             let inside = left(at.aspect, frame.padding + frame.inset);
-            if let Some(c) = clip_mut(s.seq, at.clip.id) {
+            if let Some(c) = clip_mut(s, at.clip.id) {
                 // (the card is larger than the picture in it, which comes out at its own size)
                 let k = fits / inside;
                 c.transform =
@@ -178,7 +186,7 @@ impl Style {
             }
         }
         self.edge(s, &at);
-        if let Some(now) = screen_of(s.media, s.seq) {
+        if let Some(now) = screen_of(s.media, s.seq, &s.compounds) {
             for (i, p) in looks.into_iter().enumerate() {
                 let Some(p) = p else { continue };
                 let (half, t) = (0.5 / s.seq.zooms[i].scale.max(1.0), s.seq.zooms[i].start_ms);
@@ -198,9 +206,9 @@ impl Style {
 
     /// The cameras' edge.
     fn edge(&self, s: &mut SeqMut, screen: &Placed) {
-        let rings: Vec<(Id, f32)> = cameras(screen, s.seq).map(|c| (c.id, height_of(c, s.media, s.seq.size))).collect();
+        let rings: Vec<(Id, f32)> = cameras(screen, s.seq, &s.compounds).map(|c| (c.id, height_of(c, s.media, s.seq.size))).collect();
         for (id, high) in rings {
-            if let Some(c) = clip_mut(s.seq, id) {
+            if let Some(c) = clip_mut(s, id) {
                 c.border = self.ring.map(|(colour, share)| (colour, (share * high).max(1.0)));
             }
         }
@@ -208,7 +216,7 @@ impl Style {
 
     /// The look `p` is left with, and its camera's corners (0.5: a circle), when its screen is still there.
     fn read(p: &Project) -> Option<(Style, Option<f32>)> {
-        let (seq, at) = p.canvases.iter().find_map(|c| Some((&c.sequence, screen_of(&p.media, &c.sequence)?)))?;
+        let (seq, at) = p.canvases.iter().find_map(|c| Some((&c.sequence, screen_of(&p.media, &c.sequence, &p.compounds)?)))?;
         let screen = at.medium.screen.as_ref()?;
         let narrow = at.aspect.min(1.0);
         // (across the canvas the backdrop is the screen's own, else the canvas's)
@@ -216,7 +224,7 @@ impl Style {
         let mut look = screen.look.clone().unwrap_or_default();
         look.shrink.clear();
         let feels: Vec<Option<CanvasFeel>> = seq.zooms.iter().map(|z| z.feel).collect();
-        let camera = cameras(&at, seq).next();
+        let camera = cameras(&at, seq, &p.compounds).next();
         let share = |c: &Clip, w: f32| w / height_of(c, &p.media, seq.size).max(1.0);
         let style = Style {
             backdrop: first.or(then),
@@ -238,8 +246,9 @@ fn view<'a>(s: &'a SeqMut) -> SeqRef<'a> {
     SeqRef::new(s.media, s.seq)
 }
 
-fn clip_mut(seq: &mut Sequence, id: Id) -> Option<&mut Clip> {
-    seq.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == id)
+fn clip_mut<'a>(s: &'a mut SeqMut, id: Id) -> Option<&'a mut Clip> {
+    let inside = s.compounds.all_mut().iter_mut().map(|k| &mut k.sequence);
+    std::iter::once(&mut *s.seq).chain(inside).flat_map(|s| &mut s.tracks).flat_map(|t| &mut t.clips).find(|c| c.id == id)
 }
 
 // ---------------------------------------------------------------- the sound

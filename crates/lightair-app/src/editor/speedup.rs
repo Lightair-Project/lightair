@@ -35,9 +35,41 @@ struct Outcome {
 impl EditSession {
     /// The take a clip shows, when its input log can be read.
     fn speedup_take(&self, c: &Clip) -> Option<Media> {
+        // (inside a scene its sound is the show's: it's sped up there)
+        if self.outer_scene().is_some() {
+            return None;
+        }
+        if c.is_scene() {
+            return self.screens_in(c).into_iter().next().map(|s| s.1);
+        }
         let m = self.medium(c.media)?;
         let folder = m.studio_take.as_ref()?;
         (c.content.is_none() && folder.join("input.bin").is_file()).then(|| m.clone())
+    }
+
+    /// The take screens of scene `c` whose input log can be read, where they are in it.
+    fn screens_in(&self, c: &Clip) -> Vec<(Clip, Media)> {
+        let inside = c.compound.and_then(|id| self.project.as_ref()?.compound(id));
+        let clips = inside.into_iter().flat_map(|k| &k.sequence.tracks).filter(|t| !t.hidden).flat_map(|t| &t.clips);
+        clips
+            .filter_map(|c| Some((c.clone(), self.medium(c.media)?.clone())))
+            .filter(|(_, m)| m.screen.is_some() && m.studio_take.as_ref().is_some_and(|f| f.join("input.bin").is_file()))
+            .collect()
+    }
+
+    /// `found` in the file of a screen in scene `c`, on the scene's own time.
+    fn in_scene(&self, c: &Clip, found: &[Stretch]) -> Vec<Stretch> {
+        let screens = self.screens_in(c);
+        let Some(first) = screens.first().map(|s| s.1.id) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (s, _) in screens.iter().filter(|s| s.1.id == first) {
+            for f in found.iter().filter(|f| f.start_ms < s.out_ms && f.end_ms > s.in_ms) {
+                let own = |t: u64| s.start_ms + t.clamp(s.in_ms, s.out_ms) - s.in_ms;
+                out.push(Stretch { start_ms: own(f.start_ms), end_ms: own(f.end_ms), ..*f });
+            }
+        }
+        out.sort_by_key(|s| s.start_ms);
+        out
     }
 
     /// The take's typing and idle stretches searched for on a thread; then made faster.
@@ -84,11 +116,15 @@ impl EditSession {
                 "No typing or idle stretches long enough to speed up.".to_string()
             }
             Ok(found) => {
+                // a scene: on its own time, each stretch at one speed (its objects are drawn on the canvas)
+                let scene = self.seq().and_then(|s| s.clip(clip)).filter(|c| c.is_scene()).cloned();
+                let ease = if scene.is_some() { 0 } else { opts.ease_ms };
+                let found = scene.map(|c| self.in_scene(&c, &found)).unwrap_or(found);
                 let group = self.seq().map(|s| s.linked(clip)).unwrap_or_else(|| vec![clip]);
                 let before = self.seq().map_or(0, |s| s.duration_ms());
                 let mut made = 0;
                 // one undo step; the magnet closes the gaps as for any edit
-                self.change(|s| made = speedup::apply(s, &group, &found, opts.ease_ms), cx);
+                self.change(|s| made = speedup::apply(s, &group, &found, ease), cx);
                 let saved = before.saturating_sub(self.seq().map_or(0, |s| s.duration_ms()));
                 let message = if made == 0 {
                     "Nothing changed: the clip is already sped up or ramped there.".to_string()

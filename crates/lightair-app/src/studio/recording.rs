@@ -340,7 +340,8 @@ impl Studio {
         Ok(Parts { folder, timeline, cuts, widgets, data, wants })
     }
 
-    /// What to say, once a recording, when its parts keep fewer pictures for a while: the media engine
+    /// What to say, once a recording, when its parts go on keeping fewer pictures (the full rate was tried
+    /// again meanwhile): the media engine
     /// can't take everything, and what's live and the finished video go first.
     fn parts_keep_fewer(&mut self) -> Option<String> {
         #[cfg(any(target_os = "macos", windows))]
@@ -356,7 +357,7 @@ impl Studio {
             return None;
         }
         let since = *t.fewer.0.get_or_insert_with(std::time::Instant::now);
-        if t.fewer.1 || since.elapsed() < std::time::Duration::from_secs(3) {
+        if t.fewer.1 || since.elapsed() < std::time::Duration::from_secs(15) {
             return None;
         }
         t.fewer.1 = true;
@@ -414,7 +415,12 @@ impl Studio {
             }
         }
         said.extend(parts_missing(&lost));
-        said.extend(self.parts_keep_fewer());
+        let fewer = self.parts_keep_fewer().filter(|_| said.is_empty());
+        if let Some(text) = fewer {
+            tracing::info!(%text, "recording: the parts keep fewer pictures");
+            self.set_notice(text, false, None);
+            cx.notify();
+        }
         if !said.is_empty() {
             let text = said.join(" ");
             tracing::warn!(%text, "recording: something isn't recorded any more");

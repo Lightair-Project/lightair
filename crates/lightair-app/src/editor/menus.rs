@@ -50,6 +50,8 @@ struct Facts {
     pasting: bool,
     /// One compound clip picked (its clip).
     compound: Option<Id>,
+    /// It's a raw recording's scene.
+    scene: bool,
     /// A picture is picked (a clip on a picture track): freeze, mirror, turn.
     picture: bool,
     /// A clip of a file is picked (it can be played backwards).
@@ -72,6 +74,7 @@ impl EditSession {
             path: media.filter(|_| picked.len() == 1 && first.content.is_none()).map(|m| m.path.clone()),
             pasting: !self.clipboard.is_empty(),
             compound: (picked.len() == 1 && first.compound.is_some()).then_some(first.id),
+            scene: picked.iter().filter_map(|c| seq.clip(*c)).any(|c| c.is_scene()),
             picture: picked.iter().any(|c| seq.find(*c).is_some_and(|(t, _)| seq.tracks[t].kind == TrackKind::Video)),
             reversible: picked
                 .iter()
@@ -92,7 +95,7 @@ impl EditSession {
     /// A right-press on the player: the picture under it, picked.
     pub(super) fn menu_pick_stage(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         match self.to_result(pos).and_then(|p| self.picture_at(p)) {
-            Some(q) => self.menu_pick(q.clip, cx),
+            Some(q) => self.menu_pick(self.on_timeline(q.clip).unwrap_or(q.clip), cx),
             None => {
                 self.pick_only(None);
                 cx.notify();
@@ -175,13 +178,13 @@ pub(super) fn clip_menu(menu: PopupMenu, ed: &Ed, cx: &mut Context<PopupMenu>) -
         .item(entry(ed, if f.muted { "Unmute" } else { "Mute" }, if f.muted { "volume-2" } else { "volume-x" }, "", false, move |e, _, cx| e.set_muted(!f.muted, cx)))
         .separator();
     // (a picture's: a sound clip, or a compound of sound, has none to freeze or turn)
-    if f.picture {
+    if f.picture && !f.scene {
         menu = menu.item(entry(ed, "Freeze frame", "snowflake", "", false, |e, _, cx| e.freeze(cx)));
     }
     if f.reversible {
         menu = menu.item(entry(ed, "Reverse", "rewind", "", false, |e, _, cx| e.reverse(cx)));
     }
-    if f.picture {
+    if f.picture && !f.scene {
         menu = menu.item(entry(ed, "Detect Scenes…", "scan-search", "", false, |e, _, cx| e.open_scenes(cx)));
     }
     if f.picture {
@@ -189,11 +192,14 @@ pub(super) fn clip_menu(menu: PopupMenu, ed: &Ed, cx: &mut Context<PopupMenu>) -
             .item(entry(ed, "Mirror", "flip-horizontal-2", "", false, |e, _, cx| e.mirror(cx)))
             .item(entry(ed, "Rotate 90°", "rotate-cw", "", false, |e, _, cx| e.rotate(cx)));
     }
-    menu = menu
-        .separator()
-        .item(entry(ed, "Make Compound Clip", "layers-2", "", false, |e, _, cx| e.make_compound(cx)));
+    menu = menu.separator();
+    if !f.scene {
+        menu = menu.item(entry(ed, "Make Compound Clip", "layers-2", "", false, |e, _, cx| e.make_compound(cx)));
+    }
     // a compound clip: open it, or take it apart
-    if let Some(c) = f.compound {
+    if let Some(c) = f.compound.filter(|_| f.scene) {
+        menu = menu.item(entry(ed, "Open Scene", "square-arrow-out-up-right", "", false, move |e, _, cx| e.open_scene(c, None, cx)));
+    } else if let Some(c) = f.compound {
         menu = menu
             .item(entry(ed, "Open Compound Clip", "square-arrow-out-up-right", "", false, move |e, _, cx| e.open_compound(c, cx)))
             .item(entry(ed, "Break Apart", "ungroup", "", false, move |e, _, cx| e.break_apart(c, cx)));

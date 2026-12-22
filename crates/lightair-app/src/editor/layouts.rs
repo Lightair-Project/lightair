@@ -1194,7 +1194,7 @@ impl EditSession {
 
     /// The sound tracks (id, name), for picking each camera's voice.
     pub(super) fn sound_tracks(&self) -> Vec<(lightair_model::Id, String)> {
-        let Some(s) = self.seq() else { return Vec::new() };
+        let Some(s) = self.sound_seq() else { return Vec::new() };
         s.tracks
             .iter()
             .enumerate()

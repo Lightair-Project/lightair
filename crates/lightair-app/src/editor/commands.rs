@@ -595,6 +595,10 @@ impl EditSession {
                 cx.notify();
             }
             Cmd::ZoomFit => self.zoom_to_fit(cx),
+            // (inside a scene with nothing picked: back to the show)
+            Cmd::Deselect if self.outer_scene().is_some() && self.picked.is_empty() && self.tool == Tool::Select => {
+                self.leave_scene(cx)
+            }
             Cmd::Deselect => {
                 self.pick_only(None);
                 self.tool = Tool::Select;

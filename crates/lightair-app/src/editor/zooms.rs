@@ -72,7 +72,7 @@ impl EditSession {
             .filter(|t| t.kind == TrackKind::Video && !t.hidden)
             .flat_map(|t| &t.clips)
             .filter(|c| {
-                c.content.is_none()
+                c.is_scene() || c.content.is_none()
                     && s.media(c.media).is_some_and(|m| m.studio_take.is_some() || m.kind != MediaKind::Audio)
             })
             .map(|c| (c.start_ms, c.end_ms()))

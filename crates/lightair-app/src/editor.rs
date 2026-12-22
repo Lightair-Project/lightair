@@ -115,6 +115,7 @@ mod transport;
 mod trim;
 mod voiceover;
 mod words;
+mod scene_view;
 mod screen_zooms;
 mod zooms;
 mod layouts;
@@ -780,6 +781,10 @@ pub struct EditSession {
     /// shows (editor/speed).
     comp_strips: std::collections::HashMap<u64, Option<Arc<speed::Strip>>>,
     comp_strip_of: std::collections::HashMap<Id, u64>,
+    /// Which of those a scene's clip shows (editor/scene_view).
+    scene_strip_of: std::collections::HashMap<Id, u64>,
+    /// How the show's timeline was zoomed and scrolled before a scene of it was opened.
+    scene_view: Vec<(f32, f32)>,
     /// Thumbnails wait while this is set (the player playing or making a frame, an export
     /// rendering).
     strips_wait: Arc<std::sync::atomic::AtomicBool>,
@@ -1180,6 +1185,8 @@ impl EditSession {
             strips: Default::default(),
             comp_strips: Default::default(),
             comp_strip_of: Default::default(),
+            scene_strip_of: Default::default(),
+            scene_view: Vec::new(),
             strips_wait: Default::default(),
             shown: 0,
             shown_since: None,
@@ -3286,17 +3293,26 @@ impl EditSession {
                 let on_sound = self.seq().and_then(|s| s.find(c.id)).is_some_and(|(ti, _)| self.seq().is_some_and(|s| s.tracks[ti].kind == TrackKind::Audio));
                 let tabs: Vec<(&'static str, InspectorTab)> = if on_sound {
                     vec![("Audio", InspectorTab::Audio)]
+                } else if c.is_scene() {
+                    // (its sound is the recording's, on tracks of its own)
+                    let mut tabs = vec![("Video", InspectorTab::Video), ("Speed", InspectorTab::Speed), ("Adjust", InspectorTab::Filter), ("Compose", InspectorTab::Compose)];
+                    if c.transition.is_some() {
+                        tabs.push(("Transition", InspectorTab::Transition));
+                    }
+                    tabs
                 } else {
                     vec![("Video", InspectorTab::Video), ("Audio", InspectorTab::Audio), ("Adjust", InspectorTab::Filter), ("Compose", InspectorTab::Compose)]
                 };
                 let tab = if tabs.iter().any(|t| t.1 == self.tab) { self.tab } else { tabs[0].1 };
                 let name = self.view().map_or_else(|| "Compound clip".to_string(), |v| docked::clip_name(&v, &c));
-                head = Some(self.inspector_head(if on_sound { "audio-lines" } else { "layers" }, name, format!("Compound clip · {}", short(c.len_ms()))));
+                head = Some(self.inspector_head(if on_sound { "audio-lines" } else { "layers" }, name, format!("{} · {}", if c.is_scene() { "Scene" } else { "Compound clip" }, short(c.len_ms()))));
                 tab_row = Some(self.tab_bar(&tabs, tab, cx));
                 body = match tab {
                     InspectorTab::Audio => self.audio_section(&c, None, body, cx),
                     InspectorTab::Filter => self.grade_section(&c, self.filter_section(&c, body, cx), cx),
                     InspectorTab::Compose => self.compose_section(&c, body, cx),
+                    InspectorTab::Transition => self.transition_section(&c, body, cx),
+                    InspectorTab::Speed => self.speed_section(&c, body, cx),
                     _ => self.transform_section(&c, body, cx),
                 };
                 // (Open and Break Apart are in its menu; open it from here too)
@@ -3304,9 +3320,9 @@ impl EditSession {
                 body = body.child(
                     div().flex().gap_2().pt_2().child(
                         Button::new("ed-open-compound").label("Open").icon(ui::icon("square-arrow-out-up-right")).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| this.open_compound(cid, cx))),
-                    ).child(
+                    ).when(!c.is_scene(), |d| d.child(
                         Button::new("ed-break-apart").label("Break apart").icon(ui::icon("ungroup")).xsmall().outline().on_click(cx.listener(move |this, _, _, cx| this.break_apart(cid, cx))),
-                    ),
+                    )),
                 );
             }
             (Some(c), None) if c.content.is_some() => {
@@ -3409,29 +3425,7 @@ impl EditSession {
                     InspectorTab::Animation => body = self.animation_section(&c, body, cx),
                     InspectorTab::Frame => body = self.frame_section(&c, body, cx),
                     InspectorTab::Audio => body = self.audio_section(&c, Some(&m), body, cx),
-                    InspectorTab::Speed => {
-                        let speed_title = label("SPEED").when(c.speed_ramped(), |d| looks::with_hint(d, "Ramped: its keys set the speed. Choosing a speed here replaces the ramp."));
-                        body = body.child(speed_title).child(self.chips(
-                            "ed-speed",
-                            &[("0.25×", 25), ("0.5×", 50), ("1×", 100), ("1.5×", 150), ("2×", 200), ("4×", 400), ("8×", 800)],
-                            // (ramped: no one speed)
-                            if c.speed_ramped() { -1 } else { (c.speed * 100.0).round() as i32 },
-                            move |this, v, cx| {
-                                // one speed for the clip and its linked clips: a ramp they had goes
-                                let group = this.keyed_clips(cid, "speed");
-                                let mut ok = true;
-                                this.change(|s| ok = kit::one_speed(s, &group, v as f32 / 100.0), cx);
-                                if !ok {
-                                    this.note = Some("Slower would run into the next clip: make room first.".into());
-                                    cx.notify();
-                                }
-                            },
-                            cx,
-                        ));
-                        // a ramp: speed keyed over the clip (◇ at two moments, then shape the curve)
-                        body = body.child(label("RAMP")).child(self.keyed(&c, "speed", "Speed", std::rc::Rc::new(|v| format!("{v:.2}×")), 0.1, (0.1, 16.0), cx));
-                        body = self.speedup_section(&c, body, cx);
-                    }
+                    InspectorTab::Speed => body = self.speed_section(&c, body, cx),
                     InspectorTab::Screen => {
                         body = self.take_look_section(&m, body, cx);
                         // (in "Zoom and clicks", for a screen that has it)
@@ -3487,6 +3481,7 @@ impl EditSession {
         let step_s = [0.5f32, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0].into_iter().find(|s| s * pps >= 90.0).unwrap_or(600.0);
         let mut ruler = div().relative().h(px(RULER_H)).flex_1().overflow_hidden();
         let first = (self.scroll_ms / 1000.0 / step_s).floor() as i64;
+        let from = self.clock_from();
         for k in first..first + 60 {
             let s = k as f32 * step_s;
             let x = self.x_of((s * 1000.0) as u64);
@@ -3504,7 +3499,8 @@ impl EditSession {
                     .pl_1()
                     .text_size(px(10.))
                     .text_color(tok::text_tertiary())
-                    .child(short((s * 1000.0) as u64)),
+                    // (inside a scene, the show's own clock)
+                    .child(short(((s * 1000.0) as i64 + from).max(0) as u64)),
             );
         }
         // a transition held over a lane and let go somewhere else: its preview goes
@@ -3690,6 +3686,7 @@ impl EditSession {
                     // a privacy cut: near black, as what it shows
                     _ if c.cover.is_some() => rgb(0x27272A),
                     _ if c.angle.is_some() => rgb(0x0369A1),
+                    _ if c.is_scene() => rgb(scene_view::COLOUR),
                     (_, Some(Content::Text(_)), _) => rgb(0xB45309),
                     (_, Some(Content::Shape(_)), _) => rgb(0xBE185D),
                     (_, _, Some(_)) => rgb(0x6D28D9),
@@ -3886,6 +3883,8 @@ impl EditSession {
                                 // a composition: its lint pill, the chevron opening its lanes, `code`
                                 .when(comp_start.is_some(), |d| d.items_center().gap_1())
                                 .children(comp_start.into_iter().flatten())
+                                // a scene: how it's laid out
+                                .children(self.scene_glyph(c, 16.0))
                                 .child(div().min_w_0().truncate().child(title))
                                 .children(summary.as_ref().filter(|(names, _)| !names.is_empty()).map(|(names, _)| div().flex_none().ml(px(-4.)).opacity(0.7).child(format!("· {names}"))))
                                 .children(changed)
@@ -3918,6 +3917,16 @@ impl EditSession {
                                 cx.stop_propagation();
                                 this.picked_transition = None;
                                 let was = this.selected == Some(cid);
+                                // a scene, double-clicked: opened
+                                if ev.click_count == 2
+                                    && this.tool == tools::Tool::Select
+                                    && this.seq().and_then(|s| s.clip(cid)).is_some_and(|c| c.is_scene())
+                                {
+                                    this.drag = None;
+                                    this.drag_before = None;
+                                    this.open_scene(cid, None, cx);
+                                    return;
+                                }
                                 // the split tool, or picking a side
                                 if let Some(t) = this.time_at(ev.position.x)
                                     && this.tool_click(Some(cid), t, cx)
@@ -4109,6 +4118,8 @@ impl EditSession {
                     ),
             );
         }
+        // inside a scene: the recording's sound under it
+        let rows = rows.children(self.scene_sound());
         // empty room under the last track, to start a box in
         let rows = rows.child(div().h(px(SPARE_H)).flex_none());
         let rows = rows.children(move_layout.map(|l| self.track_move_overlay(&l)).unwrap_or_default()).child(ui::motion::ticking(shifting));
@@ -4178,6 +4189,7 @@ impl EditSession {
             .children(tray)
             // the tracks, scrolled up and down under the ruler and the zoom track
             .child(div().relative().flex_1().min_h_0().overflow_hidden().child(rows.absolute().left_0().right_0().top(px(-scroll_y))))
+            .children(self.scene_ends())
             // in and out: the range between them shaded on the ruler, a bracket at each
             .children(self.marks_overlay())
             .children(marks)

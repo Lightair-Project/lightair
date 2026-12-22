@@ -80,7 +80,9 @@ fn clip_json(c: &Clip, name: String, track: usize) -> Value {
         "speed": c.speed,
         "volume": c.volume,
         "muted": c.muted,
-        "media": c.content.is_none().then_some(c.media),
+        "media": (c.content.is_none() && c.compound.is_none()).then_some(c.media),
+        // a raw recording's scene (its objects are in it: editor.clip.compound opens it)
+        "scene": c.is_scene(),
         "text": match &c.content { Some(Content::Text(t)) => Some(t.text.clone()), _ => None },
         "frame": c.frame.as_ref().map(more::frame_json),
     })

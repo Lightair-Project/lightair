@@ -62,6 +62,9 @@ impl EditSession {
 
     /// Opens a compound clip's own timeline (the way back above the player).
     pub(super) fn open_compound(&mut self, clip: Id, cx: &mut Context<Self>) {
+        if self.seq().and_then(|s| s.clip(clip)).is_some_and(|c| c.is_scene()) {
+            return self.open_scene(clip, None, cx);
+        }
         let Some(inner) = self.seq().and_then(|s| s.clip(clip)).and_then(|c| c.compound) else { return };
         let here = self.canvas;
         self.compound_trail.push(here);
@@ -70,6 +73,9 @@ impl EditSession {
 
     /// Back out of the compound clip being edited (to where it was opened from).
     pub(super) fn close_compound(&mut self, cx: &mut Context<Self>) {
+        if self.outer_scene().is_some() {
+            return self.leave_scene(cx);
+        }
         if let Some(outer) = self.compound_trail.pop() {
             self.enter(outer, cx);
         }
@@ -94,7 +100,7 @@ impl EditSession {
     }
 
     /// Shows a canvas or a compound's timeline (as `show_canvas`, without the trail).
-    fn enter(&mut self, id: Id, cx: &mut Context<Self>) {
+    pub(super) fn enter(&mut self, id: Id, cx: &mut Context<Self>) {
         self.stop(cx);
         self.pick_only(None);
         self.zoom_sel = None;
@@ -375,6 +381,7 @@ impl EditSession {
         if let Some(outer) = self.compound_trail.last() {
             let back = p.canvas(*outer).or_else(|| p.compound(*outer)).map(|c| c.name.clone()).unwrap_or_default();
             let here = self.canvas_label().unwrap_or_default();
+            let scene = self.outer_scene().is_some();
             return div()
                 .flex()
                 .flex_none()
@@ -402,8 +409,11 @@ impl EditSession {
                         .items_center()
                         .gap_1p5()
                         .text_size(px(12.))
-                        .child(ui::icon("layers-2").flex_none().size(px(13.)).text_color(tok::text_secondary()))
-                        .child(div().min_w_0().truncate().child(here)),
+                        .child(match self.outer_scene().and_then(|(_, c)| self.scene_glyph(c, 18.0)) {
+                            Some(glyph) => glyph.into_any_element(),
+                            None => ui::icon("layers-2").flex_none().size(px(13.)).text_color(tok::text_secondary()).into_any_element(),
+                        })
+                        .child(div().min_w_0().truncate().when(scene, |d| d.font_weight(FontWeight::SEMIBOLD)).child(here)),
                 )
                 .into_any_element();
         }
