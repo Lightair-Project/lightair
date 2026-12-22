@@ -3400,13 +3400,10 @@ impl Render for OutputsPanel {
             );
         }
         // Raw: the parts kept beside the videos, while they are
-        if let Some((time, paused, pictures, bytes)) = take {
-            let s = time.as_secs();
-            let (state, colour) = if paused {
-                ("Paused".to_string(), tok::warn())
-            } else {
-                (format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60), tok::live())
-            };
+        if let Some((_, paused, pictures, bytes)) = take {
+            // (its clock is the recording's; what it adds is what it takes)
+            let colour = if paused { tok::warn() } else { tok::live() };
+            let state = if bytes > 0 { crate::storage::bytes(bytes, true) } else { String::new() };
             let what = match pictures {
                 0 => "Sound files".to_string(),
                 1 => "1 picture and the sound files".into(),
@@ -3426,7 +3423,7 @@ impl Render for OutputsPanel {
                             .child(ui::icon("layers").size(px(14.)).text_color(colour)),
                     )
                     .child(name("Raw".into()))
-                    .child(status((state, colour)))
+                    .child(status((state, tok::text_tertiary())))
                     .tooltip(ui::tip(if bytes > 0 {
                         format!("Every part, for the Editor: {} · {} so far", what.to_lowercase(), crate::storage::bytes(bytes, true))
                     } else {

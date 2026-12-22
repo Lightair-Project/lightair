@@ -3782,8 +3782,8 @@ impl StudioWindow {
             // what's on the right, as wide as each is drawn (the frame rate is in the footer now)
             let live = if streaming_now { 130.0 } else { 76.0 };
             let tools = if recording { 84.0 } else { 0.0 };
-            // "● Record ⌄" about 100 wide, just "● ⌄" 58; recording, its time shows too
-            let record = if recording || taking { 160.0 } else if compact { 58.0 } else { 104.0 };
+            // "● Record ⌄" about 100 wide, just "● ⌄" 58; recording, its time and no ⌄
+            let record = if recording { 106.0 } else if compact { 58.0 } else { 104.0 };
             // [shield Privacy | ⌄]
             let privacy = if self.privacy_on() { 150.0 } else if compact { 66.0 } else { 118.0 };
             // [Clip | Replay], and (not on Windows: they're on the left) [virtual camera | ⌄] and Settings
