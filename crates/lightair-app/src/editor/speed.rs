@@ -156,37 +156,100 @@ impl EditSession {
         }
     }
 
+    /// Thumbnails for the composition clips (a raw take's widgets among them): a few along each,
+    /// drawn by what plays them, one at a time on one thread and never while the player plays or
+    /// an export renders. Kept by what they show: the files and the values.
+    pub(super) fn want_comp_strips(&mut self) {
+        use std::hash::{Hash, Hasher};
+        const ALONG: u64 = 40;
+        let Some(seq) = self.view() else { return };
+        let mut of = std::collections::HashMap::new();
+        let mut wanted: Vec<(u64, Media, lightair_render::variables::Values)> = Vec::new();
+        let project = lightair_render::variables::values_of(seq.variables, seq.values);
+        for c in seq.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips) {
+            let Some(m) = seq.media(c.media).filter(|m| m.kind == MediaKind::Composition && c.content.is_none()) else { continue };
+            let values = lightair_render::variables::composition_values(m, c, &project);
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&m.path, m.composition.as_ref().map(|i| &i.hash)).hash(&mut h);
+            serde_json::to_string(&values).unwrap_or_default().hash(&mut h);
+            let key = h.finish();
+            of.insert(c.id, key);
+            if !self.comp_strips.contains_key(&key) && !wanted.iter().any(|w| w.0 == key) {
+                wanted.push((key, m.clone(), values));
+            }
+        }
+        self.comp_strip_of = of;
+        let Some(source) = super::compositions::source().filter(|_| !wanted.is_empty()) else { return };
+        for w in &wanted {
+            self.comp_strips.insert(w.0, None);
+        }
+        let (tx, busy) = (self.tx.clone(), self.strips_wait.clone());
+        let _ = std::thread::Builder::new().name("composition-strips".into()).spawn(move || {
+            for (key, m, values) in wanted {
+                let every = (m.duration_ms / ALONG).max(500);
+                let (w, h) = (m.width.max(1), m.height.max(1));
+                let small = ((STRIP_H as f32 * w as f32 / h as f32).round().max(2.0) as u32, STRIP_H);
+                let mut images = Vec::new();
+                for t in (0..m.duration_ms.max(1)).step_by(every as usize) {
+                    while busy.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                    // (as an export draws it: on a page of its own, apart from the player's)
+                    let request = lightair_render::FrameRequest { media: &m, values: &values, time_s: t as f64 / 1000.0, size: (w, h), preview: false };
+                    let Some(full) = source.frame(&request).and_then(|f| image::RgbaImage::from_raw(w, h, f.to_vec())) else { break };
+                    let mut thumb = image::imageops::thumbnail(&full, small.0, small.1);
+                    thumb.pixels_mut().for_each(|p| p.0.swap(0, 2));
+                    images.push(Arc::new(RenderImage::new([image::Frame::new(thumb)])));
+                }
+                let strip = (!images.is_empty()).then(|| Arc::new(Strip { every_ms: every, aspect: w as f32 / h as f32, images }));
+                if tx.send(Done::CompStrip(key, strip)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
     /// Thumbnails tiled along a video clip's visible part (`left`, `width`: its place in the
-    /// lane; `height`: the clip's).
-    pub(super) fn filmstrip(&self, c: &lightair_render::sequence::Clip, m: Option<&Media>, left: f32, width: f32, height: f32) -> Option<AnyElement> {
+    /// lane; `height`: the clip's; `flat`: its colour).
+    pub(super) fn filmstrip(&self, c: &lightair_render::sequence::Clip, m: Option<&Media>, left: f32, width: f32, height: f32, flat: Hsla) -> Option<AnyElement> {
         let blurred = lightair_render::face_blur::on(&c.effects).is_some()
             || self.seq().and_then(|s| s.find(c.id).map(|(t, _)| lightair_render::face_blur::on(&s.tracks[t].effects).is_some())).unwrap_or(false);
-        let strip = self.strips.get(&(m?.path.clone(), blurred))?.clone()?;
+        let strip = match self.comp_strip_of.get(&c.id) {
+            Some(key) => self.comp_strips.get(key)?.clone()?,
+            None => self.strips.get(&(m?.path.clone(), blurred))?.clone()?,
+        };
         let tw = (height * strip.aspect).max(8.0);
         let pps = self.pps();
         let first = ((-left).max(0.0) / tw).floor() * tw;
         let end = width.min(4000.0 - left);
-        // (nothing of what a cover hides, nor a picture from inside a privacy cut the clip leaves out)
+        // (nothing a cover hides, nor a picture from inside a privacy cut the clip leaves out)
         let covers: Vec<(u64, u64)> = self.seq().map(lightair_render::covers::covers).unwrap_or_default();
-        let at = |s: f32| c.start_ms as f32 + (s - c.in_ms as f32) / c.speed.max(0.05);
-        let hidden = |x: f32, i: usize| {
+        let x_of = |t: f32| (t - c.start_ms as f32) / 1000.0 * pps;
+        let hidden = |i: usize| {
             let sample = (i as u64 * strip.every_ms) as f32;
-            let (from, to) = (c.start_ms as f32 + x / pps * 1000.0, c.start_ms as f32 + (x + tw) / pps * 1000.0);
-            let over = |t: f32| covers.iter().any(|(a, b)| (*a as f32..*b as f32).contains(&t));
-            covers.iter().any(|(a, b)| (*a as f32) < to && *b as f32 > from)
-                || over(at(sample))
+            let at = c.start_ms as f32 + (sample - c.in_ms as f32) / c.speed.max(0.05);
+            covers.iter().any(|(a, b)| (*a as f32..*b as f32).contains(&at))
                 || ((sample < c.in_ms as f32 || sample >= c.out_ms as f32)
                     && m.is_some_and(|m| lightair_render::covers::is_covered(m, sample as u64)))
         };
         let mut tiles = div().absolute().top_0().left_0().w(px(width)).h(px(height)).overflow_hidden();
+        let last = strip.images.len().saturating_sub(1);
+        let sample_at = |x: f32| (((c.in_ms as f32 + x / pps * 1000.0 * c.speed) / strip.every_ms as f32) as usize).min(last);
         let mut x = first;
         while x < end {
-            let source = c.in_ms as f32 + x / pps * 1000.0 * c.speed;
-            let i = ((source / strip.every_ms as f32) as usize).min(strip.images.len().saturating_sub(1));
-            if let Some(image) = strip.images.get(i).filter(|_| !hidden(x, i)) {
+            // its picture, or the next along it that isn't hidden
+            let picked = (sample_at(x)..=sample_at(x + tw * 0.9)).find(|i| !hidden(*i));
+            if let Some(image) = picked.and_then(|i| strip.images.get(i)) {
                 tiles = tiles.child(img(ImageSource::Render(image.clone())).absolute().left(px(x)).top_0().w(px(tw)).h(px(height)).object_fit(ObjectFit::Cover));
             }
             x += tw;
+        }
+        // under a cover: the clip's own colour
+        for (a, b) in &covers {
+            let (from, to) = (x_of(*a as f32).max(0.0), x_of(*b as f32).min(width));
+            if to > from {
+                tiles = tiles.child(div().absolute().top_0().left(px(from)).w(px(to - from)).h(px(height)).bg(flat));
+            }
         }
         Some(tiles.into_any_element())
     }

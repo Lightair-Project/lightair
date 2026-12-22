@@ -6,7 +6,8 @@
 //!
 //! On macOS Chromium shares its frames as IOSurfaces ([`Frames`]): while Lightair's compositor
 //! wants a page, it draws Chromium's own surface of the newest frame, held in use (Chromium paints
-//! into another meanwhile) for as long as anything draws it ([`feed`]); on Windows each frame is
+//! into another meanwhile) for as long as anything draws it ([`feed`]), or, where Chromium has no
+//! graphics card to draw with and paints into memory, a copy of that; on Windows each frame is
 //! copied on the GPU into a Lightair buffer while it wants the page. A page's sound goes into
 //! its track in the mixer while a track takes it.
 
@@ -130,6 +131,22 @@ mod mac {
             *self.next.lock() = Some(held);
         }
 
+        /// A frame Chromium painted into memory (BGRA), as it does when it has no GPU process
+        /// (one that didn't start, or keeps crashing): copied while wanted.
+        pub fn put_memory(&self, bgra: &[u8], width: u32, height: u32) {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                tracing::warn!("web pages are drawn without the graphics card: Chromium's GPU process isn't running");
+            }
+            if self.wanted.load(Ordering::Relaxed)
+                && let Some(buffer) = crate::buffers::from_bgra(bgra, width, height)
+            {
+                let mut handed = self.handed.lock();
+                handed.serial += 1;
+                handed.latest = Some((buffer, handed.serial));
+            }
+        }
+
         /// Whether a compositor shows the page: while it does, each frame painted is handed to it
         /// (and the page is asked to paint once more); when it stops, the frames held for it go
         /// back to Chromium.
@@ -175,6 +192,11 @@ mod mac {
         /// See [`Frames::want`].
         pub fn want(&self, on: bool) {
             self.0.want(on);
+        }
+
+        /// Asks the page to paint again (it has handed nothing over).
+        pub fn again(&self) {
+            self.0.repaint.store(true, Ordering::Relaxed);
         }
 
         /// See [`Frames::frame`].
@@ -276,6 +298,11 @@ mod win {
             self.0.want(on);
         }
 
+        /// Asks the page to paint again (it has handed nothing over).
+        pub fn again(&self) {
+            self.0.repaint.store(true, Ordering::Relaxed);
+        }
+
         /// See [`Frames::frame`].
         pub fn frame(&self) -> Option<(Buffer, u64)> {
             self.0.frame(false)
@@ -325,13 +352,13 @@ impl WebPage {
         let slot = crate::audio_host::mixer_on().then(|| crate::audio_host::feed_slot(source));
         #[cfg(any(target_os = "macos", windows))]
         let frames = Arc::new(Frames::default());
-        #[cfg(windows)]
+        #[cfg(any(target_os = "macos", windows))]
         let painted = frames.clone();
         let frame: lightair_web::FrameSink = Arc::new(move |bgra: &[u8], w: u32, h: u32| {
             // where Chromium can't share textures, the compositor gets the frames from memory
-            #[cfg(windows)]
+            #[cfg(any(target_os = "macos", windows))]
             painted.put_memory(bgra, w, h);
-            #[cfg(not(windows))]
+            #[cfg(not(any(target_os = "macos", windows)))]
             let _ = (bgra, w, h);
         });
         let audio: lightair_web::AudioSink = Arc::new(move |planes: &[&[f32]], rate: u32| {

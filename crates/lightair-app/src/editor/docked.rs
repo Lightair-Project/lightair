@@ -327,6 +327,7 @@ impl EditSession {
             self.wants_for = key;
             self.want_peaks();
             self.want_strips();
+            self.want_comp_strips();
             self.want_facts();
             self.want_checks();
             self.want_comp_facts();

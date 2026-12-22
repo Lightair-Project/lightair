@@ -215,6 +215,8 @@ enum Done {
     /// A medium's faces being studied for the looks (editor/face_study): how far; done.
     FacesStudying(Id, f32),
     FacesStudied(Id, Result<(), String>),
+    /// A composition's thumbnails drawn (none: they couldn't be).
+    CompStrip(u64, Option<Arc<speed::Strip>>),
     /// Face blur's: every face of a medium being found.
     BlurStudying(Id, f32),
     BlurStudied(Id, Result<(), String>),
@@ -467,6 +469,8 @@ fn track_h(t: &lightair_render::sequence::Track) -> f32 {
     t.height.unwrap_or(if t.kind == TrackKind::Video { VIDEO_H } else { AUDIO_H })
 }
 const EDGE: f32 = 8.0;
+/// A track at least this tall has its name on a line of its own in its header, over its controls.
+const HEAD_ROWS_H: f32 = 38.0;
 /// Where a fade's knob sits when there's no fade: clear of the clip's edge, which trims.
 /// Where a picture clip's fade curves end (and their dots sit), from the clip's top (px).
 /// A clip's header: its name across its whole width, the same height however tall the track
@@ -766,6 +770,13 @@ pub struct EditSession {
     seq_stale: bool,
     /// What the renderer was last told of the zooms (hidden while a zoom's region is set).
     player_zooms_hidden: bool,
+    /// Composition clips' thumbnails by what they draw (`None`: being drawn), and which each clip
+    /// shows (editor/speed).
+    comp_strips: std::collections::HashMap<u64, Option<Arc<speed::Strip>>>,
+    comp_strip_of: std::collections::HashMap<Id, u64>,
+    /// Thumbnails wait while this is set (the player playing or making a frame, an export
+    /// rendering).
+    strips_wait: Arc<std::sync::atomic::AtomicBool>,
     /// What the timeline's clips want read (waveforms, filmstrips, checks) was asked for this
     /// (project, canvas, revision).
     wants_for: Option<(Id, Id, u64)>,
@@ -1154,6 +1165,9 @@ impl EditSession {
             proxying: None,
             proxy_failed: Vec::new(),
             strips: Default::default(),
+            comp_strips: Default::default(),
+            comp_strip_of: Default::default(),
+            strips_wait: Default::default(),
             shown: 0,
             shown_since: None,
             playback: Default::default(),
@@ -1297,6 +1311,8 @@ impl EditSession {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
                 let alive = this.update(cx, |this, cx| {
+                    let busy = this.playing.is_some() || this.shuttle.is_some() || this.exporting.is_some() || this.busy;
+                    this.strips_wait.store(busy, std::sync::atomic::Ordering::Relaxed);
                     // a frame or the meters: only the panels that show them (a Tick)
                     let (mut changed, mut ticked) = (false, false);
                     while let Ok(done) = this.rx.try_recv() {
@@ -1420,6 +1436,9 @@ impl EditSession {
                             Done::Swatches(keys) => this.take_swatches(keys, cx),
                             Done::Strip(f, s) => {
                                 this.strips.insert(f, s);
+                            }
+                            Done::CompStrip(k, s) => {
+                                this.comp_strips.insert(k, s);
                             }
                             Done::Ended => {
                                 this.playing = None;
@@ -3525,29 +3544,37 @@ impl EditSession {
                         this.pick_track(tid, m.shift || m.platform, cx);
                     }
                 }))
-                // the source's patch and the target (editor/source)
-                .when(!track.captions, |d| d.child(self.patch_boxes(ti, track, cx)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .flex_1()
-                        .min_w_0()
-                        .child(name_el)
-                        .when_some(camera.filter(|_| h >= 34.0), |d, c| {
-                            d.child(div().mt(px(-3.)).truncate().text_size(px(10.)).text_color(tok::text_tertiary()).child(c))
-                        })
-                        // a sound track's level while it plays
-                        // (when there's room under the name)
-                        .when(track.kind == TrackKind::Audio && h >= 34.0, |d| d.child(mixer::level_bar(level.unwrap_or((0.0, 0.0)), 48.0))),
-                )
-                // a picture track's S: only it (and other soloed ones) drawn; its effects are in
-                // the Track Inspector
-                .when(track.kind == TrackKind::Video, |d| d.child(letter("S", track.solo, 3, |t| t.solo = !t.solo, cx)))
-                .when(track.kind == TrackKind::Video, |d| d.child(toggle(if track.hidden { "eye-off" } else { "eye" }, track.hidden, 0, |t| t.hidden = !t.hidden, cx)))
-                .when(track.kind == TrackKind::Audio, |d| d.child(letter("M", track.muted, 1, |t| t.muted = !t.muted, cx)).child(letter("S", track.solo, 3, |t| t.solo = !t.solo, cx)))
-                .child(toggle(if track.locked { "lock" } else { "lock-open" }, track.locked, 2, |t| t.locked = !t.locked, cx))
+                // its name across the header with its controls under it, where the track is tall
+                // enough (as it starts); on a short one, all in a line
+                .map(|d| {
+                    // the source's patch and the target (editor/source)
+                    let patch = (!track.captions).then(|| self.patch_boxes(ti, track, cx));
+                    // a picture track's S: only it (and other soloed ones) drawn; its effects are
+                    // in the Track Inspector
+                    let solo = letter("S", track.solo, 3, |t| t.solo = !t.solo, cx);
+                    let shown = match track.kind {
+                        TrackKind::Video => [solo.into_any_element(), toggle(if track.hidden { "eye-off" } else { "eye" }, track.hidden, 0, |t| t.hidden = !t.hidden, cx).into_any_element()],
+                        TrackKind::Audio => [letter("M", track.muted, 1, |t| t.muted = !t.muted, cx).into_any_element(), solo.into_any_element()],
+                    };
+                    let lock = toggle(if track.locked { "lock" } else { "lock-open" }, track.locked, 2, |t| t.locked = !t.locked, cx);
+                    // a sound track's level while it plays
+                    let meter = (track.kind == TrackKind::Audio).then(|| mixer::level_bar(level.unwrap_or((0.0, 0.0)), 48.0));
+                    let camera = camera.map(|c| div().flex_none().text_size(px(10.)).text_color(tok::text_tertiary()).child(c));
+                    if base_h >= HEAD_ROWS_H {
+                        return d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap_0p5()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().flex().items_center().gap_1p5().pr_1().child(div().flex_1().min_w_0().child(name_el)).children(camera))
+                                .child(div().flex().items_center().gap_0p5().children(patch).children(meter).child(div().flex_1()).children(shown).child(lock)),
+                        );
+                    }
+                    d.children(patch).child(div().flex_1().min_w_0().child(name_el)).children(shown).child(lock)
+                })
                 // an effect or a filter dragged from the Looks panel onto it: on the whole track
                 .when(track.kind == TrackKind::Video && !track.captions, |d| {
                     d.drag_over::<grids::DraggedLook>(|s, _, _, _| s.bg(tok::bg_selected()))
@@ -3597,7 +3624,8 @@ impl EditSession {
                 // its partner of the same file, if it is
                 let partners: Vec<&lightair_render::sequence::Clip> =
                     c.link.and_then(|l| by_link.get(&l)).map(|all| all.iter().copied().filter(|p| p.id != c.id).collect()).unwrap_or_default();
-                let linked = !partners.is_empty();
+                // (a privacy cut's cover goes with what's linked with it, not the other way)
+                let linked = !partners.is_empty() && c.cover.is_none();
                 // (its partner at the same time: a file cut in pieces, a guest's around a pause,
                 // has partners elsewhere that aren't out of step)
                 let of_file = c.content.is_none() && c.compound.is_none();
@@ -3635,7 +3663,7 @@ impl EditSession {
                 let wave = if track.kind == TrackKind::Audio && !broken { self.wave(c, m, left, width, body_h) } else { None };
                 // a ducked clip: how far down it goes, over time
                 let duck_line = self.duck_line(c, left, width, body_h);
-                let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken { self.filmstrip(c, m, left, width, body_h) } else { None };
+                let strip = if track.kind == TrackKind::Video && c.content.is_none() && !broken { self.filmstrip(c, m, left, width, body_h, colour) } else { None };
                 // a transition straddles the cut before the clip
                 // a transition over the cut before it (editor/trans_ui)
                 {

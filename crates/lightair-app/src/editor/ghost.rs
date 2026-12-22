@@ -135,7 +135,7 @@ impl EditSession {
         let _ = b;
         // the clip's own pictures or sound in it
         let inside = match g.kind {
-            TrackKind::Video if !fresh => self.filmstrip(&g.clip, g.media.as_ref(), left - HEADER_W, width, height).or_else(|| {
+            TrackKind::Video if !fresh => self.filmstrip(&g.clip, g.media.as_ref(), left - HEADER_W, width, height, tok::bg_raised()).or_else(|| {
                 let path = g.thumb.clone()?;
                 let tw = height * 16.0 / 9.0;
                 let mut row = div().absolute().top_0().left_0().w(px(width)).h(px(height)).overflow_hidden();

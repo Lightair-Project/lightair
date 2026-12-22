@@ -76,6 +76,9 @@ struct StudioTakeRun {
     /// Face blur on each source whose file has the picture without it (a screen, a camera, a
     /// guest's own recording), as it was from each moment it changed (the files' clock).
     blurs: std::collections::HashMap<Id, Vec<(u64, serde_json::Value)>>,
+    /// Web pages recorded that have handed no picture over yet, since when they've been looked
+    /// at, and whether that was said.
+    blank: std::collections::HashMap<Id, (std::time::Instant, bool)>,
     /// The widgets shown so far, by source: the widget (its id in the widget server) kept as data
     /// (`lightair_widgets::take`), or `None` where its picture is recorded.
     widgets: std::collections::HashMap<Id, Option<String>>,
@@ -99,6 +102,36 @@ impl StudioTakeRun {
                 .map(|(at, e)| serde_json::json!({"at_ms": at, "on": e["on"], "settings": e["settings"]}))
                 .collect()
         })
+    }
+
+    /// The web pages recorded that have drawn nothing for a while: asked to paint again, then the
+    /// names of those that still haven't (each said once).
+    fn blank_pages(&mut self) -> Vec<String> {
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let mut out = Vec::new();
+            let pages = self.tracks.iter().filter(|t| t.source_kind == lightair_host::web::KIND && t.until_ms.is_none());
+            for t in pages {
+                let feed = lightair_host::web::feed(&t.source.to_string());
+                // (none: not open; one with a picture, however see-through, has drawn)
+                if feed.as_ref().is_some_and(|f| f.frame().is_some()) {
+                    self.blank.remove(&t.source);
+                    continue;
+                }
+                let (since, said) = self.blank.entry(t.source).or_insert((std::time::Instant::now(), false));
+                if since.elapsed() < std::time::Duration::from_secs(4) || *said {
+                    if let Some(f) = feed {
+                        f.again();
+                    }
+                    continue;
+                }
+                *said = true;
+                out.push(t.name.clone());
+            }
+            out
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        Vec::new()
     }
 
     /// Keeps Face blur on the take's sources as it is in `workspace` at `at_ms`, where it changed.
@@ -1628,6 +1661,7 @@ impl Studio {
             cuts: Some(cuts),
             chat_from: self.chat.history().last().map_or(0, |e| e.id),
             blurs: Default::default(),
+            blank: Default::default(),
             widgets,
         });
         if let Some(t) = &mut self.studio_take {
@@ -1748,6 +1782,8 @@ impl Studio {
                 "start_ms": k.start_ms,
                 // when it lost its place in the video it shared (`file` is then its `.slot`)
                 "until_ms": k.until_ms,
+                // a web page that never drew: nothing in its picture
+                "blank": t.blank.get(&k.source).is_some_and(|b| b.1).then_some(true),
                 // see-through where nothing of it covers the picture
                 "alpha": k.alpha,
                 // a remote guest's key, to tell their own recording's files apart
@@ -1981,6 +2017,14 @@ impl Studio {
         }
         let Some(t) = &mut self.studio_take else { return };
         if !t.stopping {
+            let blank = t.blank_pages();
+            if !blank.is_empty() {
+                tracing::warn!(?blank, "raw recording: pages that have drawn nothing");
+                let names = blank.iter().map(|n| format!("“{n}”")).collect::<Vec<_>>().join(", ");
+                self.issue = Some(
+                    format!("{names} hasn't drawn anything, so it's blank in the raw recording. Reload it in Live.").into(),
+                );
+            }
             t.settle_starts();
             t.bytes = track_files(&t.tracks).iter().filter_map(|f| std::fs::metadata(&f.path).ok()).map(|m| m.len()).sum();
         }

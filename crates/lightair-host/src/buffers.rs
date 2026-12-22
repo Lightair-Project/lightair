@@ -80,6 +80,20 @@ pub fn surface_of(buffer: &Buffer) -> Option<*mut c_void> {
 /// A new buffer holding `rgba` (`width` × `height`, rows packed), its colours as they are
 /// (opaque pictures, or premultiplied ones).
 pub fn from_rgba(rgba: &[u8], width: u32, height: u32) -> Option<Buffer> {
+    filled(rgba, width, height, |out, from| {
+        for (out, px) in out.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+            *out = [px[2], px[1], px[0], px[3]];
+        }
+    })
+}
+
+/// [`from_rgba`] of BGRA bytes.
+pub fn from_bgra(bgra: &[u8], width: u32, height: u32) -> Option<Buffer> {
+    filled(bgra, width, height, |out, from| out.copy_from_slice(from))
+}
+
+/// A new buffer with each row written by `row` from the same row of `rgba`.
+fn filled(rgba: &[u8], width: u32, height: u32, write: impl Fn(&mut [u8], &[u8])) -> Option<Buffer> {
     use objc2_core_video::{
         CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
         CVPixelBufferUnlockBaseAddress,
@@ -97,9 +111,7 @@ pub fn from_rgba(rgba: &[u8], width: u32, height: u32) -> Option<Buffer> {
         for y in 0..h {
             let row = unsafe { std::slice::from_raw_parts_mut(base.add(y * stride), w * 4) };
             let from = &rgba[y * w * 4..(y + 1) * w * 4];
-            for (out, px) in row.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
-                *out = [px[2], px[1], px[0], px[3]];
-            }
+            write(row, from);
         }
     }
     unsafe { CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags(0)) };
