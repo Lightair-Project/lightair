@@ -13,6 +13,9 @@ use lightair_render::multicam::Multicam;
 use lightair_render::sequence::{Canvas, Media, MediaKind, Project, Sequence, Variable};
 use serde_json::Value;
 
+/// How long a stopped render process has to end by itself.
+const STOPS_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Whether a canvas's export needs the render process: it has composition media and Chromium is
 /// here to draw them.
 pub fn needed(media: &[Media]) -> bool {
@@ -67,10 +70,15 @@ pub fn export(
             .arg(format!("{}ms..{}ms", range.0, range.1))
             .arg("--json")
             .arg("--force")
+            // (it stops, and clears up, when its stdin closes: when this app ends, however it does)
+            .arg("--job")
+            .arg(&dir)
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|e| format!("the render process didn't start: {e}"))?;
+        let mut held = child.stdin.take();
         let stdout = child.stdout.take().ok_or("the render process has no output")?;
         let stopped = Arc::new(AtomicBool::new(false));
         let mut written: Option<PathBuf> = None;
@@ -82,6 +90,12 @@ pub fn export(
                 Some("progress") => {
                     if !progress(v["fraction"].as_f64().unwrap_or(0.0) as f32) {
                         stopped.store(true, Ordering::Relaxed);
+                        // asked to stop, so what it half made goes; ended if it doesn't
+                        drop(held.take());
+                        let until = std::time::Instant::now() + STOPS_WITHIN;
+                        while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < until {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
                         let _ = child.kill();
                         break;
                     }
