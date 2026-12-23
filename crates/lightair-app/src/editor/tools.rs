@@ -577,7 +577,7 @@ impl EditSession {
                 self.rows_zoom = v;
             }
         }
-        cx.notify();
+        cx.emit(super::Tick::Timeline);
     }
 
     fn zoom_place(&self, bar: ZoomBar) -> f32 {
@@ -629,7 +629,7 @@ impl EditSession {
         let len = self.seq().map_or(0, |s| s.duration_ms()).max(1_000) as f32 / 1000.0;
         self.zoom = (width / len / PPS).clamp(0.05, 40.0);
         self.scroll_ms = 0.0;
-        cx.notify();
+        cx.emit(super::Tick::Timeline);
     }
 
     // ------------------------------------------------------------ the preview axis
@@ -645,7 +645,7 @@ impl EditSession {
         }
         self.hover = t;
         self.request(t.unwrap_or(self.playhead));
-        cx.emit(super::Tick::Hover);
+        cx.emit(super::Tick::Timeline);
     }
 
     // ------------------------------------------------------------ keys

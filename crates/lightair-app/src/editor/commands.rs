@@ -588,11 +588,11 @@ impl EditSession {
             }
             Cmd::ZoomIn => {
                 self.zoom = (self.zoom * 1.5).min(40.0);
-                cx.notify();
+                cx.emit(super::Tick::Timeline);
             }
             Cmd::ZoomOut => {
                 self.zoom = (self.zoom / 1.5).max(0.05);
-                cx.notify();
+                cx.emit(super::Tick::Timeline);
             }
             Cmd::ZoomFit => self.zoom_to_fit(cx),
             // (inside a scene with nothing picked: back to the show)

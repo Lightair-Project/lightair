@@ -3875,8 +3875,11 @@ impl EditSession {
                 if is_audio && !broken && arriving.is_none() {
                     extras.push(clip_keys::envelope_canvas(clip_keys::envelope(c, width, pps, CLIP_HEAD, body_h, (-left, self.shown_w() - left)), selected && !locked, colour));
                 }
-                // the edges trim (with the select tool, on tracks that aren't locked)
-                if !locked && self.tool == tools::Tool::Select {
+                // the edges trim (with the select tool, on tracks that aren't locked); in a clip that is all
+                // edge, the clip has their cursor itself
+                let narrow = width <= UNSEEN_W;
+                let trims = !locked && self.tool == tools::Tool::Select;
+                if trims && !narrow {
                     for left_edge in [true, false] {
                         extras.push(
                             div()
@@ -3913,11 +3916,12 @@ impl EditSession {
                             tools::Tool::Rightward => d.cursor(CursorStyle::ResizeRight),
                             tools::Tool::Ripple | tools::Tool::Roll => d.cursor(CursorStyle::ResizeLeftRight),
                             tools::Tool::Slip | tools::Tool::Slide => d.cursor(CursorStyle::ResizeLeftRight),
+                            tools::Tool::Select if narrow && trims => d.cursor(CursorStyle::ResizeLeftRight),
                             tools::Tool::Select => d,
                         })
                         .children(broken.then(|| cant_read::hatch(tok::error().opacity(0.14), 12.)))
                         // under the header: the pictures or the waveform, and the ducking
-                        .child(
+                        .when(wave.is_some() || duck_line.is_some() || strip.is_some() || band.is_some(), |d| d.child(
                             div()
                                 .absolute()
                                 .left_0()
@@ -3928,7 +3932,7 @@ impl EditSession {
                                 .children(duck_line)
                                 .children(strip)
                                 .children(band),
-                        )
+                        ))
                         // the header: a bar across the whole clip, a shade lighter than it
                         .child(
                             div()
@@ -3949,9 +3953,9 @@ impl EditSession {
                                 .whitespace_nowrap()
                                 // (nothing in it can be seen in a clip this narrow: not made, for hundreds of
                                 // them zoomed out)
-                                .when(width > UNSEEN_W, |d| d
+                                .when(!narrow, |d| d
                                 .when(broken, |d| d.items_center().child(ui::icon("triangle-alert").flex_none().size(px(12.)).text_color(tok::error())))
-                                .when(linked, |d| d.child(ui::icon("link").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFD0))))
+                                .when(linked, |d| d.child(ui::icon("link").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFD0)))
                                 // a composition: its lint pill, the chevron opening its lanes, `code`
                                 .when(comp_start.is_some(), |d| d.items_center().gap_1())
                                 .children(comp_start.into_iter().flatten())
@@ -3980,7 +3984,7 @@ impl EditSession {
                                 .child(div().flex_1())
                                 .children(summary.map(|(_, n)| div().flex_none().text_size(px(10.5)).opacity(0.85).child(format!("◆ {n}"))))
                                 .when(c.fade_in_ms > 0 || c.fade_out_ms > 0, |d| d.child(ui::icon("audio-waveform").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFA0))))
-                                .when(c.voice.is_some(), |d| d.child(ui::icon("mic-vocal").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFA0))))),
+                                .when(c.voice.is_some(), |d| d.child(ui::icon("mic-vocal").flex_none().size(px(10.)).text_color(rgba(0xFFFFFFA0)))))),
                         )
                         .when(!diamonds.is_empty(), |d| d.child(clip_keys::diamonds(diamonds, CLIP_HEAD + body_h / 2.0, selected)))
                         .children(extras)
@@ -4423,12 +4427,12 @@ impl EditSession {
                     this.scroll_ms = (this.scroll_ms - dx / this.pps() * 1000.0).max(0.0);
                     this.scroll_y = (this.scroll_y() - dy).max(0.0);
                 }
-                cx.notify();
+                cx.emit(Tick::Timeline);
             }))
             // a pinch zooms around its centre
             .on_pinch(cx.listener(|this, ev: &PinchEvent, _, cx| {
                 this.zoom_timeline((1.0 + ev.delta).clamp(0.5, 2.0), ev.position.x);
-                cx.notify();
+                cx.emit(Tick::Timeline);
             }))
             .children(self.ghost_overlay())
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DraggedMedia>, _, cx| {
@@ -4534,7 +4538,7 @@ impl ui::scrollbar::ScrollSource for TimelineScroll {
             e.update(cx, |this, cx| {
                 this.scroll_ms = (-f32::from(offset.x) / this.pps() * 1000.0).max(0.0);
                 this.scroll_y = (-f32::from(offset.y)).clamp(0.0, this.max_scroll_y());
-                cx.notify();
+                cx.emit(Tick::Timeline);
             });
         }
     }

@@ -2,7 +2,7 @@
 //! what's picked, the playhead, undo, the renderer and the background work), and each a dock
 //! panel, so it can be tabbed, split, closed, or put in a window of its own (shell/editor_dock).
 //! Every panel redraws when the session changes; what moves without the project changing (a
-//! `Tick`: frames and meters while playing, the preview axis, a look's card playing) reaches only
+//! `Tick`: frames and meters while playing, the timeline zoomed or scrolled, a look's card playing) reaches only
 //! the panels that show it.
 
 use gpui_kit::component::button::Button;
@@ -165,7 +165,7 @@ impl Pane {
                     | Pane::Scopes
             ),
             Tick::Picture => self == Pane::Canvas,
-            Tick::Hover => self == Pane::Timeline,
+            Tick::Timeline => self == Pane::Timeline,
             // the looks' grids, and the inspector's Animation
             Tick::Cards => matches!(self, Pane::Looks | Pane::Inspector | Pane::Transitions),
             Tick::Highlights => self == Pane::Highlights,
@@ -181,8 +181,8 @@ pub enum Tick {
     Play,
     /// A frame for the player between those.
     Picture,
-    /// The preview axis's moment under the pointer.
-    Hover,
+    /// The timeline alone: zoomed, scrolled, the preview axis's moment under the pointer.
+    Timeline,
     /// A look's card playing under the pointer.
     Cards,
     /// The Highlights panel's reading, its stills, a trim dragged.

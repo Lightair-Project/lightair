@@ -132,17 +132,15 @@ pub(super) fn name_between(before: &View, after: &View) -> String {
 
 /// What changed on one canvas.
 fn sequence_change(before: SeqRef, after: SeqRef) -> String {
-    let clips = |s: &SeqRef| -> Vec<(Id, Clip)> {
-        s.tracks.iter().flat_map(|t| t.clips.iter().map(|c| (c.id, c.clone()))).collect()
-    };
-    let (b, a) = (clips(&before), clips(&after));
-    let added: Vec<&Clip> = a.iter().filter(|(id, _)| !b.iter().any(|(x, _)| x == id)).map(|(_, c)| c).collect();
-    let removed: Vec<&Clip> = b.iter().filter(|(id, _)| !a.iter().any(|(x, _)| x == id)).map(|(_, c)| c).collect();
-    let changed: Vec<(&Clip, &Clip)> = a
-        .iter()
-        .filter_map(|(id, c)| b.iter().find(|(x, _)| x == id).map(|(_, old)| (old, c)))
-        .filter(|(old, c)| old != c)
-        .collect();
+    // (by id, nothing copied: a long timeline has hundreds, and this names each undo step)
+    let (b, a): (Vec<&Clip>, Vec<&Clip>) =
+        (before.tracks.iter().flat_map(|t| &t.clips).collect(), after.tracks.iter().flat_map(|t| &t.clips).collect());
+    let was: std::collections::HashMap<Id, &Clip> = b.iter().map(|c| (c.id, *c)).collect();
+    let is: std::collections::HashSet<Id> = a.iter().map(|c| c.id).collect();
+    let added: Vec<&Clip> = a.iter().copied().filter(|c| !was.contains_key(&c.id)).collect();
+    let removed: Vec<&Clip> = b.iter().copied().filter(|c| !is.contains(&c.id)).collect();
+    let changed: Vec<(&Clip, &Clip)> =
+        a.iter().filter_map(|c| Some((*was.get(&c.id)?, *c))).filter(|(old, c)| old != c).collect();
     let quoted = |s: &SeqRef, c: &Clip| format!("“{}”", clip_name(s, c));
     // a split (with its linked clips, as the Split command makes it): each new clip is the rest
     // of one that now ends where it starts
