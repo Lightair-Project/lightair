@@ -48,8 +48,9 @@ APPS = ("lightair", "obs")
 BITRATE, STREAM_KBPS, QUALITY_KBPS, AUDIO_KBPS, KEYINT = 12000, 6000, 6000, 192, 2
 WINDOW = (1440, 900)  # points
 # OBS's preview is set to a fixed scale, the picture in Lightair's canvas at that window size
-# (1047 of 1920 pixels): 1.125 to the power -5 (1065 pixels)
-OBS_PREVIEW_LEVEL = -5
+# (1047 of 1920 pixels). A level is a step of about 1.067 (measured: -5 gives 1387 pixels): 1065 pixels
+OBS_PREVIEW_LEVEL = -9
+PREVIEW_FILE = os.path.join(B, "obs-preview.json")  # what same_preview found
 
 
 def display_uuid():
@@ -98,7 +99,7 @@ def inputs(app):
         "Alerts": page("alerts.html", 1920, 1080), "Chat": page("chat.html", 400, 800),
         "Title": words("LIVE: Benchmark Stream", 64), "Starting Text": words("Starting Soon", 120), "BRB Text": words("Be Right Back", 120),
         "Ending Text": words("Thanks for watching", 120), "Music": film("music.m4a"), "Mic": film("mic.m4a"),
-        "Reference": film("reference.mov"), "Game": game(app),
+        "Reference Film": film("reference.mov"), "Game Picture": game(app),
     }
 
 
@@ -109,14 +110,14 @@ CAM = [("Webcam", (1400, 770, 480, 270)), ("Cam Frame", (1380, 750, 520, 310)), 
 LAYOUT = {
     "Starting Soon": [("Background", FULL), ("Overlay Tint", FULL), ("Logo", (760, 160, 400, 400)), ("Starting Text", (620, 640)), ("Alerts", FULL), ("Music", None)],
     "Gameplay": [("Gameplay Video", FULL)] + CAM,
-    "Desktop": [("Game", FULL)] + CAM,
+    "Desktop": [("Game Picture", FULL)] + CAM,
     "Just Chatting": [("Background", FULL), ("Webcam", (80, 140, 1280, 720)), ("Chat", (1420, 140, 440, 800)), ("Title", (80, 900)), ("Alerts", FULL),
                       ("Mic", None), ("Music", None)],
     "BRB": [("Background", FULL), ("Gameplay Video", (1200, 80, 640, 360)), ("Overlay Tint", FULL), ("Logo", (760, 160, 400, 400)), ("BRB Text", (600, 640)), ("Music", None)],
     "Ending": [("Background", FULL), ("Logo", (760, 160, 400, 400)), ("Ending Text", (520, 640)), ("Music", None)],
     "Still": [("Background", FULL), ("Logo", (760, 160, 400, 400)), ("Title", (40, 980))],
-    "Reference": [("Reference", FULL)],
-    "Game": [("Game", FULL)],
+    "Reference": [("Reference Film", FULL)],
+    "Game": [("Game Picture", FULL)],
     "Load": [("Background", FULL)],
 }
 SCENES = list(LAYOUT)
@@ -216,6 +217,49 @@ Track1Bitrate={AUDIO_KBPS}
     write(f"{OBS_CFG}/basic/profiles/Bench/streamEncoder.json", enc(STREAM_KBPS, "h264"))
     write(f"{OBS_CFG}/basic/profiles/Bench/service.json",
           json.dumps({"type": "rtmp_custom", "settings": {"server": "rtmp://localhost:1935/open", "key": "bench-obs", "use_auth": False}}))
+
+
+def obs_preview(level=None):
+    """OBS's preview at a fixed size (it keeps it in its scene collection, read as it starts)."""
+    f = f"{OBS_CFG}/basic/scenes/Bench.json"
+    if level is None:
+        level = json.load(open(PREVIEW_FILE))["level"] if os.path.exists(PREVIEW_FILE) else OBS_PREVIEW_LEVEL
+    d = json.load(open(f))
+    d |= {"scaling_enabled": True, "scaling_level": level, "scaling_off_x": 0.0, "scaling_off_y": 0.0}
+    write(f, json.dumps(d))
+    return level
+
+
+def same_preview():
+    """The canvas as large in OBS's window as in Lightair's, within a zoom step: looked at, and OBS's zoom
+    corrected, before anything is measured."""
+    if os.path.exists(PREVIEW_FILE):
+        return
+    got = {}
+    la = App("lightair").start()
+    la.scene("Gameplay", 3)
+    want = la.preview()
+    la.quit()
+    for level in (OBS_PREVIEW_LEVEL, None, None):
+        level = got_next(got, want) if level is None else level
+        json.dump({"level": level}, open(PREVIEW_FILE, "w"))
+        ob = App("obs").start()
+        ob.scene("Gameplay", 3)
+        got[level] = ob.preview()
+        ob.quit()
+        print(f"preview: {want} pixels wide in Lightair, {got[level]} in OBS (zoom {level})", flush=True)
+        if abs(got[level] / want - 1) < 0.05:
+            json.dump({"level": level, "obs": got[level], "lightair": want}, open(PREVIEW_FILE, "w"))
+            return
+    os.remove(PREVIEW_FILE)
+    raise SystemExit("OBS's preview can't be made the size of Lightair's: the comparison would be unfair")
+
+
+def got_next(got, want):
+    """The zoom to try next, from the sizes seen (a level is the same factor each time; 0 is full size)."""
+    level, px = list(got.items())[-1]
+    factor = (px / 1920) ** (1 / level) if level else 1.067
+    return round(math.log(want / 1920) / math.log(factor))
 
 
 def geometry(w, h):
@@ -341,6 +385,7 @@ class App:
         self.settings = settings
         if self.name == "obs":
             obs_settings(**settings)
+            obs_preview()
             self.launch()
             self.ready()
         else:
@@ -370,7 +415,56 @@ class App:
 
     def scene(self, name, settle=8):
         self.o.req("SetCurrentProgramScene", {"sceneName": name})
+        self.drawn()
         time.sleep(settle)
+
+    def drawn(self, wait=20):
+        """The pages of the scene on air really show in the app: measuring one that doesn't draw them would
+        flatter it. Looked for in the scene's own picture, the same way in both."""
+        until, blank = time.time() + wait, ["?"]
+        while blank and time.time() < until:
+            scene = self.o.req("GetCurrentProgramScene")["currentProgramSceneName"]
+            pages = [(n, box) for n, box in LAYOUT[scene] if n in ("Alerts", "Chat")]
+            if not pages:
+                return
+            blank = self.blank(scene, pages)
+            if blank:
+                time.sleep(1)
+        if blank:
+            raise RuntimeError(f"{self.name}: not drawn, so nothing is measured: {', '.join(blank)}")
+
+    def blank(self, scene, pages):
+        import io
+        from PIL import Image
+        r = self.o.req("GetSourceScreenshot", {"sourceName": scene, "imageFormat": "png", "imageWidth": 1920, "imageHeight": 1080}, check=False)
+        if "imageData" not in r:
+            return ["the scene's picture"]
+        im = Image.open(io.BytesIO(base64.b64decode(r["imageData"].split(",", 1)[1]))).convert("RGB")
+        out = []
+        for name, (x, y, w, h) in pages:
+            # (their white words; the alert's card is 600 by 140 in the middle of its page)
+            part = im.crop((660, 80, 1260, 240) if name == "Alerts" else (x, y, x + w, y + h))
+            white = sum(n for n, c in part.getcolors(1 << 24) if min(c) > 225)
+            if white < 150:
+                out.append(name)
+        return out
+
+    def preview(self):
+        """How wide the canvas is drawn in the window, in pixels (the film's bars, on both apps' dark
+        ground)."""
+        from PIL import Image
+        f, w = os.path.join(B, f"{self.name}-window.png"), self.window()
+        if not w:
+            return None
+        subprocess.run(["screencapture", "-x", "-o", f"-l{w}", f])
+        im = Image.open(f).convert("RGB")
+        best = 0
+        for y in range(im.height // 6, im.height // 2, 12):
+            run = 0
+            for x in range(im.width):
+                run = run + 1 if max(im.getpixel((x, y))) > 90 else 0
+                best = max(best, run)
+        return best
 
     def measure(self, secs, during=None):
         s0 = self.o.req("GetStats")
@@ -487,7 +581,7 @@ def playing(seconds, *extra, size=None, fullscreen=True):
 
 def capture_again(app):
     """The game's capture made anew, now that the game runs (an app not running can't be captured)."""
-    app.o.req("SetInputSettings", {"inputName": "Game", "inputSettings": game(app.name)[1]})
+    app.o.req("SetInputSettings", {"inputName": "Game Picture", "inputSettings": game(app.name)[1]})
 
 
 def barcode(path):
@@ -740,10 +834,15 @@ def plan(n, cases=None):
 def rounds(n, cases=None):
     os.makedirs(R, exist_ok=True)
     plan(n, cases)
+    prepare()
     t0 = time.time()
     check = subprocess.Popen([CHECK, "serve", "--data", os.path.join(B, "stream-check")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         with untouched():
+            for a in APPS:
+                if not built(a):
+                    scenes(a).quit()
+            same_preview()
             for i in range(n):
                 for name, (f, _, every) in CASES.items():
                     if (cases and name not in cases) or (i and not every):
@@ -873,7 +972,8 @@ def reference():
     shutil.rmtree(d)
 
 
-def prepare():
+def copies():
+    """What both apps run from: OBS's copy and home, Lightair's home, the media."""
     import whole
     whole.prepare()
     if not os.path.exists(OBS_APP):
@@ -884,25 +984,45 @@ def prepare():
     os.makedirs(LA_HOME, exist_ok=True)
 
 
+def prepare():
+    copies()
+    reference()
+
+
 def scenes(a):
     """The scenes, made once in each app (their windows open for a moment)."""
     app = App(a)
     app.launch()
-    app.connect()
-    app.find()
-    time.sleep(3)
-    build(app)
-    time.sleep(2)
+    try:
+        app.connect()
+        app.find()
+        time.sleep(3)
+        build(app)
+        time.sleep(2)
+    except BaseException:
+        app.find()
+        app.quit()
+        raise
     print(a, "scenes:", [s["sceneName"] for s in app.o.req("GetSceneList")["scenes"]])
     return app
 
 
+def built(a):
+    """Whether the scenes were made in it."""
+    path = f"{OBS_CFG}/basic/scenes/Bench.json" if a == "obs" else os.path.join(LA_WS, "workspace.json")
+    if not os.path.exists(path):
+        return False
+    if a == "obs":
+        return '"Game Picture"' in open(path).read()
+    return any('"Reference"' in open(os.path.join(LA_WS, "scenes", f)).read() for f in os.listdir(os.path.join(LA_WS, "scenes")))
+
+
 def prove():
     """OBS once, briefly, from its own home: what it read, what it wrote, its settings as asked for."""
-    prepare()
+    copies()
     with untouched():
-        app = scenes("obs") if "Gameplay" not in open(f"{OBS_CFG}/basic/scenes/Bench.json").read() else App("obs").start()
-        app.scene("Gameplay", 5)
+        app = App("obs").start() if built("obs") else scenes("obs")
+        app.scene("Gameplay", 3)
         w = app.window()
         if w:
             subprocess.run(["screencapture", "-x", "-o", f"-l{w}", os.path.join(B, "obs-window.png")])
