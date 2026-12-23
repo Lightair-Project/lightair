@@ -6,6 +6,9 @@
 //! number to each cell, and the frame's number drawn as bits along the top. A captured pointer (a
 //! capture that keeps the system's) is a magenta square. The pointer and clicks on such a display
 //! come from `lightair_platform::input::scripted`.
+//!
+//! `LIGHTAIR_TEST_UNEVEN=<ms>`: its pictures come late, each by another time up to that (a screen that
+//! delivers unevenly).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -57,6 +60,8 @@ impl Film {
                 // which follows the screen it shows, then loses pictures a real one wouldn't cost it)
                 let period = Duration::from_secs_f64(1.0 / fps.load(Ordering::Relaxed) as f64);
                 lightair_platform::realtime::promote_audio_thread(period);
+                let uneven =
+                    std::env::var("LIGHTAIR_TEST_UNEVEN").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
                 let still = still(size, camera);
                 let began = Instant::now();
                 let mut n = 0u64;
@@ -71,7 +76,8 @@ impl Film {
                         out(buffer);
                     }
                     let next = Duration::from_secs_f64(n as f64 / fps);
-                    std::thread::sleep(next.saturating_sub(began.elapsed()));
+                    let late = Duration::from_micros(n.wrapping_mul(7919) % 1000 * uneven);
+                    std::thread::sleep((next + late).saturating_sub(began.elapsed()));
                 }
             })
             .ok()?;

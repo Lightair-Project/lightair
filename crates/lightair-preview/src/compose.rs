@@ -3,9 +3,9 @@
 //! IOSurfaces, on Windows with Direct3D 12 into shared Direct3D 11 textures.
 //!
 //! A hub thread follows the document's canvases and runs one compositor thread per canvas, at
-//! the canvas's frame rate; a new picture from a screen or camera it draws wakes it at once (not
-//! sooner than [`EARLY`] of a frame after the last), and while pictures come the beat follows
-//! them, so a captured picture isn't shown up to a frame late. With `LIGHTAIR_LATENCY` set the log says how long captured pictures take. A canvas's compositor draws while one of the canvas's previews shows
+//! the canvas's frame rate on the canvas's own clock ([`crate::beat`]): one frame for each slot,
+//! stamped with its time. A new picture from the screen or camera it follows only decides when within
+//! its slot a frame is drawn, so a captured picture isn't shown up to a frame late. With `LIGHTAIR_LATENCY` set the log says how long captured pictures take. A canvas's compositor draws while one of the canvas's previews shows
 //! its program ([`watch`]) or something records or streams from the canvas's output
 //! (`program_source::in_use`, asked by the hub a few times a second), and idles otherwise, so it
 //! keeps drawing for a recording while the window's preview is hidden.
@@ -141,16 +141,13 @@ const MOST: usize = 12;
 /// shows a surface without holding its buffer).
 const RECENT: usize = 2;
 /// How soon after a frame the next may be drawn, as a part of the canvas's frame interval, when a
-/// new captured picture wakes the compositor (a little under one, for the capture's jitter).
-const EARLY: f64 = 0.9;
+/// new captured picture wakes the compositor (within its own slot: [`crate::beat`]).
+const EARLY: f64 = 0.5;
 /// The fastest a capture followed may be, as a part of the canvas's frame rate: a faster one always
 /// has a new picture, so the canvas keeps its own beat.
 const FASTEST: f64 = 1.1;
 /// How often the captures' rates are worked out.
 const RATED: Duration = Duration::from_millis(500);
-/// Following a capture, how long the compositor waits for its next picture before drawing
-/// without it, as a part of the canvas's frame interval.
-const LATE: f64 = 1.5;
 /// The longest a frame's GPU work is waited for before the frame is dropped.
 const GPU_WAIT: Duration = Duration::from_secs(1);
 /// How often a compositor nothing is asked of looks whether something is.
@@ -406,60 +403,40 @@ fn run(canvas: Id, stop: &AtomicBool) {
         followed: None,
         resting: false,
         still: None,
+        beat: crate::beat::Beat::new((60, 1)),
     };
-    let mut next = Instant::now();
-    // the last frame was drawn for a new captured picture: the beat follows the capture. One of them
-    // alone: with several, each at moments of its own, there'd always be a new one of some, and frames
-    // would be drawn as soon as they may be, on no beat at all
-    let mut locked = false;
     while !stop.load(Ordering::Acquire) {
         let drawn_at = Instant::now();
         let before = capture::rung();
         state.resting = false;
-        let period = state.tick();
+        let (period, fps) = state.tick();
         if state.resting {
             // nothing shows or takes this canvas: looked at now and then, and at once when asked
             capture::wait(before, drawn_at + REST);
-            next = Instant::now();
-            locked = false;
+            state.beat.restart();
             continue;
         }
         state.follow(period);
-        // following a capture, the beat is only for when it's late (so a picture arriving a
-        // little after a frame's interval isn't beaten to it by a frame without it); otherwise
-        // the canvas's own beat
-        next = if locked { drawn_at + period.mul_f64(LATE) } else { next + period };
-        let now = Instant::now();
-        if next <= now {
-            // behind: the frames missed are dropped, not caught up (and counted)
-            let missed = (now - next).as_secs_f64() / period.as_secs_f64().max(1e-6);
-            lightair_host::program::count_skipped(canvas, missed as u32);
-            next = now;
-            locked = false;
-            continue;
-        }
-        // until the next beat, or sooner: a screen or camera drawn here has a new picture (drawn
-        // at once, so it isn't shown up to a frame late), though never much sooner than a frame
-        // after the last one drawn for a picture, nor half a frame after the beat's
-        let earliest = drawn_at + period.mul_f64(if locked { EARLY } else { 0.5 });
+        // every slot of the canvas's clock gets a frame (a hitch of a frame or two is caught up; behind
+        // for longer, the ones missed are given up, and counted)
+        lightair_host::program::count_skipped(canvas, state.beat.advance(fps));
+        // drawn in the middle of the slot; or, following a capture, as its new picture comes, within
+        // the slot (not up to a frame late), and at the slot's end without one
+        let window = state.beat.window();
+        let until = if state.followed.is_some() { window.end } else { window.middle };
+        let earliest = window.start.max(drawn_at + period.mul_f64(EARLY));
         let mut seen = capture::rung();
-        locked = false;
         while !stop.load(Ordering::Acquire) {
             let now = Instant::now();
-            if now >= next {
+            if now >= until {
                 break;
             }
-            let fresh = state.fresh_capture();
-            if fresh && now >= earliest {
-                next = now;
-                locked = true;
+            if state.fresh_capture() {
+                state.beat.came(now);
+                std::thread::sleep(earliest.min(until).saturating_duration_since(now));
                 break;
             }
-            if fresh {
-                std::thread::sleep(earliest - now);
-            } else {
-                seen = capture::wait(seen, next);
-            }
+            seen = capture::wait(seen, until);
         }
     }
     state.idle();
@@ -529,6 +506,8 @@ struct State {
     rated: Instant,
     /// The capture whose new pictures frames are drawn for as they come.
     followed: Option<Id>,
+    /// The canvas's clock: which frame this is, and its time.
+    beat: crate::beat::Beat,
     /// Nothing is asked of this canvas (set by a tick that drew nothing).
     resting: bool,
     /// The program's picture as last drawn, while nothing in it moves.
@@ -625,7 +604,16 @@ struct View {
 
 impl View {
     /// Whether a frame is due at `now`, the compositor ticking every `tick`.
-    fn due(&self, now: Instant, tick: Duration) -> bool {
+    fn due(&self, now: Instant, tick: Duration, slot: i64) -> bool {
+        // (an output's: evenly apart, on the canvas's clock)
+        if matches!(self.to, ViewTo::Output(_)) {
+            if self.period <= tick {
+                return true;
+            }
+            if let Some(takes) = crate::beat::takes(slot, tick, self.period) {
+                return takes;
+            }
+        }
         self.drawn.is_none_or(|t| now.saturating_duration_since(t) + tick / 2 >= self.period)
     }
 }
@@ -655,23 +643,24 @@ fn view_period(view: &SceneView, size: (u32, u32), canvas: &Canvas, tick: Durati
 
 impl State {
     /// Draws a frame of the program, and of the scenes previews show in its place, if one is
-    /// wanted; the time until the next.
-    fn tick(&mut self) -> Duration {
+    /// wanted; the canvas's frame interval and rate.
+    fn tick(&mut self) -> (Duration, (u32, u32)) {
         let started = Instant::now();
         let began_ns = lightair_host::clock::now_ns() as i64;
         let Some(snapshot) = bridge::snapshot() else {
             self.idle();
             self.stop_captures();
             self.drop_views();
-            return frame_period(None);
+            return (frame_period(None), (60, 1));
         };
         let Some(canvas) = snapshot.workspace.canvas(self.canvas).cloned() else {
             self.idle();
             self.stop_captures();
             self.drop_views();
-            return frame_period(None);
+            return (frame_period(None), (60, 1));
         };
         let period = frame_period(Some(&canvas));
+        let fps = (canvas.fps_num, canvas.fps_den);
         let primary = snapshot.workspace.canvases.first().is_some_and(|c| c.id == self.canvas);
         let (viewers, in_use) = viewers(self.canvas, &self.name, primary);
         // previews that no longer look at this canvas aren't given its frames any more
@@ -711,17 +700,17 @@ impl State {
             self.idle();
             self.stop_captures();
             self.resting = true;
-            return period;
+            return (period, fps);
         }
         let now = Instant::now();
-        let due: Vec<ViewKey> = self.views.iter().filter(|(_, v)| v.due(now, period)).map(|(k, _)| *k).collect();
+        let due: Vec<ViewKey> = self.views.iter().filter(|(_, v)| v.due(now, period, self.beat.slot())).map(|(k, _)| *k).collect();
         if !program {
             self.still = None;
             // only views: no program picture for the outputs
             program_source::withdraw(self.canvas);
             if due.is_empty() {
                 // nothing to draw this tick; what's asked for stays asked for
-                return period;
+                return (period, fps);
             }
         }
         self.keep_stingers(&base);
@@ -741,7 +730,7 @@ impl State {
             self.idle();
             self.unfeed(&[]);
             self.drop_views();
-            return period;
+            return (period, fps);
         }
         // the program's scenes, then its overlays, then the previews'
         let mut scenes: Vec<Id> = match (&switch, program) {
@@ -786,7 +775,7 @@ impl State {
                 self.stop_captures();
                 self.unfeed(&[]);
                 self.drop_views();
-                return period;
+                return (period, fps);
             }
         }
         let shown = self.doc.shown(&base, canvas.id, &scenes);
@@ -1013,6 +1002,8 @@ impl State {
             let same = still_of.is_some() && self.still.as_ref().map(|s| &s.of) == still_of.as_ref();
             let rests = same && self.still.as_ref().is_some_and(|s| s.times >= STILL_AFTER);
             if rests && let Some(s) = &self.still {
+                // (nothing is drawn into them while it stands still)
+                drawer.ring.let_go(RECENT + 1);
                 lightair_host::program::count_frame(canvas.id, started.elapsed(), period);
                 let handover = self.handover.get_or_insert_with(|| Handover::start(&self.gpu));
                 handover.send(Handed {
@@ -1021,6 +1012,7 @@ impl State {
                     submitted: s.submitted.clone(),
                     previews: Vec::new(),
                     canvas: canvas.id,
+                    at_ns: self.beat.at_ns(),
                     stamps: None,
                     drawn: beyond.clone(),
                 });
@@ -1048,7 +1040,7 @@ impl State {
                 lightair_host::program::count_frame(canvas.id, started.elapsed(), period);
                 let previews: Vec<Arc<Shared>> = showing.iter().map(|p| Arc::clone(p)).collect();
                 let handover = self.handover.get_or_insert_with(|| Handover::start(&self.gpu));
-                handover.send(Handed { frame, hdr: hdr_frame, submitted, previews, canvas: canvas.id, stamps: oldest, drawn: beyond });
+                handover.send(Handed { frame, hdr: hdr_frame, submitted, previews, canvas: canvas.id, at_ns: self.beat.at_ns(), stamps: oldest, drawn: beyond });
             }
         }
         // the scenes shown in the program's place that are due, from the same pictures
@@ -1092,7 +1084,7 @@ impl State {
                 && Arc::ptr_eq(&doc.0, &base)
                 && of == was
             {
-                program_source::publish_scene(*key, picture);
+                program_source::publish_scene(*key, picture, self.beat.at_ns());
                 view.drawn = Some(now);
                 continue;
             }
@@ -1117,7 +1109,7 @@ impl State {
             view.drawn = Some(now);
             match (&view.to, preview) {
                 (_, Some(preview)) => preview.feed_scene(&drawer.ring.slots[i].buffer, view.generation),
-                (ViewTo::Output(key), None) => program_source::publish_scene(*key, &drawer.ring.slots[i].buffer),
+                (ViewTo::Output(key), None) => program_source::publish_scene(*key, &drawer.ring.slots[i].buffer, self.beat.at_ns()),
                 (ViewTo::Preview(_), None) => {}
             }
         }
@@ -1128,7 +1120,7 @@ impl State {
         if let Some(native) = self.native.as_mut() {
             native.frame_done();
         }
-        period
+        (period, fps)
     }
 
     /// `ws` with a faint copy of the object in crop view under it, whole, where it sits
@@ -1561,6 +1553,8 @@ struct Handed {
     /// The previews showing the program.
     previews: Vec<Arc<Shared>>,
     canvas: Id,
+    /// Its slot's time on the canvas's clock.
+    at_ns: i64,
     /// When the oldest captured picture drawn was taken, arrived and was picked up.
     stamps: Option<latency::Stamps>,
     /// What it drew beyond the document.
@@ -1598,7 +1592,7 @@ impl Handover {
                 }
                 // (the float frame first, so the outputs find it with the SDR one)
                 program_source::publish_hdr(h.canvas, &h.frame, h.hdr.as_ref());
-                program_source::publish(h.canvas, &h.frame, &h.drawn);
+                program_source::publish(h.canvas, &h.frame, h.at_ns, &h.drawn);
                 if let Some(stamps) = h.stamps {
                     latency::shown(stamps);
                 }
@@ -3122,12 +3116,19 @@ pub(crate) struct Ring {
     /// 16-bit float buffers ([`Out::new_float`]) for a PQ (`Some(false)`) or HLG (`Some(true)`)
     /// canvas, not BGRA.
     float: Option<bool>,
+    /// The furthest buffer used among the last frames, and how many frames those are.
+    furthest: usize,
+    frames: u32,
 }
+
+/// Buffers past those in use for this many frames are let go (one that encoders held a while ago, 8 MB
+/// at 1080p).
+const UNUSED_FOR: u32 = 600;
 
 impl Ring {
     /// No buffers yet, for pictures of `size`.
     pub(crate) fn new(size: (u32, u32)) -> Ring {
-        Ring { size, slots: Vec::new(), recent: VecDeque::new(), float: None }
+        Ring { size, slots: Vec::new(), recent: VecDeque::new(), float: None, furthest: 0, frames: 0 }
     }
 
     /// No buffers yet, for an HDR canvas's float pictures of `size`.
@@ -3157,6 +3158,23 @@ impl Ring {
     pub(crate) fn handed(&mut self, i: usize) {
         self.recent.push_front(i);
         self.recent.truncate(RECENT);
+        // (the first free one is taken, so the last ones are only used when many are held)
+        self.furthest = self.furthest.max(i);
+        self.frames += 1;
+        if self.frames >= UNUSED_FOR {
+            self.let_go(self.furthest + 1);
+            (self.furthest, self.frames) = (0, 0);
+        }
+    }
+
+    /// Lets the last buffers go that nothing holds and weren't handed on lately, down to `keep`.
+    pub(crate) fn let_go(&mut self, keep: usize) {
+        while self.slots.len() > keep
+            && !self.recent.contains(&(self.slots.len() - 1))
+            && self.slots.last().is_some_and(|s| !buffer_gpu::held_elsewhere(&s.buffer))
+        {
+            self.slots.pop();
+        }
     }
 }
 

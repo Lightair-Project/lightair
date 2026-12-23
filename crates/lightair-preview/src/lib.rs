@@ -13,6 +13,8 @@ pub mod avatars;
 #[cfg(any(target_os = "macos", windows))]
 mod backdrop;
 #[cfg(any(target_os = "macos", windows))]
+mod beat;
+#[cfg(any(target_os = "macos", windows))]
 mod capture;
 #[cfg(any(target_os = "macos", windows))]
 pub use capture::{CaptureStatus, auto_fps as capture_auto_fps, status as capture_status};

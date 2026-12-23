@@ -98,9 +98,9 @@ pub fn scene_targets(canvas: Id) -> Vec<SceneTarget> {
 }
 
 /// Hands `frame` (BGRA, complete on the GPU) over as the newest picture of the scene drawn for
-/// `key`. Any thread.
+/// `key`, the canvas's at `at_ns` (its clock's). Any thread.
 #[cfg(any(target_os = "macos", windows))]
-pub fn publish_scene(key: Id, frame: &crate::buffers::Buffer) {
+pub fn publish_scene(key: Id, frame: &crate::buffers::Buffer, at_ns: i64) {
     // the privacy cut's slate is kept to be sent in the program's place, not sent as it is
     if key == *privacy::SLATE_KEY {
         privacy::keep_slate(frame);
@@ -109,10 +109,10 @@ pub fn publish_scene(key: Id, frame: &crate::buffers::Buffer) {
     // (a raw recording's own pictures aren't sent: they're recorded as they are, and the take
     // keeps when the cut was on: `lightair_store::privacy_cuts`)
     if privacy::get().is_some() && !SCENE_TARGETS.lock().iter().any(|t| t.key == key && t.sheet.is_some()) {
-        frames::to_outputs(key, &privacy::black_for(key));
+        frames::to_outputs(key, &privacy::black_for(key), at_ns);
         return;
     }
-    frames::to_outputs(key, frame);
+    frames::to_outputs(key, frame, at_ns);
 }
 
 // ------------------------------------------------------------------ the privacy cut
@@ -327,10 +327,10 @@ mod frames {
     }
 
     /// Hands `frame` (BGRA, complete on the GPU) over as `canvas`'s newest program picture, to
-    /// Lightair's outputs and anything drawing it; `drawn` is what's in it beyond the document,
+    /// Lightair's outputs and anything drawing it. `at_ns`: its time on the canvas's clock, which is
+    /// its place in what's recorded and streamed. `drawn` is what's in it beyond the document,
     /// which a raw take keeps. Any thread.
-    pub fn publish(canvas: Id, frame: &Buffer, drawn: &std::sync::Arc<crate::show::Drawn>) {
-        let at_ns = crate::clock::now_ns() as i64;
+    pub fn publish(canvas: Id, frame: &Buffer, at_ns: i64, drawn: &std::sync::Arc<crate::show::Drawn>) {
         crate::take_views::handed(canvas, at_ns, drawn);
         PROGRAMS
             .lock()
@@ -345,8 +345,8 @@ mod frames {
     }
 
     /// `frame` to Lightair's own outputs as `key`'s newest picture.
-    pub(super) fn to_outputs(key: Id, frame: &Buffer) {
-        crate::own_outputs::frame(key, frame);
+    pub(super) fn to_outputs(key: Id, frame: &Buffer, at_ns: i64) {
+        crate::own_outputs::frame_at(key, frame, at_ns, None);
     }
 
     /// Forgets `canvas`'s picture (its compositor stopped).
