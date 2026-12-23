@@ -304,6 +304,11 @@ fn play_file(job: Job) -> Result<Opened, Error> {
         job.stop.store(true, Ordering::Relaxed);
         Error::Io(e)
     };
+    let fps = match &video_track {
+        Some(t) => t.video.as_ref().and_then(|v| v.frame_rate).map(|r| f64::from(r.num) / f64::from(r.den.max(1))),
+        None => Some(0.0),
+    };
+    crate::frames::set_rate(job.id, fps.map(|f| f * job.speed.abs()));
     if let (Some(v), Some(track)) = (video, video_track.as_ref()) {
         // the reader's real-time cursor on the run's clock: media time `from_ns` at its start
         let mut rt = reader::RealTime::new(v, 0, job.speed, job.looping);

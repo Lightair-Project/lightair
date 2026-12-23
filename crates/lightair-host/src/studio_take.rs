@@ -215,6 +215,11 @@ fn size_of(buffer: &crate::buffers::Buffer) -> (u32, u32) {
 #[cfg(any(target_os = "macos", windows))]
 const FIRST_PICTURE: std::time::Duration = std::time::Duration::from_millis(1_500);
 
+#[cfg(any(target_os = "macos", windows))]
+fn per_second((num, den): (u32, u32)) -> f64 {
+    f64::from(num) / f64::from(den.max(1))
+}
+
 /// The largest side a source drawn alone is recorded at.
 const LONGEST: u32 = 3840;
 
@@ -227,6 +232,25 @@ const MOST_KBPS: u32 = 80_000;
 fn kbps(size: (u32, u32), fps: (u32, u32)) -> u32 {
     let px = size.0 as u64 * size.1 as u64 * fps.0 as u64 / fps.1.max(1) as u64;
     (px / 40_000).clamp(6_000, MOST_KBPS as u64) as u32
+}
+
+/// How many pictures a second `source` can have, when that's known: a page's rate, a film's; none for
+/// what only changes when it's edited. (An effect may move by itself.)
+#[cfg(any(target_os = "macos", windows))]
+fn rate_of(source: &Source) -> Option<f64> {
+    use lightair_engine::templates;
+    if source.effects.iter().any(|e| e.enabled && !e.kind.starts_with("audio.")) {
+        return None;
+    }
+    match source.kind.as_str() {
+        crate::web::KIND => Some(source.settings["fps"].as_f64().unwrap_or(30.0)),
+        templates::TEXT | templates::COLOUR | templates::TIMER => Some(0.0),
+        templates::IMAGE => {
+            let file = source.settings["file"].as_str().unwrap_or("").to_ascii_lowercase();
+            (!file.ends_with(".gif") && !file.ends_with(".webp")).then_some(0.0)
+        }
+        _ => crate::frames::rate(source.id),
+    }
 }
 
 /// A sheet as the compositor draws it.
@@ -407,7 +431,13 @@ impl StudioTake {
     ) -> Result<(), String> {
         let mut new = Vec::new();
         for (source, name, size) in overlays {
-            let took = (0..self.sheets.len()).find_map(|i| Some((i, self.sheets[i].take(source.id, size, at_ms)?)));
+            // (not in one kept at fewer pictures than it has)
+            let suits = |s: &sheets::Sheet| s.fps == self.fps || rate_of(&source).is_some_and(|r| r <= per_second(s.fps) * 1.02);
+            let took = (0..self.sheets.len())
+                .filter(|i| suits(&self.sheets[*i]))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .find_map(|i| Some((i, self.sheets[i].take(source.id, size, at_ms)?)));
             let Some((i, (at, lost))) = took else {
                 new.push((source, name, size));
                 continue;
@@ -421,10 +451,34 @@ impl StudioTake {
             let (key, scene, fps, drawn) = (s.key, s.scene, s.fps, drawn_as(s));
             let shared = Shared { sheet: s.file.clone(), sheet_size: s.size, at, first: false };
             self.draw(key, scene, fps, drawn);
-            self.push_overlay(source, name, size, key, shared, at_ms);
+            self.push_overlay(source, name, size, key, shared, fps, at_ms);
         }
         if new.is_empty() {
             return Ok(());
+        }
+        // half the canvas's pictures for those that have no more, in a video apart from the faster ones:
+        // the media engine is shared with the stream and the finished video, and see-through ones this
+        // large are the most it's given
+        let half = (self.fps.0, self.fps.1.max(1) * 2);
+        let slow = |s: &Source| per_second(half) >= 25.0 && rate_of(s).is_some_and(|r| r <= per_second(half) * 1.02);
+        let (slow, fast): (Vec<_>, Vec<_>) = new.into_iter().partition(|n| slow(&n.0));
+        self.start_sheets(fast, self.fps, at_ms, paused, outputs);
+        self.start_sheets(slow, half, at_ms, paused, outputs);
+        Ok(())
+    }
+
+    /// Starts as many videos as the overlays `new` need side by side, `fps` pictures a second.
+    #[cfg(any(target_os = "macos", windows))]
+    fn start_sheets(
+        &mut self,
+        new: Vec<(Source, String, (u32, u32))>,
+        fps: (u32, u32),
+        at_ms: u64,
+        paused: bool,
+        outputs: &mut crate::outputs_host::Outputs,
+    ) {
+        if new.is_empty() {
+            return;
         }
         let sizes: Vec<(u32, u32)> = new.iter().map(|n| n.2).collect();
         let mut new: Vec<_> = new.into_iter().map(Some).collect();
@@ -432,7 +486,7 @@ impl StudioTake {
             let sheet = sheets::Sheet {
                 key: Id::new(),
                 scene: Id::new(),
-                fps: self.fps,
+                fps,
                 file: self.file_for("Overlays", "mp4"),
                 size: (even(size.0), even(size.1)),
                 places: places
@@ -443,15 +497,16 @@ impl StudioTake {
                     .collect(),
             };
             // (as many bits as a file for each would have)
-            let bits: u32 = places.iter().map(|(_, at)| kbps((at[2], at[3]), self.fps)).sum();
+            let bits: u32 = places.iter().map(|(_, at)| kbps((at[2], at[3]), fps)).sum();
             let (key, file, size) = (sheet.key, sheet.file.clone(), sheet.size);
             tracing::info!(
                 ?size,
                 overlays = places.len(),
+                fps = per_second(fps),
                 kbps = bits.min(MOST_KBPS),
                 "raw recording: overlays side by side"
             );
-            self.draw(key, sheet.scene, self.fps, drawn_as(&sheet));
+            self.draw(key, sheet.scene, fps, drawn_as(&sheet));
             self.sheets.push(sheet);
             if let Err(e) = self.start(key, &file, bits.min(MOST_KBPS), true, paused, outputs) {
                 self.sheets.pop();
@@ -462,15 +517,14 @@ impl StudioTake {
             for (i, at) in places {
                 if let Some((source, name, own)) = new[i].take() {
                     let shared = Shared { sheet: file.clone(), sheet_size: size, at, first: true };
-                    self.push_overlay(source, name, own, key, shared, at_ms);
+                    self.push_overlay(source, name, own, key, shared, fps, at_ms);
                 }
             }
         }
-        Ok(())
     }
 
     #[cfg(any(target_os = "macos", windows))]
-    fn push_overlay(&mut self, source: Source, name: String, size: (u32, u32), key: Id, shared: Shared, at_ms: u64) {
+    fn push_overlay(&mut self, source: Source, name: String, size: (u32, u32), key: Id, shared: Shared, fps: (u32, u32), at_ms: u64) {
         let track = Track {
             file: self.file_for(&name, lightair_render::slots::EXTENSION),
             name,
@@ -480,7 +534,7 @@ impl StudioTake {
             source_kind: source.kind.clone(),
             width: size.0,
             height: size.1,
-            fps: self.fps,
+            fps,
             start_ms: at_ms,
             alpha: true,
             key,

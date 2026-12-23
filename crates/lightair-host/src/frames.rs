@@ -41,8 +41,27 @@ pub fn has(source: Id) -> bool {
     FRAMES.lock().0.as_ref().is_some_and(|f| f.contains_key(&source))
 }
 
+/// How many pictures a second each source's file has, for those whose file says.
+static RATES: Mutex<Option<HashMap<Id, f64>>> = Mutex::new(None);
+
+/// The file `source` plays has `fps` pictures a second, played at its speed (0: only sound).
+pub fn set_rate(source: Id, fps: Option<f64>) {
+    let mut rates = RATES.lock();
+    let rates = rates.get_or_insert_with(HashMap::new);
+    match fps.filter(|f| f.is_finite() && *f >= 0.0) {
+        Some(fps) => drop(rates.insert(source, fps)),
+        None => drop(rates.remove(&source)),
+    }
+}
+
+/// Pictures a second in the file `source` plays, when that's known.
+pub fn rate(source: Id) -> Option<f64> {
+    RATES.lock().as_ref()?.get(&source).copied()
+}
+
 /// `source` makes no more pictures.
 pub fn forget(source: Id) {
+    set_rate(source, None);
     let gone = FRAMES.lock().0.as_mut().and_then(|f| f.remove(&source));
     drop(gone);
 }

@@ -111,11 +111,6 @@ fn now_ns() -> i64 {
     crate::clock::now_ns() as i64
 }
 
-/// When a frame handed over now was made: now (the compositor hands each over as it's drawn).
-fn stamp() -> i64 {
-    now_ns()
-}
-
 fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -357,13 +352,45 @@ pub fn parts_keep_one_in() -> u32 {
     SHARE.step()
 }
 
+/// What a raw recording's parts really keep, while that's fewer pictures than they'd have: the lowest
+/// part's pictures a second over the last seconds (`None`: they keep all of theirs).
+pub fn parts_keep_fewer() -> Option<f64> {
+    *PARTS_KEEP.lock()
+}
+
+static PARTS_KEEP: Mutex<Option<f64>> = Mutex::new(None);
+
+/// Counted over this long.
+const KEPT_OVER: Duration = Duration::from_secs(5);
+
+/// Notes what the parts among `recordings` keep (the stats sampler, about once a second).
+fn note_parts(recordings: &HashMap<Id, RecordingOut>) {
+    static SEEN: Mutex<Option<HashMap<Id, (Instant, u64, Option<(f64, f64)>)>>> = Mutex::new(None);
+    let mut seen = SEEN.lock();
+    let seen = seen.get_or_insert_with(HashMap::new);
+    let parts = || recordings.iter().filter(|(_, r)| r.video.seat.rank() == Rank::Part && !r.stopping);
+    seen.retain(|id, _| parts().any(|(p, _)| p == id));
+    for (id, r) in parts() {
+        let fed = r.video.fed.load(Ordering::Relaxed);
+        let (since, before, kept) = seen.entry(*id).or_insert((Instant::now(), fed, None));
+        if since.elapsed() >= KEPT_OVER {
+            let own = r.video.fps;
+            *kept = Some((fed.saturating_sub(*before) as f64 / since.elapsed().as_secs_f64(), own));
+            (*since, *before) = (Instant::now(), fed);
+        }
+    }
+    let short = seen.values().filter_map(|(_, _, k)| *k).filter(|(kept, own)| *kept < own * 0.9);
+    let lowest = short.map(|(kept, _)| kept).min_by(f64::total_cmp);
+    *PARTS_KEEP.lock() = lowest.filter(|_| parts_keep_one_in() > 1);
+}
+
 type Subs = Arc<Mutex<Vec<(u64, Arc<dyn Sink>)>>>;
 
 /// A canvas's video encoder and the outputs it feeds.
 struct VideoPipe {
-    /// A raw recording's part: its pictures lately.
-    last: Mutex<LastPictures>,
     key: VideoKey,
+    /// Its pictures a second.
+    fps: f64,
     /// Its place on the media engine: what's live goes first, a raw recording's parts last.
     seat: Arc<Seat>,
     /// The canvas whose frames it encodes (another when the primary canvas moves).
@@ -765,28 +792,6 @@ fn open_engine(
         .map_err(lightair_encode::Error::Unsupported)
 }
 
-/// The picture a part was last given, and the one last encoded with its place.
-#[derive(Default)]
-struct LastPictures {
-    given: Option<Buffer>,
-    encoded: Option<(Buffer, i64)>,
-}
-
-// SAFETY: CoreVideo's buffers are reference counted thread-safely; these are only told apart.
-#[cfg(target_os = "macos")]
-unsafe impl Send for LastPictures {}
-
-/// A part's picture that stays the same is encoded at least once in this many frames.
-const STILL_PART: i64 = 4;
-
-/// Whether two buffers, both held, are one: the same picture handed over again.
-fn same_picture(a: &Buffer, b: &Buffer) -> bool {
-    #[cfg(target_os = "macos")]
-    return std::ptr::eq(&**a, &**b);
-    #[cfg(windows)]
-    return Arc::ptr_eq(a, b);
-}
-
 impl VideoPipe {
     fn open(
         key: VideoKey,
@@ -797,6 +802,11 @@ impl VideoPipe {
     ) -> Result<Arc<VideoPipe>, String> {
         let fast_scale = key.fast_scale;
         let seat = SHARE.sit(rank, u64::from(key.width) * u64::from(key.height), holds(key.reorder));
+        let fps = f64::from(settings.fps_num) / f64::from(settings.fps_den.max(1));
+        // (a part at half the usual rate has given its half already)
+        if rank == Rank::Part {
+            seat.comes_every((60.0 / fps.max(1.0)).round() as u32);
+        }
         let came = seat.clone();
         let subs: Subs = Arc::default();
         let skipped = Arc::new(AtomicU32::new(0));
@@ -846,7 +856,7 @@ impl VideoPipe {
             hardware = encoder.using_hardware(), "own outputs: video encoder open");
         Ok(Arc::new(VideoPipe {
             seat,
-            last: Mutex::default(),
+            fps,
             canvas: Mutex::new(canvas),
             encoder,
             subs,
@@ -867,22 +877,6 @@ impl VideoPipe {
     fn push(&self, frame: Option<&Buffer>, slot: i64, pts: i64) {
         if slot.rem_euclid(self.key.divisor as i64) != 0 {
             return;
-        }
-        // a raw recording's part whose picture hasn't changed (a screen standing still, pages painted
-        // 30 times a second): the file shows the last one on, and the media engine has room for others.
-        // Never for longer than the lowest rate a part may be kept at, so the file ends where the show did
-        let part = self.seat.rank() == Rank::Part;
-        if part {
-            let mut last = self.last.lock();
-            if let Some(f) = frame {
-                last.given = Some(f.clone());
-            }
-            if let (Some(now), Some((was, at))) = (&last.given, &last.encoded)
-                && same_picture(now, was)
-                && (1..STILL_PART).contains(&(slot - at))
-            {
-                return;
-            }
         }
         // (a repeated picture counts like any other: it's encoded again)
         if !SHARE.goes(&self.seat, slot, now_ns()) {
@@ -949,10 +943,6 @@ impl VideoPipe {
             pictures::Fed::Encoded(result) => {
                 self.fed.fetch_add(1, Ordering::Relaxed);
                 self.seat.fed();
-                if part {
-                    let mut last = self.last.lock();
-                    last.encoded = last.given.clone().map(|b| (b, slot));
-                }
                 if let Err(e) = result {
                     self.seat.came();
                     self.skipped.fetch_add(1, Ordering::Relaxed);
@@ -1102,14 +1092,9 @@ impl CanvasFeed {
 
 static FEEDS: Mutex<Option<HashMap<Id, CanvasFeed>>> = Mutex::new(None);
 
-/// The compositor's thread: `canvas`'s newest finished frame, for its encoders. Cheap: the frame
-/// is queued for the canvas's own thread (or dropped when that's behind).
-pub fn frame(canvas: Id, buffer: &Buffer) {
-    frame_at(canvas, buffer, stamp(), None);
-}
-
-/// [`frame`], made at `at_ns`; `source`: the captured source a raw take records with it, which is
-/// told where it went ([`crate::take_views::placed`]).
+/// The compositor's thread: `canvas`'s newest finished frame, for its encoders, made at `at_ns`. Cheap: the
+/// frame is queued for the canvas's own thread (or dropped when that's behind). `source`: the captured
+/// source a raw take records with it, which is told where it went ([`crate::take_views::placed`]).
 pub fn frame_at(canvas: Id, buffer: &Buffer, at_ns: i64, source: Option<Id>) {
     let feeds = FEEDS.lock();
     let Some(feed) = feeds.as_ref().and_then(|f| f.get(&canvas)) else { return };
@@ -4570,6 +4555,7 @@ pub fn sample() {
     }
     with(|st| {
         st.cleanup();
+        note_parts(&st.recordings);
         for (canvas, r) in &st.recordings {
             let skipped = (dropped_of(*r.video.canvas.lock()) + r.video.skipped.load(Ordering::Relaxed))
                 .saturating_sub(r.skipped_base);
