@@ -22,13 +22,33 @@ type SoundFile = (PathBuf, String, &'static str, Option<serde_json::Value>);
 
 /// What the engine started.
 #[derive(Default)]
-struct Began {
+pub(super) struct Began {
     /// When it all begins.
     at: Option<std::time::Instant>,
     tracks: Vec<lightair_host::studio_take::Track>,
     /// The parts that couldn't be recorded, and why.
     failed: Vec<(String, String)>,
     sound: Option<Result<Vec<SoundFile>, String>>,
+}
+
+/// Whether what [`Studio::begin`] asked for tells what began.
+enum Begins {
+    /// Nothing more to know.
+    Now,
+    /// Once the engine has started it all.
+    Soon(std::sync::mpsc::Receiver<Began>),
+}
+
+/// A recording between Record and the engine having started it: what the rest is made from.
+pub(super) struct Starting {
+    workspace: Arc<Workspace>,
+    settings: lightair_model::RecordingSettings,
+    base: String,
+    title: String,
+    videos: Vec<(Option<String>, RecordingConfig)>,
+    parts: Option<Parts>,
+    /// What's known not to be recorded.
+    missing: Vec<String>,
 }
 
 /// `why` as the end of a sentence.
@@ -60,6 +80,8 @@ pub(super) fn parts_missing(failed: &[(String, String)]) -> Option<String> {
 impl Studio {
     /// Record, or stop what's recording: the videos and, with Raw on, their parts.
     pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        // (one that's starting has started before it's stopped)
+        self.settle_start(true);
         // (one that ended a moment ago goes into the Library before another begins)
         self.tell_failures(cx);
         self.track_recording();
@@ -96,6 +118,7 @@ impl Studio {
                 });
             }
         }
+        lightair_host::outputs::mark_recordings_stopping();
         if taking {
             self.stop_studio_take(cx);
         } else {
@@ -140,7 +163,37 @@ impl Studio {
             None => None,
         };
         let mut parts = parts;
-        let began = self.begin(&workspace, parts.as_mut(), videos.iter().map(|v| v.1.clone()).collect(), sound);
+        let began = self.begin(&workspace, parts.as_mut(), videos.iter().map(|v| v.1.clone()).collect(), sound, cx);
+        let start = Starting { workspace, settings, base, title, videos, parts, missing };
+        match began {
+            Begins::Now => self.started(start, Began::default()),
+            // (the encoders and the files open on the engine's thread, which takes a moment)
+            Begins::Soon(rx) => self.starting = Some((start, rx)),
+        }
+        cx.notify();
+    }
+
+    /// A recording that was starting has started: everything that follows its files begins, and its
+    /// Library entry is made. Before anything else is asked of the recording (`wait`: now, for as long as
+    /// that takes), and when the engine says so.
+    pub(super) fn settle_start(&mut self, wait: bool) {
+        let Some((_, rx)) = &self.starting else { return };
+        let began = match wait {
+            true => rx.recv().unwrap_or_default(),
+            false => match rx.try_recv() {
+                Ok(began) => began,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Began::default(),
+            },
+        };
+        let Some((start, _)) = self.starting.take() else { return };
+        self.started(start, began);
+        // (what changed on air meanwhile)
+        self.note_take();
+    }
+
+    fn started(&mut self, start: Starting, began: Began) {
+        let Starting { workspace, settings, base, title, videos, parts, mut missing } = start;
         missing.extend(parts_missing(&began.failed));
         let mut files = Vec::new();
         match began.sound {
@@ -195,7 +248,6 @@ impl Studio {
             tracing::warn!(%text, "recording: not everything started");
             self.set_notice(text, true, None);
         }
-        cx.notify();
     }
 
     /// The video of every chosen canvas, each to its own file; with several, the canvas's name (given
@@ -247,7 +299,8 @@ impl Studio {
         parts: Option<&mut Parts>,
         videos: Vec<RecordingConfig>,
         sound: Option<(PathBuf, String, bool, bool)>,
-    ) -> Began {
+        cx: &mut Context<Self>,
+    ) -> Begins {
         for cfg in &videos {
             lightair_host::outputs::mark_starting(OutputKey::Recording(cfg.canvas));
         }
@@ -262,14 +315,14 @@ impl Studio {
         };
         if parts.is_none() && sound.is_none() {
             self.engine.post(start_videos);
-            return Began::default();
+            return Begins::Now;
         }
         let shape = workspace.primary_canvas();
         let (canvas, fps) = (shape.id, (shape.fps_num, shape.fps_den));
         let caps = self.engine.capabilities.encoders.clone();
         let parts = parts.map(|p| (p.folder.clone(), std::mem::take(&mut p.wants)));
         let workspace = workspace.clone();
-        self.engine.call(move |s| {
+        let begin = move |s: &mut lightair_host::engine::EngineState| {
             let mut began = Began::default();
             #[cfg(any(target_os = "macos", windows))]
             let held = lightair_host::own_outputs::hold();
@@ -294,7 +347,8 @@ impl Studio {
                 began.at = Some(lightair_host::clock::instant_of(at));
             }
             began
-        })
+        };
+        Begins::Soon(self.ask_engine(begin, |this, _| this.settle_start(false), cx))
     }
 
     /// The folder the parts go in, with what's on air now noted in it.
@@ -344,25 +398,24 @@ impl Studio {
     /// again meanwhile): the media engine
     /// can't take everything, and what's live and the finished video go first.
     fn parts_keep_fewer(&mut self) -> Option<String> {
+        // (counted, not worked out: what the file really gets)
         #[cfg(any(target_os = "macos", windows))]
-        let one_in = lightair_host::own_outputs::parts_keep_one_in();
+        let kept = lightair_host::own_outputs::parts_keep_fewer();
         #[cfg(not(any(target_os = "macos", windows)))]
-        let one_in = 1;
-        let shape = self.workspace().primary_canvas();
-        let fps = f64::from(shape.fps_num) / f64::from(shape.fps_den.max(1)) / f64::from(one_in);
+        let kept: Option<f64> = None;
         let live = runtime().any_stream_running();
         let t = self.studio_take.as_mut().filter(|t| !t.stopping)?;
-        if one_in == 1 {
+        let Some(fps) = kept else {
             t.fewer.0 = None;
             return None;
-        }
+        };
         let since = *t.fewer.0.get_or_insert_with(std::time::Instant::now);
         if t.fewer.1 || since.elapsed() < std::time::Duration::from_secs(15) {
             return None;
         }
         t.fewer.1 = true;
         let whole = if live { "the stream and the video lose" } else { "the finished video loses" };
-        Some(format!("The parts are kept at about {fps:.0} pictures a second, so {whole} none: this computer can't encode more."))
+        Some(format!("Some parts are kept at only {fps:.0} pictures a second, so {whole} none: this computer can't encode more."))
     }
 
     /// Tells the person when a video or a part stops being recorded, once each; what else records goes

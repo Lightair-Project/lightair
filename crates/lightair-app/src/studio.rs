@@ -62,6 +62,15 @@ pub struct Notice {
     pub file: Option<std::path::PathBuf>,
 }
 
+/// What's left to write of a Raw recording once its sound files are finished.
+struct TakeEnd {
+    workspace: Arc<Workspace>,
+    /// The finished videos beside it, as it stopped.
+    videos: Vec<serde_json::Value>,
+    /// What the person is to know of it.
+    trouble: Option<String>,
+}
+
 /// A recording's parts being kept (docs/plans/raw-recording.md): their folder, the Library entry,
 /// and what's logged beside them.
 struct StudioTakeRun {
@@ -784,6 +793,10 @@ pub struct Studio {
     pending: Option<Pending>,
     /// The Studio studio_take being recorded.
     studio_take: Option<StudioTakeRun>,
+    /// A recording the engine is starting (`Studio::settle_start`), and a Raw one whose sound files it is
+    /// finishing (`Studio::settle_end`).
+    starting: Option<(recording::Starting, std::sync::mpsc::Receiver<recording::Began>)>,
+    ending: Option<(TakeEnd, std::sync::mpsc::Receiver<Option<lightair_host::audio_host::MultitrackReport>>)>,
     /// What's on air is noted in it again at the next tick (a widget's picture to start).
     recheck_take: bool,
     /// The studio_take just saved (workspace, item), for the window's card.
@@ -859,6 +872,8 @@ impl Studio {
             refit_asked: false,
             pending: None,
             studio_take: None,
+            starting: None,
+            ending: None,
             recheck_take: false,
             last_studio_take: None,
             thumbnails: Vec::new(),
@@ -1236,7 +1251,7 @@ impl Studio {
     /// Opens another workspace in place of this one: this one is saved, the engine is rebuilt from
     /// the other. Not while recording or live.
     pub fn switch_to(&mut self, dir: &std::path::Path, cx: &mut Context<Self>) -> Result<(), String> {
-        if self.is_recording() || self.studio_take.is_some() || runtime().any_stream_running() {
+        if self.is_recording() || self.starting.is_some() || self.studio_take.is_some() || runtime().any_stream_running() {
             return Err("Stop recording and streaming first.".into());
         }
         if self.workspace_dir().as_deref() == Some(dir) {
@@ -1326,7 +1341,9 @@ impl Studio {
 
     /// Compacts and waits for it to be on disk (the package writes on its own thread): on quit.
     pub fn save_and_wait(&mut self) {
-        // (a recording stopped for the quit: its Library entry as it ended)
+        // (a recording stopped for the quit: its files finished, its Library entry as it ended)
+        self.settle_start(true);
+        self.settle_end(true);
         self.track_recording();
         self.track_studio_take();
         self.compact_package();
@@ -1596,8 +1613,10 @@ impl Studio {
 
     pub fn is_recording(&self) -> bool {
         runtime().any_recording_running()
-            || lightair_host::audio_host::STEMS_RUNNING.load(std::sync::atomic::Ordering::Relaxed)
+            || (self.ending.is_none()
+                && lightair_host::audio_host::STEMS_RUNNING.load(std::sync::atomic::Ordering::Relaxed))
             || self.is_taking()
+            || self.starting.is_some()
     }
 
     /// Whether a finished video is being recorded (not only sound, or only parts): it can go on in a
@@ -1755,10 +1774,12 @@ impl Studio {
             }
         }
         self.engine.post(|s| s.outputs.stop_recording());
-        let report = self.engine.call(|s| s.reconciler.stop_multitrack());
+        // (the sound files end with the last of the mix, which takes the engine a moment: what's written with
+        // them known follows in `settle_end`. Until it has, the folder still says it isn't finished, so one
+        // cut short here is recovered like any other)
+        let rx = self.ask_engine(|s| s.reconciler.stop_multitrack(), |this, _| this.settle_end(false), cx);
         // what the person is to know of it
-        let mut trouble = (report.is_none() && self.studio_take.as_ref().is_some_and(|t| !t.audio.is_empty()))
-            .then(|| "The sound files couldn't be finished: some of their sound may be missing.".to_string());
+        let mut trouble = None;
         let chat = self.chat.clone();
         let Some(t) = &mut self.studio_take else { return };
         // what was on air and when, and the chat and events the take's widgets were fed
@@ -1796,18 +1817,6 @@ impl Studio {
                 let _ = w.flush();
             }
         }
-        // the files written (each with its track's name, from when they started)
-        if let Some(r) = &report {
-            let named = std::mem::take(&mut t.audio);
-            t.audio = r
-                .files
-                .iter()
-                .map(|f| match named.iter().find(|(p, _, _, _)| p == f) {
-                    Some((_, n, role, strip)) => (f.clone(), n.clone(), *role, strip.clone()),
-                    None => (f.clone(), String::new(), "track", None),
-                })
-                .collect();
-        }
         // the widgets kept as data
         let pauses = t.file_pauses();
         let mut kept: Vec<&String> = t.widgets.values().flatten().collect();
@@ -1822,6 +1831,40 @@ impl Studio {
             }
         }
         let videos = t.videos_json(self.pending.as_ref());
+        self.ending = Some((TakeEnd { workspace, videos, trouble }, rx));
+        cx.notify();
+    }
+
+    /// The sound files of a Raw recording that stopped are finished: what it's made of is written, which is
+    /// what says the recording is whole. When the engine says so, or now (`wait`: Lightair is quitting).
+    fn settle_end(&mut self, wait: bool) {
+        let Some((_, rx)) = &self.ending else { return };
+        let report = match wait {
+            true => rx.recv().ok().flatten(),
+            false => match rx.try_recv() {
+                Ok(report) => report,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            },
+        };
+        let Some((TakeEnd { workspace, videos, mut trouble }, _)) = self.ending.take() else { return };
+        let Some(t) = &mut self.studio_take else { return };
+        if report.is_none() && !t.audio.is_empty() {
+            trouble.get_or_insert("The sound files couldn't be finished: some of their sound may be missing.".into());
+        }
+        let duration_ms = t.item.duration_ms.unwrap_or(0);
+        // the files written (each with its track's name, from when they started)
+        if let Some(r) = &report {
+            let named = std::mem::take(&mut t.audio);
+            t.audio = r
+                .files
+                .iter()
+                .map(|f| match named.iter().find(|(p, _, _, _)| p == f) {
+                    Some((_, n, role, strip)) => (f.clone(), n.clone(), *role, strip.clone()),
+                    None => (f.clone(), String::new(), "track", None),
+                })
+                .collect();
+        }
         let sidecar = t.sidecar(&workspace, &videos, duration_ms, report.as_ref().map(|r| (r.start_ns, r.sample_rate)));
         let studio_take_json = t.folder.join("take.json");
         let timeline_json = t.folder.join(lightair_store::raw_timeline::FILE);
@@ -1858,12 +1901,39 @@ impl Studio {
         if let Some(text) = trouble {
             self.set_notice(text, true, None);
         }
-        cx.notify();
+    }
+
+    /// Asks the engine for `f` without waiting; `then` runs here once it has answered (or never will).
+    fn ask_engine<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut lightair_host::engine::EngineState) -> T + Send + 'static,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> std::sync::mpsc::Receiver<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (told, heard) = futures_channel::oneshot::channel::<()>();
+        self.engine.post(move |s| {
+            let _ = tx.send(f(s));
+            let _ = told.send(());
+        });
+        cx.spawn(async move |this, cx| {
+            let _ = heard.await;
+            let _ = this.update(cx, |this, cx| {
+                then(this, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        rx
     }
 
     /// The document changed: a raw take running notes what's on air now (shown, hidden, moved,
     /// switched), and starts a file for each recorded source that shows for the first time.
     fn note_take(&mut self) {
+        // (one that's starting was given the document as it was: this comes after)
+        if self.starting.is_some() {
+            return self.settle_start(true);
+        }
         let workspace = self.workspace().clone();
         let Some(t) = &mut self.studio_take else { return };
         if t.stopping {
@@ -1946,6 +2016,7 @@ impl Studio {
     /// The privacy cut went on, off or to another slate: a raw take running keeps when, and what
     /// the slate shows.
     pub fn note_privacy(&mut self) {
+        self.settle_start(true);
         let cut = lightair_host::program::privacy::get();
         let workspace = self.workspace().clone();
         let Some(t) = &mut self.studio_take else { return };
@@ -2081,6 +2152,10 @@ impl Studio {
             if let Some(path) = t.item.thumbnail.clone() {
                 self.thumbnails.push(ThumbnailRequest { path });
             }
+        }
+        // (its sound files are being finished)
+        if self.ending.is_some() {
+            return;
         }
         let Some(t) = &self.studio_take else { return };
         // (the videos are on their way into its entry)
@@ -2300,6 +2375,7 @@ impl Studio {
     }
 
     pub fn pause_recording(&mut self, cx: &mut Context<Self>) {
+        self.settle_start(true);
         let mut pause = !runtime().recording().paused;
         // a Studio take keeps its own pauses (its input log leaves them out)
         if let Some(t) = &mut self.studio_take
@@ -2375,6 +2451,7 @@ impl Studio {
     }
 
     pub fn add_marker(&mut self, cx: &mut Context<Self>) {
+        self.settle_start(true);
         let n = runtime().recording().markers + 1;
         let ok = self.engine.call(move |s| s.outputs.add_marker(&format!("Marker {n}")));
         let status = runtime().recording();
@@ -2709,7 +2786,7 @@ impl Studio {
         }
         self.workspace_changes().hash(&mut h);
         let take = self.studio_take.as_ref().map(|t| (t.stopping, t.paused()));
-        (take, self.pending.is_some(), self.sequence.is_some()).hash(&mut h);
+        (take, self.pending.is_some(), self.sequence.is_some(), self.starting.is_some(), self.ending.is_some()).hash(&mut h);
         h.finish()
     }
 

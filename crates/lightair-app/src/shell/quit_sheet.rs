@@ -32,6 +32,8 @@ enum Msg {
     Refused,
     /// A quit that came from the system with nobody to answer (the Dock): ask with the sheet.
     Ask,
+    /// What ran was stopped and is only being finished: it quits once that's done, nothing to ask.
+    Finishing,
 }
 
 struct QuitTarget(WeakEntity<StudioWindow>);
@@ -56,7 +58,9 @@ pub fn request_quit(cx: &mut App) {
     }
     let Some(target) = cx.try_global::<QuitTarget>() else { return finish_quit(cx) };
     let weak = target.0.clone();
-    let _ = weak.update(cx, |w, cx| w.open_quit_sheet(cx));
+    // (stopped a moment ago, its files being finished: nothing to ask)
+    let finishing = runtime().only_finishing() && !crate::quick::busy();
+    let _ = weak.update(cx, |w, cx| if finishing { w.stop_and_quit(cx) } else { w.open_quit_sheet(cx) });
     // (the sheet is in the window, which may be hidden)
     crate::quick::home::show(cx);
 }
@@ -74,6 +78,7 @@ pub fn start(view: &Entity<StudioWindow>, cx: &mut App) {
             cx.update(|cx| {
                 let _ = weak.update(cx, |w, cx| match msg {
                     Msg::Refused => w.show_quit_banner(cx),
+                    Msg::Finishing => w.stop_and_quit(cx),
                     Msg::Ask => {
                         w.open_quit_sheet(cx);
                         cx.defer(crate::quick::home::show);
@@ -217,7 +222,7 @@ impl StudioWindow {
             if runtime().any_stream_running() {
                 s.end_stream(cx);
             }
-            if runtime().any_recording_running() {
+            if runtime().any_recording_running() && !runtime().only_finishing() {
                 s.toggle_recording(cx);
             }
         });
@@ -525,6 +530,13 @@ mod mac {
             if enum_param(b"savo") == Some(code(b"no  ")) {
                 stop_and_wait(Duration::from_secs(30));
                 return TERMINATE_NOW;
+            }
+            // everything was stopped a moment ago: as soon as the files are finished
+            if runtime().only_finishing() && !crate::quick::busy() {
+                if let Some(tx) = TO_UI.get() {
+                    let _ = tx.unbounded_send(Msg::Finishing);
+                }
+                return TERMINATE_CANCEL;
             }
             if event.is_null() {
                 // asked by the system with no event (the Dock): the sheet asks the person

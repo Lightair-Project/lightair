@@ -176,6 +176,16 @@ impl OutputsRuntime {
         self.status.lock().get(&key).cloned().unwrap_or_default()
     }
 
+    /// Whether streams or recordings run, and every one of them is only being finished: they were stopped.
+    pub fn only_finishing(&self) -> bool {
+        let status = self.status.lock();
+        let mut running = status
+            .iter()
+            .filter(|(k, s)| matches!(k, OutputKey::Recording(_) | OutputKey::Stream(_)) && s.state.is_running())
+            .peekable();
+        running.peek().is_some() && running.all(|(_, s)| matches!(s.state, OutputState::Stopping))
+    }
+
     pub fn any_recording_running(&self) -> bool {
         self.status.lock().iter().any(|(k, s)| matches!(k, OutputKey::Recording(_)) && s.state.is_running())
     }
@@ -269,6 +279,16 @@ impl OutputsRuntime {
 /// state: Starting, then Active or Failed).
 pub fn mark_starting(key: OutputKey) {
     runtime().update(key, |s| *s = OutputStatus { state: OutputState::Starting, ..Default::default() });
+}
+
+/// Marks every recording that runs as stopping before the engine thread has got to it: a quit asked for
+/// meanwhile knows they're only being finished.
+pub fn mark_recordings_stopping() {
+    for (_, s) in runtime().status.lock().iter_mut().filter(|(k, _)| matches!(k, OutputKey::Recording(_))) {
+        if s.state.is_running() {
+            s.state = OutputState::Stopping;
+        }
+    }
 }
 
 /// Marks an output as failed with a reason the user should see (a start that never reached
