@@ -805,9 +805,11 @@ def case_memory(app, minutes=20):
 
 
 def case_size(app):
-    """On disk."""
-    path = "/Applications/OBS.app" if app.name == "obs" else (os.path.join(ROOT, "target", "dist", "Lightair.app") if os.path.exists(os.path.join(ROOT, "target", "dist", "Lightair.app")) else LIGHTAIR_APP)
-    kb = int(subprocess.run(["du", "-skL", path], capture_output=True, text=True).stdout.split()[0])
+    """On disk, as installed (a development bundle's Chromium is a link: not counted there)."""
+    dist = os.path.join(ROOT, "target", "dist", "Lightair.app")
+    path = "/Applications/OBS.app" if app.name == "obs" else dist if os.path.exists(dist) else "/Applications/Lightair.app"
+    # (links aren't followed: a framework's would count it twice)
+    kb = int(subprocess.run(["du", "-sk", path], capture_output=True, text=True).stdout.split()[0])
     return {"size": {"on_disk_mb": kb / 1024}}
 
 
@@ -836,6 +838,8 @@ def rounds(n, cases=None):
     plan(n, cases)
     prepare()
     t0 = time.time()
+    # (the Mac stays awake while this runs, no longer)
+    subprocess.Popen(["caffeinate", "-dims", "-w", str(os.getpid())])
     check = subprocess.Popen([CHECK, "serve", "--data", os.path.join(B, "stream-check")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         with untouched():
@@ -858,10 +862,14 @@ def rounds(n, cases=None):
 
 
 def one(a, name, i=0):
+    from whole import on_mains, wait_for_mains
     app = App(a)
     print(f"round {i + 1} {name} {a}", flush=True)
     try:
+        wait_for_mains()
         out = CASES[name][0](app)
+        if not on_mains()[0]:
+            raise RuntimeError("mains power was lost during it: not counted")
     except Exception as e:
         import traceback
         traceback.print_exc()

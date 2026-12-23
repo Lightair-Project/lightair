@@ -53,6 +53,10 @@ impl Film {
         std::thread::Builder::new()
             .name("lightair-test-film".into())
             .spawn(move || {
+                // (as steady as a display: a plain thread's sleep ends up to a frame late, and the canvas,
+                // which follows the screen it shows, then loses pictures a real one wouldn't cost it)
+                let period = Duration::from_secs_f64(1.0 / fps.load(Ordering::Relaxed) as f64);
+                lightair_platform::realtime::promote_audio_thread(period);
                 let still = still(size, camera);
                 let began = Instant::now();
                 let mut n = 0u64;

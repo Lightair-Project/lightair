@@ -21,6 +21,8 @@ python3 tools/bench/bench.py whole before   # Lightair alone, everything it does
   settings folder (names, sizes, times, SHA-256) before and after, and stops if anything differs.
   Lightair runs with a home, a workspace and a port of its own, the Keychain off. Nothing starts while
   your own Lightair or OBS runs.
+- **Mains power only.** Nothing is measured on battery, or under 20% charge: the same work costs another
+  amount there. A run waits for it, and a case that loses power midway isn't counted.
 - **`rounds` takes over the screen.** Both windows come to the front, and the game is full screen for
   some cases; leave the Mac alone meanwhile. The order of the two turns round each round.
 - **A verdict per number:** better or worse only when every round of one app is past every round of

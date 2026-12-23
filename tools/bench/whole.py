@@ -34,6 +34,27 @@ def wait_for_yours():
         time.sleep(30)
 
 
+def on_mains():
+    """(on mains power, the battery's charge). A Mac without a battery: always, full."""
+    out = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True).stdout
+    charge = re.search(r"(\d+)%", out)
+    return "AC Power" in out, int(charge[1]) if charge else 100
+
+
+def wait_for_mains(least=20):
+    """Nothing is measured on battery or on a nearly empty one: the same work costs another amount there,
+    so two runs couldn't be compared, and a Mac that runs out stops in the middle."""
+    said = False
+    while True:
+        mains, charge = on_mains()
+        if mains and charge >= least:
+            return
+        if not said:
+            print(f"waiting: mains power and {least}% charge are needed (now {'mains' if mains else 'battery'}, {charge}%)", flush=True)
+            said = True
+        time.sleep(30)
+
+
 # ------------------------------------------------------------------ workspaces
 
 def ident(n):
@@ -158,6 +179,7 @@ class Copy:
 
     def __init__(self, ws, home="home", driver=True, **env):
         wait_for_yours()
+        wait_for_mains()
         Copy.last = self
         self.home = os.path.join(W, home)
         os.makedirs(self.home, exist_ok=True)
